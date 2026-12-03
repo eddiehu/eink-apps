@@ -602,6 +602,37 @@ class AppPreferencesFormattingTest {
     }
 
     @Test
+    fun lastReadLaterArticleId_normalizesPersistsClearsAndResetsOnSyncReset() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertNull(prefs.lastReadLaterArticleIdFlow.value)
+
+        prefs.setLastReadLaterArticleId("   ")
+        assertNull(prefs.lastReadLaterArticleIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_later_article_id"))
+
+        prefs.setLastReadLaterArticleId("  later_42 ")
+        assertEquals("later_42", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_42", rawPrefs.getString("last_read_later_article_id", null))
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals("later_42", reloaded.lastReadLaterArticleIdFlow.value)
+
+        reloaded.setLastReadLaterArticleId(null)
+        assertNull(reloaded.lastReadLaterArticleIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_later_article_id"))
+
+        reloaded.setLastReadLaterArticleId("later_99")
+        assertEquals("later_99", reloaded.lastReadLaterArticleIdFlow.value)
+
+        reloaded.resetSyncState()
+        assertNull(reloaded.lastReadLaterArticleIdFlow.value)
+        assertFalse(rawPrefs.contains("last_read_later_article_id"))
+        assertNull(SharedPrefsAppPreferences(rawPrefs).lastReadLaterArticleIdFlow.value)
+    }
+
+    @Test
     fun saveAndClearTabSyncState_updateTargetPaginationFlowWithoutReadingSiblingTab() {
         val backing = EphemeralMemorySharedPreferences()
         var feedReads = 0

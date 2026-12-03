@@ -263,6 +263,7 @@ class SyncCoordinator(
                     sessionTracker.clearAndDiscard()
                     preferences.persistedBookSessionJson = null
                     preferences.setLastReadBookId(null)
+                    preferences.setLastReadLaterArticleId(null)
                     ids.distinct()
                 }
                 accountStore.clearPendingLegacyResidualWipe()
@@ -349,6 +350,9 @@ class SyncCoordinator(
                     if (expectedByTab[tab] == null) {
                         if (tabSyncStateStore.get(tab) != null) {
                             tabSyncStateStore.clear(tab)
+                        }
+                        if (tab == TabSlot.LATER && preferences.lastReadLaterArticleIdFlow.value != null) {
+                            preferences.setLastReadLaterArticleId(null)
                         }
                         if (tab == TabSlot.BOOKS &&
                             (
@@ -989,7 +993,9 @@ class SyncCoordinator(
             }
             .sortedWith(
                 compareBy<ReaderDocumentEntity> { it.location != DocumentLocations.LATER }
-                    .thenByDescending { it.sortTimestampMs }
+                    .thenByDescending {
+                        if (it.location == DocumentLocations.LATER) it.addedAtMs else it.sortTimestampMs
+                    }
                     .thenBy { it.id },
             )
         TabSlot.BOOKS -> emptyList()

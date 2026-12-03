@@ -135,6 +135,9 @@ data class ReaderDocumentEntity(
     val isArticle: Boolean
         get() = kind == DocumentKinds.ARTICLE
 
+    val isActiveLaterArticle: Boolean
+        get() = isArticle && resolvedTabSlot == TabSlot.LATER && location == DocumentLocations.LATER
+
     val isFeed: Boolean
         get() = location == DocumentLocations.FEED
 
@@ -188,7 +191,9 @@ interface ReaderDocumentDao {
         """
         SELECT * FROM reader_documents
         WHERE tabSlot = 'LATER' AND kind = 'ARTICLE' AND location = :location
-        ORDER BY sortTimestampMs DESC, id ASC
+        ORDER BY
+            CASE WHEN :location = 'later' THEN addedAtMs ELSE sortTimestampMs END DESC,
+            id ASC
         """,
     )
     fun observeArticles(location: String): Flow<List<ReaderDocumentEntity>>

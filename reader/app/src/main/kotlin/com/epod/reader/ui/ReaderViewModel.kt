@@ -141,6 +141,7 @@ class ReaderViewModel(
     private val initialCustomFontState = appearanceCoordinator.currentCustomFontState()
     private val initialReadingTabKey = initialTab.toPreferenceKey()
     private val initialLastReadBookId = preferences.lastReadBookIdFlow.value
+    private val initialLastReadLaterArticleId = preferences.lastReadLaterArticleIdFlow.value
     private val _uiState = MutableStateFlow(
         applyAccountSnapshotToState(
             state = ReaderUiState(
@@ -154,6 +155,11 @@ class ReaderViewModel(
             bookStackSeries = preferences.bookStackSeriesFlow.value,
             lastReadBookId = initialLastReadBookId,
             continueReadingBook = BookLibraryOrganizer.resolveContinueReadingBook(emptyList(), initialLastReadBookId),
+            lastReadLaterArticleId = initialLastReadLaterArticleId,
+            continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                laterArticles = emptyList(),
+                lastReadLaterArticleId = initialLastReadLaterArticleId,
+            ),
             nightModeSetting = preferences.nightModeSettingFlow.value,
             darkAppIcon = preferences.darkAppIconFlow.value,
             launcherIconStyle = preferences.launcherIconStyleFlow.value,
@@ -242,6 +248,7 @@ class ReaderViewModel(
             resolveReaderModes = { it.withResolvedReaderModes() },
             showReaderToast = ::showReaderToast,
             evictDeletedBookFromUiState = { homeBooksStateHelper.evictDeletedBookFromUiState(it) },
+            evictDeletedLaterArticleFromUiState = ::evictDeletedLaterArticleFromUiState,
             refreshStorageStatsIfSettingsOpen = ::refreshStorageStatsIfSettingsOpen,
         )
     }
@@ -494,13 +501,22 @@ class ReaderViewModel(
         updatedActiveDoc: ReaderDocumentEntity? = cur.activeDoc,
     ): ReaderUiState {
         val booksUnchanged = snap.books === cur.books || snap.books == cur.books
+        val laterUnchanged = snap.later === cur.laterArticles || snap.later == cur.laterArticles
         val updated = cur.copy(
             feedUnseenArticles = resolvedFeed.feedUnseen,
             feedSeenArticles = resolvedFeed.feedSeen,
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
-            laterArticles = snap.later,
+            laterArticles = if (laterUnchanged) cur.laterArticles else snap.later,
             archiveArticles = snap.archive,
             books = if (booksUnchanged) cur.books else snap.books,
+            continueReadingLaterArticle = if (laterUnchanged) {
+                cur.continueReadingLaterArticle
+            } else {
+                HomePaginationHelper.resolveContinueReadingLaterArticle(
+                    laterArticles = snap.later,
+                    lastReadLaterArticleId = cur.lastReadLaterArticleId,
+                )
+            },
             activeDownloads = snap.downloads,
             isSyncing = snap.syncing,
             activeDoc = updatedActiveDoc,
@@ -616,6 +632,23 @@ class ReaderViewModel(
                         cur
                     } else {
                         cur.copy(lastReadBookId = lastReadId).withOrganizedBooks()
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            preferences.lastReadLaterArticleIdFlow.collect { lastReadLaterId ->
+                _uiState.update { cur ->
+                    if (cur.lastReadLaterArticleId == lastReadLaterId) {
+                        cur
+                    } else {
+                        cur.copy(
+                            lastReadLaterArticleId = lastReadLaterId,
+                            continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                                laterArticles = cur.laterArticles,
+                                lastReadLaterArticleId = lastReadLaterId,
+                            ),
+                        )
                     }
                 }
             }
@@ -766,6 +799,8 @@ class ReaderViewModel(
             laterPage = 0,
             archivePage = 0,
             isLoadingMoreArchive = false,
+            continueReadingLaterArticle = null,
+            lastReadLaterArticleId = null,
         )
         TabSlot.BOOKS -> state.copy(
             booksPage = 0,
@@ -997,6 +1032,37 @@ class ReaderViewModel(
 
     fun toggleBookFavorite(docId: String) =
         homeBooksStateHelper.toggleBookFavorite(docId)
+
+    private fun evictDeletedLaterArticleFromUiState(docId: String) {
+        if (preferences.lastReadLaterArticleIdFlow.value == docId) {
+            preferences.setLastReadLaterArticleId(null)
+        }
+        deferredLibrarySnapshot?.let { snap ->
+            deferredLibrarySnapshot = snap.copy(
+                later = snap.later.filterNot { it.id == docId },
+                archive = snap.archive.filterNot { it.id == docId },
+                downloads = snap.downloads - docId,
+            )
+        }
+        _uiState.update { cur ->
+            val updatedLater = cur.laterArticles.filterNot { it.id == docId }
+            val updatedArchive = cur.archiveArticles.filterNot { it.id == docId }
+            val nextLastReadLaterId = if (cur.lastReadLaterArticleId == docId) null else cur.lastReadLaterArticleId
+            val articlePageSize = cur.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+            cur.copy(
+                laterArticles = updatedLater,
+                archiveArticles = updatedArchive,
+                activeDownloads = cur.activeDownloads - docId,
+                lastReadLaterArticleId = nextLastReadLaterId,
+                continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                    laterArticles = updatedLater,
+                    lastReadLaterArticleId = nextLastReadLaterId,
+                ),
+                laterPage = HomePaginationHelper.clampPage(cur.laterPage, updatedLater.size, articlePageSize),
+                archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, articlePageSize),
+            )
+        }
+    }
 
     fun resetCurrentHomePageToZero() {
         val slice = HomePaginationHelper.activeSlice(_uiState.value)

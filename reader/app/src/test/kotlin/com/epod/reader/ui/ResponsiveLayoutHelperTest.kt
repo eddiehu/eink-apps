@@ -1526,4 +1526,50 @@ class ResponsiveLayoutHelperTest {
         assertEquals(0.5f, computeContinuousScrollProgressFraction(paddedPages, 0, 300, 500, canScrollForward = true, canScrollBackward = true, beforeContentPaddingPx = 100), 1e-6f)
         assertEquals(1f, computeContinuousScrollProgressFraction(paddedPages, 1, 100, 500, canScrollForward = false, canScrollBackward = true, beforeContentPaddingPx = 100), 1e-6f)
     }
+
+    @Test
+    fun articleRowLayout_withContinueReadingBarOnKompakt_fitsFourRowsWithoutOverflow() {
+        // Continue Reading bar adds 1.5dp EInkDivider + 42dp HomeContinueReadingBar = 43.5dp
+        val continueBarHeightDp = 43.5f
+        val previewAfterBar = 437.33f - continueBarHeightDp // 393.83f
+        val gestureNavAfterBar = 413.33f - continueBarHeightDp // 369.83f
+        val threeButtonNavAfterBar = 365.33f - continueBarHeightDp // 321.83f
+
+        for (heightDp in listOf(previewAfterBar, gestureNavAfterBar)) {
+            assertEquals(4, computeArticleItemsPerPage(availableHeightDp = heightDp, fontScale = 1.0f))
+            assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = heightDp, fontScale = 1.0f))
+            val spec = computeArticleRowLayout(availableHeightDp = heightDp, fontScale = 1.0f, rowsPerPage = 4)
+            assertEquals("Expected 2-line title at height $heightDp", 2, spec.titleMaxLines)
+            assertEquals("Expected 1-line snippet at height $heightDp", 1, spec.snippetMaxLines)
+            val textHeightDp = 57f + computeArticleMetaRowHeightDp(1.0f)
+            assertTrue(
+                "Expected no overflow at height $heightDp (spec=$spec)",
+                spec.verticalPaddingDp * 2f + spec.rowGapDp * 2f + textHeightDp <= spec.slotHeightDp + 0.01f,
+            )
+
+            // Even at 1.5x font scale, 4 rows still fit without scrolling on Kompakt Preview & gesture nav
+            assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = heightDp, fontScale = 1.5f))
+        }
+
+        // 3-button nav on Kompakt still fits 4 rows at 1.0x with 1-line title + 1-line snippet, no overflow
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.0f))
+        assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.0f))
+        val threeButtonSpec = computeArticleRowLayout(
+            availableHeightDp = threeButtonNavAfterBar,
+            fontScale = 1.0f,
+            rowsPerPage = 4,
+        )
+        assertEquals(1, threeButtonSpec.titleMaxLines)
+        assertEquals(1, threeButtonSpec.snippetMaxLines)
+        assertTrue(
+            threeButtonSpec.verticalPaddingDp * 2f + threeButtonSpec.rowGapDp * 2f +
+                37f + computeArticleMetaRowHeightDp(1.0f) <=
+                threeButtonSpec.slotHeightDp + 0.01f,
+        )
+
+        // Larger fontScale on 3-button nav clamps rows < 4 and delegates cleanly to ArticleRowPage scroll fallback
+        assertTrue(
+            computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.35f) < 4,
+        )
+    }
 }

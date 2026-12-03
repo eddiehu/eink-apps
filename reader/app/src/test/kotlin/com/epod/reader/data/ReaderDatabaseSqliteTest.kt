@@ -805,4 +805,100 @@ class ReaderDatabaseSqliteTest {
             executor.shutdownNow()
         }
     }
+
+    @Test
+    fun observeArticles_laterSortsByAddedAtDescRegardlessOfProgressWhileArchiveSortsBySortTimestampDesc() = runBlocking {
+        val dbFile = File(tempDir, "reader_later_sort.db")
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            docDao.upsertAll(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "later_older_saved",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Older Saved",
+                        addedAtMs = 1_000L,
+                        lastReadAtMs = 0L,
+                        sortTimestampMs = 1_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_newer_saved",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Newer Saved",
+                        addedAtMs = 5_000L,
+                        lastReadAtMs = 0L,
+                        sortTimestampMs = 5_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_tie_b",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Tie B",
+                        addedAtMs = 3_000L,
+                        sortTimestampMs = 3_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "later_tie_a",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Tie A",
+                        addedAtMs = 3_000L,
+                        sortTimestampMs = 3_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_older_saved_recent",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Recent Read",
+                        addedAtMs = 1_000L,
+                        lastReadAtMs = 20_000L,
+                        sortTimestampMs = 20_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = "arch_newer_saved_older_activity",
+                        tabSlot = TabSlot.LATER.name,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.ARCHIVE,
+                        title = "Archive Newer Saved",
+                        addedAtMs = 8_000L,
+                        lastReadAtMs = 8_000L,
+                        sortTimestampMs = 8_000L,
+                    ),
+                ),
+            )
+
+            // Updating progress/lastReadAtMs raises sortTimestampMs on older-saved Later article,
+            // yet Later must remain sorted strictly by addedAtMs DESC, id ASC.
+            docDao.updateLocalProgress(
+                id = "later_older_saved",
+                readingProgress = 0.65f,
+                lastReadAtMs = 50_000L,
+            )
+            assertEquals(50_000L, docDao.getById("later_older_saved")!!.sortTimestampMs)
+
+            val laterIds = docDao.observeArticles(DocumentLocations.LATER).first().map { it.id }
+            assertEquals(
+                listOf("later_newer_saved", "later_tie_a", "later_tie_b", "later_older_saved"),
+                laterIds,
+            )
+
+            // Archive preserves sortTimestampMs DESC, id ASC.
+            val archiveIds = docDao.observeArticles(DocumentLocations.ARCHIVE).first().map { it.id }
+            assertEquals(
+                listOf("arch_older_saved_recent", "arch_newer_saved_older_activity"),
+                archiveIds,
+            )
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
 }

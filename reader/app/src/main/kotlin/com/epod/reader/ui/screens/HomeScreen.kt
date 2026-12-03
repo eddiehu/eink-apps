@@ -94,6 +94,7 @@ fun HomeScreen(
     books: List<ReaderDocumentEntity>,
     organizedBooks: List<BookLibraryItem> = books.map { BookLibraryItem.SingleBook(it) },
     continueReadingBook: ReaderDocumentEntity? = null,
+    continueReadingLaterArticle: ReaderDocumentEntity? = null,
     openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
     bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
     bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
@@ -533,14 +534,23 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .background(colors.background),
                     ) {
-                        if (isTabConfigured && selectedTab == HomeTab.BOOKS && continueReadingBook != null) {
+                        val continueReadingDoc = when (selectedTab) {
+                            HomeTab.LATER -> continueReadingLaterArticle
+                            HomeTab.BOOKS -> continueReadingBook
+                            HomeTab.FEED -> null
+                        }
+                        if (isTabConfigured && continueReadingDoc != null) {
                             EInkDivider(thickness = style.subtleBorderWidth)
                             HomeContinueReadingBar(
-                                book = continueReadingBook,
-                                isDownloading = continueReadingBook.id in activeDownloads,
+                                doc = continueReadingDoc,
+                                isDownloading = continueReadingDoc.id in activeDownloads,
                                 horizontalPadding = rowHorizPadDp,
-                                onOpenBook = { onOpenDocument(continueReadingBook) },
-                                onOpenBookDetails = { onOpenBookDetails(continueReadingBook.id) },
+                                onOpenDocument = { onOpenDocument(continueReadingDoc) },
+                                onOpenDetails = if (selectedTab == HomeTab.BOOKS) {
+                                    { onOpenBookDetails(continueReadingDoc.id) }
+                                } else {
+                                    null
+                                },
                             )
                         }
 

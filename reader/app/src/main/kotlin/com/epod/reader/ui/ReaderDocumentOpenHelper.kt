@@ -60,6 +60,7 @@ internal class ReaderDocumentOpenHelper(
     private val resolveReaderModes: (ReaderUiState) -> ReaderUiState,
     private val showReaderToast: (String) -> Unit,
     private val evictDeletedBookFromUiState: (String) -> Unit,
+    private val evictDeletedLaterArticleFromUiState: (String) -> Unit,
     private val refreshStorageStatsIfSettingsOpen: () -> Unit,
 ) {
     private var loadDocumentJob: Job? = null
@@ -140,8 +141,11 @@ internal class ReaderDocumentOpenHelper(
         }
 
         val isActiveBook = doc.isBook && !doc.isDoneBook
+        val isActiveLater = doc.isActiveLaterArticle
         if (isActiveBook) {
             preferences.setLastReadBookId(doc.id)
+        } else if (isActiveLater) {
+            preferences.setLastReadLaterArticleId(doc.id)
         }
 
         val initialActiveDoc = mergeLoadedActiveDoc(null, doc)
@@ -150,6 +154,12 @@ internal class ReaderDocumentOpenHelper(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
                 lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
+                lastReadLaterArticleId = if (isActiveLater) doc.id else it.lastReadLaterArticleId,
+                continueReadingLaterArticle = if (isActiveLater) {
+                    HomePaginationHelper.resolveContinueReadingLaterArticle(it.laterArticles, doc.id)
+                } else {
+                    it.continueReadingLaterArticle
+                },
                 isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -299,7 +309,11 @@ internal class ReaderDocumentOpenHelper(
                     }
                 }
             } catch (_: BackendException.Deleted) {
-                evictDeletedBookFromUiState(doc.id)
+                if (doc.isBook) {
+                    evictDeletedBookFromUiState(doc.id)
+                } else {
+                    evictDeletedLaterArticleFromUiState(doc.id)
+                }
                 if (uiState.value.activeDoc?.id == doc.id) {
                     if (sessionTracker.activeDocId == doc.id) {
                         sessionTracker.clearAndDiscard()
@@ -1042,25 +1056,50 @@ internal class ReaderDocumentOpenHelper(
         }
         if (action == ConfirmAction.FINISH_BOOK && preferences.lastReadBookIdFlow.value == doc.id) {
             preferences.setLastReadBookId(null)
+        } else if (action == ConfirmAction.ARCHIVE_ARTICLE &&
+            preferences.lastReadLaterArticleIdFlow.value == doc.id
+        ) {
+            preferences.setLastReadLaterArticleId(null)
         }
         cancelReaderJobsAndCaches()
         resetReaderToHomeState { homeState ->
-            if (action == ConfirmAction.FINISH_BOOK) {
-                val updatedBooks = homeState.books.map { existing ->
-                    if (existing.id == doc.id) {
-                        existing.copy(
-                            location = DocumentLocations.ARCHIVE,
-                            shelf = BookStatus.FINISHED.mcpShelf,
-                            readingProgress = 1f,
-                        )
-                    } else {
-                        existing
+            when (action) {
+                ConfirmAction.FINISH_BOOK -> {
+                    val updatedBooks = homeState.books.map { existing ->
+                        if (existing.id == doc.id) {
+                            existing.copy(
+                                location = DocumentLocations.ARCHIVE,
+                                shelf = BookStatus.FINISHED.mcpShelf,
+                                readingProgress = 1f,
+                            )
+                        } else {
+                            existing
+                        }
                     }
+                    homeState.copy(lastReadBookId = preferences.lastReadBookIdFlow.value)
+                        .withOrganizedBooks(updatedBooks)
                 }
-                homeState.copy(lastReadBookId = preferences.lastReadBookIdFlow.value)
-                    .withOrganizedBooks(updatedBooks)
-            } else {
-                homeState
+
+                ConfirmAction.ARCHIVE_ARTICLE -> {
+                    val updatedLater = homeState.laterArticles.filterNot { it.id == doc.id }
+                    val nextLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
+                    val articlePageSize = homeState.articlesPerPage.coerceAtLeast(HomePaginationHelper.ARTICLES_PER_PAGE)
+                    homeState.copy(
+                        laterArticles = updatedLater,
+                        lastReadLaterArticleId = nextLastReadLaterId,
+                        continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                            laterArticles = updatedLater,
+                            lastReadLaterArticleId = nextLastReadLaterId,
+                        ),
+                        laterPage = HomePaginationHelper.clampPage(
+                            page = homeState.laterPage,
+                            itemCount = updatedLater.size,
+                            pageSize = articlePageSize,
+                        ),
+                    )
+                }
+
+                else -> homeState
             }
         }
 
@@ -1189,10 +1228,14 @@ internal class ReaderDocumentOpenHelper(
         val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
         val sameAccountInPlace = doc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
         if (sameAccountInPlace) {
+            preferences.setLastReadLaterArticleId(doc.id)
             val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
             uiState.update { cur ->
                 if (cur.activeDoc?.id != doc.id) {
-                    cur.copy(sessionSeenIds = sessionSeen)
+                    cur.copy(
+                        sessionSeenIds = sessionSeen,
+                        lastReadLaterArticleId = doc.id,
+                    )
                 } else {
                     val updatedDoc = doc.copy(
                         tabSlot = TabSlot.LATER.name,
@@ -1204,6 +1247,7 @@ internal class ReaderDocumentOpenHelper(
                     resolveReaderModes(
                         cur.copy(
                             activeDoc = updatedDoc,
+                            lastReadLaterArticleId = doc.id,
                             showOverlay = false,
                             showFormattingSheet = false,
                             confirmAction = ConfirmAction.NONE,
@@ -1390,6 +1434,31 @@ internal class ReaderDocumentOpenHelper(
                     }
                 }
                 homeState.copy(lastReadBookId = resolvedLastReadId).withOrganizedBooks(updatedBooks)
+            }
+        } else if (doc != null && doc.isActiveLaterArticle) {
+            val now = nowMs()
+            val clampedProgress = progress.coerceIn(0f, 1f)
+            val resolvedLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
+            resetReaderToHomeState { homeState ->
+                val updatedLater = homeState.laterArticles.map { existing ->
+                    if (existing.id == doc.id) {
+                        existing.copy(
+                            readingProgress = clampedProgress,
+                            lastReadAtMs = maxOf(existing.lastReadAtMs, doc.lastReadAtMs, now),
+                            sortTimestampMs = maxOf(existing.sortTimestampMs, doc.sortTimestampMs, now),
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                homeState.copy(
+                    laterArticles = updatedLater,
+                    lastReadLaterArticleId = resolvedLastReadLaterId,
+                    continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                        laterArticles = updatedLater,
+                        lastReadLaterArticleId = resolvedLastReadLaterId,
+                    ),
+                )
             }
         } else {
             resetReaderToHomeState()

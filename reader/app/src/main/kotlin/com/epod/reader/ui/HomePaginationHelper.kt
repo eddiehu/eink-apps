@@ -230,6 +230,40 @@ internal object HomePaginationHelper {
             )
         return feedUnseen to feedSeen
     }
+
+    fun resolveContinueReadingLaterArticle(
+        laterArticles: List<ReaderDocumentEntity>,
+        lastReadLaterArticleId: String?,
+    ): ReaderDocumentEntity? {
+        if (laterArticles.isEmpty()) return null
+        val cleanId = lastReadLaterArticleId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanId != null) {
+            val matched = laterArticles.firstOrNull { it.id == cleanId }
+            if (matched != null && matched.isActiveLaterArticle) {
+                return matched
+            }
+        }
+        return laterArticles
+            .asSequence()
+            .filter {
+                it.isActiveLaterArticle &&
+                    (it.lastReadAtMs > 0L || (it.readingProgress.isFinite() && it.readingProgress > 0f))
+            }
+            .minWithOrNull(CONTINUE_READING_LATER_FALLBACK_COMPARATOR)
+    }
+
+    private val CONTINUE_READING_LATER_FALLBACK_COMPARATOR: Comparator<ReaderDocumentEntity> =
+        Comparator { a, b ->
+            val readCmp = b.lastReadAtMs.compareTo(a.lastReadAtMs)
+            if (readCmp != 0) return@Comparator readCmp
+            val aProgress = a.readingProgress.takeIf { it.isFinite() } ?: 0f
+            val bProgress = b.readingProgress.takeIf { it.isFinite() } ?: 0f
+            val progressCmp = bProgress.compareTo(aProgress)
+            if (progressCmp != 0) return@Comparator progressCmp
+            val addedCmp = b.addedAtMs.compareTo(a.addedAtMs)
+            if (addedCmp != 0) return@Comparator addedCmp
+            a.id.compareTo(b.id)
+        }
 }
 
 internal fun HomeTabKey.toHomeTab(): HomeTab = when (this) {

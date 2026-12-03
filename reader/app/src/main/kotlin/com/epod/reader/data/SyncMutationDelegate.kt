@@ -335,6 +335,7 @@ internal class SyncMutationDelegate(
                     isSeen = if (wasFeed) true else existing.isSeen,
                     isDownloaded = hasValidLocal,
                     localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                    addedAtMs = existing.addedAtMs.takeIf { it > 0L } ?: now,
                     sortTimestampMs = maxOf(now, existing.addedAtMs),
                 )
                 documentDao.upsert(next)
@@ -826,6 +827,9 @@ internal class SyncMutationDelegate(
                         documentDao.deleteByTab(tab.name)
                         outboxDao.deleteByTab(tab.name)
                         tabSyncStateStore.clear(tab)
+                        if (tab == TabSlot.LATER) {
+                            preferences.setLastReadLaterArticleId(null)
+                        }
                         if (tab == TabSlot.BOOKS) {
                             sessionTracker.clearAndDiscard()
                             preferences.persistedBookSessionJson = null

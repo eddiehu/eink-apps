@@ -151,6 +151,8 @@ data class ReaderUiState(
     val bookShelfCounts: Map<BookShelfFilter, Int> = BookShelfFilter.entries.associateWith { 0 },
     val lastReadBookId: String? = null,
     val continueReadingBook: ReaderDocumentEntity? = null,
+    val lastReadLaterArticleId: String? = null,
+    val continueReadingLaterArticle: ReaderDocumentEntity? = null,
     val selectedBookForDetails: ReaderDocumentEntity? = null,
     val showBooksSortSheet: Boolean = false,
     val activeDownloads: Set<String> = emptySet(),

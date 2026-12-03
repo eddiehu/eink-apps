@@ -80,6 +80,7 @@ interface AppPreferences : TabSyncStateStore {
     val bookPinReadingFirstFlow: StateFlow<Boolean>
     val bookStackSeriesFlow: StateFlow<Boolean>
     val lastReadBookIdFlow: StateFlow<String?>
+    val lastReadLaterArticleIdFlow: StateFlow<String?>
     val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions>
         get() = MutableStateFlow(PublisherStyleOptions.DEFAULT)
     val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>>
@@ -164,6 +165,7 @@ interface AppPreferences : TabSyncStateStore {
     fun setBookPinReadingFirst(enabled: Boolean)
     fun setBookStackSeries(enabled: Boolean)
     fun setLastReadBookId(docId: String?)
+    fun setLastReadLaterArticleId(docId: String?)
     fun getGoogleDefaultFaviconSha256(): String? = null
     fun getGoogleDefaultFaviconCheckedAtMs(): Long = 0L
     fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
@@ -258,6 +260,9 @@ class SharedPrefsAppPreferences internal constructor(
     private val _lastReadBookIdFlow = MutableStateFlow(
         prefs.getString(KEY_LAST_READ_BOOK_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
     )
+    private val _lastReadLaterArticleIdFlow = MutableStateFlow(
+        prefs.getString(KEY_LAST_READ_LATER_ARTICLE_ID, null)?.trim()?.takeIf { it.isNotEmpty() },
+    )
     private val publisherStyleOverridesLock = Any()
     private val _defaultBookPublisherStylesFlow by lazy {
         MutableStateFlow(loadDefaultBookPublisherStyles())
@@ -314,6 +319,7 @@ class SharedPrefsAppPreferences internal constructor(
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
+    override val lastReadLaterArticleIdFlow: StateFlow<String?> = _lastReadLaterArticleIdFlow.asStateFlow()
     override val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions> by lazy {
         _defaultBookPublisherStylesFlow.asStateFlow()
     }
@@ -564,6 +570,16 @@ class SharedPrefsAppPreferences internal constructor(
         _lastReadBookIdFlow.value = cleaned
     }
 
+    override fun setLastReadLaterArticleId(docId: String?) {
+        val cleaned = docId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned == null) {
+            prefs.edit().remove(KEY_LAST_READ_LATER_ARTICLE_ID).apply()
+        } else {
+            prefs.edit().putString(KEY_LAST_READ_LATER_ARTICLE_ID, cleaned).apply()
+        }
+        _lastReadLaterArticleIdFlow.value = cleaned
+    }
+
     override fun setDefaultBookPublisherStyles(options: PublisherStyleOptions) {
         val encoded = SharedJson.json.encodeToString(PublisherStyleOptions.serializer(), options)
         prefs.edit().putString(KEY_DEFAULT_BOOK_PUBLISHER_STYLES, encoded).apply()
@@ -639,6 +655,7 @@ class SharedPrefsAppPreferences internal constructor(
             .remove(KEY_LAST_SYNC_MS)
             .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
             .remove(KEY_LAST_READ_BOOK_ID)
+            .remove(KEY_LAST_READ_LATER_ARTICLE_ID)
         for (tab in TabSlot.entries) {
             editor.remove(tabSyncStateKey(tab))
         }
@@ -649,6 +666,7 @@ class SharedPrefsAppPreferences internal constructor(
         _postSessionsToFeedFlow.value = false
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
+        _lastReadLaterArticleIdFlow.value = null
         synchronized(paginationFlowLock) {
             _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
             _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
@@ -1023,6 +1041,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_BOOK_PIN_READING_FIRST = "book_pin_reading_first"
         private const val KEY_BOOK_STACK_SERIES = "book_stack_series"
         private const val KEY_LAST_READ_BOOK_ID = "last_read_book_id"
+        private const val KEY_LAST_READ_LATER_ARTICLE_ID = "last_read_later_article_id"
         private const val KEY_GOOGLE_DEFAULT_FAVICON_SHA256 = "google_default_favicon_sha256"
         private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
 

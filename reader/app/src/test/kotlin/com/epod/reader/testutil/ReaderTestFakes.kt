@@ -154,6 +154,7 @@ class InMemoryAppPreferences(
     bookPinReadingFirst: Boolean = true,
     bookStackSeries: Boolean = true,
     lastReadBookId: String? = null,
+    lastReadLaterArticleId: String? = null,
     defaultBookPublisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
     bookPublisherStyleOverrides: Map<String, PublisherStyleOptions> = emptyMap(),
 ) : AppPreferences {
@@ -231,6 +232,9 @@ class InMemoryAppPreferences(
     private val _bookPinReadingFirstFlow = MutableStateFlow(bookPinReadingFirst)
     private val _bookStackSeriesFlow = MutableStateFlow(bookStackSeries)
     private val _lastReadBookIdFlow = MutableStateFlow(lastReadBookId?.trim()?.takeIf { it.isNotEmpty() })
+    private val _lastReadLaterArticleIdFlow = MutableStateFlow(
+        lastReadLaterArticleId?.trim()?.takeIf { it.isNotEmpty() },
+    )
     private val _defaultBookPublisherStylesFlow = MutableStateFlow(defaultBookPublisherStyles)
     private val _bookPublisherStyleOverridesMap = LinkedHashMap<String, PublisherStyleOptions>().apply {
         for ((docId, opts) in bookPublisherStyleOverrides) {
@@ -273,6 +277,7 @@ class InMemoryAppPreferences(
     override val bookPinReadingFirstFlow: StateFlow<Boolean> = _bookPinReadingFirstFlow.asStateFlow()
     override val bookStackSeriesFlow: StateFlow<Boolean> = _bookStackSeriesFlow.asStateFlow()
     override val lastReadBookIdFlow: StateFlow<String?> = _lastReadBookIdFlow.asStateFlow()
+    override val lastReadLaterArticleIdFlow: StateFlow<String?> = _lastReadLaterArticleIdFlow.asStateFlow()
     override val defaultBookPublisherStylesFlow: StateFlow<PublisherStyleOptions> =
         _defaultBookPublisherStylesFlow.asStateFlow()
     override val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>> =
@@ -438,6 +443,10 @@ class InMemoryAppPreferences(
         _lastReadBookIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    override fun setLastReadLaterArticleId(docId: String?) {
+        _lastReadLaterArticleIdFlow.value = docId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     @Synchronized
     override fun setDefaultBookPublisherStyles(options: PublisherStyleOptions) {
         _defaultBookPublisherStylesFlow.value = options
@@ -488,6 +497,7 @@ class InMemoryAppPreferences(
         _tabSyncStates.clear()
         _lastSyncEpochMsFlow.value = null
         _lastReadBookIdFlow.value = null
+        _lastReadLaterArticleIdFlow.value = null
         refreshPaginationFlows()
     }
 
@@ -524,16 +534,20 @@ open class InMemoryReaderDocumentDao(
 
     override fun observeArticles(location: String): Flow<List<ReaderDocumentEntity>> =
         state.map { map ->
+            val comparator = if (location == DocumentLocations.LATER) {
+                compareByDescending<ReaderDocumentEntity> { it.addedAtMs }
+                    .thenBy { it.id }
+            } else {
+                compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
+                    .thenBy { it.id }
+            }
             map.values
                 .filter {
                     it.tabSlot == TabSlot.LATER.name &&
                         it.kind == DocumentKinds.ARTICLE &&
                         it.location == location
                 }
-                .sortedWith(
-                    compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
-                        .thenBy { it.id },
-                )
+                .sortedWith(comparator)
         }
 
     override fun observeFeedArticles(): Flow<List<ReaderDocumentEntity>> =

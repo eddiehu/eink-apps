@@ -194,6 +194,7 @@ class SyncCoordinatorMultiTabTest {
             val accountStore = InMemoryAccountStore.readwiseLegacy()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
             prefs.setLastReadBookId("book_1")
+            prefs.setLastReadLaterArticleId("shared_doc_moved_to_later")
             prefs.persistedBookSessionJson = """{"docId":"book_1","remoteBookId":"rw_1"}"""
             prefs.save(TabSlot.FEED, TabSyncState(accountId = readwiseAcc.id.value, lastSyncWatermark = "2026-01-01T00:00:00Z"))
             prefs.save(TabSlot.LATER, TabSyncState(accountId = readwiseAcc.id.value, lastSyncWatermark = "2026-01-01T00:00:00Z"))
@@ -322,6 +323,13 @@ class SyncCoordinatorMultiTabTest {
             // LATER remains completely intact
             assertNotNull(accountStore.bindingFor(TabSlot.LATER))
             assertNotNull(harness.documentDao.getById(sharedId))
+            assertEquals(sharedId, prefs.lastReadLaterArticleIdFlow.value)
+
+            // Now disconnectTab(LATER) -> clears lastReadLaterArticleId without touching other prefs
+            harnessWithCallback.syncCoordinator.disconnectTab(TabSlot.LATER)
+            assertNull(accountStore.bindingFor(TabSlot.LATER))
+            assertTrue(harness.documentDao.getByTab(TabSlot.LATER.name).isEmpty())
+            assertNull(prefs.lastReadLaterArticleIdFlow.value)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -444,6 +452,7 @@ class SyncCoordinatorMultiTabTest {
             )
             val prefs = InMemoryAppPreferences()
             prefs.setLastReadBookId("legacy_book")
+            prefs.setLastReadLaterArticleId("legacy_later")
             prefs.persistedBookSessionJson = """{"docId":"legacy_book"}"""
             val docDao = InMemoryReaderDocumentDao(
                 listOf(
@@ -495,6 +504,7 @@ class SyncCoordinatorMultiTabTest {
             assertTrue(docDao.getAll().isEmpty())
             assertTrue(outboxDao.getAllOrdered().isEmpty())
             assertNull(prefs.lastReadBookIdFlow.value)
+            assertNull(prefs.lastReadLaterArticleIdFlow.value)
             assertNull(prefs.persistedBookSessionJson)
             assertFalse(legacyHtml.exists())
         } finally {
@@ -527,6 +537,7 @@ class SyncCoordinatorMultiTabTest {
             )
             val prefs = InMemoryAppPreferences()
             prefs.setLastReadBookId("unbound_book")
+            prefs.setLastReadLaterArticleId("unbound_later")
             prefs.persistedBookSessionJson = """{"docId":"unbound_book"}"""
             prefs.save(TabSlot.FEED, TabSyncState(accountId = greaderAcc.id.value, lastSyncWatermark = "wm_feed"))
             prefs.save(TabSlot.LATER, TabSyncState(accountId = unboundRwAcc.id.value, lastSyncWatermark = "wm_later"))
@@ -654,7 +665,32 @@ class SyncCoordinatorMultiTabTest {
             assertNull(prefs.get(TabSlot.LATER))
             assertNull(prefs.get(TabSlot.BOOKS))
             assertNull(prefs.lastReadBookIdFlow.value)
+            assertNull(prefs.lastReadLaterArticleIdFlow.value)
             assertNull(prefs.persistedBookSessionJson)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun disconnectTabLater_clearsLastReadLaterArticleIdWithoutTouchingLastReadBookId() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("disconnect_later_only_test").toFile()
+        try {
+            val accStore = InMemoryAccountStore.readwiseLegacy()
+            val prefs = InMemoryAppPreferences()
+            prefs.setLastReadBookId("keep_book")
+            prefs.setLastReadLaterArticleId("clear_later")
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accStore,
+                preferences = prefs,
+            )
+
+            harness.syncCoordinator.disconnectTab(TabSlot.LATER)
+            assertNull(prefs.lastReadLaterArticleIdFlow.value)
+            assertEquals("keep_book", prefs.lastReadBookIdFlow.value)
         } finally {
             tempDir.deleteRecursively()
         }

@@ -745,6 +745,47 @@ class EInkFormattersTest {
             "Continue reading Caliban's War, WTR · 25%",
             EInkFormatters.formatContinueReadingContentDescription(wtrStartedBook, isDownloading = false),
         )
+
+        val readingArticle = ReaderDocumentEntity(
+            id = "cr_art_1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "  Deep Work Notes ",
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        assertEquals("Deep Work Notes", EInkFormatters.formatContinueReadingTitle(readingArticle))
+        assertEquals("42%", EInkFormatters.formatContinueReadingStatusLabel(readingArticle, isDownloading = false))
+        assertEquals("DL…", EInkFormatters.formatContinueReadingStatusLabel(readingArticle, isDownloading = true))
+        assertEquals(
+            "Continue reading Deep Work Notes, 42%",
+            EInkFormatters.formatContinueReadingContentDescription(readingArticle, isDownloading = false),
+        )
+
+        val untitledZeroArticle = readingArticle.copy(
+            title = "   ",
+            readingProgress = 0f,
+            isDownloaded = true,
+        )
+        assertEquals("Untitled Article", EInkFormatters.formatContinueReadingTitle(untitledZeroArticle))
+        assertEquals("0%", EInkFormatters.formatContinueReadingStatusLabel(untitledZeroArticle, isDownloading = false))
+
+        val cloudZeroArticle = readingArticle.copy(
+            title = "Cloud Essay",
+            readingProgress = 0f,
+            isDownloaded = false,
+        )
+        assertEquals("Cloud", EInkFormatters.formatContinueReadingStatusLabel(cloudZeroArticle, isDownloading = false))
+        assertEquals(
+            "Continue reading Cloud Essay, Cloud",
+            EInkFormatters.formatContinueReadingContentDescription(cloudZeroArticle, isDownloading = false),
+        )
+
+        val nanProgressArticle = readingArticle.copy(
+            readingProgress = Float.NaN,
+            isDownloaded = true,
+        )
+        assertEquals("0%", EInkFormatters.formatContinueReadingStatusLabel(nanProgressArticle, isDownloading = false))
     }
 
     @Test

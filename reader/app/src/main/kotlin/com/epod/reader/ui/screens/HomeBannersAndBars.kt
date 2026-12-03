@@ -475,23 +475,32 @@ internal fun HomeBottomTabBar(
 
 @Composable
 internal fun HomeContinueReadingBar(
-    book: ReaderDocumentEntity,
+    doc: ReaderDocumentEntity,
     isDownloading: Boolean,
     horizontalPadding: Dp = 12.dp,
-    onOpenBook: () -> Unit,
-    onOpenBookDetails: () -> Unit,
+    onOpenDocument: () -> Unit,
+    onOpenDetails: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val contentDescription = EInkFormatters.formatContinueReadingContentDescription(doc, isDownloading)
+    val clickModifier = if (onOpenDetails != null) {
+        Modifier.eInkCombinedClickable(
+            contentDescription = contentDescription,
+            onLongClick = onOpenDetails,
+            onClick = onOpenDocument,
+        )
+    } else {
+        Modifier.eInkClickable(
+            contentDescription = contentDescription,
+            onClick = onOpenDocument,
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 42.dp)
             .background(colors.surface)
-            .eInkCombinedClickable(
-                contentDescription = EInkFormatters.formatContinueReadingContentDescription(book, isDownloading),
-                onLongClick = onOpenBookDetails,
-                onClick = onOpenBook,
-            )
+            .then(clickModifier)
             .padding(horizontal = horizontalPadding, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -508,14 +517,14 @@ internal fun HomeContinueReadingBar(
                 modifier = Modifier.size(16.dp),
             )
             BasicText(
-                text = EInkFormatters.formatContinueReadingTitle(book),
+                text = EInkFormatters.formatContinueReadingTitle(doc),
                 style = EInkTypography.button.copy(color = colors.ink),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             BasicText(
-                text = EInkFormatters.formatBookStatusLabel(book, isDownloading),
+                text = EInkFormatters.formatContinueReadingStatusLabel(doc, isDownloading),
                 style = EInkTypography.caption.copy(
                     color = colors.inkSecondary,
                     fontWeight = FontWeight.Bold,
@@ -733,6 +742,103 @@ private fun BooksContinueReadingHomeKompaktPreview() {
                 legacyMigrationDone = true,
                 accounts = listOf(rwAcc),
                 tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+            ),
+            onSelectTab = {},
+            onSelectArticleFilter = {},
+            onLaterPageChange = {},
+            onArchivePageChange = {},
+            onBooksPageChange = {},
+            onResetPageToZero = {},
+            onSyncNow = {},
+            onOpenSettings = {},
+            onOpenDocument = {},
+            peekCachedCover = { null },
+            loadCoverBitmap = { null },
+        )
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+private fun LaterContinueReadingHomeKompaktPreview() {
+    val rwAcc = AccountRecord(
+        id = AccountId("readwise_legacy"),
+        provider = ProviderType.READWISE,
+        displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
+        credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
+    )
+    val previewNowMs = 1_796_000_000_000L
+    val articles = listOf(
+        ReaderDocumentEntity(
+            id = "l1",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Designing Crisp E-Ink Interfaces for Pocket Readers",
+            sourceName = "Stratechery",
+            summary = "How fixed-slot paging and two-token palettes keep Carta 1300 screens fast.",
+            readingMinutes = 8,
+            readingProgress = 0.42f,
+            addedAtMs = previewNowMs - 2 * 3_600_000L,
+            lastReadAtMs = previewNowMs - 1_800_000L,
+            isDownloaded = true,
+        ),
+        ReaderDocumentEntity(
+            id = "l2",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "A Field Guide to StaticLayout Pagination",
+            sourceName = "Pragmatic Engineer",
+            summary = "Measuring line heights off the main thread without layout jitter.",
+            readingMinutes = 12,
+            readingProgress = 0f,
+            addedAtMs = previewNowMs - 6 * 3_600_000L,
+            isDownloaded = true,
+        ),
+        ReaderDocumentEntity(
+            id = "l3",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Why Reverse-Chronological Saved Order Matters",
+            sourceName = "Ribbonfarm",
+            summary = "Keeping newly saved essays pinned at the top while resuming mid-read drafts.",
+            readingMinutes = 5,
+            readingProgress = 0.15f,
+            addedAtMs = previewNowMs - 24 * 3_600_000L,
+            isDownloaded = true,
+        ),
+        ReaderDocumentEntity(
+            id = "l4",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Notes on Calibre Series Metadata",
+            sourceName = "EPUB Journal",
+            summary = "Sniffing OPF package attributes over bounded HTTP Range requests.",
+            readingMinutes = 4,
+            readingProgress = 0f,
+            addedAtMs = previewNowMs - 48 * 3_600_000L,
+            isDownloaded = false,
+        ),
+    )
+    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+        HomeScreen(
+            selectedTab = HomeTab.LATER,
+            articleFilter = ArticleFilter.LATER,
+            laterArticles = articles,
+            archiveArticles = emptyList(),
+            books = emptyList(),
+            continueReadingLaterArticle = articles[0],
+            laterPage = 0,
+            archivePage = 0,
+            booksPage = 0,
+            activeDownloads = emptySet(),
+            accountSnapshot = AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(rwAcc),
+                tabBindings = mapOf(TabSlot.LATER to rwAcc.id),
             ),
             onSelectTab = {},
             onSelectArticleFilter = {},

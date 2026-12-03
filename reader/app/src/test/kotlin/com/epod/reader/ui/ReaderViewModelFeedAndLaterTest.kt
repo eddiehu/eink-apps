@@ -2323,4 +2323,342 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.readerToastMessage)
     }
+
+    @Test
+    fun resolveContinueReadingLaterArticle_prioritizesPersistedIdThenFallbackOrderingAndIgnoresNonLater() {
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(emptyList(), "any"))
+
+        val feedArticle = ReaderDocumentEntity(
+            id = "feed_art",
+            tabSlot = TabSlot.FEED.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Item",
+            lastReadAtMs = 900_000L,
+            readingProgress = 0.9f,
+            addedAtMs = 900_000L,
+        )
+        val archiveArticle = ReaderDocumentEntity(
+            id = "arch_art",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archived Item",
+            lastReadAtMs = 950_000L,
+            readingProgress = 1.0f,
+            addedAtMs = 950_000L,
+        )
+        val laterSlotBook = ReaderDocumentEntity(
+            id = "later_book",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Item",
+            lastReadAtMs = 999_000L,
+            readingProgress = 0.8f,
+            addedAtMs = 999_000L,
+        )
+        val unreadLater = ReaderDocumentEntity(
+            id = "later_unread",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Unread Later",
+            lastReadAtMs = 0L,
+            readingProgress = 0f,
+            addedAtMs = 800_000L,
+        )
+        val nanLater = ReaderDocumentEntity(
+            id = "later_nan",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "NaN Progress Later",
+            lastReadAtMs = 0L,
+            readingProgress = Float.NaN,
+            addedAtMs = 850_000L,
+        )
+
+        // Ignored non-Later items and unopened/NaN Later items return null when no activity exists
+        val nonActivePool = listOf(feedArticle, archiveArticle, laterSlotBook, unreadLater, nanLater)
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "feed_art"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "arch_art"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "later_book"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "missing"))
+
+        // Persisted ID (including padded whitespace) selects active Later article even with 0 progress & lastReadAtMs == 0
+        assertEquals(
+            "later_unread",
+            HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "  later_unread ")?.id,
+        )
+
+        // Fallback ordering: lastReadAtMs DESC -> finite readingProgress DESC -> addedAtMs DESC -> id ASC
+        val progressOnlyLow = ReaderDocumentEntity(
+            id = "prog_low",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Low Progress",
+            lastReadAtMs = 0L,
+            readingProgress = 0.25f,
+            addedAtMs = 50_000L,
+        )
+        val progressOnlyHigh = progressOnlyLow.copy(
+            id = "prog_high",
+            readingProgress = 0.60f,
+            addedAtMs = 40_000L,
+        )
+        val progressOnlyTieB = progressOnlyLow.copy(
+            id = "tie_b",
+            readingProgress = 0.60f,
+            addedAtMs = 60_000L,
+        )
+        val progressOnlyTieASameAdded = progressOnlyLow.copy(
+            id = "tie_a",
+            readingProgress = 0.60f,
+            addedAtMs = 60_000L,
+        )
+        val readOlder = progressOnlyLow.copy(
+            id = "read_older",
+            lastReadAtMs = 10_000L,
+            readingProgress = 0.10f,
+        )
+        val readNewerZeroProg = progressOnlyLow.copy(
+            id = "read_newer_zero",
+            lastReadAtMs = 20_000L,
+            readingProgress = 0f,
+        )
+
+        assertEquals(
+            "prog_high",
+            HomePaginationHelper.resolveContinueReadingLaterArticle(
+                listOf(unreadLater, progressOnlyLow, progressOnlyHigh),
+                lastReadLaterArticleId = "   ",
+            )?.id,
+        )
+        assertEquals(
+            "tie_a",
+            HomePaginationHelper.resolveContinueReadingLaterArticle(
+                listOf(progressOnlyTieB, progressOnlyTieASameAdded, progressOnlyHigh),
+                lastReadLaterArticleId = null,
+            )?.id,
+        )
+        assertEquals(
+            "read_newer_zero",
+            HomePaginationHelper.resolveContinueReadingLaterArticle(
+                nonActivePool + listOf(progressOnlyHigh, readOlder, readNewerZeroProg),
+                lastReadLaterArticleId = "arch_art",
+            )?.id,
+        )
+    }
+
+    @Test
+    fun laterTab_sortsByDateSavedAndTracksContinueReadingLifecycle() = runTest(testDispatcher) {
+        val bodyHtml = (1..30).joinToString("") { "<p>Paragraph $it of a multi-page later essay for progress testing.</p>" }
+        fun writeHtml(name: String): String = File(tempDir, "$name.html").apply {
+            writeText(bodyHtml)
+        }.absolutePath
+
+        var now = 1_000_000L
+        val prefs = InMemoryAppPreferences()
+        val laterNewest = ReaderDocumentEntity(
+            id = "later_newest",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Newest Saved",
+            localContentPath = writeHtml("later_newest"),
+            isDownloaded = true,
+            addedAtMs = 30_000L,
+            sortTimestampMs = 30_000L,
+        )
+        val laterMiddle = ReaderDocumentEntity(
+            id = "later_middle",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Middle Saved",
+            localContentPath = writeHtml("later_middle"),
+            isDownloaded = true,
+            addedAtMs = 20_000L,
+            sortTimestampMs = 20_000L,
+        )
+        val laterOldest = ReaderDocumentEntity(
+            id = "later_oldest",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Oldest Saved",
+            localContentPath = writeHtml("later_oldest"),
+            isDownloaded = true,
+            addedAtMs = 10_000L,
+            sortTimestampMs = 10_000L,
+        )
+        val archiveDoc = ReaderDocumentEntity(
+            id = "arch_1",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archived Item",
+            localContentPath = writeHtml("arch_1"),
+            isDownloaded = true,
+            addedAtMs = 5_000L,
+            sortTimestampMs = 50_000L,
+        )
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_1",
+            tabSlot = TabSlot.FEED.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Item To Save",
+            localContentPath = writeHtml("feed_1"),
+            isDownloaded = true,
+            isSeen = false,
+            addedAtMs = 40_000L,
+            feedPublishedAtMs = 40_000L,
+            sortTimestampMs = 40_000L,
+        )
+
+        val feedBackend = FakeFeedBackend()
+        val laterBackend = FakeLaterBackend()
+        val initialDocs = listOf(laterOldest, laterNewest, laterMiddle, archiveDoc, feedDoc)
+        val harness = createHarness(
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            initialDocs = initialDocs,
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // 1. Initial Later sort is addedAtMs DESC and Continue Reading starts empty
+        assertEquals(
+            listOf("later_newest", "later_middle", "later_oldest"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
+        assertNull(harness.viewModel.uiState.value.continueReadingLaterArticle)
+        assertNull(prefs.lastReadLaterArticleIdFlow.value)
+
+        // 2. Opening later_oldest, reading ahead, and closing back to Home updates Continue Reading without reordering Later
+        now += 5_000L
+        harness.viewModel.openDocument(laterOldest)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pageCount >= 2)
+        harness.viewModel.goToReaderPage(1)
+        advanceTimeBy(500L)
+        val expectedOldestProgress = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(expectedOldestProgress > 0f)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("later_newest", "later_middle", "later_oldest"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
+        assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals(
+            expectedOldestProgress,
+            harness.viewModel.uiState.value.continueReadingLaterArticle!!.readingProgress,
+            0.0001f,
+        )
+
+        // 3. Restarting ViewModel with persisted preferences + DB preserves continueReadingLaterArticle
+        val restartedHarness = createHarness(
+            initialDocs = harness.documentDao.getAll(),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+        assertEquals("later_oldest", restartedHarness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        // 4. Opening Feed or Archive article leaves lastReadLaterArticleId untouched
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        harness.viewModel.openDocument(archiveDoc)
+        advanceUntilIdle()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        // 5. Opening later_middle switches Continue Reading to later_middle while preserving Later date-saved order
+        now += 5_000L
+        harness.viewModel.openDocument(laterMiddle)
+        advanceUntilIdle()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(
+            listOf("later_newest", "later_middle", "later_oldest"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
+        assertEquals("later_middle", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_middle", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and falls back to later_oldest
+        harness.viewModel.openDocument(laterMiddle)
+        advanceUntilIdle()
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness.viewModel.confirmPendingAction()
+        val frame0ArchiveState = harness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, frame0ArchiveState.route)
+        assertEquals(listOf("later_newest", "later_oldest"), frame0ArchiveState.laterArticles.map { it.id })
+        assertNull(prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("later_oldest", frame0ArchiveState.continueReadingLaterArticle?.id)
+        advanceUntilIdle()
+        assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        // 7. Saving an open Feed article in-place to Later sets lastReadLaterArticleId and Continue Reading
+        now += 5_000L
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        harness.viewModel.saveActiveFeedArticleToLater()
+        advanceUntilIdle()
+        assertEquals("feed_1", prefs.lastReadLaterArticleIdFlow.value)
+        assertEquals("feed_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        // 8. Deleted uncached Later article (404 on open) evicts itself and clears/falls back Continue Reading
+        val laterDeleted = ReaderDocumentEntity(
+            id = "later_deleted",
+            tabSlot = TabSlot.LATER.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Deleted Later Article",
+            isDownloaded = false,
+            addedAtMs = 35_000L,
+            sortTimestampMs = 35_000L,
+        )
+        val deletedPrefs = InMemoryAppPreferences().apply {
+            setLastReadLaterArticleId("later_deleted")
+        }
+        val failingHarness = createHarness(
+            laterBackend = FakeLaterBackend(deletedRemoteIds = mutableSetOf("later_deleted")),
+            initialDocs = listOf(laterDeleted, laterOldest.copy(lastReadAtMs = 1_001_000L)),
+            nowMs = { now },
+            preferences = deletedPrefs,
+            networkOnline = true,
+        )
+        advanceUntilIdle()
+        assertEquals("later_deleted", failingHarness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        failingHarness.viewModel.openDocument(laterDeleted)
+        advanceUntilIdle()
+        val postDeleteState = failingHarness.viewModel.uiState.value
+        assertEquals(AppRoute.Home, postDeleteState.route)
+        assertEquals(listOf("later_oldest"), postDeleteState.laterArticles.map { it.id })
+        assertNull(deletedPrefs.lastReadLaterArticleIdFlow.value)
+        assertNull(postDeleteState.lastReadLaterArticleId)
+        assertEquals("later_oldest", postDeleteState.continueReadingLaterArticle?.id)
+    }
 }

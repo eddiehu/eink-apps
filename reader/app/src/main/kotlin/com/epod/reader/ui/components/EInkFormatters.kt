@@ -223,12 +223,26 @@ object EInkFormatters {
     }
 
     fun formatContinueReadingTitle(doc: ReaderDocumentEntity): String =
-        doc.title.trim().ifEmpty { "Untitled Book" }
+        doc.title.trim().ifEmpty { if (doc.isBook) "Untitled Book" else "Untitled Article" }
+
+    fun formatContinueReadingStatusLabel(
+        doc: ReaderDocumentEntity,
+        isDownloading: Boolean,
+    ): String {
+        if (doc.isBook) return formatBookStatusLabel(doc, isDownloading)
+        val progress = doc.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val pct = formatProgressPercent(progress)
+        return when {
+            isDownloading -> "DL…"
+            !doc.isDownloaded && progress <= 0f -> "Cloud"
+            else -> "${pct}%"
+        }
+    }
 
     fun formatContinueReadingContentDescription(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,
-    ): String = "Continue reading ${formatContinueReadingTitle(doc)}, ${formatBookStatusLabel(doc, isDownloading)}"
+    ): String = "Continue reading ${formatContinueReadingTitle(doc)}, ${formatContinueReadingStatusLabel(doc, isDownloading)}"
 
     fun formatReaderFooterRightLabel(
         doc: ReaderDocumentEntity?,
