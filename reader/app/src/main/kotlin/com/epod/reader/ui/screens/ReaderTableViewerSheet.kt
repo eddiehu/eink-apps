@@ -210,8 +210,6 @@ internal fun ReaderTableViewerSheet(
 @Composable
 private fun TableViewerHeaderBar(
     title: String,
-    rowCount: Int,
-    columnCount: Int,
     canPinFirstColumn: Boolean,
     pinFirstColumn: Boolean,
     isTonal: Boolean,
@@ -242,32 +240,7 @@ private fun TableViewerHeaderBar(
                 .padding(end = 6.dp),
         )
 
-        val badgeShape = if (isTonal) RoundedCornerShape(6.dp) else RoundedCornerShape(0.dp)
-        val badgeBg = if (isTonal) colors.background else colors.background
-        val badgeBorder = if (isTonal) colors.divider else colors.border
-        Box(
-            modifier = Modifier
-                .clip(badgeShape)
-                .background(badgeBg)
-                .border(1.dp, badgeBorder, badgeShape)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicText(
-                text = "${rowCount}\u00D7${columnCount}",
-                style = TextStyle(
-                    color = colors.ink,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.SansSerif,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-        }
-
         if (canPinFirstColumn) {
-            Spacer(modifier = Modifier.width(6.dp))
             val pinShape = if (isTonal) RoundedCornerShape(6.dp) else RoundedCornerShape(0.dp)
             val pinBg = when {
                 pinFirstColumn && isTonal -> colors.accent
@@ -304,9 +277,8 @@ private fun TableViewerHeaderBar(
                     maxLines = 1,
                 )
             }
+            Spacer(modifier = Modifier.width(6.dp))
         }
-
-        Spacer(modifier = Modifier.width(6.dp))
 
         EInkIconButton(
             contentDescription = "Close table viewer",
@@ -471,8 +443,6 @@ private fun EInkTableViewerBody(
             Column(modifier = Modifier.fillMaxSize()) {
                 TableViewerHeaderBar(
                     title = title,
-                    rowCount = table.rows.size,
-                    columnCount = table.columnCount,
                     canPinFirstColumn = pagedLayout.canPinFirstColumn,
                     pinFirstColumn = pagedLayout.effectivePinFirstColumn,
                     isTonal = false,
@@ -776,8 +746,6 @@ private fun NonEInkTableViewerBody(
         Column(modifier = Modifier.fillMaxSize()) {
             TableViewerHeaderBar(
                 title = title,
-                rowCount = table.rows.size,
-                columnCount = table.columnCount,
                 canPinFirstColumn = gridModel.canPinFirstColumn,
                 pinFirstColumn = effectivePin,
                 isTonal = true,
