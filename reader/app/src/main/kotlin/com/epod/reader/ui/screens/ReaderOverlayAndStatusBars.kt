@@ -733,6 +733,7 @@ internal fun ReaderBottomStatusStrip(
     readingCharsPerMinute: Float,
     statusClockBatteryLabel: String,
     horizontalCutoutInset: Dp = 0.dp,
+    isPaginated: Boolean = true,
     continuousProgressOverride: Float? = null,
     continuousProgressProvider: (() -> Float)? = null,
     onCycleMode: () -> Unit,
@@ -770,9 +771,15 @@ internal fun ReaderBottomStatusStrip(
             mode = footerMetricMode,
             charsPerMinute = readingCharsPerMinute,
             continuousProgressOverride = resolvedContinuousOverride,
+            isPaginated = isPaginated,
         )
     } else {
         "—"
+    }
+    val cycleHint = when {
+        isPaginated -> "Tap to cycle page and time metrics."
+        isBook -> "Tap to cycle book and chapter time metrics."
+        else -> "Tap to cycle progress and time metrics."
     }
 
     Layout(
@@ -819,7 +826,7 @@ internal fun ReaderBottomStatusStrip(
             .defaultMinSize(minHeight = 28.dp)
             .background(colors.background)
             .eInkClickable(
-                contentDescription = "Reading progress: $rightLabel. Tap to cycle page and time metrics.",
+                contentDescription = "Reading progress: $rightLabel. $cycleHint",
                 onClick = onCycleMode,
             )
             .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 4.dp),

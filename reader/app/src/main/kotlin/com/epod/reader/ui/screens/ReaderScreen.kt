@@ -941,6 +941,7 @@ fun ReaderScreen(
                 readingCharsPerMinute = readingCharsPerMinute,
                 statusClockBatteryLabel = statusClockBatteryLabel,
                 horizontalCutoutInset = symHorizontalCutoutDp,
+                isPaginated = isPaginated,
                 continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
                 onCycleMode = onCycleFooterMetricMode,
             )

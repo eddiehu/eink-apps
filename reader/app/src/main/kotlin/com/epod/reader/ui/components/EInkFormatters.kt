@@ -237,6 +237,7 @@ object EInkFormatters {
         mode: ReaderFooterMetricMode,
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
         continuousProgressOverride: Float? = null,
+        isPaginated: Boolean = true,
     ): String {
         val safeIdx = pageIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
         val progressFraction = continuousProgressOverride
@@ -245,16 +246,20 @@ object EInkFormatters {
             ?: paginated.progressForPage(safeIdx)
         val pct = formatProgressPercent(progressFraction)
         val isBook = doc?.isBook == true
-        val effectiveMode = mode.normalized(isBook = isBook)
+        val effectiveMode = mode.normalized(isBook = isBook, isPaginated = isPaginated)
 
         val effectiveCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
 
-        val metricText = when (effectiveMode) {
+        val metricText: String? = when (effectiveMode) {
             ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK -> {
-                val cur = safeIdx + 1
-                val total = paginated.pageCount.coerceAtLeast(1)
-                if (isBook) "$cur/$total in book" else "page $cur / $total"
+                if (!isPaginated) {
+                    null
+                } else {
+                    val cur = safeIdx + 1
+                    val total = paginated.pageCount.coerceAtLeast(1)
+                    if (isBook) "$cur/$total in book" else "page $cur / $total"
+                }
             }
 
             ReaderFooterMetricMode.TIME_LEFT_IN_BOOK -> {
@@ -274,7 +279,11 @@ object EInkFormatters {
                 "$dur in chapter"
             }
         }
-        return if (isBook) metricText else "$metricText · $pct%"
+        return when {
+            isBook -> metricText ?: "$pct%"
+            metricText == null -> "$pct%"
+            else -> "$metricText · $pct%"
+        }
     }
 
     private fun formatRemainingDuration(

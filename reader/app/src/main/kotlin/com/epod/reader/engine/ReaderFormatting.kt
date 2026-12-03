@@ -88,27 +88,33 @@ enum class ReaderFooterMetricMode {
     PAGES_LEFT_IN_CHAPTER,
     TIME_LEFT_IN_CHAPTER;
 
-    fun normalized(isBook: Boolean): ReaderFooterMetricMode = if (isBook) {
-        this
-    } else {
-        when (this) {
+    fun normalized(isBook: Boolean, isPaginated: Boolean = true): ReaderFooterMetricMode = when {
+        !isBook -> when (this) {
             PAGES_LEFT_IN_CHAPTER -> PAGES_LEFT_IN_BOOK
             TIME_LEFT_IN_CHAPTER -> TIME_LEFT_IN_BOOK
             PAGES_LEFT_IN_BOOK, TIME_LEFT_IN_BOOK -> this
         }
+        !isPaginated -> when (this) {
+            PAGES_LEFT_IN_BOOK, TIME_LEFT_IN_BOOK -> TIME_LEFT_IN_BOOK
+            PAGES_LEFT_IN_CHAPTER, TIME_LEFT_IN_CHAPTER -> TIME_LEFT_IN_CHAPTER
+        }
+        else -> this
     }
 
-    fun next(isBook: Boolean): ReaderFooterMetricMode = if (isBook) {
-        when (this) {
+    fun next(isBook: Boolean, isPaginated: Boolean = true): ReaderFooterMetricMode = when {
+        !isBook -> when (this) {
+            PAGES_LEFT_IN_BOOK, PAGES_LEFT_IN_CHAPTER -> TIME_LEFT_IN_BOOK
+            TIME_LEFT_IN_BOOK, TIME_LEFT_IN_CHAPTER -> PAGES_LEFT_IN_BOOK
+        }
+        !isPaginated -> when (this) {
+            PAGES_LEFT_IN_BOOK, TIME_LEFT_IN_BOOK -> TIME_LEFT_IN_CHAPTER
+            PAGES_LEFT_IN_CHAPTER, TIME_LEFT_IN_CHAPTER -> TIME_LEFT_IN_BOOK
+        }
+        else -> when (this) {
             PAGES_LEFT_IN_BOOK -> TIME_LEFT_IN_BOOK
             TIME_LEFT_IN_BOOK -> PAGES_LEFT_IN_CHAPTER
             PAGES_LEFT_IN_CHAPTER -> TIME_LEFT_IN_CHAPTER
             TIME_LEFT_IN_CHAPTER -> PAGES_LEFT_IN_BOOK
-        }
-    } else {
-        when (this) {
-            PAGES_LEFT_IN_BOOK, PAGES_LEFT_IN_CHAPTER -> TIME_LEFT_IN_BOOK
-            TIME_LEFT_IN_BOOK, TIME_LEFT_IN_CHAPTER -> PAGES_LEFT_IN_BOOK
         }
     }
 

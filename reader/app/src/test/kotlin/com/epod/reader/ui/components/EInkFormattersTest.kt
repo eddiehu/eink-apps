@@ -20,6 +20,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -826,6 +827,202 @@ class EInkFormattersTest {
                 mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
                 continuousProgressOverride = 0.416f,
             ),
+        )
+    }
+
+    @Test
+    fun formatReaderFooterRightLabel_omitsPageCountsWhenPaginationIsOff() {
+        val articleDoc = ParsedDocument.create(
+            docId = "fmt_unpaginated_art",
+            title = "Article",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("a".repeat(800))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("b".repeat(800))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("c".repeat(800))),
+            ),
+        )
+        val paginatedArticle = engine.paginate(articleDoc, 400, 800, ReaderFormatting(), finalPageFooterReservePx = 0)
+        val article = ReaderDocumentEntity(
+            id = "fmt_unpaginated_art",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article",
+        )
+
+        assertEquals(
+            "42%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginatedArticle,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                charsPerMinute = 800f,
+                continuousProgressOverride = 0.416f,
+                isPaginated = false,
+            ),
+        )
+        assertEquals(
+            "16%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginatedArticle,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER,
+                charsPerMinute = 800f,
+                continuousProgressOverride = 0.16f,
+                isPaginated = false,
+            ),
+        )
+        assertEquals(
+            "3m left · 42%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginatedArticle,
+                pageIndex = 0,
+                mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                charsPerMinute = 800f,
+                continuousProgressOverride = 0.416f,
+                isPaginated = false,
+            ),
+        )
+        val fallbackPage0Label = EInkFormatters.formatReaderFooterRightLabel(
+            doc = article,
+            paginated = paginatedArticle,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            continuousProgressOverride = null,
+            isPaginated = false,
+        )
+        assertEquals(
+            "${EInkFormatters.formatProgressPercent(paginatedArticle.progressForPage(0))}%",
+            fallbackPage0Label,
+        )
+        assertFalse(fallbackPage0Label.contains("page"))
+        assertFalse(fallbackPage0Label.contains("/"))
+        assertEquals(
+            "100%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = paginatedArticle,
+                pageIndex = paginatedArticle.pageCount - 1,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                continuousProgressOverride = null,
+                isPaginated = false,
+            ),
+        )
+
+        val bookDoc = ParsedDocument.create(
+            docId = "fmt_unpaginated_book",
+            title = "Book",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("a".repeat(1_600))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("b".repeat(3_200))),
+            ),
+            toc = listOf(
+                TocEntry("Ch 1", 0, 0),
+                TocEntry("Ch 2", 2, 0),
+            ),
+        )
+        val paginatedBook = engine.paginate(bookDoc, 400, 800, ReaderFormatting(), finalPageFooterReservePx = 0)
+        val book = ReaderDocumentEntity(
+            id = "fmt_unpaginated_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+        )
+
+        val bookPagesModeLabel = EInkFormatters.formatReaderFooterRightLabel(
+            doc = book,
+            paginated = paginatedBook,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            charsPerMinute = 800f,
+            isPaginated = false,
+        )
+        val bookTimeModeLabel = EInkFormatters.formatReaderFooterRightLabel(
+            doc = book,
+            paginated = paginatedBook,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            charsPerMinute = 800f,
+            isPaginated = false,
+        )
+        assertEquals(bookTimeModeLabel, bookPagesModeLabel)
+        assertTrue(bookPagesModeLabel.endsWith(" in book"))
+        assertFalse(bookPagesModeLabel.contains("/"))
+        assertFalse(bookPagesModeLabel.contains("%"))
+
+        val chapterPagesModeLabel = EInkFormatters.formatReaderFooterRightLabel(
+            doc = book,
+            paginated = paginatedBook,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER,
+            charsPerMinute = 800f,
+            isPaginated = false,
+        )
+        val chapterTimeModeLabel = EInkFormatters.formatReaderFooterRightLabel(
+            doc = book,
+            paginated = paginatedBook,
+            pageIndex = 0,
+            mode = ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+            charsPerMinute = 800f,
+            isPaginated = false,
+        )
+        assertEquals(chapterTimeModeLabel, chapterPagesModeLabel)
+        assertTrue(chapterPagesModeLabel.endsWith(" in chapter"))
+        assertFalse(chapterPagesModeLabel.contains("/"))
+        assertFalse(chapterPagesModeLabel.contains("%"))
+
+        // Mode normalization and cycling without pagination
+        assertEquals(
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK.normalized(isBook = false, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER.normalized(isBook = false, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.normalized(isBook = false, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK.next(isBook = false, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK.next(isBook = false, isPaginated = false),
+        )
+
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK.normalized(isBook = true, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER.normalized(isBook = true, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK.next(isBook = true, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER,
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK.next(isBook = true, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER.next(isBook = true, isPaginated = false),
+        )
+        assertEquals(
+            ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+            ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.next(isBook = true, isPaginated = false),
         )
     }
 }

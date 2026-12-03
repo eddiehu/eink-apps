@@ -297,7 +297,10 @@ internal class ReaderAppearanceCoordinator(
 
     fun cycleFooterMetricMode(state: ReaderUiState) {
         val itemType = resolveTabKey(state.activeDoc, state.selectedTab)
-        val next = state.footerMetricMode.next(isBook = itemType == HomeTabKey.BOOKS)
+        val next = state.footerMetricMode.next(
+            isBook = itemType == HomeTabKey.BOOKS,
+            isPaginated = state.isEffectiveReaderPaginated,
+        )
         preferences.setFooterMetricMode(itemType, next)
     }
 

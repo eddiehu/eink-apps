@@ -562,6 +562,96 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
+    fun footerMetricMode_skipsPageModesWhenPaginationIsOffInNonEInkMode() = runTest(testDispatcher) {
+        val articleHtml = File(tempDir, "unpaginated_article.html").apply {
+            writeText("<html><body><p>Body.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "unpaginated_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Unpaginated Book",
+            chapters = listOf("Ch1" to "<html><body><p>Chapter 1.</p></body></html>"),
+            includeNav = false,
+        )
+
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_unpaginated",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_unpaginated",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+
+        val prefs = InMemoryAppPreferences(nonEInkMode = true)
+        val harness = createHarness(
+            initialDocs = listOf(laterDoc, bookDoc),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+
+        // Book starts with pagination off while preserving stored PAGES_LEFT_IN_BOOK across pagination toggles
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        harness.viewModel.setReaderPaginationEnabled(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        harness.viewModel.setReaderPaginationEnabled(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+
+        // First tap on unpaginated book footer advances straight to TIME_LEFT_IN_CHAPTER, then cycles book/chapter time
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Turning pagination back on resumes the full 4-way book cycle
+        harness.viewModel.setReaderPaginationEnabled(true)
+        advanceUntilIdle()
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER, harness.viewModel.uiState.value.footerMetricMode)
+
+        // Later article with pagination off toggles between % only (PAGES_LEFT_IN_BOOK) and time left + %
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.TIME_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+        harness.viewModel.cycleFooterMetricMode()
+        advanceUntilIdle()
+        assertEquals(ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK, harness.viewModel.uiState.value.footerMetricMode)
+    }
+
+    @Test
     fun nightModeSetting_defaultsToAuto_updatesStateAndMigratesLegacyPrefs() = runTest(testDispatcher) {
         val harness = createHarness()
         advanceUntilIdle()
