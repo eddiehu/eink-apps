@@ -494,7 +494,7 @@ private fun queryViewActivities(
 
 @Preview(name = "Social Embed Card · Mudita Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderSocialEmbedCardKompaktPreview() {
+internal fun ReaderSocialEmbedCardKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(
             mode = KompaktPreviewMode.FIT_SCREEN,

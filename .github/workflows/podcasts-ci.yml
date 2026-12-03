@@ -38,3 +38,6 @@ jobs:
 
       - name: Run unit tests and Android lint
         run: ./gradlew testDebugUnitTest lintDebug
+
+      - name: Run JVM screenshot regression tests
+        run: ./gradlew :app:verifyRoborazziDebug

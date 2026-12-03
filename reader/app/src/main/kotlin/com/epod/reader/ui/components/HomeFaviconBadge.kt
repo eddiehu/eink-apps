@@ -252,7 +252,7 @@ private fun FaviconBadgeSampleRow(nonEInkMode: Boolean) {
 
 @Preview(showBackground = true)
 @Composable
-private fun HomeFaviconBadgeEInkDayPreview() {
+internal fun HomeFaviconBadgeEInkDayPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
         FaviconBadgeSampleRow(nonEInkMode = false)
     }
@@ -260,7 +260,7 @@ private fun HomeFaviconBadgeEInkDayPreview() {
 
 @Preview(showBackground = true)
 @Composable
-private fun HomeFaviconBadgeEInkNightPreview() {
+internal fun HomeFaviconBadgeEInkNightPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.ON, nonEInkMode = false) {
         FaviconBadgeSampleRow(nonEInkMode = false)
     }
@@ -268,7 +268,7 @@ private fun HomeFaviconBadgeEInkNightPreview() {
 
 @Preview(showBackground = true)
 @Composable
-private fun HomeFaviconBadgeSepiaLargeFontPreview() {
+internal fun HomeFaviconBadgeSepiaLargeFontPreview() {
     val baseDensity = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)) {
         EInkTheme(
@@ -283,7 +283,7 @@ private fun HomeFaviconBadgeSepiaLargeFontPreview() {
 
 @Preview(showBackground = true)
 @Composable
-private fun HomeFaviconBadgeNavyDarkPreview() {
+internal fun HomeFaviconBadgeNavyDarkPreview() {
     EInkTheme(
         nightModeSetting = NightModeSetting.ON,
         nonEInkMode = true,

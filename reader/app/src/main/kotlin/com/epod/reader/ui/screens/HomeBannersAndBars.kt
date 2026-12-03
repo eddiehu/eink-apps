@@ -671,7 +671,7 @@ internal fun UnconfiguredTabOnboarding(
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun BooksContinueReadingHomeKompaktPreview() {
+internal fun BooksContinueReadingHomeKompaktPreview() {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_legacy"),
         provider = ProviderType.READWISE,
@@ -760,14 +760,15 @@ private fun BooksContinueReadingHomeKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun LaterContinueReadingHomeKompaktPreview() {
+internal fun LaterContinueReadingHomeKompaktPreview() {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_legacy"),
         provider = ProviderType.READWISE,
         displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
         credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
     )
-    val previewNowMs = 1_796_000_000_000L
+    // Fixed historical baseline (Nov 2023) so HomeScreen's relativeTimeNowMs always formats deterministic "MMM d 'yy" labels
+    val previewNowMs = 1_700_000_000_000L
     val articles = listOf(
         ReaderDocumentEntity(
             id = "l1",
@@ -857,7 +858,7 @@ private fun LaterContinueReadingHomeKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun UnconfiguredFeedHomeKompaktPreview() {
+internal fun UnconfiguredFeedHomeKompaktPreview() {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_1"),
         provider = ProviderType.READWISE,

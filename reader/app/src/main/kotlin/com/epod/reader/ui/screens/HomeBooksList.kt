@@ -441,7 +441,7 @@ internal fun BookCoverProgressBar(
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun BooksSixRowListPageKompaktPreview() {
+internal fun BooksSixRowListPageKompaktPreview() {
     val book1 = ReaderDocumentEntity(
         id = "b1",
         kind = DocumentKinds.BOOK,

@@ -922,7 +922,7 @@ private fun confirmPromptLabel(
 
 @Preview(widthDp = 320, heightDp = 320, showBackground = true)
 @Composable
-private fun FinalPageInlineActionBarKompaktPreview() {
+internal fun FinalPageInlineActionBarKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Column(
             modifier = Modifier
@@ -1029,7 +1029,7 @@ private fun FinalPageInlineActionBarKompaktPreview() {
 
 @Preview(name = "Top Bar · Feed 6 Actions · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
-private fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
+internal fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Column(
             modifier = Modifier
@@ -1056,7 +1056,7 @@ private fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
 
 @Preview(name = "Top Bar · Book Status · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
-private fun ReaderTopOverlayBarBookStatusKompaktPreview() {
+internal fun ReaderTopOverlayBarBookStatusKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         EInkPickerHost {
             Column(
@@ -1085,7 +1085,7 @@ private fun ReaderTopOverlayBarBookStatusKompaktPreview() {
 
 @Preview(name = "Top Bar · Confirm · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
-private fun ReaderTopOverlayBarConfirmKompaktPreview() {
+internal fun ReaderTopOverlayBarConfirmKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Column(
             modifier = Modifier
@@ -1189,7 +1189,7 @@ internal fun ReaderLinkActionSheet(
 
 @Preview(name = "Link Sheet · Mudita Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderLinkActionSheetKompaktPreview() {
+internal fun ReaderLinkActionSheetKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Box(
             modifier = Modifier

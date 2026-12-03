@@ -471,7 +471,7 @@ internal fun SeriesStackGridCell(
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun BooksTwoByTwoGridPageKompaktPreview() {
+internal fun BooksTwoByTwoGridPageKompaktPreview() {
     val expanse1 = ReaderDocumentEntity(
         id = "b1",
         kind = DocumentKinds.BOOK,

@@ -566,7 +566,7 @@ private fun DestructiveConfirmRow(
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun AccountsKompaktPreview() {
+internal fun AccountsKompaktPreview() {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_legacy"),
         provider = ProviderType.READWISE,

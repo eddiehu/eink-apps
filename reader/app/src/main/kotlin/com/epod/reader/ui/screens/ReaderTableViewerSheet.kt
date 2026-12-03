@@ -1151,7 +1151,7 @@ private fun buildPreviewWideTable(): DocBlock.TableBlock = DocBlock.TableBlock(
 
 @Preview(name = "Table Viewer · Mudita Kompakt Day E-Ink", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderTableViewerDayEInkPreview() {
+internal fun ReaderTableViewerDayEInkPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(
             mode = KompaktPreviewMode.FIT_SCREEN,
@@ -1189,7 +1189,7 @@ private fun ReaderTableViewerDayEInkPreview() {
 
 @Preview(name = "Table Viewer · Non-E-Ink Dark", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderTableViewerNonEInkDarkPreview() {
+internal fun ReaderTableViewerNonEInkDarkPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.ON, nonEInkMode = true) {
         KompaktPreviewContainer(
             mode = KompaktPreviewMode.FIT_SCREEN,

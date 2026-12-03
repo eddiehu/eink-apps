@@ -263,7 +263,7 @@ private fun BookStatusChoiceButton(
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun BookDetailsSheetKompaktPreview() {
+internal fun BookDetailsSheetKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         Box(
             modifier = Modifier

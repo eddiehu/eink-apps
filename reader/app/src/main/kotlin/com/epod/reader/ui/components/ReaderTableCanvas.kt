@@ -1324,7 +1324,7 @@ private class PreviewTableMeasurer(
 
 @Preview(name = "Inline Table · Mudita Kompakt Day", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderInlineTableKompaktPreview() {
+internal fun ReaderInlineTableKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(
             mode = KompaktPreviewMode.FIT_SCREEN,

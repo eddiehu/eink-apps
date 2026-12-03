@@ -1,0 +1,482 @@
+package com.epod.podcasts.screenshot
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
+import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.podcasts.data.ChapterEntity
+import com.epod.podcasts.data.ChapterSource
+import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.ParsedShowNotes
+import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.ShowNotesBlock
+import com.epod.podcasts.data.TimestampSpan
+import com.epod.podcasts.playback.PlaybackState
+import com.epod.podcasts.ui.LoginUiState
+import com.epod.podcasts.ui.NotesChaptersUiState
+import com.epod.podcasts.ui.NowPlayingTopBarMode
+import com.epod.podcasts.ui.screens.ChaptersScreen
+import com.epod.podcasts.ui.screens.DescriptionScreen
+import com.epod.podcasts.ui.screens.LoginScreen
+import com.epod.podcasts.ui.screens.NowPlayingScreen
+import com.epod.podcasts.ui.screens.QueueScreen
+import com.epod.podcasts.ui.screens.SettingsScreen
+import com.github.takahirom.roborazzi.captureRoboImage
+import java.util.Locale
+import java.util.TimeZone
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class PodcastsKompaktScreenshotTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var previousLocale: Locale
+    private lateinit var previousTimeZone: TimeZone
+
+    @Before
+    fun setUp() {
+        previousLocale = Locale.getDefault()
+        previousTimeZone = TimeZone.getDefault()
+        Locale.setDefault(Locale.US)
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (font in EInkFontCatalog.bundledFonts) {
+            prewarmComposeFontFamily(
+                family = font,
+                preferredWeight = EInkFontWeight.REGULAR,
+                context = context,
+            )
+            if (font.supportsMedium) {
+                prewarmComposeFontFamily(
+                    family = font,
+                    preferredWeight = EInkFontWeight.MEDIUM,
+                    context = context,
+                )
+            }
+        }
+    }
+
+    @After
+    fun tearDown() {
+        Locale.setDefault(previousLocale)
+        TimeZone.setDefault(previousTimeZone)
+    }
+
+    @Test
+    fun loginScreen_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                LoginScreen(
+                    loginState = LoginUiState(),
+                    onSignIn = { _, _ -> },
+                    onInputChanged = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun loginScreen_error_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                LoginScreen(
+                    loginState = LoginUiState(
+                        isSubmitting = false,
+                        errorMessage = "Invalid email or password. Please try again.",
+                    ),
+                    onSignIn = { _, _ -> },
+                    onInputChanged = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun queueScreen_einkDay() {
+        val queue = sampleQueue()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun queueScreen_einkNight() {
+        val queue = sampleQueue()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun nowPlayingScreen_einkDay() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    chapters = sampleChapters(),
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun nowPlayingScreen_einkNight() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = false,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.0f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    chapters = sampleChapters(),
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun chaptersScreen_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ChaptersScreen(
+                    chapters = sampleChapters(),
+                    episodeUuid = "ep-1",
+                    isLoading = false,
+                    activeChapterIndex = 1,
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onChapterClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun descriptionScreen_einkDay() {
+        val blocks = listOf(
+            ShowNotesBlock(text = "Overview", isHeading = true),
+            ShowNotesBlock(
+                text = "At 04:15 we examine waveform tuning for Carta 1300 panels and why zero-animation transitions avoid ghosting.",
+                timestamps = listOf(
+                    TimestampSpan(
+                        startIndex = 3,
+                        endIndex = 8,
+                        label = "04:15",
+                        positionMs = 255_000L,
+                    ),
+                ),
+            ),
+            ShowNotesBlock(
+                text = "At 16:30 we cover 0 Hz screen-off lifecycle gating and offline chapter extraction from ID3 and MP4 atoms.",
+                timestamps = listOf(
+                    TimestampSpan(
+                        startIndex = 3,
+                        endIndex = 8,
+                        label = "16:30",
+                        positionMs = 990_000L,
+                    ),
+                ),
+            ),
+        )
+        val notesState = NotesChaptersUiState(
+            episodeUuid = "ep-1",
+            podcastTitle = "The E-Ink Dispatch",
+            episodeTitle = "Designing Calm Pocket Software",
+            isLoading = false,
+            showNotes = ParsedShowNotes(
+                plainText = blocks.joinToString("\n\n") { it.text },
+                blocks = blocks,
+            ),
+            chapters = sampleChapters(),
+        )
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                DescriptionScreen(
+                    notesState = notesState,
+                    fallbackPodcastTitle = "The E-Ink Dispatch",
+                    fallbackEpisodeTitle = "Designing Calm Pocket Software",
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onTimestampClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScreen_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                SettingsScreen(
+                    nightModeSetting = NightModeSetting.OFF,
+                    wifiOnlyDownloads = true,
+                    accountEmail = "listener@example.com",
+                    nonEInkMode = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetWifiOnlyDownloads = {},
+                    onSetNonEInkMode = {},
+                    uiFontSummary = "Lato",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    darkAppIcon = false,
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.WHITE,
+                    onSetLauncherIconStyle = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    private fun sampleQueue(): List<QueuedEpisodeEntity> = listOf(
+        QueuedEpisodeEntity(
+            uuid = "ep-1",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            podcastTitle = "The E-Ink Dispatch",
+            title = "Designing Calm Pocket Software",
+            durationSec = 47 * 60L,
+            playedUpToMs = 18 * 60_000L,
+            downloadStatus = DownloadStatus.DOWNLOADED,
+        ),
+        QueuedEpisodeEntity(
+            uuid = "ep-2",
+            queuePosition = 1,
+            podcastUuid = "pod-2",
+            podcastTitle = "Systems & Silicon",
+            title = "Why Deterministic State Machines Age Well",
+            durationSec = 38 * 60L,
+            playedUpToMs = 0L,
+            downloadStatus = DownloadStatus.DOWNLOADED,
+        ),
+        QueuedEpisodeEntity(
+            uuid = "ep-3",
+            queuePosition = 2,
+            podcastUuid = "pod-3",
+            podcastTitle = "Field Notes",
+            title = "Static Layout Engines on Low-Power Hardware",
+            durationSec = 64 * 60L,
+            playedUpToMs = 12 * 60_000L,
+            downloadStatus = DownloadStatus.DOWNLOADING,
+            downloadProgressPct = 62,
+        ),
+        QueuedEpisodeEntity(
+            uuid = "ep-4",
+            queuePosition = 3,
+            podcastUuid = "pod-4",
+            podcastTitle = "Bookworm Weekly",
+            title = "Reading Without Notifications or Infinite Feeds",
+            durationSec = 29 * 60L,
+            playedUpToMs = 0L,
+            downloadStatus = DownloadStatus.PENDING,
+        ),
+        QueuedEpisodeEntity(
+            uuid = "ep-5",
+            queuePosition = 4,
+            podcastUuid = "pod-5",
+            podcastTitle = "Hardware Lab",
+            title = "Carta 1300 Contrast and Frontlight Curves",
+            durationSec = 52 * 60L,
+            playedUpToMs = 0L,
+            downloadStatus = DownloadStatus.FAILED,
+        ),
+    )
+
+    private fun sampleChapters(): List<ChapterEntity> = listOf(
+        ChapterEntity(
+            episodeUuid = "ep-1",
+            chapterIndex = 0,
+            startTimeMs = 0L,
+            endTimeMs = 255_000L,
+            title = "Introduction",
+            source = ChapterSource.PODCAST_INDEX_JSON,
+        ),
+        ChapterEntity(
+            episodeUuid = "ep-1",
+            chapterIndex = 1,
+            startTimeMs = 255_000L,
+            endTimeMs = 990_000L,
+            title = "Waveform Tuning on Carta 1300",
+            source = ChapterSource.PODCAST_INDEX_JSON,
+        ),
+        ChapterEntity(
+            episodeUuid = "ep-1",
+            chapterIndex = 2,
+            startTimeMs = 990_000L,
+            endTimeMs = 1_680_000L,
+            title = "Zero-Hz Screen-Off Discipline",
+            source = ChapterSource.PODCAST_INDEX_JSON,
+        ),
+        ChapterEntity(
+            episodeUuid = "ep-1",
+            chapterIndex = 3,
+            startTimeMs = 1_680_000L,
+            endTimeMs = 2_340_000L,
+            title = "Offline Chapter Parsing",
+            source = ChapterSource.PODCAST_INDEX_JSON,
+        ),
+        ChapterEntity(
+            episodeUuid = "ep-1",
+            chapterIndex = 4,
+            startTimeMs = 2_340_000L,
+            endTimeMs = 2_820_000L,
+            title = "Listener Q&A",
+            source = ChapterSource.PODCAST_INDEX_JSON,
+        ),
+    )
+
+    private fun createDeterministicArtworkBitmap(): Bitmap =
+        Bitmap.createBitmap(128, 128, Bitmap.Config.RGB_565).apply {
+            eraseColor(Color.WHITE)
+            for (y in 16 until 112) {
+                for (x in 16 until 112) {
+                    val isBorder = x < 24 || x >= 104 || y < 24 || y >= 104
+                    val isDiagonal = kotlin.math.abs(x - y) <= 6
+                    if (isBorder || isDiagonal) {
+                        setPixel(x, y, Color.BLACK)
+                    }
+                }
+            }
+        }
+}

@@ -610,7 +610,7 @@ internal fun resolveGReaderHelperText(
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ConnectReadwiseKompaktPreview() {
+internal fun ConnectReadwiseKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
             ConnectSourceScreen(
@@ -644,7 +644,7 @@ private fun ConnectReadwiseKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ConnectFeedbinKompaktPreview() {
+internal fun ConnectFeedbinKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
             ConnectSourceScreen(
@@ -679,7 +679,7 @@ private fun ConnectFeedbinKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ConnectGReaderKompaktPreview() {
+internal fun ConnectGReaderKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         KompaktPreviewContainer(mode = KompaktPreviewMode.OFF, onExitPreview = {}) {
             ConnectSourceScreen(
@@ -716,7 +716,7 @@ private fun ConnectGReaderKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ConnectReadwiseMismatchKompaktPreview() {
+internal fun ConnectReadwiseMismatchKompaktPreview() {
     val verified = AccountRecord(
         id = AccountId("pending"),
         provider = ProviderType.READWISE,

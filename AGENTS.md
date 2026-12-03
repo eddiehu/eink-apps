@@ -1,44 +1,42 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **Toolchain**: `java` is **not** on default `$PATH` and fresh git worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Always pass `JAVA_HOME`, `ANDROID_HOME`, and `PATH`:
+- **Toolchain**: `java` isn't on `$PATH` and fresh worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Pass `JAVA_HOME`, `ANDROID_HOME` (`ANDROID_SDK_ROOT=$ANDROID_HOME` if already set), and `PATH`:
   ```bash
   cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd reader && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd podcasts && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   ```
-- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose compiler plugin), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`.
-- Shared library `core-eink/` (`include(":core-eink")` / `project(":core-eink")` in app builds + standalone `core-eink/gradlew`, namespace `com.epod.eink`) hosts shared security, storage, monochrome luminance/sniffing, preview, system, theme, primitives, icons, and Settings/Dev Settings scaffolds.
+  Screenshots (separate from `testDebugUnitTest`; match `ANDROID_SDK_ROOT`): `verifyRoborazziDebug` (`core-eink`) / `:app:verifyRoborazziDebug` (`reader`, `podcasts`), or `record*` to update PNGs.
+- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. Shared `core-eink/` (`include(":core-eink")` + `core-eink/gradlew`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
-- **Mudita Kompakt**: 4.3" Carta 1300 E-Ink (`480 × 800 px`, `240 dpi` / `1.5x` density = `320 × 533 dp`, MuditaOS K / API 31, **zero Google Mobile Services**).
-- Every screen must fit `320 × 533 dp` cleanly without clipping or relying on free-scrolling overflow. Verify layout changes with `KompaktPreviewContainer` (`KompaktPreview.kt`).
+- **Mudita Kompakt**: 4.3" Carta 1300 E-Ink (`480×800 px`, `240 dpi`/`1.5x` = `320×533 dp`, MuditaOS K/API 31, **zero GMS**). Fit `320×533 dp` without clipping or free-scroll overflow; verify via `KompaktPreviewContainer` (`KompaktPreview.kt`).
 
 ## Non-Negotiable E-Ink UI & Compose Invariants
-- **No Material / AppCompat**: Zero `androidx.compose.material*` or `AppCompat` dependencies. Build strictly on `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`) + `EInkPrimitives.kt`.
-- **Strict 2-Token Palette**: Use `EInkTheme.colors` (`DayEInkColors` `#FFFFFF`/`#000000`, `NightEInkColors` `#000000`/`#FFFFFF`). Never add gray fills, gray borders, gradients, or elevation shadows.
-- **Zero Motion & Ripples**: Always use `eInkClickable` (`indication = null`), preserve `LocalOverscrollConfiguration provides null` in `EInkTheme`, and forbid animations, transitions, and shimmers.
-- **Static Text Cursors**: Suppress Compose's 2 Hz cursor blink coroutine (`cursorBrush = SolidColor(Color.Unspecified)`) and draw a manual static cursor in `drawWithContent` when focused.
-- **Paged Viewports, Icons & Settings**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`) over free-scrolling lists. Draw icons via `Canvas` (`EInkIcons.kt` / app icons; never emoji/font glyphs). Use `fontFeatureSettings = "tnum"` on dynamic counters/timestamps. Keep zero `EInkDivider`s in `*SettingsScreen*.kt`; `EInkSettingsScaffold` adds two `1.dp` group dividers and pins `Dev Settings` last.
-- **Monochrome Artwork (`MonochromeArtworkRepository` + `SafeKey`)**:
-  - Composite alpha over white, convert via Rec. 601 luma + smoothstep S-curve LUT (`sCurveLut`), cache `.v2.png` files using `SafeKey` (strict regex / SHA-256 + canonical path traversal guard), and decode as `Bitmap.Config.RGB_565` (`4 MB` RAM LRU).
-  - **Never** photo-invert book covers, inline images, or podcast artwork in Night Mode.
+- **No Material/AppCompat**: Zero `androidx.compose.material*` or `AppCompat`. Use `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`) + `EInkPrimitives.kt`.
+- **Strict 2-Token Palette**: `EInkTheme.colors` (`DayEInkColors` `#FFFFFF`/`#000000`, `NightEInkColors` `#000000`/`#FFFFFF`). Zero gray fills/borders, gradients, or shadows.
+- **Zero Motion/Ripples**: Use `eInkClickable` (`indication=null`), `LocalOverscrollConfiguration provides null` in `EInkTheme`; forbid animations/transitions/shimmers.
+- **Static Cursors**: `cursorBrush = SolidColor(Color.Unspecified)` + manual static cursor in `drawWithContent` when focused.
+- **Paged Viewports, Icons & Settings**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`). Draw icons via `Canvas` (`EInkIcons.kt`/app icons; no emoji/font glyphs). `fontFeatureSettings="tnum"` on counters/timestamps. Zero `EInkDivider`s in `*SettingsScreen*.kt`; `EInkSettingsScaffold` adds two `1.dp` dividers + pins `Dev Settings` last.
+- **Monochrome Artwork (`MonochromeArtworkRepository` + `SafeKey`)**: Alpha over white -> Rec. 601 luma + `sCurveLut`, `.v2.png` via `SafeKey` (regex/SHA-256 + traversal guard), `RGB_565` (`4 MB` LRU). **Never** photo-invert covers/inline/podcast art in Night Mode.
 
 ## Runtime, Battery & Security Invariants
-- **0 Hz Screen-Off Discipline**: Gate all UI tickers and foreground polling loops on `Lifecycle.State.RESUMED` + `PowerManager.isInteractive` (`0 Hz` when paused or screen-off).
-- **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`) and preserve `reportFullyDrawn()` after first frame in `MainActivity`.
-- **Auth Token Safety**: `AuthStore` uses `EncryptedSharedPreferences` with Keystore corruption recovery (`delete` + recreate) and `EphemeralMemorySharedPreferences` fallback—**never** fall back to plaintext disk prefs.
-- **Unified Signing**: Both `debug` and `release` builds use the shared `epod` signing config (`keystore.properties` or `EPOD_KEYSTORE_*`) so local `adb` builds and Obtainium releases upgrade seamlessly.
-- **Launcher Icon Switching (`LauncherIconManager`)**: Call `install(app)` in `Application.onCreate()`, `scheduleApply` on tap (defers disable-then-enable atomic `DONT_KILL_APP` `setComponentEnabledSettings` (API 33+) / enable-first sequential (API 28–32) until foreground stop), and `reconcileOnStartup`; ship `anydpi-v26` + 5-density PNGs for all 8 aliases.
+- **0 Hz Screen-Off**: Gate UI tickers/polling on `Lifecycle.State.RESUMED` + `PowerManager.isInteractive`.
+- **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`); keep `reportFullyDrawn()` after Frame 1 in `MainActivity`.
+- **Auth Safety**: `AuthStore` uses `EncryptedSharedPreferences` + Keystore recovery (`delete`+recreate) + `EphemeralMemorySharedPreferences`—**never** plaintext disk fallback.
+- **Unified Signing**: `debug`/`release` share `epod` signing (`keystore.properties`/`EPOD_KEYSTORE_*`) for seamless `adb`/Obtainium upgrades.
+- **Launcher Icons (`LauncherIconManager`)**: `install(app)` in `Application.onCreate()`, stop-deferred `scheduleApply` (atomic `DONT_KILL_APP` API 33+ / enable-first API 28–32), `reconcileOnStartup`; `anydpi-v26` + 5-density PNGs for all 8 aliases.
 
-## Unit-Test Patterns
-- Constructor-inject `CoroutineDispatcher`, clock lambdas (`nowMs`/`clockMs`), and `OkHttpClient`/`Call.Factory`. Never call `runBlocking` inside a single-threaded `StandardTestDispatcher` test (use a manually queued `CoroutineDispatcher` gate); `Test` tasks enforce a 2-minute timeout, and headless `--no-daemon` runs should pass `-Dkotlin.compiler.execution.strategy=in-process`.
-- JVM unit tests have `isReturnDefaultValues = true` (`BitmapFactory` returns `null`); test image paths via `ImageHeaderSniffer` or injected bitmap/transcoder fakes.
+## Unit-Test & Screenshot Patterns
+- Inject `CoroutineDispatcher`, clocks (`nowMs`/`clockMs`), `OkHttpClient`/`Call.Factory`. Never `runBlocking` in single-threaded `StandardTestDispatcher` tests (use queued gate); `Test` timeout 2m (5m Roborazzi); headless `--no-daemon` needs `-Dkotlin.compiler.execution.strategy=in-process`.
+- JVM unit tests set `isReturnDefaultValues = true` (`BitmapFactory`->`null`); test images via `ImageHeaderSniffer` or fakes.
+- **JVM Screenshots (Roborazzi + Robolectric Native Graphics)**: `com.epod.*.screenshot.*` tests target `w320dp-h533dp-hdpi` (SDK 34), prewarm fonts via `prewarmComposeFontFamily`, and run separately from `testDebugUnitTest` (`*roborazzi*` filters to screenshot tests).
 
 ## Progressive Context Pointers
-- Shared library & app invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
-- Device deploy, `perf-check`, and Obtainium release runbooks: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
+- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
+- Device ops & releases: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 
 ## Documentation & Context Maintenance
-- **Same-Commit Sync**: Update `<app>/AGENTS.md` on `.kt`/`.sh` add/rename/remove, invariant changes, or new footguns. Update `<app>/README.md` *only* for user-facing feature, control, Settings, or build/release changes.
-- **Replace In Place & `< 6 KB` Cap**: Edit bullets in place—never append changelogs. Keep each `AGENTS.md` `< 6,000` bytes; run `./scripts/check-docs.sh` before committing.
+- **Same-Commit Sync**: Update `<app>/AGENTS.md` on `.kt`/`.sh` add/rename/remove, invariant changes, or footguns; `<app>/README.md` only for user-facing/build changes.
+- **Replace In Place & `< 6 KB` Cap**: Edit in place (no changelogs), keep each `AGENTS.md` `< 6,000` bytes; run `./scripts/check-docs.sh` pre-commit.

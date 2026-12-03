@@ -736,7 +736,7 @@ internal fun ReaderFootnoteReturnPill(
 
 @Preview(name = "Footnote Box · E-Ink Day Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderFootnoteBoxEInkKompaktPreview() {
+internal fun ReaderFootnoteBoxEInkKompaktPreview() {
     val sampleText = "Yes, even Apple's own documentation admits this distinction."
     val links = listOf(InlineLinkSpan(start = 24, end = 37, url = "https://example.com/docs"))
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
@@ -775,7 +775,7 @@ private fun ReaderFootnoteBoxEInkKompaktPreview() {
 
 @Preview(name = "Footnote Box · Non E-Ink Dark Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun ReaderFootnoteBoxNonEInkDarkKompaktPreview() {
+internal fun ReaderFootnoteBoxNonEInkDarkKompaktPreview() {
     EInkTheme(
         nightModeSetting = NightModeSetting.ON,
         nonEInkMode = true,

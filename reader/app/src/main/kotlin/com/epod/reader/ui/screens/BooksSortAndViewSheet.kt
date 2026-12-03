@@ -127,7 +127,7 @@ internal fun BooksSortAndViewSheet(
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-private fun BooksSortAndViewSheetKompaktPreview() {
+internal fun BooksSortAndViewSheetKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         EInkPickerHost {
             Box(

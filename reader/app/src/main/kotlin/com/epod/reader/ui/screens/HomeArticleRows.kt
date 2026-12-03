@@ -808,7 +808,7 @@ private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun ArticleRowPageEInkDayKompaktPreview() {
+internal fun ArticleRowPageEInkDayKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
         ArticleRowPagePreviewContent(nonEInkMode = false)
     }
@@ -816,7 +816,7 @@ private fun ArticleRowPageEInkDayKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun ArticleRowPageEInkNightKompaktPreview() {
+internal fun ArticleRowPageEInkNightKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.ON, nonEInkMode = false) {
         ArticleRowPagePreviewContent(nonEInkMode = false)
     }
@@ -824,7 +824,7 @@ private fun ArticleRowPageEInkNightKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun ArticleRowPageSepiaLargeFontKompaktPreview() {
+internal fun ArticleRowPageSepiaLargeFontKompaktPreview() {
     val baseDensity = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.35f)) {
         EInkTheme(
@@ -839,7 +839,7 @@ private fun ArticleRowPageSepiaLargeFontKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 437, showBackground = true)
 @Composable
-private fun ArticleRowPageNavyDarkKompaktPreview() {
+internal fun ArticleRowPageNavyDarkKompaktPreview() {
     EInkTheme(
         nightModeSetting = NightModeSetting.ON,
         nonEInkMode = true,
