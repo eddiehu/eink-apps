@@ -735,6 +735,12 @@ class ReaderViewModel(
                         showFormattingSheet = false,
                         confirmAction = ConfirmAction.NONE,
                         selectedLinkUrl = null,
+                        activeTableBlockIndex = null,
+                        activeTableColPage = 0,
+                        activeTableTotalColPages = 1,
+                        activeTableRowPage = 0,
+                        activeTableTotalRowPages = 1,
+                        activeTableTitle = null,
                         isLoadingDocument = false,
                         isDownloadingDocument = false,
                         isFetchingFullArticle = false,
@@ -1282,6 +1288,24 @@ class ReaderViewModel(
     fun jumpToBacklink(targetBlockIndex: Int, targetCharOffset: Int) =
         documentOpenHelper.jumpToBacklink(targetBlockIndex, targetCharOffset)
 
+    fun openTableViewer(blockIndex: Int) =
+        documentOpenHelper.openTableViewer(blockIndex)
+
+    fun dismissTableViewer() =
+        documentOpenHelper.dismissTableViewer()
+
+    fun setActiveTableColPage(page: Int) =
+        documentOpenHelper.setActiveTableColPage(page)
+
+    fun setActiveTableRowPage(page: Int) =
+        documentOpenHelper.setActiveTableRowPage(page)
+
+    fun setTableViewerPageBounds(totalColPages: Int, totalRowPages: Int) =
+        documentOpenHelper.setTableViewerPageBounds(totalColPages, totalRowPages)
+
+    fun toggleTablePinFirstColumn() =
+        documentOpenHelper.toggleTablePinFirstColumn()
+
     fun showReaderToast(message: String) {
         readerToastJob?.cancel()
         _uiState.update { it.copy(readerToastMessage = message) }
@@ -1383,6 +1407,7 @@ class ReaderViewModel(
                 when {
                     state.activeFootnoteId != null -> dismissFootnote()
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    state.activeTableBlockIndex != null -> dismissTableViewer()
                     state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
                     state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
                     state.showOverlay -> hideReaderOverlay()
@@ -1414,6 +1439,14 @@ class ReaderViewModel(
                         }
                     }
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    state.activeTableBlockIndex != null -> {
+                        when {
+                            state.activeTableRowPage > 0 ->
+                                setActiveTableRowPage(state.activeTableRowPage - 1)
+                            state.activeTableColPage > 0 ->
+                                setActiveTableColPage(state.activeTableColPage - 1)
+                        }
+                    }
                     else -> prevReaderPage()
                 }
                 true
@@ -1447,6 +1480,16 @@ class ReaderViewModel(
                         }
                     }
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    state.activeTableBlockIndex != null -> {
+                        when {
+                            state.activeTableRowPage + 1 < state.activeTableTotalRowPages ->
+                                setActiveTableRowPage(state.activeTableRowPage + 1)
+                            state.activeTableColPage + 1 < state.activeTableTotalColPages -> {
+                                setActiveTableRowPage(0)
+                                setActiveTableColPage(state.activeTableColPage + 1)
+                            }
+                        }
+                    }
                     else -> nextReaderPage()
                 }
                 true
@@ -1535,6 +1578,12 @@ class ReaderViewModel(
                 cur.copy(
                     nonEInkMode = enabled,
                     selectedLinkUrl = if (enabled) null else cur.selectedLinkUrl,
+                    activeTableBlockIndex = null,
+                    activeTableColPage = 0,
+                    activeTableTotalColPages = 1,
+                    activeTableRowPage = 0,
+                    activeTableTotalRowPages = 1,
+                    activeTableTitle = null,
                 )
             }
             sessionController.notifyReaderVisibilityChanged(_uiState.value)

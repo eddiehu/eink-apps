@@ -26,6 +26,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.engine.DisplayConfigBucket
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -199,6 +200,13 @@ data class ReaderUiState(
     val activeFootnoteId: String? = null,
     val activeFootnotePage: Int = 0,
     val activeFootnoteTotalPages: Int = 1,
+    val activeTableBlockIndex: Int? = null,
+    val activeTableColPage: Int = 0,
+    val activeTableTotalColPages: Int = 1,
+    val activeTableRowPage: Int = 0,
+    val activeTableTotalRowPages: Int = 1,
+    val activeTablePinFirstColumn: Boolean = true,
+    val activeTableTitle: String? = null,
     val footnoteReturnAnchor: ReaderReturnAnchor? = null,
     val readerJumpSeq: Long = 0L,
     val tocPage: Int = 0,
@@ -207,6 +215,11 @@ data class ReaderUiState(
 ) {
     val activeFootnote: FootnoteDefinition?
         get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
+
+    val activeTable: DocBlock.TableBlock?
+        get() = activeTableBlockIndex?.let { idx ->
+            parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
+        }
 
     val hasAnyConfiguredTab: Boolean
         get() = accountSnapshot.tabBindings.values.any { it != null }

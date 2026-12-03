@@ -53,6 +53,7 @@ internal class ReaderSessionController(
             !state.showOverlay &&
             state.selectedLinkUrl == null &&
             state.activeFootnoteId == null &&
+            state.activeTableBlockIndex == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null

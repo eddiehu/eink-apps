@@ -16,6 +16,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -84,6 +85,7 @@ internal class ReaderDocumentOpenHelper(
         val viewportSpec: ViewportSpec,
         val formatting: ReaderFormatting,
         val effectiveDualPane: Boolean,
+        val effectiveReaderPaginated: Boolean,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -91,7 +93,8 @@ internal class ReaderDocumentOpenHelper(
             return parsedDocument === other.parsedDocument &&
                 viewportSpec == other.viewportSpec &&
                 formatting == other.formatting &&
-                effectiveDualPane == other.effectiveDualPane
+                effectiveDualPane == other.effectiveDualPane &&
+                effectiveReaderPaginated == other.effectiveReaderPaginated
         }
 
         override fun hashCode(): Int {
@@ -99,6 +102,7 @@ internal class ReaderDocumentOpenHelper(
             result = 31 * result + viewportSpec.hashCode()
             result = 31 * result + formatting.hashCode()
             result = 31 * result + effectiveDualPane.hashCode()
+            result = 31 * result + effectiveReaderPaginated.hashCode()
             return result
         }
     }
@@ -160,6 +164,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
@@ -307,6 +317,12 @@ internal class ReaderDocumentOpenHelper(
                             isDownloadingDocument = false,
                             isLoadingDocument = false,
                             documentLoadError = err.message ?: "Unable to load document.",
+                            activeTableBlockIndex = null,
+                            activeTableColPage = 0,
+                            activeTableTotalColPages = 1,
+                            activeTableRowPage = 0,
+                            activeTableTotalRowPages = 1,
+                            activeTableTitle = null,
                         )
                     }
                 }
@@ -377,11 +393,13 @@ internal class ReaderDocumentOpenHelper(
 
         val formatting = state.formatting
         val effectiveDualPane = state.isEffectiveDualPane
+        val effectiveReaderPaginated = state.isEffectiveReaderPaginated
         val requestKey = PaginationRequestKey(
             parsedDocument = parsed,
             viewportSpec = viewportSpec,
             formatting = formatting,
             effectiveDualPane = effectiveDualPane,
+            effectiveReaderPaginated = effectiveReaderPaginated,
         )
         if (lastPaginationRequestKey == requestKey &&
             (paginateJob?.isActive == true || state.paginatedDocument != null)
@@ -405,6 +423,7 @@ internal class ReaderDocumentOpenHelper(
                     finalPageFooterReservePx = footerReservePx,
                     cutoutInsets = cutoutInsets,
                     dualPane = effectiveDualPane,
+                    enableWideTableHorizontalScroll = !effectiveReaderPaginated,
                 )
             }
             val rawResolvedPage = targetCharOffset?.let { paginated.pageIndexForCharOffset(it) }
@@ -583,6 +602,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -598,6 +623,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -614,6 +645,12 @@ internal class ReaderDocumentOpenHelper(
                     activeFootnoteId = null,
                     activeFootnotePage = 0,
                     activeFootnoteTotalPages = 1,
+                    activeTableBlockIndex = null,
+                    activeTableColPage = 0,
+                    activeTableTotalColPages = 1,
+                    activeTableRowPage = 0,
+                    activeTableTotalRowPages = 1,
+                    activeTableTitle = null,
                 )
             }
             sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -632,6 +669,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -666,6 +709,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = footnoteId,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -685,6 +734,98 @@ internal class ReaderDocumentOpenHelper(
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun openTableViewer(blockIndex: Int) {
+        val parsed = uiState.value.parsedDocument ?: return
+        val table = parsed.blocks.getOrNull(blockIndex) as? DocBlock.TableBlock ?: return
+        val captionTitle = table.caption?.plainText?.trim()?.takeIf { it.isNotEmpty() }
+        val firstHeaderTitle = table.rows.firstOrNull()
+            ?.takeIf { it.isHeaderRow }
+            ?.cells?.firstOrNull()
+            ?.takeIf { !it.isRowSpanPlaceholder }
+            ?.text?.plainText?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedTitle = captionTitle ?: firstHeaderTitle ?: "Table"
+        uiState.update {
+            it.copy(
+                activeTableBlockIndex = blockIndex,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTablePinFirstColumn = true,
+                activeTableTitle = resolvedTitle,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissTableViewer() {
+        if (uiState.value.activeTableBlockIndex == null) return
+        uiState.update {
+            it.copy(
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun setActiveTableColPage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.activeTableTotalColPages - 1).coerceAtLeast(0)
+            cur.copy(activeTableColPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setActiveTableRowPage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.activeTableTotalRowPages - 1).coerceAtLeast(0)
+            cur.copy(activeTableRowPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setTableViewerPageBounds(totalColPages: Int, totalRowPages: Int) {
+        val safeCols = totalColPages.coerceAtLeast(1)
+        val safeRows = totalRowPages.coerceAtLeast(1)
+        uiState.update { cur ->
+            val nextCol = cur.activeTableColPage.coerceIn(0, safeCols - 1)
+            val nextRow = cur.activeTableRowPage.coerceIn(0, safeRows - 1)
+            if (cur.activeTableTotalColPages == safeCols &&
+                cur.activeTableTotalRowPages == safeRows &&
+                cur.activeTableColPage == nextCol &&
+                cur.activeTableRowPage == nextRow
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    activeTableTotalColPages = safeCols,
+                    activeTableColPage = nextCol,
+                    activeTableTotalRowPages = safeRows,
+                    activeTableRowPage = nextRow,
+                )
+            }
+        }
+    }
+
+    fun toggleTablePinFirstColumn() {
+        uiState.update { cur ->
+            cur.copy(
+                activeTablePinFirstColumn = !cur.activeTablePinFirstColumn,
+                activeTableColPage = 0,
+            )
+        }
     }
 
     fun setActiveFootnotePage(page: Int) {
@@ -732,6 +873,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 footnoteReturnAnchor = anchor,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -755,6 +902,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -798,6 +951,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -853,6 +1012,12 @@ internal class ReaderDocumentOpenHelper(
                 confirmAction = resolved,
                 showFormattingSheet = false,
                 selectedLinkUrl = null,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
             )
         }
     }
@@ -945,6 +1110,12 @@ internal class ReaderDocumentOpenHelper(
                         activeFootnoteId = null,
                         activeFootnotePage = 0,
                         activeFootnoteTotalPages = 1,
+                        activeTableBlockIndex = null,
+                        activeTableColPage = 0,
+                        activeTableTotalColPages = 1,
+                        activeTableRowPage = 0,
+                        activeTableTotalRowPages = 1,
+                        activeTableTitle = null,
                         footnoteReturnAnchor = null,
                     ).withOrganizedBooks(),
                 )
@@ -1091,6 +1262,12 @@ internal class ReaderDocumentOpenHelper(
                         showFormattingSheet = false,
                         confirmAction = ConfirmAction.NONE,
                         selectedLinkUrl = null,
+                        activeTableBlockIndex = null,
+                        activeTableColPage = 0,
+                        activeTableTotalColPages = 1,
+                        activeTableRowPage = 0,
+                        activeTableTotalRowPages = 1,
+                        activeTableTitle = null,
                         sessionSeenIds = sessionSeen,
                     )
                 }
@@ -1150,6 +1327,12 @@ internal class ReaderDocumentOpenHelper(
                                     activeFootnoteId = null,
                                     activeFootnotePage = 0,
                                     activeFootnoteTotalPages = 1,
+                                    activeTableBlockIndex = null,
+                                    activeTableColPage = 0,
+                                    activeTableTotalColPages = 1,
+                                    activeTableRowPage = 0,
+                                    activeTableTotalRowPages = 1,
+                                    activeTableTitle = null,
                                     footnoteReturnAnchor = null,
                                 )
                             }
@@ -1232,6 +1415,12 @@ internal class ReaderDocumentOpenHelper(
                     activeFootnoteId = null,
                     activeFootnotePage = 0,
                     activeFootnoteTotalPages = 1,
+                    activeTableBlockIndex = null,
+                    activeTableColPage = 0,
+                    activeTableTotalColPages = 1,
+                    activeTableRowPage = 0,
+                    activeTableTotalRowPages = 1,
+                    activeTableTitle = null,
                     footnoteReturnAnchor = null,
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
@@ -1273,6 +1462,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1312,6 +1507,12 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )

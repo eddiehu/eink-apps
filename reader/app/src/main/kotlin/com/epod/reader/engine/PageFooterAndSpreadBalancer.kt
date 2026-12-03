@@ -142,6 +142,22 @@ internal object PageFooterAndSpreadBalancer {
                     return
                 }
             }
+            val tableSlice = single?.slice as? PageSlice.TableSlice
+            if (single != null && tableSlice != null) {
+                if (trySplitTrailingTableSlice(
+                        doc = doc,
+                        rawPages = rawPages,
+                        lastIdx = lastIdx,
+                        prefixSlices = emptyList(),
+                        targetBounds = single,
+                        tableSlice = tableSlice,
+                        contentTopPx = contentTopPx,
+                        availOnFinal = availOnFinal,
+                    )
+                ) {
+                    return
+                }
+            }
             appendCompletionFooterPage()
             return
         }
@@ -193,7 +209,7 @@ internal object PageFooterAndSpreadBalancer {
             return
         }
 
-        // Even slices.last() alone exceeds availOnFinal: split its lines if it's a multi-line TextSlice
+        // Even slices.last() alone exceeds availOnFinal: split its lines if it's a multi-line TextSlice or multi-row TableSlice
         val lastBounds = slices.last()
         val lastTextSlice = lastBounds.slice as? PageSlice.TextSlice
         if (lastTextSlice != null && lastTextSlice.lastLine > lastTextSlice.firstLine) {
@@ -211,9 +227,216 @@ internal object PageFooterAndSpreadBalancer {
                 return
             }
         }
+        val lastTableSlice = lastBounds.slice as? PageSlice.TableSlice
+        if (lastTableSlice != null) {
+            if (trySplitTrailingTableSlice(
+                    doc = doc,
+                    rawPages = rawPages,
+                    lastIdx = lastIdx,
+                    prefixSlices = slices.subList(0, slices.size - 1),
+                    targetBounds = lastBounds,
+                    tableSlice = lastTableSlice,
+                    contentTopPx = contentTopPx,
+                    availOnFinal = availOnFinal,
+                )
+            ) {
+                return
+            }
+        }
 
         // Otherwise keep originalLast intact as penultimate page and append a single footerPage
         appendCompletionFooterPage()
+    }
+
+    private fun trySplitTrailingTableSlice(
+        doc: ParsedDocument,
+        rawPages: ArrayList<PageBuilder>,
+        lastIdx: Int,
+        prefixSlices: List<SliceBounds>,
+        targetBounds: SliceBounds,
+        tableSlice: PageSlice.TableSlice,
+        contentTopPx: Int,
+        availOnFinal: Int,
+    ): Boolean {
+        val headerCount = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) {
+            0
+        } else {
+            tableSlice.repeatedHeaderRowCount.coerceIn(0, tableSlice.rows.size)
+        }
+        if (tableSlice.rows.size - headerCount < 2) {
+            return false
+        }
+
+        val noticeGapPx = if (tableSlice.truncationNoticeMeasured != null && tableSlice.rows.isNotEmpty()) {
+            val lastRowBottom = tableSlice.rows.last().let { it.yOffsetPx + it.heightPx }
+            (tableSlice.truncationNoticeOffsetYPx - lastRowBottom).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val noticeTotalH = if (tableSlice.truncationNoticeMeasured != null) {
+            noticeGapPx + tableSlice.truncationNoticeHeightPx
+        } else {
+            0
+        }
+
+        val tailHeaderReservePx = when {
+            tableSlice.renderMode == TableRenderMode.STACKED_CARDS -> tableSlice.expandBarHeightPx
+            headerCount > 0 -> tableSlice.ruleWidthPx + (0 until headerCount).sumOf { tableSlice.rows[it].heightPx }
+            else -> tableSlice.ruleWidthPx
+        }
+
+        // Find earliest splitRowIdx in (headerCount + 1)..lastIndex whose moved suffix fits inside availOnFinal
+        var chosenSplitIdx = -1
+        var runningMovedH = noticeTotalH
+        for (idx in tableSlice.rows.lastIndex downTo (headerCount + 1)) {
+            runningMovedH += tableSlice.rows[idx].heightPx
+            if (tailHeaderReservePx + runningMovedH <= availOnFinal) {
+                chosenSplitIdx = idx
+            } else {
+                break
+            }
+        }
+        if (chosenSplitIdx < 0) return false
+
+        val headRows = tableSlice.rows.subList(0, chosenSplitIdx).toList()
+        val movedRowsRaw = tableSlice.rows.subList(chosenSplitIdx, tableSlice.rows.size)
+
+        val headLastBottom = headRows.last().let { it.yOffsetPx + it.heightPx }
+        val headY = if (prefixSlices.isEmpty()) contentTopPx else tableSlice.yPx
+        val headSlice = tableSlice.copy(
+            yPx = headY,
+            heightPx = headLastBottom,
+            rows = headRows,
+            truncationNoticeText = null,
+            truncationNoticeMeasured = null,
+            truncationNoticeOffsetYPx = 0,
+            truncationNoticeHeightPx = 0,
+        )
+
+        val tailRows = ArrayList<RenderedTableRow>(headerCount + movedRowsRaw.size)
+        var tailCurY = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) {
+            tableSlice.expandBarHeightPx
+        } else {
+            tableSlice.ruleWidthPx
+        }
+
+        if (tableSlice.renderMode != TableRenderMode.STACKED_CARDS && headerCount > 0) {
+            for (hIdx in 0 until headerCount) {
+                val hdr = tableSlice.rows[hIdx]
+                tailRows.add(
+                    hdr.copy(
+                        isRepeatedHeader = true,
+                        yOffsetPx = tailCurY,
+                    ),
+                )
+                tailCurY += hdr.heightPx
+            }
+        }
+        val tailGridTopY = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) {
+            tableSlice.expandBarHeightPx
+        } else {
+            0
+        }
+        val tailRepeatedHeaderH = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) {
+            tableSlice.expandBarHeightPx
+        } else if (headerCount > 0) {
+            tailCurY
+        } else {
+            0
+        }
+
+        for ((mIdx, row) in movedRowsRaw.withIndex()) {
+            val updatedCells = if (mIdx == 0 && row.cells.any { !it.hasTopRule }) {
+                row.cells.map { it.copy(hasTopRule = true) }
+            } else {
+                row.cells
+            }
+            tailRows.add(row.copy(yOffsetPx = tailCurY, cells = updatedCells))
+            tailCurY += row.heightPx
+        }
+
+        val tailNoticeOffsetY: Int
+        val tailNoticeH: Int
+        if (tableSlice.truncationNoticeMeasured != null) {
+            tailNoticeOffsetY = tailCurY + noticeGapPx
+            tailNoticeH = tableSlice.truncationNoticeHeightPx
+            tailCurY = tailNoticeOffsetY + tailNoticeH
+        } else {
+            tailNoticeOffsetY = 0
+            tailNoticeH = 0
+        }
+
+        val tailExpandRect = tableSlice.expandButtonRectPx?.let { rect ->
+            val btnH = rect.bottom - rect.top
+            val top = ((tableSlice.expandBarHeightPx - btnH) / 2).coerceAtLeast(0)
+            rect.copy(top = top, bottom = top + btnH)
+        }
+
+        val tailSlice = tableSlice.copy(
+            yPx = contentTopPx,
+            heightPx = tailCurY,
+            isContinuation = true,
+            repeatedHeaderRowCount = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) 0 else headerCount,
+            repeatedHeaderHeightPx = tailRepeatedHeaderH,
+            captionText = null,
+            captionMeasured = null,
+            captionOffsetYPx = 0,
+            captionHeightPx = 0,
+            gridTopOffsetYPx = tailGridTopY,
+            rows = tailRows,
+            truncationNoticeOffsetYPx = tailNoticeOffsetY,
+            truncationNoticeHeightPx = tailNoticeH,
+            expandButtonRectPx = tailExpandRect,
+        )
+
+        val tableBlock = doc.blocks.getOrNull(tableSlice.blockIndex) as? DocBlock.TableBlock
+        val blockBase = doc.blockStartOffsets.getOrElse(tableSlice.blockIndex) { targetBounds.charStart }
+        val midChar = if (tableBlock != null) {
+            val firstMovedRow = movedRowsRaw.first()
+            val firstCell = firstMovedRow.cells.firstOrNull { !it.isRowSpanPlaceholder }
+                ?: firstMovedRow.cells.firstOrNull()
+            val localInCell = if (firstCell?.measured != null && firstCell.firstLine > 0) {
+                firstCell.measured.getLineCharStart(firstCell.firstLine)
+            } else {
+                0
+            }
+            val localOffset = tableBlock.charOffsetForCell(
+                rowIndex = firstMovedRow.sourceRowIndex,
+                cellIndex = firstCell?.cellIndex?.coerceAtLeast(0) ?: 0,
+                inCellOffset = localInCell,
+            )
+            (blockBase + localOffset).coerceIn(targetBounds.charStart, targetBounds.charEnd)
+        } else {
+            targetBounds.charEnd
+        }
+
+        val headPage = PageBuilder(contentTopPx)
+        for (entry in prefixSlices) {
+            headPage.addSlice(
+                slice = entry.slice,
+                charStart = entry.charStart,
+                charEnd = entry.charEnd,
+                nextCursorY = entry.slice.yPx + entry.slice.heightPx,
+            )
+        }
+        headPage.addSlice(
+            slice = headSlice,
+            charStart = targetBounds.charStart,
+            charEnd = midChar,
+            nextCursorY = headY + headSlice.heightPx,
+        )
+
+        val tailPage = PageBuilder(contentTopPx)
+        tailPage.addSlice(
+            slice = tailSlice,
+            charStart = midChar,
+            charEnd = targetBounds.charEnd,
+            nextCursorY = contentTopPx + tailSlice.heightPx,
+        )
+
+        rawPages[lastIdx] = headPage
+        rawPages.add(tailPage)
+        return true
     }
 
     private fun trySplitTrailingTextSlice(
@@ -359,6 +582,13 @@ internal object PageFooterAndSpreadBalancer {
         DocBlock.HorizontalRule, DocBlock.ArticleHeaderRule, DocBlock.PageBreak, is DocBlock.ImageBlock -> ""
         is DocBlock.ArticleMeta -> block.text.plainText
         is DocBlock.EmbedBlock -> block.quoteBody?.plainText ?: block.title.orEmpty()
+        is DocBlock.TableBlock -> buildString {
+            block.caption?.plainText?.takeIf { it.isNotBlank() }?.let { append(it).append('\n') }
+            block.rows.forEachIndexed { rIdx, row ->
+                if (rIdx > 0) append('\n')
+                append(row.cells.filter { !it.isRowSpanPlaceholder }.joinToString(" | ") { it.text.plainText })
+            }
+        }
     }
 
     fun shiftSliceY(slice: PageSlice, deltaY: Int): PageSlice = when (slice) {
@@ -366,5 +596,6 @@ internal object PageFooterAndSpreadBalancer {
         is PageSlice.RuleSlice -> slice.copy(yPx = slice.yPx + deltaY)
         is PageSlice.ImageSlice -> slice.copy(yPx = slice.yPx + deltaY)
         is PageSlice.EmbedSlice -> slice.copy(yPx = slice.yPx + deltaY)
+        is PageSlice.TableSlice -> slice.copy(yPx = slice.yPx + deltaY)
     }
 }

@@ -211,6 +211,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         val styleFlags: Int,
         val textSizeBits: Int,
         val customFontGeneration: Long,
+        val tabularFigures: Boolean = false,
     )
 
     internal data class ResolvedMeasurementStyle(
@@ -224,39 +225,57 @@ class AndroidStaticLayoutMeasurer internal constructor(
 
     override fun forLayoutPass(): ParagraphMeasurer {
         val passPaintPool = HashMap<PaintKey, TextPaint>()
+        val passUserFonts = userFontsProvider()
         return object : ParagraphMeasurer {
             override fun measure(request: MeasureRequest): MeasuredParagraph =
-                measureInternal(request, passPaintPool)
+                measureInternal(request, passPaintPool, passUserFonts)
+
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+                measureIntrinsicWidthPxInternal(text, style, passPaintPool, passUserFonts)
         }
     }
 
     override fun measure(request: MeasureRequest): MeasuredParagraph =
-        measureInternal(request, paintPool = null)
+        measureInternal(request, paintPool = null, userFontsOverride = null)
 
-    internal fun resolveMeasurementStyle(request: MeasureRequest): ResolvedMeasurementStyle {
+    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+        measureIntrinsicWidthPxInternal(text, style, paintPool = null, userFontsOverride = null)
+
+    internal fun resolveMeasurementStyle(
+        request: MeasureRequest,
+        userFontsOverride: List<EInkFontFamily>? = null,
+    ): ResolvedMeasurementStyle = resolveMeasurementStyle(
+        style = request.style,
+        userFontsOverride = userFontsOverride,
+    )
+
+    internal fun resolveMeasurementStyle(
+        style: BlockTextStyle,
+        userFontsOverride: List<EInkFontFamily>? = null,
+    ): ResolvedMeasurementStyle {
         val baseStyle = when {
-            request.style.bold && request.style.italic -> Typeface.BOLD_ITALIC
-            request.style.bold -> Typeface.BOLD
-            request.style.italic -> Typeface.ITALIC
+            style.bold && style.italic -> Typeface.BOLD_ITALIC
+            style.bold -> Typeface.BOLD
+            style.italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        val userFonts = userFontsProvider()
+        val userFonts = userFontsOverride ?: userFontsProvider()
         val baseResolvedFont = EInkFontCatalog.resolveOrFallback(
-            fontId = request.style.fontId,
+            fontId = style.fontId,
             userFonts = userFonts,
-            fallbackId = request.style.fontFamily.defaultFontId,
+            fallbackId = style.fontFamily.defaultFontId,
         )
-        val (effectiveFontId, effectiveWeight) = if (request.style.isCodeBlock) {
+        val (effectiveFontId, effectiveWeight) = if (style.isCodeBlock) {
             if (baseResolvedFont.category == EInkFontCategory.MONO) {
-                baseResolvedFont.id to request.style.fontWeight
+                baseResolvedFont.id to style.fontWeight
             } else {
                 EInkFontCatalog.DEFAULT_READING_MONO_ID to EInkFontWeight.REGULAR
             }
         } else {
-            baseResolvedFont.id to request.style.fontWeight
+            baseResolvedFont.id to style.fontWeight
         }
         val (codeFontId, codeFontWeight) = if (baseResolvedFont.category == EInkFontCategory.MONO) {
-            baseResolvedFont.id to request.style.fontWeight
+            baseResolvedFont.id to style.fontWeight
         } else {
             EInkFontCatalog.DEFAULT_READING_MONO_ID to EInkFontWeight.REGULAR
         }
@@ -266,7 +285,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             effectiveWeight = effectiveWeight,
             codeFontId = codeFontId,
             codeFontWeight = codeFontWeight,
-            generation = request.style.customFontGeneration,
+            generation = style.customFontGeneration,
         )
     }
 
@@ -274,6 +293,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
         resolvedStyle: ResolvedMeasurementStyle,
         textSizePx: Float,
         paintPool: MutableMap<PaintKey, TextPaint>?,
+        tabularFigures: Boolean = false,
+        userFontsOverride: List<EInkFontFamily>? = null,
     ): TextPaint {
         if (paintPool == null) {
             return createTextPaint(
@@ -282,6 +303,8 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 baseStyle = resolvedStyle.baseStyle,
                 textSizePx = textSizePx,
                 customFontGeneration = resolvedStyle.generation,
+                tabularFigures = tabularFigures,
+                userFontsOverride = userFontsOverride,
             )
         }
         val key = PaintKey(
@@ -290,6 +313,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             styleFlags = resolvedStyle.baseStyle,
             textSizeBits = textSizePx.toRawBits(),
             customFontGeneration = resolvedStyle.generation,
+            tabularFigures = tabularFigures,
         )
         return paintPool.getOrPut(key) {
             createTextPaint(
@@ -298,17 +322,75 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 baseStyle = resolvedStyle.baseStyle,
                 textSizePx = textSizePx,
                 customFontGeneration = resolvedStyle.generation,
+                tabularFigures = tabularFigures,
+                userFontsOverride = userFontsOverride,
             )
         }
+    }
+
+    private fun measureIntrinsicWidthPxInternal(
+        text: RichText,
+        style: BlockTextStyle,
+        paintPool: MutableMap<PaintKey, TextPaint>?,
+        userFontsOverride: List<EInkFontFamily>?,
+    ): Int {
+        if (text.plainText.isEmpty()) return 0
+        val resolvedStyle = resolveMeasurementStyle(style = style, userFontsOverride = userFontsOverride)
+        val paint = obtainTextPaint(
+            resolvedStyle = resolvedStyle,
+            textSizePx = style.textSizePx,
+            paintPool = paintPool,
+            tabularFigures = style.tabularFigures,
+            userFontsOverride = userFontsOverride,
+        )
+        val spannable = buildSpannable(
+            rich = text,
+            baseFontId = resolvedStyle.effectiveFontId,
+            baseFontWeight = resolvedStyle.effectiveWeight,
+            baseStyle = resolvedStyle.baseStyle,
+            codeFontId = resolvedStyle.codeFontId,
+            codeFontWeight = resolvedStyle.codeFontWeight,
+            customFontGeneration = resolvedStyle.generation,
+            firstLineIndentPx = 0,
+            hangingIndentPx = 0,
+            applyPublisherTextSizing = style.applyPublisherTextSizing,
+            applyPublisherTextTransform = style.applyPublisherTextTransform,
+            applyPublisherTextDecorations = style.applyPublisherTextDecorations,
+            userFontsOverride = userFontsOverride,
+        )
+        val len = spannable.length
+        if (len == 0) return 0
+        var maxW = 0
+        var start = 0
+        while (start < len) {
+            val nl = spannable.indexOf('\n', startIndex = start)
+            val end = if (nl < 0) len else nl
+            if (end > start) {
+                val lineW = kotlin.math.ceil(Layout.getDesiredWidth(spannable, start, end, paint).toDouble())
+                    .toInt()
+                    .coerceAtLeast(0)
+                if (lineW > maxW) maxW = lineW
+            }
+            if (nl < 0) break
+            start = nl + 1
+        }
+        return maxW
     }
 
     private fun measureInternal(
         request: MeasureRequest,
         paintPool: MutableMap<PaintKey, TextPaint>?,
+        userFontsOverride: List<EInkFontFamily>? = null,
     ): MeasuredParagraph {
         val width = request.maxWidthPx.coerceAtLeast(32)
-        val resolvedStyle = resolveMeasurementStyle(request)
-        val paint = obtainTextPaint(resolvedStyle, request.style.textSizePx, paintPool)
+        val resolvedStyle = resolveMeasurementStyle(request, userFontsOverride = userFontsOverride)
+        val paint = obtainTextPaint(
+            resolvedStyle = resolvedStyle,
+            textSizePx = request.style.textSizePx,
+            paintPool = paintPool,
+            tabularFigures = request.style.tabularFigures,
+            userFontsOverride = userFontsOverride,
+        )
 
         val spannable = buildSpannable(
             rich = request.text,
@@ -323,6 +405,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
             applyPublisherTextSizing = request.style.applyPublisherTextSizing,
             applyPublisherTextTransform = request.style.applyPublisherTextTransform,
             applyPublisherTextDecorations = request.style.applyPublisherTextDecorations,
+            userFontsOverride = userFontsOverride,
         )
         val effectiveAlignment = request.style.alignment
         val justify = request.style.justify &&
@@ -372,14 +455,16 @@ class AndroidStaticLayoutMeasurer internal constructor(
         baseStyle: Int,
         textSizePx: Float,
         customFontGeneration: Long,
+        tabularFigures: Boolean = false,
+        userFontsOverride: List<EInkFontFamily>? = null,
     ): TextPaint = TextPaint(
         Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG,
     ).apply {
         hinting = Paint.HINTING_OFF
         isElegantTextHeight = false
-        fontFeatureSettings = "kern, liga"
+        fontFeatureSettings = if (tabularFigures) "kern, liga, tnum" else "kern, liga"
         textSize = textSizePx
-        typeface = resolveTypefaceOrNull(fontId, fontWeight, baseStyle, customFontGeneration)
+        typeface = resolveTypefaceOrNull(fontId, fontWeight, baseStyle, customFontGeneration, userFontsOverride)
     }
 
     internal fun resolveTypefaceOrNull(
@@ -387,10 +472,11 @@ class AndroidStaticLayoutMeasurer internal constructor(
         fontWeight: EInkFontWeight,
         style: Int,
         customFontGeneration: Long = 0L,
+        userFontsOverride: List<EInkFontFamily>? = null,
     ): Typeface? {
         val family = EInkFontCatalog.resolveOrFallback(
             fontId = fontId,
-            userFonts = userFontsProvider(),
+            userFonts = userFontsOverride ?: userFontsProvider(),
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
         val effectiveGen = if (family.isUserFont) customFontGeneration else 0L
@@ -480,6 +566,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
         applyPublisherTextTransform: Boolean = false,
         applyPublisherTextDecorations: Boolean = false,
         onSpanAdded: ((Any, Int, Int) -> Unit)? = null,
+        userFontsOverride: List<EInkFontFamily>? = null,
     ): SpannableStringBuilder {
         val hasBold = rich.spans.any {
             it.style == InlineStyle.BOLD && (!it.fromCss || applyPublisherTextDecorations)
@@ -493,6 +580,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 fontWeight = baseFontWeight,
                 style = (baseStyle or Typeface.BOLD) and Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
+                userFontsOverride = userFontsOverride,
             )
         } else {
             null
@@ -503,6 +591,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 fontWeight = baseFontWeight,
                 style = (baseStyle or Typeface.ITALIC) and Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
+                userFontsOverride = userFontsOverride,
             )
         } else {
             null
@@ -513,6 +602,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 fontWeight = baseFontWeight,
                 style = Typeface.BOLD_ITALIC,
                 customFontGeneration = customFontGeneration,
+                userFontsOverride = userFontsOverride,
             )
         } else {
             null
@@ -603,6 +693,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                         fontWeight = codeFontWeight,
                         style = Typeface.NORMAL,
                         customFontGeneration = customFontGeneration,
+                        userFontsOverride = userFontsOverride,
                     )
                     addSpan(ResolvedTypefaceSpan(monoTf, overrideFamily = true), s, e)
                 }
@@ -1084,17 +1175,45 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
+        ): FootnoteHitMatch? = findFootnoteMatchAt(
+            measuredParagraph = slice.measuredParagraph,
+            firstLine = slice.firstLine,
+            lastLine = slice.lastLine,
+            xPx = slice.xPx,
+            yPx = slice.yPx,
+            widthPx = slice.widthPx,
+            heightPx = slice.heightPx,
+            footnotes = slice.footnotes,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
+
+        internal fun findFootnoteMatchAt(
+            measuredParagraph: MeasuredParagraph,
+            firstLine: Int,
+            lastLine: Int,
+            xPx: Int,
+            yPx: Int,
+            widthPx: Int,
+            heightPx: Int,
+            footnotes: List<InlineFootnoteSpan>,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
         ): FootnoteHitMatch? {
-            if (slice.footnotes.isEmpty()) return null
+            if (footnotes.isEmpty()) return null
             val match = findClosestSpanMatchAt(
-                measuredParagraph = slice.measuredParagraph,
-                firstLine = slice.firstLine,
-                lastLine = slice.lastLine,
-                xPx = slice.xPx,
-                yPx = slice.yPx,
-                widthPx = slice.widthPx,
-                heightPx = slice.heightPx,
-                items = slice.footnotes,
+                measuredParagraph = measuredParagraph,
+                firstLine = firstLine,
+                lastLine = lastLine,
+                xPx = xPx,
+                yPx = yPx,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                items = footnotes,
                 itemRange = { it.start to it.end },
                 tapX = tapX,
                 tapY = tapY,
@@ -1110,17 +1229,45 @@ class AndroidStaticLayoutMeasurer internal constructor(
             tapY: Float,
             horizontalSlopPx: Float = 1f,
             verticalSlopPx: Float = 0f,
+        ): BacklinkHitMatch? = findBacklinkMatchAt(
+            measuredParagraph = slice.measuredParagraph,
+            firstLine = slice.firstLine,
+            lastLine = slice.lastLine,
+            xPx = slice.xPx,
+            yPx = slice.yPx,
+            widthPx = slice.widthPx,
+            heightPx = slice.heightPx,
+            backlinks = slice.backlinks,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+        )
+
+        internal fun findBacklinkMatchAt(
+            measuredParagraph: MeasuredParagraph,
+            firstLine: Int,
+            lastLine: Int,
+            xPx: Int,
+            yPx: Int,
+            widthPx: Int,
+            heightPx: Int,
+            backlinks: List<InlineBacklinkSpan>,
+            tapX: Float,
+            tapY: Float,
+            horizontalSlopPx: Float = 1f,
+            verticalSlopPx: Float = 0f,
         ): BacklinkHitMatch? {
-            if (slice.backlinks.isEmpty()) return null
+            if (backlinks.isEmpty()) return null
             val match = findClosestSpanMatchAt(
-                measuredParagraph = slice.measuredParagraph,
-                firstLine = slice.firstLine,
-                lastLine = slice.lastLine,
-                xPx = slice.xPx,
-                yPx = slice.yPx,
-                widthPx = slice.widthPx,
-                heightPx = slice.heightPx,
-                items = slice.backlinks,
+                measuredParagraph = measuredParagraph,
+                firstLine = firstLine,
+                lastLine = lastLine,
+                xPx = xPx,
+                yPx = yPx,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                items = backlinks,
                 itemRange = { it.start to it.end },
                 tapX = tapX,
                 tapY = tapY,

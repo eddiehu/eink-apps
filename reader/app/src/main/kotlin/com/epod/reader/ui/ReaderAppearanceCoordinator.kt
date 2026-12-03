@@ -112,8 +112,10 @@ internal class ReaderAppearanceCoordinator(
             ) { darkIcon, footerModes, paginationModes, cpmByTab, nonEInkMode ->
                 SecondaryPrefSnapshot(darkIcon, footerModes, paginationModes, cpmByTab, nonEInkMode)
             }.collect { prefs ->
+                var needsRelayout = false
                 updateState { cur ->
-                    applyResolvedReaderModes(
+                    val prevPaginated = cur.isEffectiveReaderPaginated
+                    val resolved = applyResolvedReaderModes(
                         state = cur.copy(
                             darkAppIcon = prefs.darkAppIcon,
                             nonEInkMode = prefs.nonEInkMode,
@@ -122,6 +124,15 @@ internal class ReaderAppearanceCoordinator(
                         paginationModes = prefs.readerPaginationModes,
                         readingRates = prefs.readingCharsPerMinuteByTab,
                     )
+                    if (resolved.isEffectiveReaderPaginated != prevPaginated ||
+                        resolved.formatting != cur.formatting
+                    ) {
+                        needsRelayout = true
+                    }
+                    resolved
+                }
+                if (needsRelayout) {
+                    onFormattingChanged()
                 }
             }
         }

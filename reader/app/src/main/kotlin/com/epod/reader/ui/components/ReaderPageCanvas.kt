@@ -23,7 +23,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -50,6 +52,7 @@ import com.epod.reader.engine.EmbedCardMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.computePageQuoteBarRuns
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +73,11 @@ internal data class ReaderDrawPaints(
     val embedUrlPaint: TextPaint,
     val embedMetaPaint: TextPaint,
     val embedBodyFallbackPaint: TextPaint,
+    val tableMetaPaint: TextPaint,
+    val tableExpandButtonPaint: TextPaint,
+    val tableFallbackCellPaint: TextPaint,
+    val tableFallbackHeaderPaint: TextPaint,
+    val tableFallbackCaptionPaint: TextPaint,
 )
 
 @Composable
@@ -157,6 +165,47 @@ internal fun rememberReaderDrawPaints(
             textSize = (bodyTextSizePx * 0.94f).coerceAtLeast(10f)
         }
     }
+    val tableTextSizePx = (bodyTextSizePx * 0.85f).coerceAtLeast(10f)
+    val tableMetaPaint = remember(secondaryInkArgb, embedMetrics.smallTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = secondaryInkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            textSize = embedMetrics.smallTextSizePx
+        }
+    }
+    val tableExpandButtonPaint = remember(inkArgb, bodyTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            textSize = (bodyTextSizePx * 0.78f).coerceAtLeast(10f)
+        }
+    }
+    val tableFallbackCellPaint = remember(inkArgb, tableTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            textSize = tableTextSizePx
+        }
+    }
+    val tableFallbackHeaderPaint = remember(inkArgb, tableTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = inkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            textSize = tableTextSizePx
+        }
+    }
+    val tableFallbackCaptionPaint = remember(secondaryInkArgb, tableTextSizePx) {
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = secondaryInkArgb
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            fontFeatureSettings = "tnum"
+            textSize = tableTextSizePx
+        }
+    }
     return remember(
         inkArgb,
         secondaryInkArgb,
@@ -170,6 +219,11 @@ internal fun rememberReaderDrawPaints(
         embedUrlPaint,
         embedMetaPaint,
         embedBodyFallbackPaint,
+        tableMetaPaint,
+        tableExpandButtonPaint,
+        tableFallbackCellPaint,
+        tableFallbackHeaderPaint,
+        tableFallbackCaptionPaint,
     ) {
         ReaderDrawPaints(
             inkArgb = inkArgb,
@@ -184,6 +238,11 @@ internal fun rememberReaderDrawPaints(
             embedUrlPaint = embedUrlPaint,
             embedMetaPaint = embedMetaPaint,
             embedBodyFallbackPaint = embedBodyFallbackPaint,
+            tableMetaPaint = tableMetaPaint,
+            tableExpandButtonPaint = tableExpandButtonPaint,
+            tableFallbackCellPaint = tableFallbackCellPaint,
+            tableFallbackHeaderPaint = tableFallbackHeaderPaint,
+            tableFallbackCaptionPaint = tableFallbackCaptionPaint,
         )
     }
 }
@@ -222,6 +281,10 @@ internal sealed interface PageTapHit {
         val targetBlockIndex: Int,
         val targetCharOffset: Int,
     ) : PageTapHit
+
+    data class TableViewer(
+        val blockIndex: Int,
+    ) : PageTapHit
 }
 
 internal fun findPageLinkOrEmbedUrl(
@@ -253,6 +316,7 @@ internal fun findPageLinkOrEmbedHit(
         verticalSlopPx = verticalSlopPx,
         includeFootnotesAndBacklinks = false,
         includeExternalLinks = true,
+        includeTableViewer = false,
     ) as? PageTapHit.ExternalLink ?: return null
     return PageLinkHit(url = hit.url, isArticleTitleLink = hit.isArticleTitleLink)
 }
@@ -267,6 +331,8 @@ internal fun findPageTapHit(
     footnoteVerticalSlopPx: Float = verticalSlopPx,
     includeFootnotesAndBacklinks: Boolean = true,
     includeExternalLinks: Boolean = true,
+    includeTableViewer: Boolean = true,
+    density: Float = 1.5f,
 ): PageTapHit? {
     if (includeExternalLinks) {
         val embedHit = page.items
@@ -284,7 +350,7 @@ internal fun findPageTapHit(
                     measuredParagraph = embedHit.measuredBody,
                     firstLine = embedHit.bodyFirstLine,
                     lastLine = embedHit.bodyLastLine,
-                    xPx = embedHit.xPx + embedHit.paddingPx,
+                    xPx = embedEmbedX(embedHit),
                     yPx = embedHit.yPx + embedHit.bodyTopOffsetPx,
                     widthPx = innerW,
                     heightPx = embedHit.bodyHeightPx,
@@ -316,10 +382,28 @@ internal fun findPageTapHit(
         }
     }
 
-    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
-    if (textSlices.isEmpty()) return null
+    val tableSlices = page.items.filterIsInstance<PageSlice.TableSlice>()
+    if (includeTableViewer && tableSlices.isNotEmpty()) {
+        for (slice in tableSlices) {
+            val viewerHit = findTableSliceTapHit(
+                slice = slice,
+                tapX = tapX,
+                tapY = tapY,
+                includeFootnotesAndBacklinks = false,
+                includeExternalLinks = false,
+                includeTableViewer = true,
+                density = density,
+            )
+            if (viewerHit is PageTapHit.TableViewer) {
+                return viewerHit
+            }
+        }
+    }
 
-    fun bestTextHit(
+    val textSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
+    if (textSlices.isEmpty() && tableSlices.isEmpty()) return null
+
+    fun bestTextOrTableHit(
         fnHSlop: Float,
         fnVSlop: Float,
         linkHSlop: Float,
@@ -378,17 +462,43 @@ internal fun findPageTapHit(
                 }
             }
         }
+        for (slice in tableSlices) {
+            findTableSliceTapHit(
+                slice = slice,
+                tapX = tapX,
+                tapY = tapY,
+                horizontalSlopPx = linkHSlop,
+                verticalSlopPx = linkVSlop,
+                footnoteHorizontalSlopPx = fnHSlop,
+                footnoteVerticalSlopPx = fnVSlop,
+                includeFootnotesAndBacklinks = includeFootnotesAndBacklinks,
+                includeExternalLinks = includeExternalLinks,
+                includeTableViewer = false,
+                density = density,
+            )?.let { tableHit ->
+                val prio = when (tableHit) {
+                    is PageTapHit.Footnote -> 0
+                    is PageTapHit.Backlink -> 1
+                    is PageTapHit.ExternalLink -> 2
+                    is PageTapHit.TableViewer -> -1
+                }
+                if (bestHit == null || prio < bestPriority) {
+                    bestHit = tableHit
+                    bestPriority = prio
+                }
+            }
+        }
         return bestHit
     }
 
-    bestTextHit(fnHSlop = 1f, fnVSlop = 0f, linkHSlop = 1f, linkVSlop = 0f)?.let { return it }
+    bestTextOrTableHit(fnHSlop = 1f, fnVSlop = 0f, linkHSlop = 1f, linkVSlop = 0f)?.let { return it }
 
     val hasSlop = horizontalSlopPx > 1f ||
         verticalSlopPx > 0f ||
         footnoteHorizontalSlopPx > 1f ||
         footnoteVerticalSlopPx > 0f
     if (hasSlop) {
-        return bestTextHit(
+        return bestTextOrTableHit(
             fnHSlop = maxOf(1f, footnoteHorizontalSlopPx),
             fnVSlop = maxOf(0f, footnoteVerticalSlopPx),
             linkHSlop = maxOf(1f, horizontalSlopPx),
@@ -397,6 +507,8 @@ internal fun findPageTapHit(
     }
     return null
 }
+
+private fun embedEmbedX(slice: PageSlice.EmbedSlice): Int = slice.xPx + slice.paddingPx
 
 internal fun tryHandlePageLinkOrEmbedTap(
     context: Context,
@@ -432,6 +544,14 @@ internal fun ReaderPageView(
     loadAnimatedMediaFile: suspend (String, String?) -> File?,
     modifier: Modifier = Modifier,
     isScrollableMode: Boolean = false,
+    wideTableScrollOffsets: SnapshotStateMap<Int, Int>? = null,
+    showOverlay: Boolean = false,
+    allowLinkActionSheetWithoutBrowser: Boolean = false,
+    onToggleOverlay: () -> Unit = {},
+    onOpenTableViewer: (Int) -> Unit = {},
+    onOpenFootnote: (String) -> Unit = {},
+    onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
+    onOpenLink: (String) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -497,6 +617,21 @@ internal fun ReaderPageView(
                         slice.footerMeta?.trim()?.takeIf { it.isNotEmpty() },
                         slice.displayUrl.trim().takeIf { it.isNotEmpty() },
                     ).joinToString(": ")
+                    is PageSlice.TableSlice -> buildString {
+                        slice.captionText?.plainText?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            append(it)
+                            append('\n')
+                        }
+                        for (row in slice.rows) {
+                            val rowStr = row.cells
+                                .filter { !it.isRowSpanPlaceholder && it.text.plainText.isNotBlank() }
+                                .joinToString(" | ") { it.text.plainText.trim() }
+                            if (rowStr.isNotEmpty()) {
+                                append(rowStr)
+                                append('\n')
+                            }
+                        }
+                    }.trim().ifEmpty { "Table (${slice.columnCount} columns)" }
                 }
             }
             .joinToString("\n")
@@ -507,6 +642,7 @@ internal fun ReaderPageView(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .semantics { contentDescription = pageAccessibilitySummary },
         ) {
             translate(left = 0f, top = -trimTopPx.toFloat()) {
@@ -662,6 +798,35 @@ internal fun ReaderPageView(
                                 bodyFallbackPaint = paints.embedBodyFallbackPaint,
                             )
                         }
+
+                        is PageSlice.TableSlice -> {
+                            val useWideOverlay = isScrollableMode &&
+                                nonEInkMode &&
+                                slice.renderMode == TableRenderMode.WIDE_SCROLL_GRID &&
+                                wideTableScrollOffsets != null
+                            drawTableSlice(
+                                slice = slice,
+                                trimTopPx = trimTopPx,
+                                isScrollableMode = isScrollableMode,
+                                isTonal = style.isTonal,
+                                backgroundColor = colors.background,
+                                surfaceSubtleColor = colors.surfaceSubtle,
+                                borderColor = colors.border,
+                                dividerColor = colors.divider,
+                                inkColor = colors.ink,
+                                accentColor = colors.accent,
+                                inkArgb = paints.inkArgb,
+                                secondaryInkArgb = paints.secondaryInkArgb,
+                                linkColorArgb = paints.accentArgb,
+                                footnotePillColors = paints.footnotePillColors,
+                                metaPaint = paints.tableMetaPaint,
+                                expandButtonPaint = paints.tableExpandButtonPaint,
+                                fallbackCellPaint = paints.tableFallbackCellPaint,
+                                fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
+                                fallbackCaptionPaint = paints.tableFallbackCaptionPaint,
+                                skipWideBodyAndStationaryHeader = useWideOverlay,
+                            )
+                        }
                     }
                 }
             }
@@ -679,6 +844,31 @@ internal fun ReaderPageView(
                         shouldPlay = shouldPlayAnimation,
                         loadAnimatedMediaFile = loadAnimatedMediaFile,
                     )
+                }
+            }
+
+            if (isScrollableMode && wideTableScrollOffsets != null) {
+                val wideSlices = page.items
+                    .filterIsInstance<PageSlice.TableSlice>()
+                    .filter { it.renderMode == TableRenderMode.WIDE_SCROLL_GRID }
+                for ((idx, slice) in wideSlices.withIndex()) {
+                    key(slice.blockIndex, idx) {
+                        WideTableHorizontalOverlay(
+                            slice = slice,
+                            trimTopPx = trimTopPx,
+                            isScrollableMode = true,
+                            paints = paints,
+                            canOpenExternalUrls = canOpenExternalUrls,
+                            allowLinkActionSheetWithoutBrowser = allowLinkActionSheetWithoutBrowser,
+                            showOverlay = showOverlay,
+                            sharedHorizontalScrollOffsets = wideTableScrollOffsets,
+                            onToggleOverlay = onToggleOverlay,
+                            onOpenTableViewer = onOpenTableViewer,
+                            onOpenFootnote = onOpenFootnote,
+                            onJumpToBacklink = onJumpToBacklink,
+                            onOpenLink = onOpenLink,
+                        )
+                    }
                 }
             }
         }

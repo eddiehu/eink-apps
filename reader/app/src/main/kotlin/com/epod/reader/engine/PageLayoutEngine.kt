@@ -36,9 +36,45 @@ data class BlockTextStyle(
     val applyPublisherTextSizing: Boolean = false,
     val applyPublisherTextTransform: Boolean = false,
     val applyPublisherTextDecorations: Boolean = false,
+    val tabularFigures: Boolean = false,
 ) {
     val centerAlign: Boolean
         get() = alignment == BlockAlignment.CENTER
+}
+
+internal fun resolveTextBlockStyle(
+    formatting: ReaderFormatting,
+    textSizePx: Float,
+    lineHeightMultiplier: Float,
+    bold: Boolean = false,
+    italic: Boolean = false,
+    justify: Boolean = false,
+    isCodeBlock: Boolean = false,
+    alignment: BlockAlignment = BlockAlignment.NORMAL,
+    firstLineIndentPx: Int = 0,
+    hangingIndentPx: Int = 0,
+    tabularFigures: Boolean = false,
+): BlockTextStyle {
+    val opts = formatting.publisherStyles
+    return BlockTextStyle(
+        fontFamily = if (isCodeBlock) ReaderFontFamily.MONO else formatting.fontFamily,
+        textSizePx = textSizePx,
+        lineHeightMultiplier = lineHeightMultiplier,
+        bold = bold,
+        italic = italic,
+        justify = justify,
+        isCodeBlock = isCodeBlock,
+        fontId = formatting.fontId,
+        fontWeight = formatting.fontWeight,
+        customFontGeneration = formatting.customFontGeneration,
+        alignment = alignment,
+        firstLineIndentPx = firstLineIndentPx,
+        hangingIndentPx = hangingIndentPx,
+        applyPublisherTextSizing = if (isCodeBlock) false else opts.textSizing,
+        applyPublisherTextTransform = if (isCodeBlock) false else opts.textTransform,
+        applyPublisherTextDecorations = if (isCodeBlock) false else opts.textDecorations,
+        tabularFigures = tabularFigures,
+    )
 }
 
 data class MeasureRequest(
@@ -63,7 +99,70 @@ interface MeasuredParagraph {
 interface ParagraphMeasurer {
     fun measure(request: MeasureRequest): MeasuredParagraph
     fun forLayoutPass(): ParagraphMeasurer = this
+
+    /**
+     * Returns the widest single unwrapped line of [text] under [style] in pixels.
+     * Implementations MUST NOT call Android StaticLayout directly inside unit-test doubles.
+     */
+    fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int = 0
 }
+
+enum class TableRenderMode {
+    /** Columns fit within pane width -> crisp multi-column grid. */
+    GRID,
+    /** Wide table in Non-E-Ink continuous scroll -> virtual width scrolled inline via HorizontalScroll. */
+    WIDE_SCROLL_GRID,
+    /** Wide table in E-Ink or paginated mode -> ruled per-row cards + [View table] affordance. */
+    STACKED_CARDS,
+}
+
+data class RenderedTableCell(
+    val rowIndex: Int,
+    val cellIndex: Int,
+    val colStart: Int,
+    val colSpan: Int,
+    val isHeader: Boolean,
+    val isRowSpanPlaceholder: Boolean,
+    val align: BlockAlignment,
+    /** Relative to virtual table left (0 for stacked-card fields). */
+    val xOffsetPx: Int,
+    /** Relative to RenderedTableRow.yOffsetPx. */
+    val yOffsetPx: Int,
+    val boxWidthPx: Int,
+    val boxHeightPx: Int,
+    val textPadLeftPx: Int,
+    val textPadTopPx: Int,
+    val textWidthPx: Int,
+    val text: RichText,
+    val measured: MeasuredParagraph?,
+    val firstLine: Int = 0,
+    val lastLine: Int = -1,
+    val hasTopRule: Boolean = true,
+    /** Stacked-card label (column header RichText, or null for card title row). */
+    val stackedLabelText: RichText? = null,
+    val stackedLabelMeasured: MeasuredParagraph? = null,
+    val stackedLabelWidthPx: Int = 0,
+    val stackedValueOffsetX: Int = 0,
+)
+
+data class RenderedTableRow(
+    val sourceRowIndex: Int,
+    val isHeaderRow: Boolean,
+    val isFooterRow: Boolean,
+    val isRepeatedHeader: Boolean,
+    val isRowSplitContinuation: Boolean = false,
+    /** Relative to TableSlice.yPx. */
+    val yOffsetPx: Int,
+    val heightPx: Int,
+    val cells: List<RenderedTableCell>,
+)
+
+data class RelativeRectPx(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
 
 sealed interface PageSlice {
     val blockIndex: Int
@@ -148,6 +247,40 @@ sealed interface PageSlice {
         val bodyPlainText: String? = null,
         val bodyLinks: List<InlineLinkSpan> = emptyList(),
     ) : PageSlice
+
+    data class TableSlice(
+        override val blockIndex: Int,
+        override val xPx: Int,
+        override val yPx: Int,
+        override val widthPx: Int,
+        override val heightPx: Int,
+        val renderMode: TableRenderMode,
+        val virtualWidthPx: Int,
+        val columnCount: Int,
+        val columnWidthsPx: List<Int>,
+        val columnOffsetsPx: List<Int>,
+        val ruleWidthPx: Int,
+        val headerDividerHeightPx: Int,
+        val isWideTable: Boolean,
+        val isContinuation: Boolean,
+        val repeatedHeaderRowCount: Int,
+        val repeatedHeaderHeightPx: Int,
+        val captionText: RichText? = null,
+        val captionMeasured: MeasuredParagraph? = null,
+        val captionOffsetYPx: Int = 0,
+        val captionHeightPx: Int = 0,
+        val gridTopOffsetYPx: Int = 0,
+        val rows: List<RenderedTableRow>,
+        val truncationNoticeText: String? = null,
+        val truncationNoticeMeasured: MeasuredParagraph? = null,
+        val truncationNoticeOffsetYPx: Int = 0,
+        val truncationNoticeHeightPx: Int = 0,
+        /** Emitted on every STACKED_CARDS slice (and stationary header on WIDE_SCROLL_GRID slice 0 if wide). */
+        val expandButtonRectPx: RelativeRectPx? = null,
+        val expandBarHeightPx: Int = 0,
+        val expandButtonLabel: String? = null,
+        val expandHeaderMetaText: String? = null,
+    ) : PageSlice
 }
 
 /** Deterministic embed-card text metrics shared by layout (Run 1) and drawing (Run 2). */
@@ -214,6 +347,7 @@ data class PaginatedDocument(
     val pages: List<RenderedPage>,
     val chapterStartPages: List<Int> = listOf(0),
     val layoutMetrics: PageLayoutMetrics = PageLayoutMetrics(),
+    val contentStamp: Int = 0,
 ) {
     val pageCount: Int
         get() = pages.size
@@ -327,6 +461,7 @@ class PageLayoutEngine(
         val cutoutInsets: DisplayCutoutInsets,
         val dualPane: Boolean,
         val centerGutterDpBits: Int,
+        val enableWideTableHorizontalScroll: Boolean,
     )
 
     private val lruCache = LinkedHashMap<CacheKey, PaginatedDocument>(16, 0.75f, true)
@@ -344,6 +479,7 @@ class PageLayoutEngine(
         cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
         dualPane: Boolean = false,
         centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
+        enableWideTableHorizontalScroll: Boolean = false,
     ): PaginatedDocument {
         val safeWidth = viewportWidthPx.coerceAtLeast(160)
         val safeHeight = viewportHeightPx.coerceAtLeast(200)
@@ -362,6 +498,7 @@ class PageLayoutEngine(
             cutoutInsets = cutoutInsets,
             dualPane = dualPane,
             centerGutterDpBits = safeCenterGutterDp.toRawBits(),
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
         )
         synchronized(lruCache) {
             lruCache[key]?.let { return it }
@@ -390,9 +527,11 @@ class PageLayoutEngine(
             density = density.coerceAtLeast(0.5f),
             scaledDensity = scaledDensity.coerceAtLeast(0.5f),
             finalPageFooterReservePx = safeFooterReserve,
+            contentStamp = contentStamp,
             cutoutInsets = cutoutInsets,
             dualPane = dualPane,
             centerGutterDp = safeCenterGutterDp,
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
         )
         synchronized(lruCache) {
             if (maxCachedLayouts <= 0) {
@@ -463,9 +602,11 @@ class PageLayoutEngine(
         density: Float,
         scaledDensity: Float,
         finalPageFooterReservePx: Int,
+        contentStamp: Int,
         cutoutInsets: DisplayCutoutInsets,
         dualPane: Boolean,
         centerGutterDp: Float,
+        enableWideTableHorizontalScroll: Boolean,
     ): PaginatedDocument {
         val symCutoutHPx = maxOf(cutoutInsets.leftPx.coerceAtLeast(0), cutoutInsets.rightPx.coerceAtLeast(0))
         val cutoutTopPx = cutoutInsets.topPx.coerceAtLeast(0)
@@ -561,6 +702,7 @@ class PageLayoutEngine(
                 totalChars = doc.totalChars,
                 pages = listOf(emptyPage),
                 layoutMetrics = layoutMetrics,
+                contentStamp = contentStamp,
             )
         }
 
@@ -569,11 +711,12 @@ class PageLayoutEngine(
         val passMeasurer = measurer.forLayoutPass()
         val explicitBreakStartPages = LinkedHashSet<Int>().apply { add(0) }
 
-        fun commitCurrentPageAndReset() {
+        fun commitCurrentPageAndReset(): PageBuilder {
             if (currentPage.items.isNotEmpty()) {
                 rawPages.add(currentPage)
                 currentPage = PageBuilder(contentTopPx)
             }
+            return currentPage
         }
 
         for ((blockIndex, block) in doc.blocks.withIndex()) {
@@ -869,6 +1012,28 @@ class PageLayoutEngine(
                     }
                 }
 
+                is DocBlock.TableBlock -> {
+                    currentPage = TableLayoutEngine.layoutTable(
+                        blockIndex = blockIndex,
+                        table = block,
+                        blockGlobalStart = blockGlobalStart,
+                        blockGlobalEnd = blockGlobalEnd,
+                        measurer = passMeasurer,
+                        contentLeftPx = contentLeftPx,
+                        contentWidthPx = contentWidthPx,
+                        contentTopPx = contentTopPx,
+                        contentBottomLimitPx = contentBottomLimitPx,
+                        enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+                        formatting = formatting,
+                        bodyTextSizePx = bodyTextSizePx,
+                        paragraphGapPx = paragraphGapPx,
+                        density = density,
+                        scaledDensity = scaledDensity,
+                        currentPage = currentPage,
+                        commitCurrentPageAndReset = ::commitCurrentPageAndReset,
+                    )
+                }
+
                 is DocBlock.Heading,
                 is DocBlock.ArticleMeta,
                 is DocBlock.Paragraph,
@@ -1069,6 +1234,7 @@ class PageLayoutEngine(
             pages = finalPages,
             chapterStartPages = chapterStartPagesSet.sorted(),
             layoutMetrics = layoutMetrics,
+            contentStamp = contentStamp,
         )
     }
 
@@ -1665,6 +1831,38 @@ class PageLayoutEngine(
                         h = hashLinks(h, block.text.links)
                         h = hashFootnotes(h, block.text.footnotes)
                         h = hashBacklinks(h, block.text.backlinks)
+                    }
+                    is DocBlock.TableBlock -> {
+                        h = 31 * h + (block.caption?.plainText?.hashCode() ?: 0)
+                        if (block.caption != null) {
+                            h = hashSpans(h, block.caption.spans)
+                            h = hashLinks(h, block.caption.links)
+                            h = hashFootnotes(h, block.caption.footnotes)
+                            h = hashBacklinks(h, block.caption.backlinks)
+                        }
+                        h = 31 * h + block.columnCount
+                        h = 31 * h + if (block.hasExplicitHeader) 1 else 0
+                        h = 31 * h + if (block.truncatedByCap) 1 else 0
+                        for (align in block.columnAlignments) {
+                            h = 31 * h + align.ordinal
+                        }
+                        h = 31 * h + block.rows.size
+                        for (row in block.rows) {
+                            h = 31 * h + if (row.isHeaderRow) 1 else 0
+                            h = 31 * h + if (row.isFooterRow) 1 else 0
+                            h = 31 * h + row.cells.size
+                            for (cell in row.cells) {
+                                h = 31 * h + cell.text.plainText.hashCode()
+                                h = 31 * h + if (cell.isHeader) 1 else 0
+                                h = 31 * h + cell.colSpan
+                                h = 31 * h + (cell.align?.ordinal ?: -1)
+                                h = 31 * h + if (cell.isRowSpanPlaceholder) 1 else 0
+                                h = hashSpans(h, cell.text.spans)
+                                h = hashLinks(h, cell.text.links)
+                                h = hashFootnotes(h, cell.text.footnotes)
+                                h = hashBacklinks(h, cell.text.backlinks)
+                            }
+                        }
                     }
                     is DocBlock.CodeBlock,
                     DocBlock.HorizontalRule,

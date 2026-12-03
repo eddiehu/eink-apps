@@ -17,9 +17,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
@@ -104,6 +106,7 @@ internal enum class ReaderTapAction {
     OPEN_FOOTNOTE,
     JUMP_BACKLINK,
     OPEN_LINK_OR_EMBED,
+    OPEN_TABLE_VIEWER,
     PREV_PAGE,
     NEXT_PAGE,
     TOGGLE_OVERLAY,
@@ -116,6 +119,7 @@ internal data class ReaderTapDecision(
     val hitFootnoteId: String? = null,
     val backlinkBlockIndex: Int? = null,
     val backlinkCharOffset: Int = 0,
+    val tableBlockIndex: Int? = null,
 )
 
 internal fun resolveReaderTapZoneAction(
@@ -163,13 +167,14 @@ internal fun resolvePaginatedReaderTapDecision(
     showFormattingSheet: Boolean = false,
     showLinkActionSheet: Boolean = false,
     showFootnoteBox: Boolean = false,
+    showTableViewer: Boolean = false,
     allowLinkActionSheetWithoutBrowser: Boolean = false,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
     footnoteHorizontalSlopPx: Float = horizontalSlopPx,
     footnoteVerticalSlopPx: Float = verticalSlopPx,
 ): ReaderTapDecision {
-    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox) {
+    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox || showTableViewer) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
     val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
@@ -228,6 +233,10 @@ internal fun resolvePaginatedReaderTapDecision(
             action = ReaderTapAction.JUMP_BACKLINK,
             backlinkBlockIndex = hit.targetBlockIndex,
             backlinkCharOffset = hit.targetCharOffset,
+        )
+        is PageTapHit.TableViewer -> return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_TABLE_VIEWER,
+            tableBlockIndex = hit.blockIndex,
         )
         is PageTapHit.ExternalLink -> {
             if (!(hit.isArticleTitleLink && !canOpenExternalUrls)) {
@@ -352,15 +361,32 @@ internal fun computeContinuousScrollPageMetrics(
                 contentHeightPx = 0,
             )
         } else {
+            val curFirstSlice = page.items.firstOrNull()
+            val sameBlock = index > 0 && curFirstSlice != null &&
+                pages[index - 1].items.lastOrNull()?.blockIndex == curFirstSlice.blockIndex
             val trimTopPx = if (index == 0) {
                 safeTopCutout.coerceAtMost((page.contentBottomPx - 1).coerceAtLeast(0))
+            } else if (sameBlock && curFirstSlice is PageSlice.TableSlice && curFirstSlice.isContinuation) {
+                if (curFirstSlice.renderMode != TableRenderMode.STACKED_CARDS &&
+                    curFirstSlice.repeatedHeaderRowCount > 0 &&
+                    curFirstSlice.repeatedHeaderHeightPx > 0 &&
+                    curFirstSlice.heightPx > curFirstSlice.repeatedHeaderHeightPx
+                ) {
+                    curFirstSlice.yPx + curFirstSlice.repeatedHeaderHeightPx
+                } else if (curFirstSlice.renderMode != TableRenderMode.STACKED_CARDS &&
+                    curFirstSlice.repeatedHeaderRowCount == 0 &&
+                    curFirstSlice.expandBarHeightPx == 0 &&
+                    curFirstSlice.heightPx > curFirstSlice.ruleWidthPx
+                ) {
+                    curFirstSlice.yPx + curFirstSlice.ruleWidthPx
+                } else {
+                    page.items.minOfOrNull { it.yPx } ?: outerVerticalMarginPx
+                }
             } else {
                 page.items.minOfOrNull { it.yPx } ?: outerVerticalMarginPx
             }
-            val topGapPx = if (index > 0 && page.items.isNotEmpty()) {
-                val prevLastBlock = pages[index - 1].items.lastOrNull()?.blockIndex
-                val curFirstBlock = page.items.first().blockIndex
-                if (prevLastBlock != null && prevLastBlock == curFirstBlock) 0 else safeGap
+            val topGapPx = if (index > 0 && page.items.isNotEmpty() && !sameBlock) {
+                safeGap
             } else {
                 0
             }
@@ -415,5 +441,8 @@ internal fun shouldShowReaderOverlayDismissScrim(
     showFormattingSheet: Boolean,
     confirmAction: ConfirmAction,
     isPaginated: Boolean,
-): Boolean = showFormattingSheet ||
-    (showOverlay && (isPaginated || confirmAction != ConfirmAction.NONE))
+    showTableViewer: Boolean = false,
+): Boolean = !showTableViewer && (
+    showFormattingSheet ||
+        (showOverlay && (isPaginated || confirmAction != ConfirmAction.NONE))
+)

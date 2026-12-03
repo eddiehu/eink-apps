@@ -14,6 +14,8 @@ data class RawInternalLink(
     val isExplicitBacklink: Boolean = false,
     val inSup: Boolean = false,
     val sourceAnchorId: String? = null,
+    val tableRowIndex: Int = -1,
+    val tableCellIndex: Int = -1,
 )
 
 data class AnchorBlockScope(
@@ -232,6 +234,57 @@ internal object HtmlFootnoteExtractor {
             footnoteContainerBlockIndices = footnoteContainerBlockIndices,
         )
 
+    private data class BlockTextTargetKey(
+        val blockIndex: Int,
+        val tableRowIndex: Int,
+        val tableCellIndex: Int,
+    )
+
+    private data class CellSpanAdditions(
+        val footnotes: ArrayList<InlineFootnoteSpan> = ArrayList(),
+        val restoredLinks: ArrayList<InlineLinkSpan> = ArrayList(),
+        val backlinks: ArrayList<InlineBacklinkSpan> = ArrayList(),
+    )
+
+    private fun RawInternalLink.targetKey(): BlockTextTargetKey =
+        BlockTextTargetKey(blockIndex, tableRowIndex, tableCellIndex)
+
+    private fun extractTargetRichText(block: DocBlock, link: RawInternalLink): RichText? = when {
+        block is DocBlock.TableBlock && link.tableRowIndex == -2 -> block.caption
+        block is DocBlock.TableBlock && link.tableRowIndex >= 0 ->
+            block.rows.getOrNull(link.tableRowIndex)?.cells?.getOrNull(link.tableCellIndex)?.text
+        else -> extractBlockRichText(block)
+    }
+
+    private fun targetCharOffsetForLink(
+        block: DocBlock,
+        link: RawInternalLink,
+        safeStart: Int,
+    ): Int = if (block is DocBlock.TableBlock) {
+        block.charOffsetForCell(link.tableRowIndex, link.tableCellIndex, safeStart)
+    } else {
+        safeStart
+    }
+
+    private fun isSameCellOrBlock(
+        blocks: List<DocBlock>,
+        link: RawInternalLink,
+        linkTextLength: Int,
+        targetBlockIdx: Int,
+        targetCharOffset: Int?,
+    ): Boolean {
+        if (targetBlockIdx != link.blockIndex) return false
+        val blk = blocks.getOrNull(link.blockIndex)
+        if (blk !is DocBlock.TableBlock) return true
+        if (targetCharOffset == null) return false
+        val cellStart = blk.charOffsetForCell(link.tableRowIndex, link.tableCellIndex, 0)
+        return if (linkTextLength <= 0) {
+            targetCharOffset == cellStart
+        } else {
+            targetCharOffset in cellStart until (cellStart + linkTextLength)
+        }
+    }
+
     private fun resolveFootnotes(
         blocks: List<DocBlock>,
         internalLinks: List<RawInternalLink>,
@@ -245,9 +298,12 @@ internal object HtmlFootnoteExtractor {
         }
 
         val footnotesMap = LinkedHashMap<String, FootnoteDefinition>()
-        val footnotesByBlock = HashMap<Int, ArrayList<InlineFootnoteSpan>>()
-        val restoredLinksByBlock = HashMap<Int, ArrayList<InlineLinkSpan>>()
-        val backlinksByBlock = HashMap<Int, ArrayList<InlineBacklinkSpan>>()
+        val additionsByBlock = HashMap<Int, HashMap<Pair<Int, Int>, CellSpanAdditions>>()
+
+        fun additionsFor(link: RawInternalLink): CellSpanAdditions =
+            additionsByBlock
+                .getOrPut(link.blockIndex) { HashMap() }
+                .getOrPut(link.tableRowIndex to link.tableCellIndex) { CellSpanAdditions() }
 
         val refAnchorBySourceId = LinkedHashMap<String, AnchorPosition>()
         val linearFootnoteBlockRangeByLinkBlock = ArrayList<IntRange>()
@@ -269,7 +325,8 @@ internal object HtmlFootnoteExtractor {
         // Pass 1: resolve forward footnote references
         for (link in internalLinks) {
             if (link.blockIndex !in blocks.indices) continue
-            val blockText = extractBlockRichText(blocks[link.blockIndex]) ?: continue
+            val block = blocks[link.blockIndex]
+            val blockText = extractTargetRichText(block, link) ?: continue
             val safeStart = link.start.coerceIn(0, blockText.length)
             val safeEnd = link.end.coerceIn(safeStart, blockText.length)
             if (safeEnd <= safeStart) continue
@@ -299,8 +356,7 @@ internal object HtmlFootnoteExtractor {
 
             if (outOfFlowMatch == null && scopeMatch == null && anchorMatch == null) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
-                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
                 continue
             }
@@ -312,11 +368,13 @@ internal object HtmlFootnoteExtractor {
                 else -> null
             }
 
-            // Skip self-targeting links in the exact same block
-            if (resolvedLinearBlockIdx != null && resolvedLinearBlockIdx == link.blockIndex) {
+            // Skip self-targeting links in the exact same block (or same table cell)
+            val targetOffsetInBlock = anchorMatch?.value?.takeIf { it.blockIndex == resolvedLinearBlockIdx }?.charOffset
+            if (resolvedLinearBlockIdx != null &&
+                isSameCellOrBlock(blocks, link, blockText.length, resolvedLinearBlockIdx, targetOffsetInBlock)
+            ) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
-                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
                 continue
             }
@@ -342,8 +400,7 @@ internal object HtmlFootnoteExtractor {
 
             if (!accepted) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
-                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
                 continue
             }
@@ -354,7 +411,7 @@ internal object HtmlFootnoteExtractor {
 
             val existingDef = footnotesMap[canonicalFnId]
             if (existingDef != null) {
-                footnotesByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+                additionsFor(link).footnotes.add(
                     InlineFootnoteSpan(
                         start = safeStart,
                         end = safeEnd,
@@ -363,7 +420,10 @@ internal object HtmlFootnoteExtractor {
                     ),
                 )
                 link.sourceAnchorId?.let { srcKey ->
-                    val pos = AnchorPosition(link.blockIndex, safeStart)
+                    val pos = AnchorPosition(
+                        link.blockIndex,
+                        targetCharOffsetForLink(block, link, safeStart),
+                    )
                     refAnchorBySourceId.putIfAbsent(srcKey, pos)
                     val canonicalSrc = canonicalizeFootnoteKey(srcKey)
                     if (canonicalSrc != srcKey) {
@@ -375,8 +435,7 @@ internal object HtmlFootnoteExtractor {
 
             if (footnotesMap.size >= MAX_FOOTNOTES_PER_DOC) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
-                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
                 continue
             }
@@ -433,8 +492,7 @@ internal object HtmlFootnoteExtractor {
 
             if (extractedParagraphs.isEmpty()) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
-                    restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                        .add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
                 continue
             }
@@ -446,7 +504,7 @@ internal object HtmlFootnoteExtractor {
                 targetBlockIndex = targetBlockIndexForJump,
                 targetCharOffset = targetCharOffsetForJump,
             )
-            footnotesByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+            additionsFor(link).footnotes.add(
                 InlineFootnoteSpan(
                     start = safeStart,
                     end = safeEnd,
@@ -455,7 +513,10 @@ internal object HtmlFootnoteExtractor {
                 ),
             )
             link.sourceAnchorId?.let { srcKey ->
-                val pos = AnchorPosition(link.blockIndex, safeStart)
+                val pos = AnchorPosition(
+                    link.blockIndex,
+                    targetCharOffsetForLink(block, link, safeStart),
+                )
                 refAnchorBySourceId.putIfAbsent(srcKey, pos)
                 val canonicalSrc = canonicalizeFootnoteKey(srcKey)
                 if (canonicalSrc != srcKey) {
@@ -467,7 +528,8 @@ internal object HtmlFootnoteExtractor {
         // Pass 2: attach InlineBacklinkSpan to backlinks inside linear note blocks
         for (link in internalLinks) {
             if (link.blockIndex !in blocks.indices) continue
-            val blockText = extractBlockRichText(blocks[link.blockIndex]) ?: continue
+            val block = blocks[link.blockIndex]
+            val blockText = extractTargetRichText(block, link) ?: continue
             val safeStart = link.start.coerceIn(0, blockText.length)
             val safeEnd = link.end.coerceIn(safeStart, blockText.length)
             if (safeEnd <= safeStart) continue
@@ -483,8 +545,11 @@ internal object HtmlFootnoteExtractor {
             if (!isBacklinkCandidate) continue
 
             val dest = refDest ?: lookupEntryWithNormalizedKeys(anchors, link.targetKey)?.value
-            if (dest != null && dest.blockIndex in blocks.indices && dest.blockIndex != link.blockIndex) {
-                backlinksByBlock.getOrPut(link.blockIndex) { ArrayList() }.add(
+            if (dest != null &&
+                dest.blockIndex in blocks.indices &&
+                !isSameCellOrBlock(blocks, link, blockText.length, dest.blockIndex, dest.charOffset)
+            ) {
+                additionsFor(link).backlinks.add(
                     InlineBacklinkSpan(
                         start = safeStart,
                         end = safeEnd,
@@ -493,27 +558,24 @@ internal object HtmlFootnoteExtractor {
                     ),
                 )
             } else if (link.fallbackExternalUrl != null) {
-                restoredLinksByBlock.getOrPut(link.blockIndex) { ArrayList() }
-                    .add(InlineLinkSpan(safeStart, safeEnd, link.fallbackExternalUrl))
+                additionsFor(link).restoredLinks.add(
+                    InlineLinkSpan(safeStart, safeEnd, link.fallbackExternalUrl),
+                )
             }
         }
 
-        if (footnotesByBlock.isEmpty() && restoredLinksByBlock.isEmpty() && backlinksByBlock.isEmpty()) {
+        if (additionsByBlock.isEmpty()) {
             return ResolvedFootnotes(blocks = blocks, footnotes = footnotesMap)
         }
 
         val updatedBlocks = blocks.mapIndexed { idx, block ->
-            val fns = footnotesByBlock[idx]
-            val restoredLinks = restoredLinksByBlock[idx]
-            val bls = backlinksByBlock[idx]
-            if (fns == null && restoredLinks == null && bls == null) {
+            val perBlock = additionsByBlock[idx]
+            if (perBlock.isNullOrEmpty()) {
                 block
             } else {
                 updateBlockWithResolvedSpans(
                     block = block,
-                    footnotes = fns.orEmpty(),
-                    restoredLinks = restoredLinks.orEmpty(),
-                    backlinks = bls.orEmpty(),
+                    additionsByCell = perBlock,
                 )
             }
         }
@@ -596,6 +658,12 @@ internal object HtmlFootnoteExtractor {
         return sourceBlocks.subList(startIdx, safeEnd)
     }
 
+    private data class ExtractedParagraphEntry(
+        val blockIndex: Int,
+        val richText: RichText,
+        val shiftedBlockLinks: List<RawInternalLink>,
+    )
+
     private fun cleanExtractedParagraphs(
         slicedBlocks: List<DocBlock>,
         startBlockIndex: Int,
@@ -604,27 +672,80 @@ internal object HtmlFootnoteExtractor {
         sourceAnchorId: String?,
     ): List<RichText> {
         if (slicedBlocks.isEmpty()) return emptyList()
-        val rawParagraphs = ArrayList<Pair<Int, RichText>>(slicedBlocks.size)
+        val rawParagraphs = ArrayList<ExtractedParagraphEntry>(slicedBlocks.size)
         for ((offset, block) in slicedBlocks.withIndex()) {
-            val rich = when (block) {
-                is DocBlock.Paragraph -> block.text
-                is DocBlock.ListItem -> block.text
-                is DocBlock.Blockquote -> block.text
-                is DocBlock.Heading -> block.text
-                is DocBlock.CodeBlock -> RichText(
-                    plainText = block.code,
-                    spans = listOf(InlineStyleSpan(0, block.code.length, InlineStyle.CODE)),
-                )
-                is DocBlock.ArticleMeta -> block.text
-                DocBlock.HorizontalRule,
-                DocBlock.ArticleHeaderRule,
-                DocBlock.PageBreak,
-                is DocBlock.ImageBlock,
-                is DocBlock.EmbedBlock,
-                -> null
-            }
-            if (rich != null && !rich.isBlank()) {
-                rawParagraphs.add((startBlockIndex + offset) to rich)
+            val origIdx = startBlockIndex + offset
+            val blockLinks = linksByBlock[origIdx].orEmpty()
+            when (block) {
+                is DocBlock.TableBlock -> {
+                    val cap = block.caption
+                    if (cap != null && !cap.isBlank()) {
+                        val capLinks = blockLinks.filter { it.tableRowIndex == -2 }
+                        rawParagraphs.add(ExtractedParagraphEntry(origIdx, cap, capLinks))
+                    }
+                    for ((rIdx, row) in block.rows.withIndex()) {
+                        val sb = StringBuilder()
+                        val spans = ArrayList<InlineStyleSpan>()
+                        val links = ArrayList<InlineLinkSpan>()
+                        val shiftedRawLinks = ArrayList<RawInternalLink>()
+                        var appendedAny = false
+                        for ((cIdx, cell) in row.cells.withIndex()) {
+                            if (cell.isRowSpanPlaceholder) continue
+                            if (appendedAny) sb.append(" | ")
+                            appendedAny = true
+                            val cellOffset = sb.length
+                            val flatText = cell.text.plainText.replace('\n', ' ')
+                            sb.append(flatText)
+                            for (sp in cell.text.spans) {
+                                spans.add(sp.copy(start = cellOffset + sp.start, end = cellOffset + sp.end))
+                            }
+                            for (lk in cell.text.links) {
+                                links.add(InlineLinkSpan(cellOffset + lk.start, cellOffset + lk.end, lk.url))
+                            }
+                            for (lk in blockLinks) {
+                                if (lk.tableRowIndex == rIdx && lk.tableCellIndex == cIdx) {
+                                    shiftedRawLinks.add(
+                                        lk.copy(
+                                            start = cellOffset + lk.start,
+                                            end = cellOffset + lk.end,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        val rowRich = RichText(
+                            plainText = sb.toString(),
+                            spans = HtmlSocialAndMediaEmbedParser.mergeAdjacentSpans(spans),
+                            links = HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks(links),
+                        )
+                        if (!rowRich.isBlank()) {
+                            rawParagraphs.add(ExtractedParagraphEntry(origIdx, rowRich, shiftedRawLinks))
+                        }
+                    }
+                }
+                else -> {
+                    val rich = when (block) {
+                        is DocBlock.Paragraph -> block.text
+                        is DocBlock.ListItem -> block.text
+                        is DocBlock.Blockquote -> block.text
+                        is DocBlock.Heading -> block.text
+                        is DocBlock.CodeBlock -> RichText(
+                            plainText = block.code,
+                            spans = listOf(InlineStyleSpan(0, block.code.length, InlineStyle.CODE)),
+                        )
+                        is DocBlock.ArticleMeta -> block.text
+                        DocBlock.HorizontalRule,
+                        DocBlock.ArticleHeaderRule,
+                        DocBlock.PageBreak,
+                        is DocBlock.ImageBlock,
+                        is DocBlock.EmbedBlock,
+                        -> null
+                        is DocBlock.TableBlock -> null
+                    }
+                    if (rich != null && !rich.isBlank()) {
+                        rawParagraphs.add(ExtractedParagraphEntry(origIdx, rich, blockLinks))
+                    }
+                }
             }
         }
         if (rawParagraphs.isEmpty()) return emptyList()
@@ -633,8 +754,8 @@ internal object HtmlFootnoteExtractor {
         var totalChars = 0
 
         for (i in rawParagraphs.indices) {
-            val (origBlockIdx, origRich) = rawParagraphs[i]
-            var current = origRich
+            val entry = rawParagraphs[i]
+            var current = entry.richText
             var shiftedByPrefix = 0
 
             if (i == 0) {
@@ -646,7 +767,7 @@ internal object HtmlFootnoteExtractor {
             }
 
             if (i == rawParagraphs.lastIndex) {
-                val blockLinks = linksByBlock[origBlockIdx].orEmpty().map { lk ->
+                val blockLinks = entry.shiftedBlockLinks.map { lk ->
                     lk.copy(
                         start = (lk.start - shiftedByPrefix).coerceAtLeast(0),
                         end = (lk.end - shiftedByPrefix).coerceAtLeast(0),
@@ -812,25 +933,24 @@ internal object HtmlFootnoteExtractor {
 
     private fun updateBlockWithResolvedSpans(
         block: DocBlock,
-        footnotes: List<InlineFootnoteSpan>,
-        restoredLinks: List<InlineLinkSpan>,
-        backlinks: List<InlineBacklinkSpan>,
+        additionsByCell: Map<Pair<Int, Int>, CellSpanAdditions>,
     ): DocBlock {
-        fun RichText.mergeAdditions(): RichText {
-            val mergedLinks = if (restoredLinks.isEmpty()) {
+        fun RichText.mergeAdditions(additions: CellSpanAdditions?): RichText {
+            if (additions == null) return this
+            val mergedLinks = if (additions.restoredLinks.isEmpty()) {
                 links
             } else {
-                HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks(links + restoredLinks)
+                HtmlSocialAndMediaEmbedParser.mergeAdjacentLinks(links + additions.restoredLinks)
             }
-            val mergedFootnotes = if (footnotes.isEmpty()) {
+            val mergedFootnotes = if (additions.footnotes.isEmpty()) {
                 this.footnotes
             } else {
-                (this.footnotes + footnotes).sortedWith(compareBy<InlineFootnoteSpan> { it.start }.thenBy { it.end })
+                (this.footnotes + additions.footnotes).sortedWith(compareBy<InlineFootnoteSpan> { it.start }.thenBy { it.end })
             }
-            val mergedBacklinks = if (backlinks.isEmpty()) {
+            val mergedBacklinks = if (additions.backlinks.isEmpty()) {
                 this.backlinks
             } else {
-                (this.backlinks + backlinks).sortedWith(compareBy<InlineBacklinkSpan> { it.start }.thenBy { it.end })
+                (this.backlinks + additions.backlinks).sortedWith(compareBy<InlineBacklinkSpan> { it.start }.thenBy { it.end })
             }
             return copy(
                 links = mergedLinks,
@@ -838,12 +958,31 @@ internal object HtmlFootnoteExtractor {
                 backlinks = mergedBacklinks,
             )
         }
+        val singleAdditions = additionsByCell[-1 to -1]
         return when (block) {
-            is DocBlock.Heading -> block.copy(text = block.text.mergeAdditions())
-            is DocBlock.Paragraph -> block.copy(text = block.text.mergeAdditions())
-            is DocBlock.Blockquote -> block.copy(text = block.text.mergeAdditions())
-            is DocBlock.ListItem -> block.copy(text = block.text.mergeAdditions())
-            is DocBlock.ArticleMeta -> block.copy(text = block.text.mergeAdditions())
+            is DocBlock.Heading -> block.copy(text = block.text.mergeAdditions(singleAdditions))
+            is DocBlock.Paragraph -> block.copy(text = block.text.mergeAdditions(singleAdditions))
+            is DocBlock.Blockquote -> block.copy(text = block.text.mergeAdditions(singleAdditions))
+            is DocBlock.ListItem -> block.copy(text = block.text.mergeAdditions(singleAdditions))
+            is DocBlock.ArticleMeta -> block.copy(text = block.text.mergeAdditions(singleAdditions))
+            is DocBlock.TableBlock -> {
+                val capAdd = additionsByCell[-2 to 0]
+                val updatedCaption = block.caption?.mergeAdditions(capAdd)
+                val updatedRows = block.rows.mapIndexed { rIdx, row ->
+                    var rowModified = false
+                    val newCells = row.cells.mapIndexed { cIdx, cell ->
+                        val cellAdd = additionsByCell[rIdx to cIdx]
+                        if (cellAdd == null) {
+                            cell
+                        } else {
+                            rowModified = true
+                            cell.copy(text = cell.text.mergeAdditions(cellAdd))
+                        }
+                    }
+                    if (rowModified) row.copy(cells = newCells) else row
+                }
+                block.copy(caption = updatedCaption, rows = updatedRows)
+            }
             is DocBlock.CodeBlock,
             DocBlock.HorizontalRule,
             DocBlock.ArticleHeaderRule,
@@ -860,6 +999,7 @@ internal object HtmlFootnoteExtractor {
         is DocBlock.Blockquote -> block.text
         is DocBlock.ListItem -> block.text
         is DocBlock.ArticleMeta -> block.text
+        is DocBlock.TableBlock,
         is DocBlock.CodeBlock,
         DocBlock.HorizontalRule,
         DocBlock.ArticleHeaderRule,

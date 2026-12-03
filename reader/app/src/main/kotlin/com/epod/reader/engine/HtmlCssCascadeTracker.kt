@@ -83,6 +83,15 @@ internal class InlineCssEntry(
     val suspendedSpans: List<SuspendedCssSpan>? = null,
 )
 
+internal data class CssCascadeSnapshot(
+    val containerDepth: Int,
+    val inlineCssTagStack: List<InlineCssEntry>,
+    val inlineTagCounts: Map<String, Int>,
+    val activeLeafBlockCss: LeafCssEntry?,
+    val activeBlockPublisherStyle: PublisherBlockStyle?,
+    val rootLastBlockTag: String?,
+)
+
 /**
  * Tracks EPUB CSS container/leaf/inline cascade stacks, inherited block properties, bounded stack
  * depths, O(1) tag-close checks, and suspension/resumption of ancestor CSS spans on resets.
@@ -443,6 +452,42 @@ internal class HtmlCssCascadeTracker(
         }
     }
 
+    fun isContainerOwner(ownerId: Int): Boolean =
+        ownerId != 0 && containerCssStack.any { it.ownerId == ownerId }
+
+    fun captureSnapshotForCell(): CssCascadeSnapshot = CssCascadeSnapshot(
+        containerDepth = containerCssStack.size,
+        inlineCssTagStack = ArrayList(inlineCssTagStack),
+        inlineTagCounts = HashMap(inlineTagCounts),
+        activeLeafBlockCss = activeLeafBlockCss,
+        activeBlockPublisherStyle = activeBlockPublisherStyle,
+        rootLastBlockTag = rootLastBlockTag,
+    )
+
+    fun resetForIsolatedCell() {
+        activeLeafBlockCss = null
+        inlineCssTagStack.clear()
+        inlineTagCounts.clear()
+        activeBlockPublisherStyle = containerCssStack.lastOrNull()?.ownBlockStyle
+        rootLastBlockTag = null
+    }
+
+    fun restoreSnapshotAfterCell(snapshot: CssCascadeSnapshot) {
+        activeLeafBlockCss = null
+        while (containerCssStack.size > snapshot.containerDepth) {
+            val popped = containerCssStack.removeAt(containerCssStack.lastIndex)
+            decrementTagCount(containerTagCounts, popped.tag)
+            activeCssOwnerIds.remove(popped.ownerId)
+        }
+        inlineCssTagStack.clear()
+        inlineCssTagStack.addAll(snapshot.inlineCssTagStack)
+        inlineTagCounts.clear()
+        inlineTagCounts.putAll(snapshot.inlineTagCounts)
+        activeLeafBlockCss = snapshot.activeLeafBlockCss
+        activeBlockPublisherStyle = snapshot.activeBlockPublisherStyle
+        rootLastBlockTag = snapshot.rootLastBlockTag
+    }
+
     fun closeCssContainerElement(tag: String) {
         if (cssStylesheet == null) return
         closeActiveLeafBlockCss()
@@ -566,6 +611,9 @@ internal class HtmlCssCascadeTracker(
         const val SKIP_SEMANTIC_FONT_SIZE = 1 shl 4
 
         val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
-        val CSS_CONTAINER_TAGS = setOf("body", "div", "section", "article", "main", "header", "address", "blockquote")
+        val CSS_CONTAINER_TAGS = setOf(
+            "body", "div", "section", "article", "main", "header", "address", "blockquote",
+            "table", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+        )
     }
 }

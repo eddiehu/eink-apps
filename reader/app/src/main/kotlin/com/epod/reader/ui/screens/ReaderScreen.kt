@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -35,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,6 +66,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -106,6 +109,11 @@ fun ReaderScreen(
     selectedLinkUrl: String? = null,
     activeFootnote: FootnoteDefinition? = null,
     activeFootnotePage: Int = 0,
+    activeTableBlockIndex: Int? = null,
+    activeTableTitle: String? = null,
+    activeTableColPage: Int = 0,
+    activeTableRowPage: Int = 0,
+    activeTablePinFirstColumn: Boolean = true,
     footnoteReturnAnchor: ReaderReturnAnchor? = null,
     readerJumpSeq: Long = 0L,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
@@ -134,6 +142,12 @@ fun ReaderScreen(
     onSetFootnotePage: (Int) -> Unit = {},
     onSetFootnoteTotalPages: (Int) -> Unit = {},
     onJumpToActiveFootnote: () -> Unit = {},
+    onOpenTableViewer: (Int) -> Unit = {},
+    onDismissTableViewer: () -> Unit = {},
+    onSetTableColPage: (Int) -> Unit = {},
+    onSetTableRowPage: (Int) -> Unit = {},
+    onToggleTablePinFirstColumn: () -> Unit = {},
+    onSetTableViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
     onReturnFromFootnoteJump: () -> Unit = {},
     onDismissFootnoteReturnAnchor: () -> Unit = {},
     onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
@@ -224,6 +238,9 @@ fun ReaderScreen(
         pickerState.dismiss()
     }
     LaunchedEffect(activeFootnote?.id) {
+        pickerState.dismiss()
+    }
+    LaunchedEffect(activeTableBlockIndex) {
         pickerState.dismiss()
     }
 
@@ -510,6 +527,7 @@ fun ReaderScreen(
                         val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
                         val latestActiveFootnote by rememberUpdatedState(activeFootnote)
+                        val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                         val latestOnNextPage by rememberUpdatedState(onNextPage)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
@@ -518,6 +536,8 @@ fun ReaderScreen(
                         val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
                         val latestOnDismissFootnote by rememberUpdatedState(onDismissFootnote)
                         val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
+                        val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
+                        val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -548,6 +568,7 @@ fun ReaderScreen(
                                     threshold = 64.dp,
                                     onSwipeLeft = {
                                         when {
+                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
@@ -556,6 +577,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeRight = {
                                         when {
+                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
@@ -567,6 +589,7 @@ fun ReaderScreen(
                                     threshold = 56.dp,
                                     onSwipeUp = {
                                         when {
+                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             latestShowOverlay -> latestOnToggleOverlay()
@@ -574,6 +597,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeDown = {
                                         when {
+                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                                             else -> latestOnToggleOverlay()
@@ -594,18 +618,29 @@ fun ReaderScreen(
                                             showFormattingSheet = latestShowFormattingSheet,
                                             showLinkActionSheet = latestSelectedLinkUrl != null,
                                             showFootnoteBox = latestActiveFootnote != null,
+                                            showTableViewer = latestActiveTableBlockIndex != null,
                                             allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
                                             horizontalSlopPx = latestLinkHorizontalSlopPx,
                                             verticalSlopPx = latestLinkVerticalSlopPx,
                                             footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
                                             footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
                                         )
+                                        if (latestActiveTableBlockIndex != null) {
+                                            latestOnDismissTableViewer()
+                                            return@detectTapGestures
+                                        }
                                         if (latestActiveFootnote != null) {
                                             latestOnDismissFootnote()
                                             return@detectTapGestures
                                         }
                                         if (latestSelectedLinkUrl != null) {
                                             latestOnDismissLinkActionSheet()
+                                            return@detectTapGestures
+                                        }
+                                        if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
+                                            decision.tableBlockIndex != null
+                                        ) {
+                                            latestOnOpenTableViewer(decision.tableBlockIndex)
                                             return@detectTapGestures
                                         }
                                         if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
@@ -646,6 +681,7 @@ fun ReaderScreen(
                                             ReaderTapAction.OPEN_LINK_OR_EMBED,
                                             ReaderTapAction.OPEN_FOOTNOTE,
                                             ReaderTapAction.JUMP_BACKLINK,
+                                            ReaderTapAction.OPEN_TABLE_VIEWER,
                                             -> latestOnToggleOverlay()
                                         }
                                     }
@@ -737,10 +773,19 @@ fun ReaderScreen(
                         val latestCurrentPage by rememberUpdatedState(currentPage)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
+                        val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
                         val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                        val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
                         val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
                         val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
+                        val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
+                        val wideTableScrollOffsets = remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                        ) {
+                            mutableStateMapOf<Int, Int>()
+                        }
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -835,6 +880,7 @@ fun ReaderScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(with(density) { pageContentHeightPx.toDp() })
+                                                    .clipToBounds()
                                                     .pointerInput(
                                                         page,
                                                         trimTopPx,
@@ -853,9 +899,13 @@ fun ReaderScreen(
                                                                     verticalSlopPx = linkVerticalSlopPx,
                                                                     footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
                                                                     footnoteVerticalSlopPx = footnoteVerticalSlopPx,
-                                                                    includeExternalLinks = latestCanOpenExternalUrls,
+                                                                    includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
                                                                 )
                                                                 when (hit) {
+                                                                    is PageTapHit.TableViewer -> {
+                                                                        latestOnOpenTableViewer(hit.blockIndex)
+                                                                        return@detectTapGestures
+                                                                    }
                                                                     is PageTapHit.Footnote -> {
                                                                         latestOnOpenFootnote(hit.footnoteId)
                                                                         return@detectTapGestures
@@ -868,6 +918,10 @@ fun ReaderScreen(
                                                                         return@detectTapGestures
                                                                     }
                                                                     is PageTapHit.ExternalLink -> {
+                                                                        if (!latestNonEInkMode && !hit.isArticleTitleLink) {
+                                                                            latestOnOpenLinkActionSheet(hit.url)
+                                                                            return@detectTapGestures
+                                                                        }
                                                                         if (tryOpenExternalUrl(context, hit.url)) {
                                                                             return@detectTapGestures
                                                                         }
@@ -891,6 +945,20 @@ fun ReaderScreen(
                                                     loadAnimatedMediaFile = loadAnimatedMediaFile,
                                                     modifier = Modifier.fillMaxSize(),
                                                     isScrollableMode = true,
+                                                    wideTableScrollOffsets = wideTableScrollOffsets,
+                                                    showOverlay = latestShowOverlay,
+                                                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                                                    onToggleOverlay = latestOnToggleOverlay,
+                                                    onOpenTableViewer = latestOnOpenTableViewer,
+                                                    onOpenFootnote = latestOnOpenFootnote,
+                                                    onJumpToBacklink = latestOnJumpToBacklink,
+                                                    onOpenLink = { url ->
+                                                        if (!latestNonEInkMode) {
+                                                            latestOnOpenLinkActionSheet(url)
+                                                        } else {
+                                                            tryOpenExternalUrl(context, url)
+                                                        }
+                                                    },
                                                 )
                                             }
                                         }
@@ -952,6 +1020,7 @@ fun ReaderScreen(
                         showFormattingSheet = showFormattingSheet,
                         confirmAction = confirmAction,
                         isPaginated = isPaginated,
+                        showTableViewer = activeTableBlockIndex != null,
                     )
                     if (showMiddleDismissScrim) {
                         val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
@@ -1045,6 +1114,7 @@ fun ReaderScreen(
 
         if (footnoteReturnAnchor != null &&
             activeFootnote == null &&
+            activeTableBlockIndex == null &&
             selectedLinkUrl == null &&
             !showFormattingSheet
         ) {
@@ -1099,6 +1169,41 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = onDismissFootnote,
+            )
+        }
+
+        val activeTableBlock = activeTableBlockIndex?.let { idx ->
+            parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
+        }
+        if (activeTableBlock != null) {
+            ReaderTableViewerSheet(
+                table = activeTableBlock,
+                titleLabel = activeTableTitle,
+                colPage = activeTableColPage,
+                rowPage = activeTableRowPage,
+                pinFirstColumn = activeTablePinFirstColumn,
+                nonEInkMode = nonEInkMode,
+                formatting = formatting,
+                userFonts = userFonts,
+                horizontalCutoutInset = symHorizontalCutoutDp,
+                topCutoutInset = with(density) { effectiveCutoutInsets.topPx.toDp() },
+                bottomCutoutInset = with(density) { effectiveCutoutInsets.bottomPx.toDp() },
+                canOpenExternalUrls = canOpenExternalUrls,
+                allowLinkActionSheetWithoutBrowser = !nonEInkMode,
+                onColPageChange = onSetTableColPage,
+                onRowPageChange = onSetTableRowPage,
+                onTogglePinFirstColumn = onToggleTablePinFirstColumn,
+                onReportPageBounds = onSetTableViewerPageBounds,
+                onOpenFootnote = onOpenFootnote,
+                onJumpToBacklink = onJumpToBacklink,
+                onOpenLink = { url ->
+                    if (!nonEInkMode) {
+                        onOpenLinkActionSheet(url)
+                    } else {
+                        tryOpenExternalUrl(context, url)
+                    }
+                },
+                onDismiss = onDismissTableViewer,
             )
         }
 

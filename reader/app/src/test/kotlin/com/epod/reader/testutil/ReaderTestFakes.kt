@@ -74,6 +74,7 @@ import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.TabAccountPair
 import com.epod.reader.data.TabOutboxCount
+import com.epod.reader.engine.BlockTextStyle
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.MarginPreset
 import com.epod.reader.engine.MeasureRequest
@@ -83,6 +84,7 @@ import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RichText
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -1081,11 +1083,45 @@ class RecordingParagraphMeasurer(
         capturedRequests.add(request)
         return delegate.measure(request)
     }
+
+    override fun forLayoutPass(): ParagraphMeasurer {
+        val passDelegate = delegate.forLayoutPass()
+        return object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                capturedRequests.add(request)
+                return passDelegate.measure(request)
+            }
+
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+                passDelegate.measureIntrinsicWidthPx(text, style)
+        }
+    }
+
+    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+        delegate.measureIntrinsicWidthPx(text, style)
 }
 
 class DeterministicTestMeasurer(
     private val averageCharWidthFactor: Float = 0.54f,
 ) : ParagraphMeasurer {
+
+    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int {
+        val raw = text.plainText
+        if (raw.isEmpty()) return 0
+        val charWidthPx = (style.textSizePx * averageCharWidthFactor).coerceAtLeast(4f)
+        var maxLineChars = 0
+        var cur = 0
+        for (ch in raw) {
+            if (ch == '\n') {
+                if (cur > maxLineChars) maxLineChars = cur
+                cur = 0
+            } else {
+                cur++
+            }
+        }
+        if (cur > maxLineChars) maxLineChars = cur
+        return ceil(maxLineChars * charWidthPx).toInt().coerceAtLeast(0)
+    }
 
     override fun measure(request: MeasureRequest): MeasuredParagraph {
         val text = request.text.plainText

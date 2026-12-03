@@ -123,10 +123,11 @@ object HtmlBlockParser {
         val captionTagStack = ArrayList<Pair<String, Boolean>>()
         val captionTagCounts = HashMap<String, Int>()
 
-        var inTable = false
-        var inTableCell = false
-        var currentCellIsHeader = false
-        val currentRowCells = ArrayList<RichText>()
+        val tableParser = HtmlTableParser()
+        var inSocialTable = false
+        var inSocialTableCell = false
+        var socialCellIsHeader = false
+        val socialRowCells = ArrayList<RichText>()
 
         // Open <video>/<audio> awaiting a playable URL from a nested <source>; null when none pending
         var pendingMedia: PendingMedia? = null
@@ -164,18 +165,20 @@ object HtmlBlockParser {
             }
         }
 
-        fun targetBlocks(): ArrayList<DocBlock> = asideCapture?.blocks ?: blocks
+        fun targetBlocks(): ArrayList<DocBlock> =
+            tableParser.activeCellBlocks() ?: asideCapture?.blocks ?: blocks
 
-        fun targetRawAnchors(): LinkedHashMap<String, AnchorPosition> = asideCapture?.anchors ?: rawAnchors
+        fun targetRawAnchors(): LinkedHashMap<String, AnchorPosition> =
+            tableParser.activeCellAnchors() ?: asideCapture?.anchors ?: rawAnchors
 
         fun targetOpenAnchorScopes(): ArrayList<OpenAnchorScope> =
-            asideCapture?.openAnchorScopes ?: openAnchorScopes
+            tableParser.activeCellOpenAnchorScopes() ?: asideCapture?.openAnchorScopes ?: openAnchorScopes
 
         fun targetAnchorScopes(): LinkedHashMap<String, AnchorBlockScope> =
-            asideCapture?.anchorScopes ?: anchorScopes
+            tableParser.activeCellAnchorScopes() ?: asideCapture?.anchorScopes ?: anchorScopes
 
         fun targetRawInternalLinks(): ArrayList<RawInternalLink> =
-            asideCapture?.internalLinks ?: rawInternalLinks
+            tableParser.activeCellInternalLinks() ?: asideCapture?.internalLinks ?: rawInternalLinks
 
         fun isInsideFootnotesContainer(): Boolean =
             asideCapture?.let { it.isExplicitFootnote || it.footnoteContainerStack.any { f -> f.second } } == true ||
@@ -433,15 +436,58 @@ object HtmlBlockParser {
         }
 
         fun flushActiveBlock() {
-            if (inTableCell) return
+            if (inSocialTableCell || tableParser.isInsideNonCellTableGap) {
+                activeText.setLength(0)
+                closedSpans.clear()
+                closedLinks.clear()
+                closedInternalLinks.clear()
+                return
+            }
             if (preDepth > 0) return
-            val rich = buildNormalizedRichText() ?: return
-            val pendingInternal = if (lastNormalizedInternalLinks.isEmpty()) {
+            val rawRich = buildNormalizedRichText() ?: return
+            var rich = rawRich
+            var pendingInternal = if (lastNormalizedInternalLinks.isEmpty()) {
                 emptyList()
             } else {
                 val copy = ArrayList(lastNormalizedInternalLinks)
                 lastNormalizedInternalLinks.clear()
                 copy
+            }
+
+            if (tableParser.hasActiveCell) {
+                if (!tableParser.canAddBlockToActiveCell()) {
+                    if (activeBlockKind == ActiveBlockKind.HEADING) {
+                        activeBlockKind = ActiveBlockKind.PARAGRAPH
+                    }
+                    return
+                }
+                val remChars = tableParser.remainingCharBudget()
+                if (rich.length > remChars) {
+                    if (remChars <= 0) {
+                        tableParser.recordCellBlockChars(1)
+                        if (activeBlockKind == ActiveBlockKind.HEADING) {
+                            activeBlockKind = ActiveBlockKind.PARAGRAPH
+                        }
+                        return
+                    }
+                    val trimmedPlain = rich.plainText.substring(0, remChars)
+                    rich = RichText(
+                        plainText = trimmedPlain,
+                        spans = rich.spans.mapNotNull { sp ->
+                            val e = sp.end.coerceAtMost(remChars)
+                            if (e > sp.start) sp.copy(end = e) else null
+                        },
+                        links = rich.links.mapNotNull { lk ->
+                            val e = lk.end.coerceAtMost(remChars)
+                            if (e > lk.start) lk.copy(end = e) else null
+                        },
+                    )
+                    pendingInternal = pendingInternal.mapNotNull { lk ->
+                        val e = lk.end.coerceAtMost(remChars)
+                        if (e > lk.start) lk.copy(end = e) else null
+                    }
+                }
+                tableParser.recordCellBlockChars(rich.length)
             }
 
             val activeSocial = socialCapture
@@ -489,7 +535,7 @@ object HtmlBlockParser {
             val outBlocks = targetBlocks()
             val addedBlockIdx = outBlocks.size
 
-            if (currentAside != null && outBlocks.size >= HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+            if (currentAside != null && !tableParser.hasActiveCell && outBlocks.size >= HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
                 if (activeBlockKind == ActiveBlockKind.HEADING) {
                     activeBlockKind = ActiveBlockKind.PARAGRAPH
                 }
@@ -500,7 +546,16 @@ object HtmlBlockParser {
                 activeBlockKind == ActiveBlockKind.HEADING -> {
                     val level = activeHeadingLevel.coerceIn(1, 6)
                     outBlocks.add(DocBlock.Heading(level = level, text = rich, publisherStyle = blockPubStyle))
-                    if (currentAside == null && level <= 3) {
+                    if (tableParser.hasActiveCell && level <= 3) {
+                        tableParser.activeCellTocEntries()?.add(
+                            TocEntry(
+                                title = rich.plainText.replace('\n', ' ').trim(),
+                                blockIndex = addedBlockIdx,
+                                charOffset = 0,
+                                depth = (level - 1).coerceAtLeast(0),
+                            ),
+                        )
+                    } else if (currentAside == null && !tableParser.isInsideTable && level <= 3) {
                         headingsToc.add(
                             TocEntry(
                                 title = rich.plainText.replace('\n', ' ').trim(),
@@ -547,7 +602,7 @@ object HtmlBlockParser {
                     outBlocks.add(DocBlock.Paragraph(text = rich, publisherStyle = blockPubStyle))
                 }
             }
-            if (currentAside == null && footnoteContainerStack.any { it.second }) {
+            if (currentAside == null && !tableParser.isInsideTable && footnoteContainerStack.any { it.second }) {
                 footnoteContainerBlockIndices.add(addedBlockIdx)
             }
             if (pendingInternal.isNotEmpty()) {
@@ -564,6 +619,7 @@ object HtmlBlockParser {
         fun flushPreBlock() {
             var code = preBuffer.toString().replace("\r\n", "\n").replace('\r', '\n')
             preBuffer.setLength(0)
+            if (tableParser.isInsideNonCellTableGap) return
             if (code.startsWith("\n")) code = code.substring(1)
             if (code.endsWith("\n")) code = code.substring(0, code.length - 1)
             if (code.isNotBlank()) {
@@ -598,36 +654,48 @@ object HtmlBlockParser {
                     }
                     return
                 }
+                if (tableParser.hasActiveCell) {
+                    if (!tableParser.canAddBlockToActiveCell()) return
+                    val rem = tableParser.remainingCharBudget()
+                    if (rem <= 0) {
+                        tableParser.recordCellBlockChars(1)
+                        return
+                    }
+                    if (code.length > rem) {
+                        code = code.substring(0, rem)
+                    }
+                    tableParser.recordCellBlockChars(code.length)
+                }
                 val outBlocks = targetBlocks()
-                if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                if (tableParser.hasActiveCell || asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
                     outBlocks.add(DocBlock.CodeBlock(code))
                 }
             }
         }
 
-        fun flushTableCell() {
-            inTableCell = false
+        fun flushSocialTableCell() {
+            inSocialTableCell = false
             val cellRich = buildNormalizedRichText() ?: return
             lastNormalizedInternalLinks.clear()
-            if (currentCellIsHeader) {
+            if (socialCellIsHeader) {
                 val bolded = buildList {
                     add(InlineStyleSpan(0, cellRich.length, InlineStyle.BOLD))
                     addAll(cellRich.spans)
                 }
-                currentRowCells.add(RichText(cellRich.plainText, mergeAdjacentSpans(bolded), cellRich.links))
+                socialRowCells.add(RichText(cellRich.plainText, mergeAdjacentSpans(bolded), cellRich.links))
             } else {
-                currentRowCells.add(cellRich)
+                socialRowCells.add(cellRich)
             }
-            currentCellIsHeader = false
+            socialCellIsHeader = false
         }
 
-        fun flushTableRow() {
-            if (inTableCell) flushTableCell()
-            if (currentRowCells.isEmpty()) return
+        fun flushSocialTableRow() {
+            if (inSocialTableCell) flushSocialTableCell()
+            if (socialRowCells.isEmpty()) return
             val sb = StringBuilder()
             val spans = ArrayList<InlineStyleSpan>()
             val links = ArrayList<InlineLinkSpan>()
-            for ((idx, cell) in currentRowCells.withIndex()) {
+            for ((idx, cell) in socialRowCells.withIndex()) {
                 if (idx > 0) sb.append(" | ")
                 val offset = sb.length
                 sb.append(cell.plainText.replace('\n', ' '))
@@ -638,7 +706,7 @@ object HtmlBlockParser {
                     links.add(InlineLinkSpan(offset + lk.start, offset + lk.end, lk.url))
                 }
             }
-            currentRowCells.clear()
+            socialRowCells.clear()
             if (sb.isNotBlank()) {
                 val richRow = RichText(sb.toString(), mergeAdjacentSpans(spans), mergeAdjacentLinks(links))
                 val activeSocial = socialCapture
@@ -653,10 +721,124 @@ object HtmlBlockParser {
                     }
                     return
                 }
-                val outBlocks = targetBlocks()
-                if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
-                    outBlocks.add(DocBlock.Paragraph(richRow))
-                }
+            }
+        }
+
+        fun captureCellSnapshot(): CellParseSnapshot {
+            val snap = CellParseSnapshot(
+                activeText = activeText.toString(),
+                openInlineStack = ArrayList(openInlineStack),
+                closedSpans = ArrayList(closedSpans),
+                openLinkStack = ArrayList(openLinkStack),
+                closedLinks = ArrayList(closedLinks),
+                openInternalLinkStack = ArrayList(openInternalLinkStack),
+                closedInternalLinks = ArrayList(closedInternalLinks),
+                openInlineAnchorStack = ArrayList(openInlineAnchorStack),
+                activeBlockKind = activeBlockKind,
+                activeHeadingLevel = activeHeadingLevel,
+                listStack = listStack.map { it.copyState() },
+                blockquoteDepth = blockquoteDepth,
+                currentQuoteGroupId = currentQuoteGroupId,
+                preDepth = preDepth,
+                preBuffer = preBuffer.toString(),
+                figureDepth = figureDepth,
+                figcaptionDepth = figcaptionDepth,
+                captionTagStack = ArrayList(captionTagStack),
+                captionTagCounts = HashMap(captionTagCounts),
+                footnoteContainerStack = ArrayList(footnoteContainerStack),
+                cssSnapshot = cssCascade.captureSnapshotForCell(),
+            )
+            activeText.setLength(0)
+            val keptContainerSpans = openInlineStack
+                .filter { it.ownerId != 0 && cssCascade.isContainerOwner(it.ownerId) }
+                .map { it.copy(start = 0) }
+            openInlineStack.clear()
+            openInlineStack.addAll(keptContainerSpans)
+            closedSpans.clear()
+            openLinkStack.clear()
+            closedLinks.clear()
+            openInternalLinkStack.clear()
+            closedInternalLinks.clear()
+            openInlineAnchorStack.clear()
+            activeBlockKind = ActiveBlockKind.PARAGRAPH
+            activeHeadingLevel = 1
+            listStack.clear()
+            blockquoteDepth = 0
+            currentQuoteGroupId = 0
+            preDepth = 0
+            preBuffer.setLength(0)
+            figureDepth = 0
+            figcaptionDepth = 0
+            captionTagStack.clear()
+            captionTagCounts.clear()
+            footnoteContainerStack.clear()
+            cssCascade.resetForIsolatedCell()
+            return snap
+        }
+
+        fun restoreCellSnapshot(snap: CellParseSnapshot) {
+            cssCascade.restoreSnapshotAfterCell(snap.cssSnapshot)
+            activeText.setLength(0)
+            activeText.append(snap.activeText)
+            openInlineStack.clear()
+            openInlineStack.addAll(snap.openInlineStack)
+            closedSpans.clear()
+            closedSpans.addAll(snap.closedSpans)
+            openLinkStack.clear()
+            openLinkStack.addAll(snap.openLinkStack)
+            closedLinks.clear()
+            closedLinks.addAll(snap.closedLinks)
+            openInternalLinkStack.clear()
+            openInternalLinkStack.addAll(snap.openInternalLinkStack)
+            closedInternalLinks.clear()
+            closedInternalLinks.addAll(snap.closedInternalLinks)
+            openInlineAnchorStack.clear()
+            openInlineAnchorStack.addAll(snap.openInlineAnchorStack)
+            activeBlockKind = snap.activeBlockKind
+            activeHeadingLevel = snap.activeHeadingLevel
+            listStack.clear()
+            listStack.addAll(snap.listStack)
+            blockquoteDepth = snap.blockquoteDepth
+            currentQuoteGroupId = snap.currentQuoteGroupId
+            preDepth = snap.preDepth
+            preBuffer.setLength(0)
+            preBuffer.append(snap.preBuffer)
+            figureDepth = snap.figureDepth
+            figcaptionDepth = snap.figcaptionDepth
+            captionTagStack.clear()
+            captionTagStack.addAll(snap.captionTagStack)
+            captionTagCounts.clear()
+            captionTagCounts.putAll(snap.captionTagCounts)
+            footnoteContainerStack.clear()
+            footnoteContainerStack.addAll(snap.footnoteContainerStack)
+        }
+
+        val flushActiveCellContent: () -> Unit = {
+            if (preDepth > 0) {
+                preDepth = 0
+                flushPreBlock()
+            }
+            flushActiveBlock()
+        }
+
+        fun closeActiveTable(forceAtEof: Boolean = false) {
+            val closedPopped = tableParser.closeTable(
+                flushActiveCellContent = flushActiveCellContent,
+                restoreSnapshot = ::restoreCellSnapshot,
+                fallbackOuterBlocks = asideCapture?.blocks ?: blocks,
+                fallbackOuterAnchors = asideCapture?.anchors ?: rawAnchors,
+                fallbackOuterAnchorScopes = asideCapture?.anchorScopes ?: anchorScopes,
+                fallbackOuterInternalLinks = asideCapture?.internalLinks ?: rawInternalLinks,
+                fallbackOuterTocEntries = headingsToc,
+                outerFootnoteContainerBlockIndices = footnoteContainerBlockIndices,
+                isInsideAsideCapture = asideCapture != null,
+                isInsideFootnotesContainer = isInsideFootnotesContainer(),
+                imageResolver = imageResolver,
+                forceAtEof = forceAtEof,
+            )
+            if (closedPopped) {
+                cssCascade.closeCssContainerElement("table")
+                popAnchorScopesForTag("table")
             }
         }
 
@@ -690,10 +872,13 @@ object HtmlBlockParser {
 
         fun addEmbedBlock(embed: DocBlock.EmbedBlock?) {
             if (embed == null) return
-            if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+            if (tableParser.isInsideNonCellTableGap) return
+            if (preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
                 flushActiveBlock()
             }
-            val previous = blocks.lastOrNull()
+            val outBlocks = targetBlocks()
+            if (tableParser.hasActiveCell && !tableParser.canAddBlockToActiveCell()) return
+            val previous = outBlocks.lastOrNull()
             if (previous is DocBlock.EmbedBlock && previous.url == embed.url) {
                 val upgradedTitle = previous.title ?: embed.title
                 val upgradedAuthor = previous.authorLabel ?: embed.authorLabel
@@ -703,7 +888,7 @@ object HtmlBlockParser {
                 var upgradedThumbLocalPath = previous.thumbnailLocalPath
                 var upgradedThumbW = previous.thumbnailWidth
                 var upgradedThumbH = previous.thumbnailHeight
-                if (upgradedThumbLocalPath == null) {
+                if (!tableParser.hasActiveCell && upgradedThumbLocalPath == null) {
                     if (embed.thumbnailLocalPath != null) {
                         upgradedThumbLocalPath = embed.thumbnailLocalPath
                         upgradedThumbW = embed.thumbnailWidth
@@ -724,7 +909,7 @@ object HtmlBlockParser {
                     upgradedThumbSrc != previous.thumbnailSrc ||
                     upgradedThumbLocalPath != previous.thumbnailLocalPath
                 ) {
-                    blocks[blocks.lastIndex] = previous.copy(
+                    outBlocks[outBlocks.lastIndex] = previous.copy(
                         title = upgradedTitle,
                         authorLabel = upgradedAuthor,
                         quoteBody = upgradedBody,
@@ -737,7 +922,11 @@ object HtmlBlockParser {
                 }
                 return
             }
-            val resolvedThumb = if (embed.thumbnailLocalPath == null) resolveEmbedThumb(embed.thumbnailSrc) else null
+            val resolvedThumb = if (!tableParser.hasActiveCell && embed.thumbnailLocalPath == null) {
+                resolveEmbedThumb(embed.thumbnailSrc)
+            } else {
+                null
+            }
             val resolvedEmbed = if (resolvedThumb?.localPath != null) {
                 embed.copy(
                     thumbnailLocalPath = resolvedThumb.localPath,
@@ -747,7 +936,12 @@ object HtmlBlockParser {
             } else {
                 embed
             }
-            blocks.add(resolvedEmbed)
+            if (tableParser.hasActiveCell) {
+                tableParser.recordCellBlockChars((resolvedEmbed.title ?: resolvedEmbed.displayUrl).length.coerceAtLeast(1))
+            }
+            if (tableParser.hasActiveCell || asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                outBlocks.add(resolvedEmbed)
+            }
         }
 
         fun finalizeSocialBlockquote(capture: SocialEmbedCapture) {
@@ -860,6 +1054,15 @@ object HtmlBlockParser {
 
         fun appendDecodedText(decoded: String) {
             if (decoded.isEmpty()) return
+            if (tableParser.isInsideNonCellTableGap) return
+            if (tableParser.hasActiveCell) {
+                val capLimit = tableParser.remainingCharBudget() + 1024
+                if (preDepth > 0) {
+                    if (preBuffer.length >= capLimit) return
+                } else {
+                    if (activeText.length >= capLimit) return
+                }
+            }
             if (preDepth > 0) {
                 preBuffer.append(decoded)
                 return
@@ -1004,7 +1207,7 @@ object HtmlBlockParser {
                         }
 
                         if (tag == "aside") {
-                            if (asideCapture != null) {
+                            if (asideCapture != null && !tableParser.isInsideTable) {
                                 flushActiveBlock()
                                 if (!token.isSelfClosing) {
                                     asideCapture!!.depth++
@@ -1013,7 +1216,7 @@ object HtmlBlockParser {
                                     recordAnchor(asideId)
                                 }
                             } else if (preDepth == 0 &&
-                                !inTableCell &&
+                                !tableParser.isInsideTable &&
                                 socialCapture == null &&
                                 substackTweetCapture == null &&
                                 HtmlFootnoteExtractor.isFootnoteAside(
@@ -1055,62 +1258,69 @@ object HtmlBlockParser {
                             return@tokenize
                         }
 
-                        // Record anchor id/name on opening/self-closing element
+                        // Record anchor id/name on opening/self-closing element (table tags handle anchors after opening their own buffers)
                         val idAttr = token.attrs["id"] ?: token.attrs["name"]
-                        val willOpenAnchorScope = !token.isSelfClosing &&
-                            idAttr != null &&
-                            tag in SCOPE_TRACKED_TAGS &&
-                            preDepth == 0 &&
-                            !inTableCell &&
-                            socialCapture == null &&
-                            substackTweetCapture == null
-                        if (idAttr != null &&
-                            (tag in BLOCK_LEVEL_TAGS || willOpenAnchorScope) &&
-                            preDepth == 0 &&
-                            !inTableCell
-                        ) {
-                            flushActiveBlock()
-                        }
-                        if (tag == "p" && preDepth == 0 && !inTableCell && socialCapture == null && substackTweetCapture == null) {
-                            if (targetOpenAnchorScopes().lastOrNull()?.tag == "p") {
+                        val isTableStructureTag = !inSocialTable && tag in TABLE_STRUCTURE_TAGS
+                        if (!isTableStructureTag && !tableParser.isInsideNonCellTableGap) {
+                            val willOpenAnchorScope = !token.isSelfClosing &&
+                                idAttr != null &&
+                                tag in SCOPE_TRACKED_TAGS &&
+                                preDepth == 0 &&
+                                socialCapture == null &&
+                                substackTweetCapture == null
+                            if (idAttr != null &&
+                                (tag in BLOCK_LEVEL_TAGS || willOpenAnchorScope) &&
+                                preDepth == 0
+                            ) {
                                 flushActiveBlock()
-                                popAnchorScopesForTag("p")
+                            }
+                            if (tag == "p" && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+                                if (targetOpenAnchorScopes().lastOrNull()?.tag == "p") {
+                                    flushActiveBlock()
+                                    popAnchorScopesForTag("p")
+                                }
+                            }
+                            recordAnchor(idAttr)
+                            if (willOpenAnchorScope) {
+                                pushAnchorScope(idAttr, tag, token.attrs)
+                            }
+                            if (!token.isSelfClosing &&
+                                tag in FOOTNOTE_CONTAINER_TRACKED_TAGS &&
+                                preDepth == 0 &&
+                                !tableParser.isInsideTable &&
+                                socialCapture == null &&
+                                substackTweetCapture == null
+                            ) {
+                                val isFnContainer = HtmlFootnoteExtractor.isFootnotesContainer(tag, token.attrs)
+                                val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
+                                if (targetStack.size < MAX_AUX_TAG_STACK_DEPTH) {
+                                    targetStack.add(tag to isFnContainer)
+                                }
                             }
                         }
-                        recordAnchor(idAttr)
-                        if (willOpenAnchorScope && idAttr != null) {
-                            pushAnchorScope(idAttr, tag, token.attrs)
-                        }
-                        if (!token.isSelfClosing &&
-                            tag in FOOTNOTE_CONTAINER_TRACKED_TAGS &&
-                            preDepth == 0 &&
-                            !inTableCell &&
-                            socialCapture == null &&
-                            substackTweetCapture == null
-                        ) {
-                            val isFnContainer = HtmlFootnoteExtractor.isFootnotesContainer(tag, token.attrs)
-                            val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
-                            if (targetStack.size < MAX_AUX_TAG_STACK_DEPTH) {
-                                targetStack.add(tag to isFnContainer)
-                            }
+
+                        if (!inSocialTable && tableParser.isInsideNonCellTableGap && tag !in TABLE_STRUCTURE_TAGS) {
+                            return@tokenize
                         }
 
                         when (tag) {
                             "h1", "h2", "h3", "h4", "h5", "h6" -> {
-                                flushActiveBlock()
-                                activeBlockKind = ActiveBlockKind.HEADING
-                                activeHeadingLevel = tag[1].digitToIntOrNull() ?: 2
-                                if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
-                                    cssCascade.openCssBlockElement(
-                                        tag = tag,
-                                        attrs = token.attrs,
-                                        isSelfClosing = token.isSelfClosing,
-                                        isContainer = false,
-                                    )
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    activeBlockKind = ActiveBlockKind.HEADING
+                                    activeHeadingLevel = tag[1].digitToIntOrNull() ?: 2
+                                    if (preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = tag,
+                                            attrs = token.attrs,
+                                            isSelfClosing = token.isSelfClosing,
+                                            isContainer = false,
+                                        )
+                                    }
                                 }
                             }
                             "body" -> {
-                                if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+                                if (!tableParser.isInsideTable && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
                                     cssCascade.openCssBlockElement(
                                         tag = tag,
                                         attrs = token.attrs,
@@ -1120,7 +1330,7 @@ object HtmlBlockParser {
                                 }
                             }
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
-                                if (!inTableCell && preDepth == 0) {
+                                if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
                                     if (listStack.isEmpty()) {
                                         activeBlockKind = ActiveBlockKind.PARAGRAPH
@@ -1137,7 +1347,7 @@ object HtmlBlockParser {
                                     if (socialCapture != null) {
                                         return@tokenize
                                     }
-                                    if (tag == "div") {
+                                    if (tag == "div" && !tableParser.isInsideTable) {
                                         val classes = splitClassTokens(token.attrs["class"])
                                         if ("tweet" in classes) {
                                             val parsedTweet = parseSubstackTweetWrapper(token.attrs)
@@ -1202,95 +1412,125 @@ object HtmlBlockParser {
                                 }
                             }
                             "blockquote" -> {
-                                flushActiveBlock()
-                                if (!token.isSelfClosing) {
-                                    val activeSocial = socialCapture
-                                    if (activeSocial != null) {
-                                        activeSocial.depth++
-                                    } else if (substackTweetCapture == null && preDepth == 0 && !inTableCell) {
-                                        val candidate = detectSocialBlockquote(token.attrs)
-                                        if (candidate != null) {
-                                            socialCapture = candidate
-                                        } else {
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    if (!token.isSelfClosing) {
+                                        val activeSocial = socialCapture
+                                        if (activeSocial != null) {
+                                            activeSocial.depth++
+                                        } else if (substackTweetCapture == null && preDepth == 0 && !tableParser.isInsideTable) {
+                                            val candidate = detectSocialBlockquote(token.attrs)
+                                            if (candidate != null) {
+                                                socialCapture = candidate
+                                            } else {
+                                                if (blockquoteDepth == 0) {
+                                                    nextQuoteGroupId++
+                                                    currentQuoteGroupId = nextQuoteGroupId
+                                                }
+                                                blockquoteDepth++
+                                                cssCascade.openCssBlockElement(
+                                                    tag = tag,
+                                                    attrs = token.attrs,
+                                                    isSelfClosing = false,
+                                                    isContainer = true,
+                                                )
+                                            }
+                                        } else if (substackTweetCapture == null) {
                                             if (blockquoteDepth == 0) {
                                                 nextQuoteGroupId++
                                                 currentQuoteGroupId = nextQuoteGroupId
                                             }
                                             blockquoteDepth++
-                                            cssCascade.openCssBlockElement(
-                                                tag = tag,
-                                                attrs = token.attrs,
-                                                isSelfClosing = false,
-                                                isContainer = true,
-                                            )
+                                            if (preDepth == 0) {
+                                                cssCascade.openCssBlockElement(
+                                                    tag = tag,
+                                                    attrs = token.attrs,
+                                                    isSelfClosing = false,
+                                                    isContainer = true,
+                                                )
+                                            }
                                         }
-                                    } else if (substackTweetCapture == null) {
-                                        if (blockquoteDepth == 0) {
-                                            nextQuoteGroupId++
-                                            currentQuoteGroupId = nextQuoteGroupId
-                                        }
-                                        blockquoteDepth++
                                     }
                                 }
                             }
                             "ul" -> {
-                                flushActiveBlock()
-                                cssCascade.closeActiveLeafBlockCss()
-                                listStack.add(ListContext(ordered = false))
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    listStack.add(ListContext(ordered = false))
+                                }
                             }
                             "ol" -> {
-                                flushActiveBlock()
-                                cssCascade.closeActiveLeafBlockCss()
-                                val startNum = token.attrs["start"]?.toIntOrNull() ?: 1
-                                listStack.add(ListContext(ordered = true, nextIndex = startNum - 1))
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    val startNum = token.attrs["start"]?.toIntOrNull() ?: 1
+                                    listStack.add(ListContext(ordered = true, nextIndex = startNum - 1))
+                                }
                             }
                             "li" -> {
-                                flushActiveBlock()
-                                cssCascade.closeActiveLeafBlockCss()
-                                val top = listStack.lastOrNull()
-                                if (top != null) {
-                                    top.advanceItem()
-                                } else {
-                                    listStack.add(ListContext(ordered = false).also { it.advanceItem() })
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    val top = listStack.lastOrNull()
+                                    if (top != null) {
+                                        top.advanceItem()
+                                    } else {
+                                        listStack.add(ListContext(ordered = false).also { it.advanceItem() })
+                                    }
+                                    activeBlockKind = ActiveBlockKind.LIST_ITEM
                                 }
-                                activeBlockKind = ActiveBlockKind.LIST_ITEM
                             }
                             "pre" -> {
-                                flushActiveBlock()
-                                cssCascade.closeActiveLeafBlockCss()
-                                preDepth++
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    preDepth++
+                                }
                             }
                             "hr" -> {
-                                flushActiveBlock()
-                                cssCascade.closeActiveLeafBlockCss()
-                                if (socialCapture == null && substackTweetCapture == null) {
-                                    val outBlocks = targetBlocks()
-                                    if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
-                                        outBlocks.add(DocBlock.HorizontalRule)
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    cssCascade.closeActiveLeafBlockCss()
+                                    if (socialCapture == null && substackTweetCapture == null) {
+                                        val outBlocks = targetBlocks()
+                                        if (tableParser.hasActiveCell) {
+                                            if (tableParser.canAddBlockToActiveCell()) {
+                                                outBlocks.add(DocBlock.HorizontalRule)
+                                            }
+                                        } else if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                                            outBlocks.add(DocBlock.HorizontalRule)
+                                        }
                                     }
                                 }
                             }
                             "br" -> {
-                                if (preDepth > 0) {
-                                    preBuffer.append('\n')
-                                } else if (activeText.isNotEmpty() && activeText[activeText.length - 1] != '\n') {
-                                    if (activeText[activeText.length - 1] == ' ') {
-                                        activeText.setCharAt(activeText.length - 1, '\n')
-                                    } else {
-                                        activeText.append('\n')
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    if (preDepth > 0) {
+                                        preBuffer.append('\n')
+                                    } else if (activeText.isNotEmpty() && activeText[activeText.length - 1] != '\n') {
+                                        if (activeText[activeText.length - 1] == ' ') {
+                                            activeText.setCharAt(activeText.length - 1, '\n')
+                                        } else {
+                                            activeText.append('\n')
+                                        }
                                     }
                                 }
                             }
                             "figure" -> {
-                                flushActiveBlock()
-                                if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
-                                    figureDepth++
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
+                                        figureDepth++
+                                    }
                                 }
                             }
                             "figcaption" -> {
-                                flushActiveBlock()
-                                if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
-                                    figcaptionDepth++
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    if (!token.isSelfClosing && socialCapture == null && substackTweetCapture == null) {
+                                        figcaptionDepth++
+                                    }
                                 }
                             }
                             "img", "image" -> {
@@ -1322,8 +1562,30 @@ object HtmlBlockParser {
                                         }
                                     }
                                 } else if (decodedSrc != null && !decodedSrc.startsWith("data:", ignoreCase = true)) {
-                                    if (!inTableCell && preDepth == 0) {
+                                    if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                         flushActiveBlock()
+                                    }
+                                    if (tableParser.isInsideNonCellTableGap) {
+                                        return@tokenize
+                                    }
+                                    if (tableParser.hasActiveCell) {
+                                        if (tableParser.canAddBlockToActiveCell()) {
+                                            val activeLinkUrl = openLinkStack.lastOrNull { it.url != null }?.url
+                                            targetBlocks().add(
+                                                DocBlock.ImageBlock(
+                                                    src = decodedSrc,
+                                                    alt = altText,
+                                                    localPath = null,
+                                                    intrinsicWidth = attrW,
+                                                    intrinsicHeight = attrH,
+                                                    isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(decodedSrc),
+                                                    isInlineGlyph = inlineGlyph,
+                                                    linkUrl = activeLinkUrl,
+                                                ),
+                                            )
+                                            tableParser.recordCellBlockChars((altText?.length ?: 7).coerceAtLeast(1))
+                                        }
+                                        return@tokenize
                                     }
                                     val resolved = imageResolver?.invoke(decodedSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: decodedSrc
@@ -1353,7 +1615,7 @@ object HtmlBlockParser {
                                 }
                             }
                             "video" -> {
-                                if (!inTableCell && preDepth == 0) {
+                                if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
                                 }
                                 val activeSocial = socialCapture
@@ -1373,9 +1635,13 @@ object HtmlBlockParser {
                                     }
                                     return@tokenize
                                 }
+                                if (tableParser.isInsideNonCellTableGap) {
+                                    if (!token.isSelfClosing) pushIgnoredTag(tag)
+                                    return@tokenize
+                                }
                                 val posterSrc = decodeUsableAttr(token.attrs["poster"])
                                 if (posterSrc != null && !posterSrc.startsWith("data:", ignoreCase = true)) {
-                                    val resolved = imageResolver?.invoke(posterSrc)
+                                    val resolved = if (tableParser.hasActiveCell) null else imageResolver?.invoke(posterSrc)
                                     val finalSrc = resolved?.resolvedSrc ?: posterSrc
                                     val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                     val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
@@ -1391,7 +1657,7 @@ object HtmlBlockParser {
                                             GifFirstFrameExtractor.isLikelyAnimatedUrl(posterSrc)
                                     }
                                     val outBlocks = targetBlocks()
-                                    if (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS) {
+                                    if (!tableParser.hasActiveCell && (asideCapture == null || outBlocks.size < HtmlFootnoteExtractor.MAX_ASIDE_CAPTURE_BLOCKS)) {
                                         outBlocks.add(
                                             DocBlock.ImageBlock(
                                                 src = finalSrc,
@@ -1402,6 +1668,18 @@ object HtmlBlockParser {
                                                 isAnimated = isAnimated,
                                             ),
                                         )
+                                    } else if (tableParser.hasActiveCell && tableParser.canAddBlockToActiveCell()) {
+                                        outBlocks.add(
+                                            DocBlock.ImageBlock(
+                                                src = posterSrc,
+                                                alt = altText,
+                                                localPath = null,
+                                                intrinsicWidth = attrW,
+                                                intrinsicHeight = attrH,
+                                                isAnimated = GifFirstFrameExtractor.isLikelyAnimatedUrl(posterSrc),
+                                            ),
+                                        )
+                                        tableParser.recordCellBlockChars((altText?.length ?: 7).coerceAtLeast(1))
                                     }
                                 }
                                 val mediaTitle = decodedTitleAttr(token.attrs)
@@ -1420,13 +1698,17 @@ object HtmlBlockParser {
                                 }
                             }
                             "audio" -> {
-                                if (!inTableCell && preDepth == 0) {
+                                if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
                                 }
                                 if (socialCapture != null || substackTweetCapture != null) {
                                     if (!token.isSelfClosing) {
                                         pushIgnoredTag(tag)
                                     }
+                                    return@tokenize
+                                }
+                                if (tableParser.isInsideNonCellTableGap) {
+                                    if (!token.isSelfClosing) pushIgnoredTag(tag)
                                     return@tokenize
                                 }
                                 val mediaTitle = decodedTitleAttr(token.attrs)
@@ -1444,19 +1726,137 @@ object HtmlBlockParser {
                                 }
                             }
                             "table" -> {
-                                flushActiveBlock()
-                                inTable = true
+                                if (socialCapture != null || substackTweetCapture != null) {
+                                    flushActiveBlock()
+                                    inSocialTable = true
+                                } else {
+                                    if (!tableParser.isInsideNonCellTableGap) {
+                                        flushActiveBlock()
+                                        cssCascade.closeActiveLeafBlockCss()
+                                        recordAnchor(idAttr)
+                                        if (!token.isSelfClosing && idAttr != null && preDepth == 0) {
+                                            pushAnchorScope(idAttr, tag, token.attrs)
+                                        }
+                                    }
+                                    if (tableParser.openTable(token.attrs)) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = "table",
+                                            attrs = token.attrs,
+                                            isSelfClosing = token.isSelfClosing,
+                                            isContainer = true,
+                                        )
+                                        if (token.isSelfClosing) {
+                                            closeActiveTable()
+                                        }
+                                    }
+                                }
+                            }
+                            "colgroup" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    tableParser.handleColGroupOpen(token.attrs)
+                                    if (!token.isSelfClosing) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = "colgroup",
+                                            attrs = token.attrs,
+                                            isSelfClosing = false,
+                                            isContainer = true,
+                                        )
+                                    }
+                                }
+                            }
+                            "col" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    tableParser.handleColTag(token.attrs, cssStylesheet)
+                                }
+                            }
+                            "thead", "tbody", "tfoot" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    val section = when (tag) {
+                                        "thead" -> TableSectionKind.THEAD
+                                        "tfoot" -> TableSectionKind.TFOOT
+                                        else -> TableSectionKind.TBODY
+                                    }
+                                    tableParser.openSection(section, flushActiveCellContent, ::restoreCellSnapshot)
+                                    tableParser.recordGapAnchor(idAttr)
+                                    if (!token.isSelfClosing) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = tag,
+                                            attrs = token.attrs,
+                                            isSelfClosing = false,
+                                            isContainer = true,
+                                        )
+                                    }
+                                }
                             }
                             "tr" -> {
-                                if (inTable) {
-                                    flushTableRow()
+                                if (inSocialTable) {
+                                    flushSocialTableRow()
+                                } else if (tableParser.isInsideTable) {
+                                    tableParser.openRow(flushActiveCellContent, ::restoreCellSnapshot)
+                                    tableParser.recordGapAnchor(idAttr)
+                                    if (!token.isSelfClosing) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = "tr",
+                                            attrs = token.attrs,
+                                            isSelfClosing = false,
+                                            isContainer = true,
+                                        )
+                                    }
+                                }
+                            }
+                            "caption" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    val openedCap = tableParser.openCaption(
+                                        captureSnapshot = ::captureCellSnapshot,
+                                        flushActiveCellContent = flushActiveCellContent,
+                                        restoreSnapshot = ::restoreCellSnapshot,
+                                    )
+                                    if (openedCap) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = "caption",
+                                            attrs = token.attrs,
+                                            isSelfClosing = token.isSelfClosing,
+                                            isContainer = true,
+                                        )
+                                        recordAnchor(idAttr)
+                                        if (!token.isSelfClosing && idAttr != null) {
+                                            pushAnchorScope(idAttr, "caption", token.attrs)
+                                        }
+                                        if (token.isSelfClosing) {
+                                            tableParser.closeCaption(flushActiveCellContent, ::restoreCellSnapshot)
+                                        }
+                                    }
                                 }
                             }
                             "th", "td" -> {
-                                if (inTable) {
-                                    if (inTableCell) flushTableCell()
-                                    inTableCell = true
-                                    currentCellIsHeader = (tag == "th")
+                                if (inSocialTable) {
+                                    if (inSocialTableCell) flushSocialTableCell()
+                                    inSocialTableCell = true
+                                    socialCellIsHeader = (tag == "th")
+                                } else if (tableParser.isInsideTable) {
+                                    val openedCell = tableParser.openCell(
+                                        isHeader = (tag == "th"),
+                                        attrs = token.attrs,
+                                        cssStylesheet = cssStylesheet,
+                                        captureSnapshot = ::captureCellSnapshot,
+                                        flushActiveCellContent = flushActiveCellContent,
+                                        restoreSnapshot = ::restoreCellSnapshot,
+                                    )
+                                    if (openedCell) {
+                                        cssCascade.openCssBlockElement(
+                                            tag = tag,
+                                            attrs = token.attrs,
+                                            isSelfClosing = token.isSelfClosing,
+                                            isContainer = true,
+                                        )
+                                        recordAnchor(idAttr)
+                                        if (!token.isSelfClosing && idAttr != null) {
+                                            pushAnchorScope(idAttr, tag, token.attrs)
+                                        }
+                                        if (token.isSelfClosing) {
+                                            tableParser.closeCell(flushActiveCellContent, ::restoreCellSnapshot)
+                                        }
+                                    }
                                 }
                             }
                             "a" -> {
@@ -1605,6 +2005,10 @@ object HtmlBlockParser {
                         }
                     } else {
                         // Closing tag
+                        if (!inSocialTable && tableParser.isInsideNonCellTableGap && tag !in TABLE_STRUCTURE_TAGS) {
+                            return@tokenize
+                        }
+
                         when (tag) {
                             "aside" -> {
                                 val curAside = asideCapture
@@ -1620,24 +2024,26 @@ object HtmlBlockParser {
                                 }
                             }
                             "h1", "h2", "h3", "h4", "h5", "h6" -> {
-                                flushActiveBlock()
-                                activeBlockKind = ActiveBlockKind.PARAGRAPH
-                                if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
-                                    cssCascade.closeActiveLeafBlockCss()
+                                if (!tableParser.isInsideNonCellTableGap) {
+                                    flushActiveBlock()
+                                    activeBlockKind = ActiveBlockKind.PARAGRAPH
+                                    if (preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+                                        cssCascade.closeActiveLeafBlockCss()
+                                    }
                                 }
                             }
                             "body" -> {
-                                if (!inTableCell && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
+                                if (!tableParser.isInsideTable && preDepth == 0 && socialCapture == null && substackTweetCapture == null) {
                                     flushActiveBlock()
                                     cssCascade.closeCssContainerElement(tag)
                                 }
                             }
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
-                                if (!inTableCell && preDepth == 0) {
+                                if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
                                     if (socialCapture == null && substackTweetCapture == null) {
                                         popAnchorScopesForTag(tag)
-                                        if (tag in FOOTNOTE_CONTAINER_TRACKED_TAGS) {
+                                        if (tag in FOOTNOTE_CONTAINER_TRACKED_TAGS && !tableParser.isInsideTable) {
                                             val targetStack = asideCapture?.footnoteContainerStack ?: footnoteContainerStack
                                             val matchIdx = targetStack.indexOfLast { it.first == tag }
                                             if (matchIdx >= 0) {
@@ -1672,7 +2078,7 @@ object HtmlBlockParser {
                                             }
                                         }
                                     }
-                                    if (tag == "div" && asideCapture == null) {
+                                    if (tag == "div" && asideCapture == null && !tableParser.isInsideTable) {
                                         val wrapper = wpEmbedWrapper
                                         if (wrapper != null) {
                                             wrapper.divDepth--
@@ -1690,7 +2096,7 @@ object HtmlBlockParser {
                                 }
                             }
                             "figure" -> {
-                                if (!inTableCell && preDepth == 0) {
+                                if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
                                 }
                                 if (socialCapture == null && substackTweetCapture == null) {
@@ -1755,14 +2161,43 @@ object HtmlBlockParser {
                                 }
                             }
                             "th", "td" -> {
-                                if (inTableCell) flushTableCell()
+                                if (inSocialTable) {
+                                    if (inSocialTableCell) flushSocialTableCell()
+                                } else if (tableParser.isInsideTable) {
+                                    tableParser.closeCell(flushActiveCellContent, ::restoreCellSnapshot)
+                                }
+                            }
+                            "caption" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    tableParser.closeCaption(flushActiveCellContent, ::restoreCellSnapshot)
+                                }
                             }
                             "tr" -> {
-                                if (inTable) flushTableRow()
+                                if (inSocialTable) {
+                                    flushSocialTableRow()
+                                } else if (tableParser.isInsideTable) {
+                                    tableParser.closeRow(flushActiveCellContent, ::restoreCellSnapshot)
+                                    cssCascade.closeCssContainerElement("tr")
+                                }
+                            }
+                            "thead", "tbody", "tfoot" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    tableParser.closeSection(flushActiveCellContent, ::restoreCellSnapshot)
+                                    cssCascade.closeCssContainerElement(tag)
+                                }
+                            }
+                            "colgroup" -> {
+                                if (!inSocialTable && tableParser.isInsideTable) {
+                                    cssCascade.closeCssContainerElement("colgroup")
+                                }
                             }
                             "table" -> {
-                                flushTableRow()
-                                inTable = false
+                                if (inSocialTable) {
+                                    flushSocialTableRow()
+                                    inSocialTable = false
+                                } else if (tableParser.isInsideTable) {
+                                    closeActiveTable()
+                                }
                             }
                             "a" -> {
                                 if (preDepth == 0) {
@@ -1839,8 +2274,12 @@ object HtmlBlockParser {
             }
         }
 
-        if (inTableCell || currentRowCells.isNotEmpty()) {
-            flushTableRow()
+        if (inSocialTable) {
+            flushSocialTableRow()
+            inSocialTable = false
+        }
+        while (tableParser.isInsideTable) {
+            closeActiveTable(forceAtEof = true)
         }
         if (preDepth > 0) {
             preDepth = 0
@@ -2122,13 +2561,13 @@ object HtmlBlockParser {
     private fun Char.isTrimWhitespace(): Boolean =
         this == ' ' || this == '\t' || this == '\r' || this == '\n' || this == '\u000C'
 
-    private enum class ActiveBlockKind {
+    internal enum class ActiveBlockKind {
         PARAGRAPH,
         HEADING,
         LIST_ITEM,
     }
 
-    private data class OpenLinkSpan(
+    internal data class OpenLinkSpan(
         val url: String?,
         val start: Int,
     )
@@ -2141,7 +2580,7 @@ object HtmlBlockParser {
         ) : ClassifiedHref
     }
 
-    private data class OpenInternalLinkSpan(
+    internal data class OpenInternalLinkSpan(
         val start: Int,
         val targetKey: String,
         val fallbackExternalUrl: String? = null,
@@ -2163,7 +2602,7 @@ object HtmlBlockParser {
         )
     }
 
-    private data class PendingInternalLink(
+    internal data class PendingInternalLink(
         val start: Int,
         val end: Int,
         val targetKey: String,
@@ -2186,7 +2625,7 @@ object HtmlBlockParser {
         )
     }
 
-    private data class OpenAnchorScope(
+    internal data class OpenAnchorScope(
         val id: String,
         val tag: String,
         val startBlockIndex: Int,
@@ -2206,7 +2645,7 @@ object HtmlBlockParser {
         val internalLinks: ArrayList<RawInternalLink> = ArrayList(),
     )
 
-    private class ListContext(
+    internal class ListContext(
         val ordered: Boolean,
         var nextIndex: Int = 0,
     ) {
@@ -2217,6 +2656,11 @@ object HtmlBlockParser {
             nextIndex++
             currentPrefix = if (ordered) "$nextIndex." else "•"
             prefixConsumed = false
+        }
+
+        fun copyState(): ListContext = ListContext(ordered = ordered, nextIndex = nextIndex).also {
+            it.currentPrefix = currentPrefix
+            it.prefixConsumed = prefixConsumed
         }
     }
 
@@ -2266,11 +2710,17 @@ object HtmlBlockParser {
 
     private val BLOCK_LEVEL_TAGS = setOf(
         "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
-        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "audio", "iframe", "table", "tr",
+        "blockquote", "ul", "ol", "li", "pre", "hr", "figure", "figcaption", "video", "audio", "iframe",
+        "table", "tr", "td", "th", "caption",
     )
 
     private val SCOPE_TRACKED_TAGS = setOf(
         "li", "div", "section", "article", "main", "header", "address", "dd", "dt", "p", "blockquote",
+        "table", "tr", "td", "th", "caption",
+    )
+
+    private val TABLE_STRUCTURE_TAGS = setOf(
+        "table", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
     )
 
     private val FOOTNOTE_CONTAINER_TRACKED_TAGS = setOf("div", "section", "ol", "ul")

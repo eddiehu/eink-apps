@@ -129,10 +129,12 @@ class HtmlAndEpubParserTest {
         assertTrue(figCap.text.spans.any { it.style == InlineStyle.ITALIC })
         assertFalse(p.isCaption)
 
-        val tableHeader = blocks[9] as DocBlock.Paragraph
-        val tableRow = blocks[10] as DocBlock.Paragraph
-        assertEquals("Metric | Target", tableHeader.text.plainText)
-        assertEquals("Cold Start | < 700 ms", tableRow.text.plainText)
+        val table = blocks[9] as DocBlock.TableBlock
+        assertEquals(2, table.rows.size)
+        assertEquals(2, table.columnCount)
+        assertTrue(table.hasExplicitHeader)
+        assertEquals(listOf("Metric", "Target"), table.rows[0].cells.map { it.text.plainText })
+        assertEquals(listOf("Cold Start", "< 700 ms"), table.rows[1].cells.map { it.text.plainText })
 
         // Ensure script/nav/footer text was completely stripped
         val fullText = blocks.joinToString("\n") { it.toString() }
@@ -1245,21 +1247,22 @@ class HtmlAndEpubParserTest {
             caption.text.links,
         )
 
-        val tableHeader = parsed.blocks[3] as DocBlock.Paragraph
-        assertEquals("Col1 | Col2", tableHeader.text.plainText)
-        assertEquals(listOf(InlineLinkSpan(0, 4, "https://hdr.example.com")), tableHeader.text.links)
+        val table = parsed.blocks[3] as DocBlock.TableBlock
+        assertEquals(2, table.rows.size)
+        assertEquals("Col1", table.rows[0].cells[0].text.plainText)
+        assertEquals(listOf(InlineLinkSpan(0, 4, "https://hdr.example.com")), table.rows[0].cells[0].text.links)
+        assertEquals("Col2", table.rows[0].cells[1].text.plainText)
+        assertEquals("Left", table.rows[1].cells[0].text.plainText)
+        assertEquals("Right", table.rows[1].cells[1].text.plainText)
+        assertEquals(listOf(InlineLinkSpan(0, 5, "https://cell.example.com")), table.rows[1].cells[1].text.links)
 
-        val tableRow = parsed.blocks[4] as DocBlock.Paragraph
-        assertEquals("Left | Right", tableRow.text.plainText)
-        assertEquals(listOf(InlineLinkSpan(7, 12, "https://cell.example.com")), tableRow.text.links)
-
-        val cross1 = parsed.blocks[5] as DocBlock.Paragraph
-        val cross2 = parsed.blocks[6] as DocBlock.Paragraph
+        val cross1 = parsed.blocks[4] as DocBlock.Paragraph
+        val cross2 = parsed.blocks[5] as DocBlock.Paragraph
         assertEquals(listOf(InlineLinkSpan(0, cross1.text.length, "https://cross.example.com")), cross1.text.links)
         assertEquals(listOf(InlineLinkSpan(0, cross2.text.length, "https://cross.example.com")), cross2.text.links)
 
-        val cardHeading = parsed.blocks[7] as DocBlock.Heading
-        val cardSummary = parsed.blocks[8] as DocBlock.Paragraph
+        val cardHeading = parsed.blocks[6] as DocBlock.Heading
+        val cardSummary = parsed.blocks[7] as DocBlock.Paragraph
         assertEquals(listOf(InlineLinkSpan(0, cardHeading.text.length, "https://card.example.com")), cardHeading.text.links)
         assertEquals(listOf(InlineLinkSpan(0, cardSummary.text.length, "https://card.example.com")), cardSummary.text.links)
     }
@@ -2532,6 +2535,20 @@ class HtmlAndEpubParserTest {
             },
         )
         assertTrue(tablePara.text.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss })
+
+        val structuredCssHtml = """
+            <table><tr><td><span style="font-size: 140%; text-transform: uppercase;">Cell</span></td><td>Plain</td></tr></table>
+        """.trimIndent()
+        val structuredTable = HtmlBlockParser.parseBlocks(structuredCssHtml, cssStylesheet = emptySheet).blocks
+            .single() as DocBlock.TableBlock
+        val structuredCell = structuredTable.rows.single().cells[0].text
+        assertEquals("Cell", structuredCell.plainText)
+        assertTrue(
+            structuredCell.spans.any {
+                it.style == InlineStyle.FONT_SIZE && it.fromCss && kotlin.math.abs(it.sizeScale - 1.40f) < 0.001f
+            },
+        )
+        assertTrue(structuredCell.spans.any { it.style == InlineStyle.UPPERCASE && it.fromCss })
     }
 
     @Test

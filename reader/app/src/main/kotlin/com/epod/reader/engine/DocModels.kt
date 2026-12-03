@@ -188,7 +188,69 @@ sealed interface DocBlock {
         val quoteBody: RichText? = null,
         val footerMeta: String? = null,
     ) : DocBlock
+
+    data class TableBlock(
+        val caption: RichText? = null,
+        val rows: List<TableRow>,
+        val columnCount: Int,
+        val columnAlignments: List<TableColumnAlign>,
+        val hasExplicitHeader: Boolean,
+        val truncatedByCap: Boolean = false,
+    ) : DocBlock {
+        /**
+         * Maps `(rowIndex, cellIndex, inCellOffset)` (where `rowIndex == -2` addresses [caption])
+         * into the `0..charLength()` coordinate space used by [DocBlock.charLength] and
+         * [ParsedDocument.globalCharOffset].
+         */
+        fun charOffsetForCell(
+            rowIndex: Int,
+            cellIndex: Int,
+            inCellOffset: Int = 0,
+        ): Int {
+            val capLen = caption?.plainText?.length ?: 0
+            if (rowIndex == -2) {
+                return inCellOffset.coerceIn(0, capLen)
+            }
+            var offset = capLen
+            val targetRow = rowIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+            for (r in rows.indices) {
+                val cells = rows[r].cells
+                if (r < targetRow) {
+                    for (cell in cells) {
+                        offset += cell.text.plainText.length
+                    }
+                } else if (r == targetRow) {
+                    val targetCell = cellIndex.coerceIn(0, (cells.size - 1).coerceAtLeast(0))
+                    for (c in cells.indices) {
+                        val cellLen = cells[c].text.plainText.length
+                        if (c < targetCell) {
+                            offset += cellLen
+                        } else if (c == targetCell) {
+                            return offset + inCellOffset.coerceIn(0, cellLen)
+                        }
+                    }
+                }
+            }
+            return offset.coerceIn(0, charLength())
+        }
+    }
 }
+
+enum class TableColumnAlign { START, CENTER, END }
+
+data class TableCell(
+    val text: RichText,
+    val isHeader: Boolean = false,
+    val colSpan: Int = 1,
+    val align: TableColumnAlign? = null,
+    val isRowSpanPlaceholder: Boolean = false,
+)
+
+data class TableRow(
+    val cells: List<TableCell>,
+    val isHeaderRow: Boolean = false,
+    val isFooterRow: Boolean = false,
+)
 
 enum class EmbedKind { YOUTUBE, VIMEO, TWITTER, SPOTIFY, SOCIAL, VIDEO, AUDIO, GENERIC }
 
@@ -206,6 +268,11 @@ fun DocBlock.charLength(): Int = when (this) {
     DocBlock.PageBreak -> 0
     is DocBlock.ImageBlock -> 1
     is DocBlock.EmbedBlock -> (quoteBody?.length ?: 1).coerceAtLeast(1)
+    is DocBlock.TableBlock -> {
+        val captionLen = caption?.plainText?.length ?: 0
+        val cellsLen = rows.sumOf { row -> row.cells.sumOf { it.text.plainText.length } }
+        maxOf(1, captionLen + cellsLen)
+    }
 }
 
 data class AnchorPosition(
@@ -377,4 +444,28 @@ private fun DocBlock.shiftBacklinkBlockIndices(delta: Int): DocBlock = when (thi
     is DocBlock.ImageBlock,
     is DocBlock.EmbedBlock,
     -> this
+    is DocBlock.TableBlock -> {
+        val shiftedCaption = caption?.let {
+            if (it.backlinks.isEmpty()) it else it.shiftBacklinkBlockIndices(delta)
+        }
+        var anyCellChanged = false
+        val shiftedRows = rows.map { row ->
+            var rowChanged = false
+            val newCells = row.cells.map { cell ->
+                if (cell.text.backlinks.isEmpty()) {
+                    cell
+                } else {
+                    rowChanged = true
+                    anyCellChanged = true
+                    cell.copy(text = cell.text.shiftBacklinkBlockIndices(delta))
+                }
+            }
+            if (rowChanged) row.copy(cells = newCells) else row
+        }
+        if (shiftedCaption === caption && !anyCellChanged) {
+            this
+        } else {
+            copy(caption = shiftedCaption, rows = shiftedRows)
+        }
+    }
 }
