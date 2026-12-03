@@ -479,6 +479,19 @@ internal fun shouldShowContinuousTopBarDivider(
         firstVisibleItemScrollOffsetPx > page0TopMarginPx.coerceAtLeast(0)
 }
 
+internal fun shouldShowReaderTopBar(
+    showOverlay: Boolean,
+    isTopHeaderDocked: Boolean,
+    lockOverlayExpanded: Boolean = false,
+): Boolean = showOverlay || isTopHeaderDocked || lockOverlayExpanded
+
+internal fun shouldPropagateReaderScrollOverlayChange(
+    collapsed: Boolean,
+    isTopHeaderDocked: Boolean,
+    showOverlay: Boolean,
+    lockOverlayExpanded: Boolean,
+): Boolean = !isTopHeaderDocked || collapsed || showOverlay || lockOverlayExpanded
+
 internal fun shouldShowReaderOverlayDismissScrim(
     showOverlay: Boolean,
     showFormattingSheet: Boolean,

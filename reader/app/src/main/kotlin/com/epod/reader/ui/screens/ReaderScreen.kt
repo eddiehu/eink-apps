@@ -363,7 +363,10 @@ fun ReaderScreen(
             )
         }
     }.value
-    val forceElevatedTopBarSurface = showFormattingSheet || confirmAction != ConfirmAction.NONE
+    val lockOverlayExpanded = showFormattingSheet ||
+        confirmAction != ConfirmAction.NONE ||
+        pickerState.activePicker != null
+    val forceElevatedTopBarSurface = lockOverlayExpanded
     val showTopBarDivider = remember(
         isContinuousReader,
         isContinuousContentLoaded,
@@ -382,12 +385,16 @@ fun ReaderScreen(
             )
         }
     }.value
-    val showTopBar = showOverlay || isTopHeaderDocked
+    val showTopBar = shouldShowReaderTopBar(
+        showOverlay = showOverlay,
+        isTopHeaderDocked = isTopHeaderDocked,
+        lockOverlayExpanded = lockOverlayExpanded,
+    )
     val latestOnSetOverlayVisible by rememberUpdatedState(onSetOverlayVisible)
     val latestOnTopBarVisibleChanged by rememberUpdatedState(onTopBarVisibleChanged)
-    val lockOverlayExpanded = showFormattingSheet ||
-        confirmAction != ConfirmAction.NONE ||
-        pickerState.activePicker != null
+    val latestIsTopHeaderDockedForCollapse by rememberUpdatedState(isTopHeaderDocked)
+    val latestShowOverlayForCollapse by rememberUpdatedState(showOverlay)
+    val latestLockOverlayExpandedForCollapse by rememberUpdatedState(lockOverlayExpanded)
     val barCollapseState = rememberEInkScrollBarCollapseState(
         enabled = true,
         lockExpanded = lockOverlayExpanded,
@@ -396,9 +403,17 @@ fun ReaderScreen(
         resetKey = listOf(doc?.id, isPaginated),
         initialCollapsed = !showOverlay,
         expandWhenCannotScroll = false,
-        allowBoundaryOverscroll = enableScrollOverlayChrome,
+        allowBoundaryOverscroll = enableScrollOverlayChrome && !isTopHeaderDocked,
         onScrollCollapseTargetChanged = { collapsed ->
-            latestOnSetOverlayVisible(!collapsed)
+            if (shouldPropagateReaderScrollOverlayChange(
+                    collapsed = collapsed,
+                    isTopHeaderDocked = latestIsTopHeaderDockedForCollapse,
+                    showOverlay = latestShowOverlayForCollapse,
+                    lockOverlayExpanded = latestLockOverlayExpandedForCollapse,
+                )
+            ) {
+                latestOnSetOverlayVisible(!collapsed)
+            }
         },
     )
     val topBarCollapseState = rememberEInkScrollBarCollapseState(
@@ -411,6 +426,11 @@ fun ReaderScreen(
         expandWhenCannotScroll = false,
         allowBoundaryOverscroll = false,
     )
+    LaunchedEffect(showTopBar) {
+        if (!showTopBar) {
+            pickerState.dismiss()
+        }
+    }
     LaunchedEffect(isTopHeaderDocked, lockOverlayExpanded, showOverlay) {
         if (isTopHeaderDocked && showOverlay && !lockOverlayExpanded) {
             latestOnSetOverlayVisible(false)
@@ -502,6 +522,11 @@ fun ReaderScreen(
                             onMarkFeedUnseen = onMarkFeedUnseen,
                             onFetchFullArticle = onFetchFullArticle,
                             onToggleFavorite = onToggleFavorite,
+                            onOpenBookStatusPicker = {
+                                if (!showOverlay) {
+                                    onSetOverlayVisible(true)
+                                }
+                            },
                             onSetBookStatus = onSetBookStatus,
                         )
                     }

@@ -348,6 +348,7 @@ internal fun ReaderTopOverlayBar(
     onMarkFeedUnseen: () -> Unit = {},
     onFetchFullArticle: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
+    onOpenBookStatusPicker: () -> Unit = {},
     onSetBookStatus: (BookStatus) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
@@ -528,6 +529,9 @@ internal fun ReaderTopOverlayBar(
                         pickerId = pickerId,
                         contentDescription = "Book status: ${currentStatus.label}",
                         onClick = {
+                            if (!isOpen) {
+                                onOpenBookStatusPicker()
+                            }
                             val statuses = BookStatus.entries
                             pickerState?.toggle(
                                 EInkActivePicker(

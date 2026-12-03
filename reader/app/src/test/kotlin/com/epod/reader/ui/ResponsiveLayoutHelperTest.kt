@@ -61,9 +61,11 @@ import com.epod.reader.ui.screens.resolveFinalPagePrimaryActionSpec
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
+import com.epod.reader.ui.screens.shouldPropagateReaderScrollOverlayChange
 import com.epod.reader.ui.screens.shouldShowContinuousTopBarDivider
 import com.epod.reader.ui.screens.shouldShowHomeSyncBanner
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
+import com.epod.reader.ui.screens.shouldShowReaderTopBar
 import com.epod.reader.ui.screens.shouldStackFormattingRow
 import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
 import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
@@ -1455,7 +1457,18 @@ class ResponsiveLayoutHelperTest {
         assertTrue(shouldShowContinuousTopBarDivider(enableScrollOverlayChrome = true, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24, forceElevatedSurface = true))
         assertTrue(shouldShowContinuousTopBarDivider(enableScrollOverlayChrome = false, firstVisibleItemIndex = 0, firstVisibleItemScrollOffsetPx = 0, page0TopMarginPx = 24))
 
-        // 4. Progress fraction accounts accurately for beforeContentPaddingPx
+        // 4. Unified top bar stays pinned across scroll transitions whenever lockOverlayExpanded (picker/sheet/confirm) is active,
+        // and overscroll expand triggers do not ping-pong showOverlay while docked and unlocked
+        assertFalse(shouldShowReaderTopBar(showOverlay = false, isTopHeaderDocked = false, lockOverlayExpanded = false))
+        assertTrue(shouldShowReaderTopBar(showOverlay = false, isTopHeaderDocked = true, lockOverlayExpanded = false))
+        assertTrue(shouldShowReaderTopBar(showOverlay = true, isTopHeaderDocked = false, lockOverlayExpanded = false))
+        assertTrue(shouldShowReaderTopBar(showOverlay = false, isTopHeaderDocked = false, lockOverlayExpanded = true))
+        assertFalse(shouldPropagateReaderScrollOverlayChange(collapsed = false, isTopHeaderDocked = true, showOverlay = false, lockOverlayExpanded = false))
+        assertTrue(shouldPropagateReaderScrollOverlayChange(collapsed = true, isTopHeaderDocked = true, showOverlay = false, lockOverlayExpanded = false))
+        assertTrue(shouldPropagateReaderScrollOverlayChange(collapsed = false, isTopHeaderDocked = false, showOverlay = false, lockOverlayExpanded = false))
+        assertTrue(shouldPropagateReaderScrollOverlayChange(collapsed = false, isTopHeaderDocked = true, showOverlay = false, lockOverlayExpanded = true))
+
+        // 5. Progress fraction accounts accurately for beforeContentPaddingPx
         // pageItemHeights=[500, 500], beforeContentPadding=100, viewport=500 -> total=1100, maxScroll=600
         val paddedPages = intArrayOf(500, 500)
         assertEquals(0f, computeContinuousScrollProgressFraction(paddedPages, 0, 0, 500, canScrollForward = true, canScrollBackward = false, beforeContentPaddingPx = 100), 1e-6f)
