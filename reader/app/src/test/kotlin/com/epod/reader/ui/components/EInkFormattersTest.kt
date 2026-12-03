@@ -620,6 +620,118 @@ class EInkFormattersTest {
     }
 
     @Test
+    fun formatReadingTime_distinguishesSubThirtySecondsSubMinuteAndMinuteTiers() {
+        val baseDoc = ReaderDocumentEntity(
+            id = "art_short_tiers",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Short Tiers",
+            sourceName = "Blog",
+            author = "Alice",
+            feedPublishedAtMs = Instant.parse("2026-11-18T12:00:00Z").toEpochMilli(),
+            isDownloaded = true,
+        )
+
+        // Exact charCount boundaries at 1,280 CPM (30s = 640 chars, 60s = 1,280 chars, 90s = 1,920 chars)
+        assertEquals("<30s", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 1), 1_280f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 200), 1_280f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 639), 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 640), 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 960), 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 1_279), 1_280f))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 1_280), 1_280f))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 1_919), 1_280f))
+        assertEquals("2 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 1_920), 1_280f))
+
+        // wordCount fallback (charCount = 0, STANDARD_CHARS_PER_WORD = 5.6f) at 1,280 CPM
+        assertEquals("<30s", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 40), 1_280f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 114), 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 115), 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 228), 1_280f))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 229), 1_280f))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 342), 1_280f))
+        assertEquals("2 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 343), 1_280f))
+
+        // Adaptive CPM scaling on the same article
+        val halfMinDefaultDoc = baseDoc.copy(charCount = 640)
+        assertEquals("1 min", EInkFormatters.formatReadingTime(halfMinDefaultDoc, 640f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(halfMinDefaultDoc, 1_280f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(halfMinDefaultDoc, 2_560f))
+
+        // readingMinutes = 1 fallback scales with CPM
+        val oneMinFallbackDoc = baseDoc.copy(charCount = 0, wordCount = 0, readingMinutes = 1)
+        assertEquals("1 min", EInkFormatters.formatReadingTime(oneMinFallbackDoc, 1_280f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(oneMinFallbackDoc, 2_000f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(oneMinFallbackDoc, 3_000f))
+
+        // Zero and negative counts fall back safely to 1 min at default pace
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 0, wordCount = 0, readingMinutes = 0), 1_280f))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = -10, wordCount = -5, readingMinutes = -1), 1_280f))
+
+        // Non-finite and out-of-range CPM clamp/fallback cleanly
+        val oneMinDoc = baseDoc.copy(charCount = 1_280)
+        assertEquals("1 min", EInkFormatters.formatReadingTime(oneMinDoc, Float.NaN))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(oneMinDoc, Float.POSITIVE_INFINITY))
+        assertEquals("1 min", EInkFormatters.formatReadingTime(oneMinDoc, Float.NEGATIVE_INFINITY))
+        assertEquals("3 min", EInkFormatters.formatReadingTime(oneMinDoc, 0f))
+        assertEquals("<30s", EInkFormatters.formatReadingTime(oneMinDoc, 10_000f))
+        assertEquals("<1 min", EInkFormatters.formatReadingTime(baseDoc.copy(charCount = 2_000), 10_000f))
+
+        // Surface integration: Later/Archive card, Feed card, and Reader header
+        val sub30Doc = baseDoc.copy(charCount = 300, readingProgress = 0f, isDownloaded = true)
+        val subMinDoc = baseDoc.copy(charCount = 960, readingProgress = 0.42f, isDownloaded = false)
+        val headerNowMs = Instant.parse("2026-11-19T12:00:00Z").toEpochMilli()
+        assertEquals(
+            ArticleCardMeta("Blog", "<30s · 0%", "1d"),
+            EInkFormatters.formatArticleCardMeta(
+                doc = sub30Doc,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = headerNowMs,
+                zoneId = ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            ArticleCardMeta("Blog", "<1 min · 42% · Cloud", "1d"),
+            EInkFormatters.formatArticleCardMeta(
+                doc = subMinDoc,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = headerNowMs,
+                zoneId = ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            ArticleCardMeta("Blog", "<30s", "1d"),
+            EInkFormatters.formatFeedCardMeta(
+                doc = sub30Doc,
+                isDownloading = false,
+                charsPerMinute = 1_280f,
+                nowEpochMs = headerNowMs,
+                zoneId = ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            ArticleCardMeta("Blog", "<1 min · DL…", "1d"),
+            EInkFormatters.formatFeedCardMeta(
+                doc = subMinDoc,
+                isDownloading = true,
+                charsPerMinute = 1_280f,
+                nowEpochMs = headerNowMs,
+                zoneId = ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            "Blog · Alice · Nov 18 · <30s",
+            EInkFormatters.formatReaderArticleHeaderMeta(sub30Doc, charsPerMinute = 1_280f, nowEpochMs = headerNowMs),
+        )
+        assertEquals(
+            "Blog · Nov 18 · <1 min",
+            EInkFormatters.formatReaderArticleHeaderMeta(subMinDoc.copy(author = ""), charsPerMinute = 1_280f, nowEpochMs = headerNowMs),
+        )
+    }
+
+    @Test
     fun formatFeedItemCounter_countsRemainingUnreadExcludingSessionSeenAndCountsSeenFilter() {
         fun feedDoc(id: String, isSeen: Boolean) = ReaderDocumentEntity(
             id = id,

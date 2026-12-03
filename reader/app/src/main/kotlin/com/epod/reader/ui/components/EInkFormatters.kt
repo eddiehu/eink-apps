@@ -40,6 +40,8 @@ object EInkFormatters {
     private const val MILLIS_PER_DAY = 86_400_000L
     private const val RELATIVE_DATE_CUTOFF_DAYS = 7L
     private const val RELATIVE_DATE_CUTOFF_MS = RELATIVE_DATE_CUTOFF_DAYS * MILLIS_PER_DAY
+    private const val SUB_THIRTY_SECONDS_MAX_MINUTES = 0.5f
+    private const val SUB_MINUTE_MAX_MINUTES = 1.0f
 
     fun formatStatusClockAndBattery(
         nowEpochMs: Long,
@@ -71,14 +73,14 @@ object EInkFormatters {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): ArticleCardMeta {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Article" }
-        val mins = estimateReadingMinutes(doc, charsPerMinute)
+        val readTime = formatReadingTime(doc, charsPerMinute)
         val pct = formatProgressPercent(doc.readingProgress)
         val status = when {
             isDownloading -> " · DL…"
             !doc.isDownloaded -> " · Cloud"
             else -> ""
         }
-        val detailSuffix = "$mins min · $pct%$status"
+        val detailSuffix = "$readTime · $pct%$status"
         val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
         val dateLabel = formatCardDateLabel(publishedMs, nowEpochMs, zoneId)
         return ArticleCardMeta(
@@ -96,8 +98,8 @@ object EInkFormatters {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): ArticleCardMeta {
         val source = doc.sourceName.ifBlank { doc.author }.ifBlank { "Feed" }
-        val mins = estimateReadingMinutes(doc, charsPerMinute)
-        val detailSuffix = if (isDownloading) "$mins min · DL…" else "$mins min"
+        val readTime = formatReadingTime(doc, charsPerMinute)
+        val detailSuffix = if (isDownloading) "$readTime · DL…" else readTime
         val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
         val dateLabel = formatCardDateLabel(publishedMs, nowEpochMs, zoneId)
         return ArticleCardMeta(
@@ -158,12 +160,12 @@ object EInkFormatters {
         val author = doc.author.trim()
         val publishedMs = doc.feedPublishedAtMs.takeIf { it > 0L } ?: doc.addedAtMs
         val dateSegment = formatPublishedDateSegment(publishedMs, nowEpochMs)
-        val mins = estimateReadingMinutes(doc, charsPerMinute)
+        val readTime = formatReadingTime(doc, charsPerMinute)
         return buildList {
             if (source.isNotEmpty()) add(source)
             if (author.isNotEmpty() && !author.equals(source, ignoreCase = true)) add(author)
             if (dateSegment != null) add(dateSegment)
-            add("$mins min")
+            add(readTime)
         }.joinToString(" · ")
     }
 
@@ -183,10 +185,22 @@ object EInkFormatters {
         return formatter.format(pubDate)
     }
 
-    private fun estimateReadingMinutes(
+    fun formatReadingTime(
+        doc: ReaderDocumentEntity,
+        charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+    ): String {
+        val rawMinutes = estimateRawReadingMinutes(doc, charsPerMinute)
+        return when {
+            rawMinutes < SUB_THIRTY_SECONDS_MAX_MINUTES -> "<30s"
+            rawMinutes < SUB_MINUTE_MAX_MINUTES -> "<1 min"
+            else -> "${rawMinutes.roundToInt().coerceAtLeast(1)} min"
+        }
+    }
+
+    private fun estimateRawReadingMinutes(
         doc: ReaderDocumentEntity,
         charsPerMinute: Float,
-    ): Int {
+    ): Float {
         val estimatedChars = when {
             doc.charCount > 0 -> doc.charCount.toFloat()
             doc.wordCount > 0 -> doc.wordCount.toFloat() * ReadingPaceTracker.STANDARD_CHARS_PER_WORD
@@ -195,7 +209,7 @@ object EInkFormatters {
         }
         val safeCpm = (charsPerMinute.takeIf { it.isFinite() } ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE)
             .coerceIn(ReadingPaceTracker.MIN_CHARS_PER_MINUTE, ReadingPaceTracker.MAX_CHARS_PER_MINUTE)
-        return (estimatedChars / safeCpm).roundToInt().coerceAtLeast(1)
+        return estimatedChars / safeCpm
     }
 
     fun formatSeriesIndexLabel(seriesIndex: Float?): String {
