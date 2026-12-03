@@ -438,7 +438,7 @@ class AndroidStaticLayoutMeasurer internal constructor(
                 },
             )
             .setHyphenationFrequency(
-                if (justify) {
+                if (justify || request.style.enableHyphenation) {
                     Layout.HYPHENATION_FREQUENCY_NORMAL
                 } else {
                     Layout.HYPHENATION_FREQUENCY_NONE

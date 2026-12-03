@@ -1,6 +1,8 @@
 package com.epod.reader.engine
 
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -661,5 +663,408 @@ class TableParserAndLayoutTest {
             }
         }
         assertTrue("Expected inter-card gap preserved in tail stacked-cards slice", foundInterCardGap)
+    }
+
+    @Test
+    fun tableLayoutEngine_screenshotSixColTablePreventsSingleWordCutoffs() {
+        val proportionalMeasurer = DeterministicTestMeasurer(averageCharWidthFactor = 0.48f)
+        val engine = PageLayoutEngine(measurer = proportionalMeasurer)
+
+        val headerTitles = listOf("Decade", "Company", "Year", "Real revenue", "Employees", "Real market cap")
+        val row1 = listOf("2020s", "Nvidia", "2026", "$361.8B", "42,000", "$3.99T")
+        val row2 = listOf("2020s", "Anthropic", "2026", "$35.3B", "5,300", "$1.17T")
+        val singleWordCells = setOf(
+            "Decade", "Company", "Year", "Employees",
+            "2020s", "Nvidia", "Anthropic", "2026",
+            "$361.8B", "42,000", "$3.99T", "$35.3B", "5,300", "$1.17T",
+        )
+
+        val table = DocBlock.TableBlock(
+            caption = null,
+            columnCount = 6,
+            columnAlignments = listOf(
+                TableColumnAlign.START,
+                TableColumnAlign.CENTER,
+                TableColumnAlign.CENTER,
+                TableColumnAlign.END,
+                TableColumnAlign.END,
+                TableColumnAlign.END,
+            ),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = headerTitles.map { TableCell(RichText.plain(it), isHeader = true) },
+                ),
+                TableRow(cells = row1.map { TableCell(RichText.plain(it)) }),
+                TableRow(cells = row2.map { TableCell(RichText.plain(it)) }),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "screenshot_six_col",
+            title = "AI Companies",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1170,
+            viewportHeightPx = 2200,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 3.0f,
+            scaledDensity = 3.0f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val slice = paginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.GRID, slice.renderMode)
+
+        for (row in slice.rows) {
+            for (cell in row.cells) {
+                assertEquals(slice.columnWidthsPx[cell.colStart], cell.boxWidthPx)
+                assertTrue("Expected textWidthPx >= 32, got ${cell.textWidthPx}", cell.textWidthPx >= 32)
+                if (cell.text.plainText in singleWordCells) {
+                    assertEquals(
+                        "Expected single-word cell '${cell.text.plainText}' to stay on 1 line (box=${cell.boxWidthPx}, textW=${cell.textWidthPx})",
+                        1,
+                        cell.measured?.lineCount,
+                    )
+                }
+            }
+        }
+
+        // With wider uniform glyph metrics (0.54f), 6 unbreakable columns exceed 4dp compact budget at 1170px,
+        // so the engine promotes to WIDE_SCROLL_GRID instead of chopping words mid-word.
+        val wideGlyphEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
+        val widePaginated = wideGlyphEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 1170,
+            viewportHeightPx = 2200,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 3.0f,
+            scaledDensity = 3.0f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val wideSlice = widePaginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.WIDE_SCROLL_GRID, wideSlice.renderMode)
+        assertTrue(wideSlice.virtualWidthPx > wideSlice.widthPx)
+        for (row in wideSlice.rows) {
+            for (cell in row.cells) {
+                if (cell.text.plainText in singleWordCells) {
+                    assertEquals(1, cell.measured?.lineCount)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun tableLayoutEngine_measuresTokenPixelWidthNotCharCountAndSplitsSoftDelimiters() {
+        val segmentedInflation = TableLayoutEngine.extractUnbreakableTokenRanges("inflation-adjusted")
+            .map { "inflation-adjusted".substring(it.first, it.last + 1) }
+        assertEquals(listOf("inflation-", "adjusted"), segmentedInflation)
+
+        val segmentedSlash = TableLayoutEngine.extractUnbreakableTokenRanges("revenue/employee")
+            .map { "revenue/employee".substring(it.first, it.last + 1) }
+        assertEquals(listOf("revenue/", "employee"), segmentedSlash)
+
+        val intactNumeric = TableLayoutEngine.extractUnbreakableTokenRanges("-12.4% $361.8B a/b Q1-2")
+            .map { "-12.4% $361.8B a/b Q1-2".substring(it.first, it.last + 1) }
+        assertEquals(listOf("-12.4%", "$361.8B", "a/b", "Q1-2"), intactNumeric)
+
+        val cjkSegments = TableLayoutEngine.extractUnbreakableTokenRanges("A日本B")
+            .map { "A日本B".substring(it.first, it.last + 1) }
+        assertEquals(listOf("A", "日", "本", "B"), cjkSegments)
+
+        val weightedMeasurer = object : ParagraphMeasurer {
+            private fun charWidth(ch: Char): Int = when (ch) {
+                'W', 'M' -> 16
+                'i', 'l' -> 4
+                ' ' -> 6
+                else -> 10
+            }
+
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+                text.plainText.split('\n').maxOfOrNull { line -> line.sumOf(::charWidth) } ?: 0
+
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                val raw = request.text.plainText
+                val lineHeight = ceil(request.style.textSizePx * request.style.lineHeightMultiplier).toInt().coerceAtLeast(10)
+                val words = raw.split(' ')
+                val lines = ArrayList<IntRange>()
+                var curStart = 0
+                var curW = 0
+                var idx = 0
+                for ((wIdx, word) in words.withIndex()) {
+                    val wordW = word.sumOf(::charWidth)
+                    val spaceW = if (curW > 0) charWidth(' ') else 0
+                    if (curW > 0 && curW + spaceW + wordW > request.maxWidthPx) {
+                        lines.add(curStart until idx)
+                        curStart = idx
+                        curW = 0
+                    }
+                    if (wordW > request.maxWidthPx) {
+                        var subStart = idx
+                        var subW = 0
+                        for (cOffset in word.indices) {
+                            val cw = charWidth(word[cOffset])
+                            if (subW > 0 && subW + cw > request.maxWidthPx) {
+                                lines.add(subStart until (idx + cOffset))
+                                subStart = idx + cOffset
+                                subW = cw
+                            } else {
+                                subW += cw
+                            }
+                        }
+                        curStart = subStart
+                        curW = subW
+                    } else {
+                        curW += spaceW + wordW
+                    }
+                    idx += word.length + (if (wIdx < words.lastIndex) 1 else 0)
+                }
+                if (curStart < raw.length || lines.isEmpty()) {
+                    lines.add(curStart until raw.length.coerceAtLeast(curStart + 1))
+                }
+                return object : MeasuredParagraph {
+                    override val lineCount: Int = lines.size
+                    override val totalHeightPx: Int = lines.size * lineHeight
+                    override val renderHandle: Any? = null
+                    override fun getLineTop(line: Int): Int = line * lineHeight
+                    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeight
+                    override fun getLineCharStart(line: Int): Int = lines[line].first.coerceAtMost(raw.length)
+                    override fun getLineCharEnd(line: Int): Int = (lines[line].last + 1).coerceAtMost(raw.length)
+                }
+            }
+        }
+
+        val engine = PageLayoutEngine(measurer = weightedMeasurer)
+        val table = DocBlock.TableBlock(
+            caption = null,
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.START),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Col"), isHeader = true),
+                        TableCell(RichText.plain("Summary"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("iiiiiiiii WWWWW")),
+                        TableCell(RichText.plain("Alpha Beta Gamma Delta Epsilon Zeta Eta Theta")),
+                    ),
+                ),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "weighted_tok",
+            title = "Weighted",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+        // viewportWidthPx = 280 -> contentWidth = 280 - 2*14 = 252 (density = 1.0)
+        // "WWWWW" = 80px, "iiiiiiiii" = 36px -> Col 0 needs >= 80px inner textW so "WWWWW" is not split
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 280,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 14),
+            density = 1.0f,
+            scaledDensity = 1.0f,
+            enableWideTableHorizontalScroll = false,
+        )
+        val slice = paginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.GRID, slice.renderMode)
+        val col0DataCell = slice.rows[1].cells[0]
+        assertTrue("Expected Col 0 textWidthPx (${col0DataCell.textWidthPx}) >= 80 for 'WWWWW'", col0DataCell.textWidthPx >= 80)
+        assertEquals(2, col0DataCell.measured?.lineCount)
+    }
+
+    @Test
+    fun tableLayoutEngine_usesCompactPaddingBeforePromotingTightTableToWide() {
+        val measurer = DeterministicTestMeasurer()
+        val engine = PageLayoutEngine(measurer = measurer)
+
+        val table = DocBlock.TableBlock(
+            caption = null,
+            columnCount = 6,
+            columnAlignments = List(6) { TableColumnAlign.START },
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf("Decade", "Company", "Year", "Real revenue", "Employees", "Real market cap")
+                        .map { TableCell(RichText.plain(it), isHeader = true) },
+                ),
+                TableRow(
+                    cells = listOf("2020s", "Anthropic", "2026", "$35.3B", "5,300", "$1.17T")
+                        .map { TableCell(RichText.plain(it)) },
+                ),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "compact_pad_6col",
+            title = "Compact Pad",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+        // At density=3.0f, fontSize=16: minNoBreakSum is 1154px at 6dp padding and 1082px at 4dp compact padding.
+        // viewportWidthPx=1200 -> contentWidth=1116, availableInner=1095 -> exceeds 6dp, fits cleanly at 4dp.
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 1800,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 3.0f,
+            scaledDensity = 3.0f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val slice = paginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.GRID, slice.renderMode)
+        assertEquals((4f * 3.0f).roundToInt(), slice.rows[0].cells[0].textPadLeftPx)
+        val singleWords = setOf("Decade", "Company", "Year", "Employees", "2020s", "Anthropic", "2026", "$35.3B", "5,300", "$1.17T")
+        for (row in slice.rows) {
+            for (cell in row.cells) {
+                if (cell.text.plainText in singleWords) {
+                    assertEquals(
+                        "Single-word cell '${cell.text.plainText}' broke unexpectedly",
+                        1,
+                        cell.measured?.lineCount,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun tableLayoutEngine_promotesToWideWhenUnbreakableWordsExceedCompactViewport() {
+        val measurer = DeterministicTestMeasurer()
+        val engine = PageLayoutEngine(measurer = measurer)
+
+        val headers = listOf("Organization", "Performance", "Telecommunications", "Infrastructure", "Benchmarking")
+        val table = DocBlock.TableBlock(
+            caption = null,
+            columnCount = 5,
+            columnAlignments = List(5) { TableColumnAlign.START },
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = headers.map { TableCell(RichText.plain(it), isHeader = true) },
+                ),
+                TableRow(
+                    cells = listOf("Acme", "High", "Fiber", "Cloud", "v2").map { TableCell(RichText.plain(it)) },
+                ),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "unbreakable_wide_promo",
+            title = "Long Headers",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+
+        // viewportWidthPx=440, density=1.5f -> contentW=398 >= hardMinTotalPx=372, yet long words exceed 398 even at 4dp
+        val scrollPaginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 440,
+            viewportHeightPx = 900,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val wideSlice = scrollPaginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.WIDE_SCROLL_GRID, wideSlice.renderMode)
+        assertTrue(wideSlice.virtualWidthPx > wideSlice.widthPx)
+        for (hdrCell in wideSlice.rows[0].cells) {
+            assertEquals(1, hdrCell.measured?.lineCount)
+        }
+
+        val einkPaginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 440,
+            viewportHeightPx = 900,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = false,
+        )
+        val stackedSlice = einkPaginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.STACKED_CARDS, stackedSlice.renderMode)
+    }
+
+    @Test
+    fun tableLayoutEngine_twoColLongTokenStaysGridAndEnablesSelectiveHyphenation() {
+        val delegate = DeterministicTestMeasurer()
+        val recordedHyphenation = HashMap<String, Boolean>()
+        val recordingMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                recordedHyphenation[request.text.plainText] = request.style.enableHyphenation
+                return delegate.measure(request)
+            }
+
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+                delegate.measureIntrinsicWidthPx(text, style)
+        }
+
+        val longHash = "a9f3e2d1c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c8b7"
+        val table = DocBlock.TableBlock(
+            caption = null,
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.START),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Field"), isHeader = true),
+                        TableCell(RichText.plain("Real revenue"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("Hash")),
+                        TableCell(RichText.plain(longHash)),
+                    ),
+                ),
+            ),
+        )
+        val doc = ParsedDocument(
+            docId = "two_col_hyphen",
+            title = "Two Col Hyphenation",
+            author = null,
+            blocks = listOf(table),
+            toc = emptyList(),
+            totalChars = table.charLength(),
+        )
+
+        val engine = PageLayoutEngine(measurer = recordingMeasurer)
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = false,
+        )
+        val slice = paginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
+        assertEquals(TableRenderMode.GRID, slice.renderMode)
+        assertEquals(true, recordedHyphenation[longHash])
+        assertEquals(false, recordedHyphenation["Real revenue"])
+        assertEquals(false, recordedHyphenation["Field"])
+        assertEquals(false, recordedHyphenation["Hash"])
     }
 }

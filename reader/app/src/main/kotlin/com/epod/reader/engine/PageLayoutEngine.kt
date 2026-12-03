@@ -37,6 +37,7 @@ data class BlockTextStyle(
     val applyPublisherTextTransform: Boolean = false,
     val applyPublisherTextDecorations: Boolean = false,
     val tabularFigures: Boolean = false,
+    val enableHyphenation: Boolean = false,
 ) {
     val centerAlign: Boolean
         get() = alignment == BlockAlignment.CENTER
@@ -54,6 +55,7 @@ internal fun resolveTextBlockStyle(
     firstLineIndentPx: Int = 0,
     hangingIndentPx: Int = 0,
     tabularFigures: Boolean = false,
+    enableHyphenation: Boolean = false,
 ): BlockTextStyle {
     val opts = formatting.publisherStyles
     return BlockTextStyle(
@@ -74,6 +76,7 @@ internal fun resolveTextBlockStyle(
         applyPublisherTextTransform = if (isCodeBlock) false else opts.textTransform,
         applyPublisherTextDecorations = if (isCodeBlock) false else opts.textDecorations,
         tabularFigures = tabularFigures,
+        enableHyphenation = enableHyphenation,
     )
 }
 

@@ -26,6 +26,7 @@ internal data class TableViewerPagedLayout(
     val repeatedHeaderRowCount: Int,
     val ruleWidthPx: Int,
     val headerDividerHeightPx: Int,
+    val minNoBreakColumnWidthsPx: List<Int> = emptyList(),
 )
 
 internal data class TableViewerGridModel(
@@ -43,6 +44,28 @@ internal data class TableViewerGridModel(
 )
 
 internal object TableLayoutEngine {
+
+    private data class TokenCacheKey(
+        val bold: Boolean,
+        val textSizeBits: Int,
+        val text: String,
+    )
+
+    private data class SpanningCellMetrics(
+        val colStart: Int,
+        val span: Int,
+        val intrinsicPx: Int,
+        val maxTokenPx: Int,
+    )
+
+    private data class GridCandidate(
+        val cellPadHPx: Int,
+        val compactFloorPx: Int,
+        val preferredColPx: IntArray,
+        val minNoBreakColPx: IntArray,
+        val preferredSum: Int,
+        val minNoBreakSum: Int,
+    )
 
     private data class MeasuredTableRowData(
         val sourceRowIndex: Int,
@@ -85,6 +108,8 @@ internal object TableLayoutEngine {
         val isWideTable: Boolean,
         val columnWidthsPx: IntArray,
         val preferredColPx: IntArray,
+        val effectiveCellPadHPx: Int,
+        val cellMaxTokenWidthsPx: Array<IntArray>,
     )
 
     internal fun TableColumnAlign.toBlockAlignment(): BlockAlignment = when (this) {
@@ -225,6 +250,7 @@ internal object TableLayoutEngine {
         // GRID or WIDE_SCROLL_GRID
         val colCount = table.columnCount
         val colWidths = sizing.columnWidthsPx
+        val gridCellPadHPx = sizing.effectiveCellPadHPx
         val colOffsets = IntArray(colCount)
         var offsetAcc = ruleWidthPx
         for (c in 0 until colCount) {
@@ -255,11 +281,11 @@ internal object TableLayoutEngine {
             var maxCellContentH = minSingleLinePx
 
             var col = 0
-            for (cell in row.cells) {
+            for ((cIdx, cell) in row.cells.withIndex()) {
                 cellStarts.add(col)
                 val spanCols = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
                 val boxW = ((col until (col + spanCols)).sumOf { colWidths[it] } +
-                    (spanCols - 1) * ruleWidthPx).coerceAtLeast(minColWidthPx)
+                    (spanCols - 1) * ruleWidthPx).coerceAtLeast(1)
                 cellBoxWidths.add(boxW)
 
                 val effectiveAlign = cell.align ?: if (spanCols == 1) {
@@ -270,13 +296,20 @@ internal object TableLayoutEngine {
                 val blockAlign = effectiveAlign.toBlockAlignment()
                 cellAligns.add(blockAlign)
                 val cellStyle = (if (cell.isHeader) baseHeaderStyle else baseCellStyle).copy(alignment = blockAlign)
-                cellStyles.add(cellStyle)
 
                 if (cell.isRowSpanPlaceholder || cell.text.plainText.isEmpty()) {
+                    cellStyles.add(cellStyle)
                     cellMeasuredList.add(null)
                 } else {
-                    val textW = (boxW - 2 * cellPadHPx).coerceAtLeast(16)
-                    val mp = measurer.measure(MeasureRequest(cell.text, cellStyle, textW))
+                    val textW = (boxW - 2 * gridCellPadHPx).coerceAtLeast(16)
+                    val maxTokW = sizing.cellMaxTokenWidthsPx.getOrNull(rIdx)?.getOrNull(cIdx) ?: 0
+                    val effectiveCellStyle = if (maxTokW > textW) {
+                        cellStyle.copy(enableHyphenation = true)
+                    } else {
+                        cellStyle
+                    }
+                    cellStyles.add(effectiveCellStyle)
+                    val mp = measurer.measure(MeasureRequest(cell.text, effectiveCellStyle, textW))
                     cellMeasuredList.add(mp)
                     val contentH = (mp.getLineBottom(mp.lineCount - 1) - mp.getLineTop(0) + mp.lastLineTrailingExtraPx)
                         .coerceAtLeast(minSingleLinePx)
@@ -380,9 +413,9 @@ internal object TableLayoutEngine {
                         yOffsetPx = 0,
                         boxWidthPx = boxW,
                         boxHeightPx = boxH,
-                        textPadLeftPx = cellPadHPx,
+                        textPadLeftPx = gridCellPadHPx,
                         textPadTopPx = cellPadVPx,
-                        textWidthPx = (boxW - 2 * cellPadHPx).coerceAtLeast(16),
+                        textWidthPx = (boxW - 2 * gridCellPadHPx).coerceAtLeast(16),
                         text = cell.text,
                         measured = mp,
                         firstLine = firstL,
@@ -909,19 +942,23 @@ internal object TableLayoutEngine {
         val labelMaxW = minOf((132f * density).roundToInt(), (cardInnerW * 0.36f).roundToInt()).coerceAtLeast(32)
         val labelGapPx = (8f * density).roundToInt().coerceAtLeast(4)
         val cardGapPx = (8f * density).roundToInt().coerceAtLeast(4)
+        val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
         val expandBarHeightPx = (34f * density).roundToInt().coerceAtLeast(24)
         val expandMeta = "${table.rows.size} rows · ${table.columnCount} cols"
         val expandLabel = "View table"
 
         // Pre-measure label paragraphs once per column
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
         val resolvedLabels = Array(colCount) { c ->
             headerLabels[c] ?: RichText.plain("Col ${c + 1}")
         }
         val measuredLabels = Array(colCount) { c ->
             val lbl = resolvedLabels[c]
-            val intrinsicW = (measurer.measureIntrinsicWidthPx(lbl, labelStyle) + 2).coerceAtLeast(16)
-            val width = intrinsicW.coerceAtMost(labelMaxW)
-            val mp = measurer.measure(MeasureRequest(lbl, labelStyle, width))
+            val intrinsicW = measurer.measureIntrinsicWidthPx(lbl, labelStyle)
+            val maxTokW = measureCellMaxTokenWidthPx(lbl, labelStyle, intrinsicW, measurer, tokenCache)
+            val width = (intrinsicW + measureSafetyPx).coerceIn(16, labelMaxW)
+            val effectiveLblStyle = if (maxTokW > width) labelStyle.copy(enableHyphenation = true) else labelStyle
+            val mp = measurer.measure(MeasureRequest(lbl, effectiveLblStyle, width))
             mp to width
         }
 
@@ -949,7 +986,14 @@ internal object TableLayoutEngine {
                         lastNonPlaceholderLead = cell.text
                         cell.text.takeUnless { it.isBlank() } ?: RichText.plain("Row ${rIdx + 1}")
                     }
-                    val mp = measurer.measure(MeasureRequest(leadRich, leadStyle, cardInnerW))
+                    val leadIntrinsic = measurer.measureIntrinsicWidthPx(leadRich, leadStyle)
+                    val leadMaxTok = measureCellMaxTokenWidthPx(leadRich, leadStyle, leadIntrinsic, measurer, tokenCache)
+                    val effectiveLeadStyle = if (leadMaxTok > cardInnerW) {
+                        leadStyle.copy(enableHyphenation = true)
+                    } else {
+                        leadStyle
+                    }
+                    val mp = measurer.measure(MeasureRequest(leadRich, effectiveLeadStyle, cardInnerW))
                     fields.add(
                         StackedCardField(
                             rowIndex = rIdx,
@@ -973,7 +1017,14 @@ internal object TableLayoutEngine {
                     val valW = (contentWidthPx - ruleWidthPx - cellPadHPx - valOffsetX).coerceAtLeast(48)
                     val align = (cell.align ?: table.columnAlignments.getOrElse(col) { TableColumnAlign.START })
                         .toBlockAlignment()
-                    val valStyle = baseCellStyle.copy(alignment = align)
+                    val valStyleBase = baseCellStyle.copy(alignment = align)
+                    val valIntrinsic = measurer.measureIntrinsicWidthPx(cell.text, valStyleBase)
+                    val valMaxTok = measureCellMaxTokenWidthPx(cell.text, valStyleBase, valIntrinsic, measurer, tokenCache)
+                    val valStyle = if (valMaxTok > valW) {
+                        valStyleBase.copy(enableHyphenation = true)
+                    } else {
+                        valStyleBase
+                    }
                     val mp = measurer.measure(MeasureRequest(cell.text, valStyle, valW))
                     fields.add(
                         StackedCardField(
@@ -1344,55 +1395,40 @@ internal object TableLayoutEngine {
         density: Float,
     ): ColumnSizingResult {
         val colCount = table.columnCount
-        val preferredColPx = IntArray(colCount) { minColWidthPx }
-        val minTokenColPx = IntArray(colCount) { minColWidthPx }
-        val tokenMaxCapPx = maxOf(minColWidthPx, (96f * density).roundToInt())
+        val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
+        val compactCellPadHPx = (4f * density).roundToInt().coerceAtLeast(2)
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
 
-        for (row in table.rows) {
+        val rawColPrefPx = IntArray(colCount)
+        val rawColMaxTokenPx = IntArray(colCount)
+        val spanningCells = ArrayList<SpanningCellMetrics>()
+        val cellMaxTokenWidthsPx = Array(table.rows.size) { rIdx -> IntArray(table.rows[rIdx].cells.size) }
+
+        for ((rIdx, row) in table.rows.withIndex()) {
             var col = 0
-            for (cell in row.cells) {
+            for ((cIdx, cell) in row.cells.withIndex()) {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
-                if (!cell.isRowSpanPlaceholder && span == 1 && cell.text.plainText.isNotEmpty()) {
-                    val align = (cell.align ?: table.columnAlignments.getOrElse(col) { TableColumnAlign.START })
-                        .toBlockAlignment()
+                if (!cell.isRowSpanPlaceholder && cell.text.plainText.isNotEmpty()) {
+                    val align = (cell.align ?: if (span == 1) {
+                        table.columnAlignments.getOrElse(col) { TableColumnAlign.START }
+                    } else {
+                        TableColumnAlign.START
+                    }).toBlockAlignment()
                     val style = (if (cell.isHeader) baseHeaderStyle else baseCellStyle).copy(alignment = align)
                     val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
-                    val cellPref = intrinsic + 2 * cellPadHPx
-                    if (cellPref > preferredColPx[col]) {
-                        preferredColPx[col] = cellPref
-                    }
-                    if (colCount > 1 && cellPref > minColWidthPx) {
-                        val longestWord = findLongestWhitespaceToken(cell.text.plainText)
-                        if (longestWord != null) {
-                            val tokenW = (measurer.measureIntrinsicWidthPx(RichText.plain(longestWord), style) +
-                                2 * cellPadHPx).coerceIn(minColWidthPx, tokenMaxCapPx)
-                            if (tokenW > minTokenColPx[col]) {
-                                minTokenColPx[col] = tokenW
-                            }
-                        }
-                    }
-                }
-                col += span
-            }
-        }
-
-        // Distribute colSpan > 1 deficits proportionally
-        for (row in table.rows) {
-            var col = 0
-            for (cell in row.cells) {
-                val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
-                if (!cell.isRowSpanPlaceholder && span > 1 && cell.text.plainText.isNotEmpty()) {
-                    val style = if (cell.isHeader) baseHeaderStyle else baseCellStyle
-                    val needed = measurer.measureIntrinsicWidthPx(cell.text, style) + 2 * cellPadHPx
-                    val endCol = (col + span).coerceAtMost(colCount)
-                    val currentSpanW = (col until endCol).sumOf { preferredColPx[it] } +
-                        ((endCol - col - 1).coerceAtLeast(0)) * ruleWidthPx
-                    if (needed > currentSpanW) {
-                        distributeProportional(
-                            target = preferredColPx,
-                            startCol = col,
-                            endColExclusive = endCol,
-                            extra = needed - currentSpanW,
+                    val maxTok = measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                    cellMaxTokenWidthsPx[rIdx][cIdx] = maxTok
+                    if (span == 1) {
+                        if (intrinsic > rawColPrefPx[col]) rawColPrefPx[col] = intrinsic
+                        if (maxTok > rawColMaxTokenPx[col]) rawColMaxTokenPx[col] = maxTok
+                    } else {
+                        spanningCells.add(
+                            SpanningCellMetrics(
+                                colStart = col,
+                                span = span,
+                                intrinsicPx = intrinsic,
+                                maxTokenPx = maxTok,
+                            ),
                         )
                     }
                 }
@@ -1401,122 +1437,237 @@ internal object TableLayoutEngine {
         }
 
         val totalBordersPx = (colCount + 1) * ruleWidthPx
-        val availableInnerPx = (availableWidthPx - totalBordersPx).coerceAtLeast(minColWidthPx)
+        val availableInnerPx = (availableWidthPx - totalBordersPx).coerceAtLeast(1)
         val hardMinTotalPx = colCount * minColWidthPx + totalBordersPx
-        val preferredSum = preferredColPx.sum()
 
-        if (preferredSum <= availableInnerPx) {
-            val alloc = preferredColPx.copyOf()
+        fun evaluateGridCandidate(padHPx: Int): GridCandidate {
+            val minBoxForLayoutPx = 32 + 2 * padHPx
+            val compactFloorPx = maxOf((32f * density).roundToInt(), minBoxForLayoutPx)
+            val preferredColPx = IntArray(colCount) { c ->
+                if (rawColPrefPx[c] > 0) {
+                    maxOf(rawColPrefPx[c] + 2 * padHPx + measureSafetyPx, compactFloorPx)
+                } else {
+                    compactFloorPx
+                }
+            }
+            val rawTokenBoxPx = IntArray(colCount) { c ->
+                if (rawColMaxTokenPx[c] > 0) {
+                    maxOf(rawColMaxTokenPx[c] + 2 * padHPx + measureSafetyPx, compactFloorPx)
+                } else {
+                    compactFloorPx
+                }
+            }
+            for (sc in spanningCells) {
+                val endCol = (sc.colStart + sc.span).coerceAtMost(colCount)
+                val borderSpan = ((endCol - sc.colStart - 1).coerceAtLeast(0)) * ruleWidthPx
+                if (sc.intrinsicPx > 0) {
+                    val neededPref = maxOf(sc.intrinsicPx + 2 * padHPx + measureSafetyPx, compactFloorPx)
+                    val currentPrefSpan = (sc.colStart until endCol).sumOf { preferredColPx[it] } + borderSpan
+                    if (neededPref > currentPrefSpan) {
+                        distributeProportional(
+                            target = preferredColPx,
+                            startCol = sc.colStart,
+                            endColExclusive = endCol,
+                            extra = neededPref - currentPrefSpan,
+                        )
+                    }
+                }
+                if (sc.maxTokenPx > 0) {
+                    val neededTok = maxOf(sc.maxTokenPx + 2 * padHPx + measureSafetyPx, compactFloorPx)
+                    val currentTokSpan = (sc.colStart until endCol).sumOf { rawTokenBoxPx[it] } + borderSpan
+                    if (neededTok > currentTokSpan) {
+                        distributeProportional(
+                            target = rawTokenBoxPx,
+                            startCol = sc.colStart,
+                            endColExclusive = endCol,
+                            extra = neededTok - currentTokSpan,
+                        )
+                    }
+                }
+            }
+            val unbreakableWordCapPx = when (colCount) {
+                1 -> availableInnerPx.coerceAtLeast(compactFloorPx)
+                2 -> minOf((128f * density).roundToInt(), (availableInnerPx * 0.48f).roundToInt())
+                    .coerceAtLeast(compactFloorPx)
+                else -> minOf((128f * density).roundToInt(), (availableInnerPx * 0.50f).roundToInt())
+                    .coerceAtLeast(compactFloorPx)
+            }
+            val minNoBreakColPx = IntArray(colCount) { c ->
+                minOf(preferredColPx[c], rawTokenBoxPx[c].coerceIn(compactFloorPx, unbreakableWordCapPx))
+            }
+            return GridCandidate(
+                cellPadHPx = padHPx,
+                compactFloorPx = compactFloorPx,
+                preferredColPx = preferredColPx,
+                minNoBreakColPx = minNoBreakColPx,
+                preferredSum = preferredColPx.sum(),
+                minNoBreakSum = minNoBreakColPx.sum(),
+            )
+        }
+
+        fun expandSurplusForFittingGrid(cand: GridCandidate): IntArray {
+            val alloc = cand.preferredColPx.copyOf()
             val wideThreshold = (420f * density).roundToInt()
-            val surplus = (availableInnerPx - preferredSum).coerceAtLeast(0)
+            val surplus = (availableInnerPx - cand.preferredSum).coerceAtLeast(0)
             if (surplus > 0) {
-                if (availableWidthPx <= wideThreshold || preferredSum >= (availableInnerPx * 0.72f).roundToInt()) {
+                if (availableWidthPx <= wideThreshold || cand.preferredSum >= (availableInnerPx * 0.72f).roundToInt()) {
                     distributeProportional(alloc, 0, colCount, surplus)
                 } else {
                     val capExtra = (32f * density).roundToInt().coerceAtLeast(0)
                     for (c in 0 until colCount) {
-                        val share = ((surplus.toLong() * preferredColPx[c]) / preferredSum.coerceAtLeast(1)).toInt()
+                        val share = ((surplus.toLong() * cand.preferredColPx[c]) / cand.preferredSum.coerceAtLeast(1)).toInt()
                         alloc[c] += minOf(share, capExtra)
                     }
                 }
+            }
+            return alloc
+        }
+
+        val std = evaluateGridCandidate(cellPadHPx)
+        if (colCount == 1) {
+            val cols = if (std.preferredSum <= availableInnerPx) {
+                expandSurplusForFittingGrid(std)
+            } else {
+                intArrayOf(availableInnerPx.coerceAtLeast(std.compactFloorPx))
+            }
+            return ColumnSizingResult(
+                renderMode = TableRenderMode.GRID,
+                isWideTable = false,
+                columnWidthsPx = cols,
+                preferredColPx = std.preferredColPx,
+                effectiveCellPadHPx = cellPadHPx,
+                cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
+            )
+        }
+
+        fun tryFitGrid(cand: GridCandidate): ColumnSizingResult? {
+            if (hardMinTotalPx > availableWidthPx) return null
+            if (cand.preferredSum <= availableInnerPx) {
+                return ColumnSizingResult(
+                    renderMode = TableRenderMode.GRID,
+                    isWideTable = false,
+                    columnWidthsPx = expandSurplusForFittingGrid(cand),
+                    preferredColPx = cand.preferredColPx,
+                    effectiveCellPadHPx = cand.cellPadHPx,
+                    cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
+                )
+            }
+            if (cand.minNoBreakSum <= availableInnerPx) {
+                val gridAlloc = cand.minNoBreakColPx.copyOf()
+                val surplus = availableInnerPx - cand.minNoBreakSum
+                if (surplus > 0) {
+                    val needs = IntArray(colCount) { c -> (cand.preferredColPx[c] - gridAlloc[c]).coerceAtLeast(0) }
+                    val totalNeed = needs.sum()
+                    if (totalNeed > 0) {
+                        var added = 0
+                        for (c in 0 until colCount) {
+                            val need = needs[c]
+                            if (need > 0) {
+                                val delta = minOf(need, ((surplus.toLong() * need) / totalNeed).toInt())
+                                gridAlloc[c] += delta
+                                added += delta
+                            }
+                        }
+                        var rem = surplus - added
+                        var c = 0
+                        while (rem > 0 && c < colCount) {
+                            if (gridAlloc[c] < cand.preferredColPx[c]) {
+                                gridAlloc[c]++
+                                rem--
+                            }
+                            c++
+                        }
+                        if (rem > 0) {
+                            distributeProportional(gridAlloc, 0, colCount, rem)
+                        }
+                    } else {
+                        distributeProportional(gridAlloc, 0, colCount, surplus)
+                    }
+                }
+                val avgCompression = cand.preferredColPx.indices
+                    .map { cand.preferredColPx[it].toFloat() / gridAlloc[it].coerceAtLeast(1) }
+                    .average()
+                if (colCount >= 4 && avgCompression > 3.0) {
+                    return null
+                }
+                return ColumnSizingResult(
+                    renderMode = TableRenderMode.GRID,
+                    isWideTable = false,
+                    columnWidthsPx = gridAlloc,
+                    preferredColPx = cand.preferredColPx,
+                    effectiveCellPadHPx = cand.cellPadHPx,
+                    cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
+                )
+            }
+            return null
+        }
+
+        tryFitGrid(std)?.let { return it }
+        if (hardMinTotalPx <= availableWidthPx && compactCellPadHPx < cellPadHPx) {
+            val cmp = evaluateGridCandidate(compactCellPadHPx)
+            tryFitGrid(cmp)?.let { return it }
+        }
+
+        if (colCount == 2 && hardMinTotalPx <= availableWidthPx) {
+            val floor2 = minOf(std.compactFloorPx, availableInnerPx / 2).coerceAtLeast(1)
+            val alloc = IntArray(2) { c ->
+                val share = ((availableInnerPx.toLong() * std.minNoBreakColPx[c]) /
+                    std.minNoBreakSum.coerceAtLeast(1)).toInt()
+                share.coerceAtLeast(floor2)
+            }
+            val excess = alloc.sum() - availableInnerPx
+            if (excess > 0) {
+                shrinkViewerWidths(alloc, 0, 2, excess, floorPx = floor2)
+            } else if (excess < 0) {
+                distributeProportional(alloc, 0, 2, -excess)
             }
             return ColumnSizingResult(
                 renderMode = TableRenderMode.GRID,
                 isWideTable = false,
                 columnWidthsPx = alloc,
-                preferredColPx = preferredColPx,
-            )
-        }
-
-        val isWideTable: Boolean
-        val gridAlloc: IntArray
-        if (hardMinTotalPx > availableWidthPx) {
-            isWideTable = true
-            gridAlloc = IntArray(colCount) { minColWidthPx }
-        } else {
-            val stepCap = minColWidthPx + (20f * density).roundToInt()
-            gridAlloc = IntArray(colCount) { c ->
-                minOf(preferredColPx[c], minOf(minTokenColPx[c], stepCap)).coerceAtLeast(minColWidthPx)
-            }
-            val currentSum = gridAlloc.sum()
-            if (currentSum > availableInnerPx) {
-                val excess = currentSum - availableInnerPx
-                val shrinkableSum = gridAlloc.sumOf { (it - minColWidthPx).coerceAtLeast(0) }
-                if (shrinkableSum > 0) {
-                    var shrunk = 0
-                    for (c in 0 until colCount) {
-                        val availShrink = (gridAlloc[c] - minColWidthPx).coerceAtLeast(0)
-                        val delta = minOf(availShrink, ((excess.toLong() * availShrink) / shrinkableSum).toInt())
-                        gridAlloc[c] -= delta
-                        shrunk += delta
-                    }
-                    var rem = excess - shrunk
-                    var c = 0
-                    while (rem > 0 && c < colCount) {
-                        if (gridAlloc[c] > minColWidthPx) {
-                            gridAlloc[c]--
-                            rem--
-                        }
-                        c++
-                    }
-                }
-            } else if (currentSum < availableInnerPx) {
-                val surplus = availableInnerPx - currentSum
-                val needs = IntArray(colCount) { c -> (preferredColPx[c] - gridAlloc[c]).coerceAtLeast(0) }
-                val totalNeed = needs.sum()
-                if (totalNeed > 0) {
-                    var added = 0
-                    for (c in 0 until colCount) {
-                        val delta = ((surplus.toLong() * needs[c]) / totalNeed).toInt()
-                        gridAlloc[c] += delta
-                        added += delta
-                    }
-                    var rem = surplus - added
-                    var c = 0
-                    while (rem > 0 && c < colCount) {
-                        if (needs[c] > 0) {
-                            gridAlloc[c]++
-                            rem--
-                        }
-                        c++
-                    }
-                } else {
-                    distributeProportional(gridAlloc, 0, colCount, surplus)
-                }
-            }
-
-            val fitsAtFloor = hardMinTotalPx <= availableWidthPx && gridAlloc.all { it >= minColWidthPx }
-            val avgCompression = preferredColPx.indices
-                .map { preferredColPx[it].toFloat() / gridAlloc[it].coerceAtLeast(1) }
-                .average()
-            isWideTable = !fitsAtFloor || (colCount >= 4 && avgCompression > 3.0)
-        }
-
-        if (!isWideTable) {
-            return ColumnSizingResult(
-                renderMode = TableRenderMode.GRID,
-                isWideTable = false,
-                columnWidthsPx = gridAlloc,
-                preferredColPx = preferredColPx,
+                preferredColPx = std.preferredColPx,
+                effectiveCellPadHPx = compactCellPadHPx,
+                cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
             )
         }
 
         return if (enableWideTableHorizontalScroll) {
+            val wideFloorPx = if (hardMinTotalPx > availableWidthPx) minColWidthPx else std.compactFloorPx
             val wideCols = IntArray(colCount) { c ->
-                preferredColPx[c].coerceIn(minColWidthPx, maxWideColWidthPx)
+                maxOf(std.minNoBreakColPx[c], std.preferredColPx[c].coerceAtMost(maxWideColWidthPx))
+                    .coerceAtLeast(wideFloorPx)
             }
-            ColumnSizingResult(
-                renderMode = TableRenderMode.WIDE_SCROLL_GRID,
-                isWideTable = true,
-                columnWidthsPx = wideCols,
-                preferredColPx = preferredColPx,
-            )
+            val wideSum = wideCols.sum()
+            if (wideSum <= availableInnerPx) {
+                if (wideSum < availableInnerPx) {
+                    distributeProportional(wideCols, 0, colCount, availableInnerPx - wideSum)
+                }
+                ColumnSizingResult(
+                    renderMode = TableRenderMode.GRID,
+                    isWideTable = false,
+                    columnWidthsPx = wideCols,
+                    preferredColPx = std.preferredColPx,
+                    effectiveCellPadHPx = cellPadHPx,
+                    cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
+                )
+            } else {
+                ColumnSizingResult(
+                    renderMode = TableRenderMode.WIDE_SCROLL_GRID,
+                    isWideTable = true,
+                    columnWidthsPx = wideCols,
+                    preferredColPx = std.preferredColPx,
+                    effectiveCellPadHPx = cellPadHPx,
+                    cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
+                )
+            }
         } else {
             ColumnSizingResult(
                 renderMode = TableRenderMode.STACKED_CARDS,
                 isWideTable = true,
-                columnWidthsPx = gridAlloc,
-                preferredColPx = preferredColPx,
+                columnWidthsPx = std.minNoBreakColPx,
+                preferredColPx = std.preferredColPx,
+                effectiveCellPadHPx = cellPadHPx,
+                cellMaxTokenWidthsPx = cellMaxTokenWidthsPx,
             )
         }
     }
@@ -1553,23 +1704,130 @@ internal object TableLayoutEngine {
         }
     }
 
-    private fun findLongestWhitespaceToken(text: String): String? {
-        var bestStart = -1
-        var bestLen = 0
-        var i = 0
+    internal fun extractUnbreakableTokenRanges(text: String): List<IntRange> {
         val len = text.length
+        if (len == 0) return emptyList()
+        val ranges = ArrayList<IntRange>()
+        var i = 0
         while (i < len) {
             while (i < len && text[i].isWhitespace()) i++
             if (i >= len) break
-            val start = i
+            val runStart = i
             while (i < len && !text[i].isWhitespace()) i++
-            val tokLen = i - start
-            if (tokLen > bestLen) {
-                bestLen = tokLen
-                bestStart = start
+            val runEnd = i
+
+            var segStart = runStart
+            var idx = runStart
+            while (idx < runEnd) {
+                val ch = text[idx]
+                when {
+                    ch.isCjkBreakable() -> {
+                        if (segStart < idx) {
+                            ranges.add(IntRange(segStart, idx - 1))
+                        }
+                        ranges.add(IntRange(idx, idx))
+                        segStart = idx + 1
+                    }
+                    ch == '\u00AD' || ch == '\u200B' -> {
+                        ranges.add(IntRange(segStart, idx))
+                        segStart = idx + 1
+                    }
+                    ch == '-' || ch == '/' || ch == '\u2013' || ch == '\u2014' -> {
+                        if (idx - segStart >= 2 &&
+                            text[idx - 1].isLetterOrDigit() &&
+                            idx + 2 < runEnd &&
+                            text[idx + 1].isLetterOrDigit()
+                        ) {
+                            ranges.add(IntRange(segStart, idx))
+                            segStart = idx + 1
+                        }
+                    }
+                }
+                idx++
+            }
+            if (segStart < runEnd) {
+                ranges.add(IntRange(segStart, runEnd - 1))
             }
         }
-        return if (bestStart >= 0 && bestLen > 0) text.substring(bestStart, bestStart + bestLen) else null
+        return ranges
+    }
+
+    private fun Char.isCjkBreakable(): Boolean =
+        this in '\u3040'..'\u30FF' ||
+            this in '\u3400'..'\u4DBF' ||
+            this in '\u4E00'..'\u9FFF' ||
+            this in '\uAC00'..'\uD7AF' ||
+            this in '\uF900'..'\uFAFF'
+
+    private fun sliceRichText(
+        rich: RichText,
+        start: Int,
+        endExclusive: Int,
+    ): RichText {
+        val sub = rich.plainText.substring(start, endExclusive)
+        val subLen = sub.length
+        val slicedSpans = if (rich.spans.isEmpty()) {
+            emptyList()
+        } else {
+            rich.spans.mapNotNull { span ->
+                val s = (maxOf(span.start, start) - start).coerceIn(0, subLen)
+                val e = (minOf(span.end, endExclusive) - start).coerceIn(0, subLen)
+                if (e > s) span.copy(start = s, end = e) else null
+            }
+        }
+        val slicedFootnotes = if (rich.footnotes.isEmpty()) {
+            emptyList()
+        } else {
+            rich.footnotes.mapNotNull { fn ->
+                if (fn.start < endExclusive && fn.end > start) {
+                    val s = (maxOf(fn.start, start) - start).coerceIn(0, subLen)
+                    val e = (minOf(fn.end, endExclusive) - start).coerceIn(0, subLen)
+                    if (e > s) fn.copy(start = s, end = e) else null
+                } else {
+                    null
+                }
+            }
+        }
+        return RichText(
+            plainText = sub,
+            spans = slicedSpans,
+            footnotes = slicedFootnotes,
+        )
+    }
+
+    private fun RichText.hasWidthAffectingSpans(): Boolean =
+        footnotes.isNotEmpty() ||
+            spans.any { it.style != InlineStyle.UNDERLINE && it.style != InlineStyle.STRIKETHROUGH }
+
+    private fun measureCellMaxTokenWidthPx(
+        text: RichText,
+        style: BlockTextStyle,
+        intrinsicWidthPx: Int,
+        measurer: ParagraphMeasurer,
+        cache: MutableMap<TokenCacheKey, Int>,
+    ): Int {
+        if (text.plainText.isEmpty() || intrinsicWidthPx <= 0) return 0
+        val ranges = extractUnbreakableTokenRanges(text.plainText)
+        if (ranges.isEmpty()) return 0
+        if (ranges.size == 1 && ranges[0].first == 0 && ranges[0].last == text.plainText.lastIndex) {
+            return intrinsicWidthPx
+        }
+        val hasSpans = text.hasWidthAffectingSpans()
+        val textSizeBits = style.textSizePx.toRawBits()
+        var maxW = 0
+        for (r in ranges) {
+            val endExclusive = r.last + 1
+            val w = if (!hasSpans) {
+                val seg = text.plainText.substring(r.first, endExclusive)
+                cache.getOrPut(TokenCacheKey(style.bold, textSizeBits, seg)) {
+                    measurer.measureIntrinsicWidthPx(RichText.plain(seg), style)
+                }
+            } else {
+                measurer.measureIntrinsicWidthPx(sliceRichText(text, r.first, endExclusive), style)
+            }
+            if (w > maxW) maxW = w
+        }
+        return minOf(maxW, intrinsicWidthPx)
     }
 
     internal fun buildExpandButtonRect(
@@ -1658,16 +1916,22 @@ internal object TableLayoutEngine {
         )
         val baseHeaderStyle = baseCellStyle.copy(bold = true)
 
+        val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
         val preferred = IntArray(colCount) { minColWidthPx }
+        val minNoBreak = IntArray(colCount) { minColWidthPx }
         for (row in table.rows) {
             var col = 0
             for (cell in row.cells) {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
                 if (!cell.isRowSpanPlaceholder && span == 1 && cell.text.plainText.isNotEmpty()) {
                     val style = if (cell.isHeader) baseHeaderStyle else baseCellStyle
-                    val w = (measurer.measureIntrinsicWidthPx(cell.text, style) + 2 * cellPadHPx)
-                        .coerceIn(minColWidthPx, maxColW)
+                    val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
+                    val maxTok = measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                    val w = (intrinsic + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW)
+                    val minTokW = minOf(w, (maxTok + 2 * cellPadHPx + measureSafetyPx).coerceIn(minColWidthPx, maxColW))
                     if (w > preferred[col]) preferred[col] = w
+                    if (minTokW > minNoBreak[col]) minNoBreak[col] = minTokW
                 }
                 col += span
             }
@@ -1733,6 +1997,7 @@ internal object TableLayoutEngine {
             repeatedHeaderRowCount = repHdrCount,
             ruleWidthPx = ruleWidthPx,
             headerDividerHeightPx = headerDividerHeightPx,
+            minNoBreakColumnWidthsPx = minNoBreak.toList(),
         )
     }
 
@@ -1774,15 +2039,21 @@ internal object TableLayoutEngine {
         val rawPageWidths = IntArray(visibleCols.size) { i ->
             layout.columnWidthsPx[visibleCols[i]].coerceAtMost(maxPageInnerW)
         }
+        val pageMinNoBreak = IntArray(visibleCols.size) { i ->
+            val colIdx = visibleCols[i]
+            val targetFloor = layout.minNoBreakColumnWidthsPx.getOrNull(colIdx) ?: 24
+            targetFloor.coerceIn(24, rawPageWidths[i].coerceAtLeast(24))
+        }
         var excess = rawPageWidths.sum() - maxPageInnerW
         if (excess > 0) {
             if (layout.effectivePinFirstColumn && visibleCols.size >= 2 && visibleCols[0] == 0) {
-                val nonPinnedRoom = (1 until rawPageWidths.size).sumOf { (rawPageWidths[it] - 24).coerceAtLeast(0) }
-                val nonPinnedCut = minOf(excess, nonPinnedRoom)
-                if (nonPinnedCut > 0) {
-                    shrinkViewerWidths(rawPageWidths, 1, rawPageWidths.size, nonPinnedCut, floorPx = 24)
-                    excess = rawPageWidths.sum() - maxPageInnerW
+                excess = shrinkViewerWidthsToFloors(rawPageWidths, 1, rawPageWidths.size, excess, pageMinNoBreak)
+                if (excess > 0) {
+                    val floor24 = IntArray(rawPageWidths.size) { 24 }
+                    excess = shrinkViewerWidthsToFloors(rawPageWidths, 1, rawPageWidths.size, excess, floor24)
                 }
+            } else {
+                excess = shrinkViewerWidthsToFloors(rawPageWidths, 0, rawPageWidths.size, excess, pageMinNoBreak)
             }
             if (excess > 0) {
                 val floor = minOf(24, (maxPageInnerW / visibleCols.size).coerceAtLeast(1))
@@ -1815,6 +2086,7 @@ internal object TableLayoutEngine {
             val rowHeightPx: Int,
         )
 
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
         val measuredEntries = ArrayList<ViewerRowEntry>(table.rows.size)
         for ((rIdx, row) in table.rows.withIndex()) {
             val visibleCells = ArrayList<Pair<Int, TableCell>>()
@@ -1841,7 +2113,11 @@ internal object TableLayoutEngine {
                     val mp = if (cell.isRowSpanPlaceholder || cell.text.plainText.isEmpty()) {
                         null
                     } else {
-                        val m = measurer.measure(MeasureRequest(cell.text, style, (boxW - 2 * cellPadHPx).coerceAtLeast(16)))
+                        val textW = (boxW - 2 * cellPadHPx).coerceAtLeast(16)
+                        val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
+                        val maxTok = measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                        val effectiveStyle = if (maxTok > textW) style.copy(enableHyphenation = true) else style
+                        val m = measurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
                         val h = (m.getLineBottom(m.lineCount - 1) - m.getLineTop(0) + m.lastLineTrailingExtraPx)
                             .coerceAtLeast(minSingleLinePx)
                         if (h > maxContentH) maxContentH = h
@@ -2134,6 +2410,7 @@ internal object TableLayoutEngine {
         )
         val baseHeaderStyle = baseCellStyle.copy(bold = true)
 
+        val measureSafetyPx = maxOf(2, (1.5f * density).roundToInt())
         val colWidths = IntArray(colCount) { minColWidthPx }
         for (row in table.rows) {
             var col = 0
@@ -2141,7 +2418,7 @@ internal object TableLayoutEngine {
                 val span = cell.colSpan.coerceIn(1, (colCount - col).coerceAtLeast(1))
                 if (!cell.isRowSpanPlaceholder && span == 1 && cell.text.plainText.isNotEmpty()) {
                     val style = if (cell.isHeader) baseHeaderStyle else baseCellStyle
-                    val w = (measurer.measureIntrinsicWidthPx(cell.text, style) + 2 * cellPadHPx)
+                    val w = (measurer.measureIntrinsicWidthPx(cell.text, style) + 2 * cellPadHPx + measureSafetyPx)
                         .coerceIn(minColWidthPx, maxWideColWidthPx)
                     if (w > colWidths[col]) colWidths[col] = w
                 }
@@ -2170,6 +2447,7 @@ internal object TableLayoutEngine {
         val leadingHeaders = table.rows.takeWhile { it.isHeaderRow }.size.coerceAtMost(2)
         val lastHeaderRowIdx = if (leadingHeaders in 1 until table.rows.size) leadingHeaders - 1 else -1
 
+        val tokenCache = HashMap<TokenCacheKey, Int>(64)
         val headerRows = ArrayList<RenderedTableRow>(leadingHeaders)
         val bodyRows = ArrayList<RenderedTableRow>(table.rows.size)
         var hdrY = ruleWidthPx
@@ -2198,7 +2476,11 @@ internal object TableLayoutEngine {
                 val mp = if (cell.isRowSpanPlaceholder || cell.text.plainText.isEmpty()) {
                     null
                 } else {
-                    val m = measurer.measure(MeasureRequest(cell.text, style, (boxW - 2 * cellPadHPx).coerceAtLeast(16)))
+                    val textW = (boxW - 2 * cellPadHPx).coerceAtLeast(16)
+                    val intrinsic = measurer.measureIntrinsicWidthPx(cell.text, style)
+                    val maxTok = measureCellMaxTokenWidthPx(cell.text, style, intrinsic, measurer, tokenCache)
+                    val effectiveStyle = if (maxTok > textW) style.copy(enableHyphenation = true) else style
+                    val m = measurer.measure(MeasureRequest(cell.text, effectiveStyle, textW))
                     val h = (m.getLineBottom(m.lineCount - 1) - m.getLineTop(0) + m.lastLineTrailingExtraPx)
                         .coerceAtLeast(minSingleLinePx)
                     if (h > maxH) maxH = h
@@ -2283,30 +2565,29 @@ internal object TableLayoutEngine {
         )
     }
 
-    private fun shrinkViewerWidths(
+    private fun shrinkViewerWidthsToFloors(
         widths: IntArray,
         startIdx: Int,
         endExclusive: Int,
         amount: Int,
-        floorPx: Int,
-    ) {
-        if (amount <= 0 || endExclusive <= startIdx) return
-        val totalSlack = (startIdx until endExclusive).sumOf { (widths[it] - floorPx).coerceAtLeast(0) }
+        floors: IntArray,
+    ): Int {
+        if (amount <= 0 || endExclusive <= startIdx) return amount.coerceAtLeast(0)
+        val totalSlack = (startIdx until endExclusive).sumOf { (widths[it] - floors[it]).coerceAtLeast(0) }
+        if (totalSlack <= 0) return amount
         var remaining = amount
-        if (totalSlack > 0) {
-            for (i in startIdx until endExclusive) {
-                val slack = (widths[i] - floorPx).coerceAtLeast(0)
-                if (slack <= 0) continue
-                val cut = minOf(slack, ((amount.toLong() * slack) / totalSlack).toInt())
-                widths[i] -= cut
-                remaining -= cut
-            }
+        for (i in startIdx until endExclusive) {
+            val slack = (widths[i] - floors[i]).coerceAtLeast(0)
+            if (slack <= 0) continue
+            val cut = minOf(slack, ((amount.toLong() * slack) / totalSlack).toInt())
+            widths[i] -= cut
+            remaining -= cut
         }
         while (remaining > 0) {
             var widestIdx = -1
             var widestSlack = 0
             for (i in startIdx until endExclusive) {
-                val slack = (widths[i] - floorPx).coerceAtLeast(0)
+                val slack = (widths[i] - floors[i]).coerceAtLeast(0)
                 if (slack > widestSlack) {
                     widestSlack = slack
                     widestIdx = i
@@ -2316,6 +2597,19 @@ internal object TableLayoutEngine {
             widths[widestIdx]--
             remaining--
         }
+        return remaining
+    }
+
+    private fun shrinkViewerWidths(
+        widths: IntArray,
+        startIdx: Int,
+        endExclusive: Int,
+        amount: Int,
+        floorPx: Int,
+    ) {
+        if (amount <= 0 || endExclusive <= startIdx) return
+        val floors = IntArray(widths.size) { floorPx }
+        var remaining = shrinkViewerWidthsToFloors(widths, startIdx, endExclusive, amount, floors)
         while (remaining > 0) {
             var widestIdx = -1
             var widestVal = 1
