@@ -69,6 +69,7 @@ import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
 import com.epod.reader.ui.screens.countReaderTopBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
+import com.epod.reader.ui.screens.resolveOpenArticleInBrowserUrl
 import com.epod.reader.ui.screens.resolveReaderTopBarActionSpacingDp
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
@@ -2023,10 +2024,11 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
     @Test
     fun readerTopOverlayBar_actionsAndBackButtonFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
         val visibleCount = countReaderTopBarActions(
-            hasToc = true,
+            hasToc = false,
             isFeedDoc = true,
             isBook = false,
             showFetchFullArticle = true,
+            showOpenInBrowser = true,
         )
         assertEquals(6, visibleCount)
         val spacingDp = resolveReaderTopBarActionSpacingDp(visibleCount)
@@ -2035,16 +2037,91 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         val barWidthDp = READER_TOP_BAR_BUTTON_SIZE_DP + minimumSpacerDp +
             visibleCount * READER_TOP_BAR_BUTTON_SIZE_DP +
             (visibleCount - 1) * spacingDp + 20
+        assertEquals(308, barWidthDp)
         assertTrue("Expected unified 6-action + Back top bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
 
-        val defaultArticleCount = countReaderTopBarActions(
+        val defaultArticleWithBrowserCount = countReaderTopBarActions(
             hasToc = false,
             isFeedDoc = false,
             isBook = false,
             showFetchFullArticle = false,
+            showOpenInBrowser = true,
         )
-        assertEquals(3, defaultArticleCount)
-        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleCount))
+        assertEquals(4, defaultArticleWithBrowserCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithBrowserCount))
+
+        val defaultArticleWithoutBrowserCount = countReaderTopBarActions(
+            hasToc = false,
+            isFeedDoc = false,
+            isBook = false,
+            showFetchFullArticle = false,
+            showOpenInBrowser = false,
+        )
+        assertEquals(3, defaultArticleWithoutBrowserCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithoutBrowserCount))
+
+        val bookActionCount = countReaderTopBarActions(
+            hasToc = true,
+            isFeedDoc = false,
+            isBook = true,
+            showFetchFullArticle = true,
+            showOpenInBrowser = true,
+        )
+        assertEquals(4, bookActionCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(bookActionCount))
+
+        val feedArticle = ReaderDocumentEntity(
+            id = "art_feed_browser",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Article",
+            sourceUrl = "https://example.com/feed-post",
+        )
+        val laterArticle = feedArticle.copy(
+            id = "art_later_browser",
+            location = DocumentLocations.LATER,
+            sourceUrl = "https://example.com/later-post",
+        )
+        val archivedArticle = feedArticle.copy(
+            id = "art_arch_browser",
+            location = DocumentLocations.ARCHIVE,
+            sourceUrl = "https://example.com/archived-post",
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_browser",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book",
+            sourceUrl = "https://example.com/book.epub",
+        )
+        assertEquals(
+            "https://example.com/feed-post",
+            resolveOpenArticleInBrowserUrl(feedArticle, canOpenExternalUrls = true),
+        )
+        assertEquals(
+            "https://example.com/later-post",
+            resolveOpenArticleInBrowserUrl(laterArticle, canOpenExternalUrls = true),
+        )
+        assertEquals(
+            "https://example.com/archived-post",
+            resolveOpenArticleInBrowserUrl(archivedArticle, canOpenExternalUrls = true),
+        )
+        assertNull(resolveOpenArticleInBrowserUrl(feedArticle, canOpenExternalUrls = false))
+        assertNull(resolveOpenArticleInBrowserUrl(bookDoc, canOpenExternalUrls = true))
+        assertNull(resolveOpenArticleInBrowserUrl(doc = null, canOpenExternalUrls = true))
+        assertNull(resolveOpenArticleInBrowserUrl(laterArticle.copy(sourceUrl = "   "), canOpenExternalUrls = true))
+        assertNull(
+            resolveOpenArticleInBrowserUrl(
+                laterArticle.copy(sourceUrl = "javascript:alert(1)"),
+                canOpenExternalUrls = true,
+            ),
+        )
+        assertNull(
+            resolveOpenArticleInBrowserUrl(
+                laterArticle.copy(sourceUrl = "file:///etc/passwd"),
+                canOpenExternalUrls = true,
+            ),
+        )
 
         // Unconfigured Feed tab must ignore volume-key page turns cleanly
         val unconfiguredHarness = createHarness(accountStore = InMemoryAccountStore.empty())

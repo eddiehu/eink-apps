@@ -58,6 +58,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
@@ -68,6 +69,7 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.FullTextDownloadGlyph
 import com.epod.reader.ui.components.HeartGlyph
@@ -306,11 +308,21 @@ internal fun shouldShowFetchFullArticle(
     capabilities.supportsManualFullTextFetch &&
     !doc.isFullTextFetched
 
+internal fun resolveOpenArticleInBrowserUrl(
+    doc: ReaderDocumentEntity?,
+    canOpenExternalUrls: Boolean,
+): String? = if (doc != null && !doc.isBook && canOpenExternalUrls) {
+    resolveExternalHttpUrl(doc.sourceUrl)
+} else {
+    null
+}
+
 internal fun countReaderTopBarActions(
     hasToc: Boolean,
     isFeedDoc: Boolean,
     isBook: Boolean,
     showFetchFullArticle: Boolean,
+    showOpenInBrowser: Boolean = false,
 ): Int {
     var count = 2 // "Aa" + Heart
     if (hasToc) count++
@@ -320,6 +332,9 @@ internal fun countReaderTopBarActions(
         count += 1 // BookStatus or Archive/Move-to-Later
     }
     if (!isBook && showFetchFullArticle) {
+        count++
+    }
+    if (!isBook && showOpenInBrowser) {
         count++
     }
     return count
@@ -350,6 +365,7 @@ internal fun ReaderTopOverlayBar(
     onToggleFavorite: () -> Unit = {},
     onOpenBookStatusPicker: () -> Unit = {},
     onSetBookStatus: (BookStatus) -> Unit = {},
+    onOpenInBrowser: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -362,11 +378,13 @@ internal fun ReaderTopOverlayBar(
     val isFeedDoc = doc?.isFeed == true
     val isBookDoc = doc?.isBook == true
     val showFetchButton = doc != null && !isBookDoc && showFetchFullArticle
+    val showOpenInBrowserButton = doc != null && !isBookDoc && onOpenInBrowser != null
     val visibleActionCount = countReaderTopBarActions(
         hasToc = hasToc,
         isFeedDoc = isFeedDoc,
         isBook = isBookDoc,
         showFetchFullArticle = showFetchButton,
+        showOpenInBrowser = showOpenInBrowserButton,
     )
     val buttonSpacing = resolveReaderTopBarActionSpacingDp(visibleActionCount).dp
 
@@ -568,6 +586,19 @@ internal fun ReaderTopOverlayBar(
                         CheckmarkGlyph(
                             color = fgColor,
                             modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (showOpenInBrowserButton) {
+                    EInkIconButton(
+                        contentDescription = "Open original article in browser",
+                        onClick = { onOpenInBrowser?.invoke() },
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        ExternalLinkGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }
@@ -1042,13 +1073,15 @@ private fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
                     title = "Why E-Ink Typography Still Matters for Deep Reading",
+                    sourceUrl = "https://example.com/eink-typography",
                     isFavorite = true,
                 ),
-                hasToc = true,
+                hasToc = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 showFetchFullArticle = true,
                 onBack = {},
+                onOpenInBrowser = {},
             )
         }
     }
