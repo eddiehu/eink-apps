@@ -173,6 +173,7 @@ internal fun resolvePaginatedReaderTapDecision(
     verticalSlopPx: Float = 0f,
     footnoteHorizontalSlopPx: Float = horizontalSlopPx,
     footnoteVerticalSlopPx: Float = verticalSlopPx,
+    density: Float = 1.5f,
 ): ReaderTapDecision {
     if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox || showTableViewer) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
@@ -195,6 +196,7 @@ internal fun resolvePaginatedReaderTapDecision(
                 footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                 includeFootnotesAndBacklinks = true,
                 includeExternalLinks = includeExternal,
+                density = density,
             )
             1 -> rightPage?.let {
                 findPageTapHit(
@@ -207,6 +209,7 @@ internal fun resolvePaginatedReaderTapDecision(
                     footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                     includeFootnotesAndBacklinks = true,
                     includeExternalLinks = includeExternal,
+                    density = density,
                 )
             }
             else -> null
@@ -222,6 +225,7 @@ internal fun resolvePaginatedReaderTapDecision(
             footnoteVerticalSlopPx = footnoteVerticalSlopPx,
             includeFootnotesAndBacklinks = true,
             includeExternalLinks = includeExternal,
+            density = density,
         )
     }
     when (hit) {

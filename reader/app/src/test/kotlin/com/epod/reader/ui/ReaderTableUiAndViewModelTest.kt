@@ -105,6 +105,26 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         val paddedSlopHit = findPageTapHit(page = page, tapX = 240f, tapY = 35f, density = 1.5f)
         assertEquals(PageTapHit.TableViewer(blockIndex = 3), paddedSlopHit)
 
+        // Higher display density (>=2x) expands the 40.dp symmetric vertical hit height proportionally
+        // Pill midpoint is (46 + 72) / 2 = 59f; at density=1.5f, halfH=30px -> miss at y=105 (offset +46px);
+        // at density=3.0f, halfH=60px -> hit! (slice height extended to cover tapY)
+        val tallSlice = buildTableSlice(blockIndex = 3, yPx = 40, heightPx = 220)
+        val tallPage = page.copy(items = listOf(tallSlice), contentBottomPx = 260)
+        assertNull(findPageTapHit(page = tallPage, tapX = 240f, tapY = 105f, density = 1.5f))
+        val highDensityDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 105f,
+            viewportWidthPx = 320,
+            metrics = metrics,
+            leftPage = tallPage,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            density = 3.0f,
+        )
+        assertEquals(ReaderTapAction.OPEN_TABLE_VIEWER, highDensityDecision.action)
+        assertEquals(3, highDensityDecision.tableBlockIndex)
+
         // findPageLinkOrEmbedUrl never intercepts table expand button
         assertNull(findPageLinkOrEmbedUrl(page = page, tapX = 240f, tapY = 58f))
 

@@ -624,6 +624,7 @@ fun ReaderScreen(
                                             verticalSlopPx = latestLinkVerticalSlopPx,
                                             footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
                                             footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                                            density = density.density,
                                         )
                                         if (latestActiveTableBlockIndex != null) {
                                             latestOnDismissTableViewer()
@@ -900,6 +901,7 @@ fun ReaderScreen(
                                                                     footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
                                                                     footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                                                                     includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
+                                                                    density = density.density,
                                                                 )
                                                                 when (hit) {
                                                                     is PageTapHit.TableViewer -> {

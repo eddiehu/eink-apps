@@ -16,7 +16,7 @@
   - Favicons(`ARTICLE`):src->s2(30d)->mono;`IcoDecoder`+Transcoder(<=512px/256KB,<=64px `.mono/.color_icon.png`);Cache(1MB/1k,24h `.fail`,epoch,40 prefetch).
 
 ## Engine
-- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),`resolveExternalHttpUrl`,`HtmlFootnoteExtractor`(art/aside/`linear=no`/backlinks/512c/hdrShift),`HtmlTableParser`(`TableBlock`<=60r/16c,col/rowspan,sec,align,flat,cell fn/backlink),`ImageBlock.linkUrl`,`ZipIndex`(25k/1024c),Calibre/Range OPF,SVG,>=720w,GIF0(16MB),`EmbedBlock`(lite-yt/vimeo/wp),CSS(512KB/8k,7 opts).
+- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),`resolveExternalHttpUrl`,`HtmlFootnoteExtractor`(art/aside/`linear=no`/backlinks/512c/hdrShift),`HtmlTableParser`(`TableBlock`<=200r/24c,col/rowspan,sec,align,flat,cell fn/backlink),`ImageBlock.linkUrl`,`ZipIndex`(25k/1024c),Calibre/Range OPF,SVG,>=720w,GIF0(16MB),`EmbedBlock`(lite-yt/vimeo/wp),CSS(512KB/8k,7 opts).
 - **Layout**:Off-main,2/600k LRU(`contentStamp`),fonts(`kern/liga/tnum`,HINTING_OFF,opsz15,MONO),LinkAccent/FootnotePillSpan,Text/Image/EmbedSlice,`TableSlice`(`GRID/WIDE_SCROLL/STACKED_CARDS`,repHdr<=35%,split,expand),`findPageTapHit`,0.85em/CSS,`DisplayConfigBucket`.
 
 ## UI

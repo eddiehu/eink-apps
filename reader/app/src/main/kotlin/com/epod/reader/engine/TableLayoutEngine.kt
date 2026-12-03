@@ -1063,6 +1063,8 @@ internal object TableLayoutEngine {
         }
 
         var cardIdx = 0
+        var activeCardFieldIdx = 0
+        var activeFieldLineStart = 0
         var sliceIndex = 0
         var lastEmittedOffset = blockGlobalStart
 
@@ -1081,91 +1083,159 @@ internal object TableLayoutEngine {
 
             while (cardIdx < cards.size) {
                 val card = cards[cardIdx]
-                val cardRows = ArrayList<RenderedTableRow>(card.fields.size)
-                var cardTotalH = ruleWidthPx // card top border
-                var fieldOffsetY = ruleWidthPx
-                for ((fIdx, field) in card.fields.withIndex()) {
-                    val (row, rowH) = measureCardFieldRow(field, fIdx == card.fields.lastIndex)
-                    cardRows.add(row.copy(yOffsetPx = relCursorY + fieldOffsetY))
-                    fieldOffsetY += rowH
-                    cardTotalH += rowH
-                }
+                if (activeCardFieldIdx == 0 && activeFieldLineStart == 0) {
+                    val cardRows = ArrayList<RenderedTableRow>(card.fields.size)
+                    var cardTotalH = ruleWidthPx // card top border
+                    var fieldOffsetY = ruleWidthPx
+                    for ((fIdx, field) in card.fields.withIndex()) {
+                        val (row, rowH) = measureCardFieldRow(field, fIdx == card.fields.lastIndex)
+                        cardRows.add(row.copy(yOffsetPx = relCursorY + fieldOffsetY))
+                        fieldOffsetY += rowH
+                        cardTotalH += rowH
+                    }
 
-                val interCardGap = if (cardsOnSlice > 0) cardGapPx else 0
-                val avail = contentBottomLimitPx - (sliceStartY + relCursorY + interCardGap)
-                if (cardTotalH <= avail) {
-                    if (interCardGap > 0) {
-                        for (i in cardRows.indices) {
-                            cardRows[i] = cardRows[i].copy(yOffsetPx = cardRows[i].yOffsetPx + interCardGap)
+                    val interCardGap = if (cardsOnSlice > 0) cardGapPx else 0
+                    val avail = contentBottomLimitPx - (sliceStartY + relCursorY + interCardGap)
+                    if (cardTotalH <= avail) {
+                        if (interCardGap > 0) {
+                            for (i in cardRows.indices) {
+                                cardRows[i] = cardRows[i].copy(yOffsetPx = cardRows[i].yOffsetPx + interCardGap)
+                            }
+                            relCursorY += interCardGap
                         }
-                        relCursorY += interCardGap
-                    }
-                    sliceRows.addAll(cardRows)
-                    relCursorY += cardTotalH
-                    cardsOnSlice++
+                        sliceRows.addAll(cardRows)
+                        relCursorY += cardTotalH
+                        cardsOnSlice++
 
-                    val rStart = rowStartGlobalOffset(table, blockGlobalStart, card.sourceRowIndex)
-                    val rEnd = rowEndGlobalOffset(table, blockGlobalStart, blockGlobalEnd, card.sourceRowIndex)
-                    if (sliceCharStart == null) {
-                        sliceCharStart = if (isSlice0) blockGlobalStart else maxOf(lastEmittedOffset, rStart)
+                        val rStart = rowStartGlobalOffset(table, blockGlobalStart, card.sourceRowIndex)
+                        val rEnd = rowEndGlobalOffset(table, blockGlobalStart, blockGlobalEnd, card.sourceRowIndex)
+                        if (sliceCharStart == null) {
+                            sliceCharStart = if (isSlice0) blockGlobalStart else maxOf(lastEmittedOffset, rStart)
+                        }
+                        sliceCharEnd = maxOf(sliceCharEnd, rEnd)
+                        cardIdx++
+                        continue
+                    } else if (cardsOnSlice > 0) {
+                        break
+                    } else if (page.items.isNotEmpty()) {
+                        page = commitCurrentPageAndReset()
+                        relCursorY = -1
+                        break
                     }
-                    sliceCharEnd = maxOf(sliceCharEnd, rEnd)
-                    cardIdx++
-                } else if (cardsOnSlice > 0) {
-                    break
                 } else if (page.items.isNotEmpty()) {
                     page = commitCurrentPageAndReset()
                     relCursorY = -1
                     break
-                } else {
-                    // Single giant card on empty page: pack fields across slices (and split tall field if needed)
-                    var fIdx = 0
-                    while (fIdx < card.fields.size) {
-                        val field = card.fields[fIdx]
-                        val (row, rowH) = measureCardFieldRow(field, fIdx == card.fields.lastIndex)
-                        val curAvail = contentBottomLimitPx - (sliceStartY + relCursorY + (if (sliceRows.isEmpty()) ruleWidthPx else 0))
-                        if (rowH <= curAvail) {
+                }
+
+                // Single giant card across one or more empty-start slices
+                val rStart = rowStartGlobalOffset(table, blockGlobalStart, card.sourceRowIndex)
+                val rEnd = rowEndGlobalOffset(table, blockGlobalStart, blockGlobalEnd, card.sourceRowIndex)
+                if (sliceCharStart == null) {
+                    sliceCharStart = if (isSlice0) blockGlobalStart else maxOf(lastEmittedOffset, rStart)
+                }
+
+                while (activeCardFieldIdx < card.fields.size) {
+                    val field = card.fields[activeCardFieldIdx]
+                    val (fullRow, fullRowH) = measureCardFieldRow(field, activeCardFieldIdx == card.fields.lastIndex)
+                    val curAvail = contentBottomLimitPx - (sliceStartY + relCursorY + (if (sliceRows.isEmpty()) ruleWidthPx else 0))
+
+                    if (activeFieldLineStart == 0 && fullRowH <= curAvail) {
+                        if (sliceRows.isEmpty()) relCursorY += ruleWidthPx
+                        sliceRows.add(fullRow.copy(yOffsetPx = relCursorY))
+                        relCursorY += fullRowH
+                        activeCardFieldIdx++
+                    } else {
+                        val mp = field.valueMeasured
+                        val startL = activeFieldLineStart.coerceIn(0, mp.lineCount - 1)
+                        val topStart = mp.getLineTop(startL)
+                        val remValH = (mp.getLineBottom(mp.lineCount - 1) - topStart + mp.lastLineTrailingExtraPx)
+                            .coerceAtLeast(minSingleLinePx)
+                        val lblH = if (startL == 0) {
+                            field.labelMeasured?.let {
+                                (it.getLineBottom(it.lineCount - 1) - it.getLineTop(0) + it.lastLineTrailingExtraPx)
+                                    .coerceAtLeast(minSingleLinePx)
+                            } ?: 0
+                        } else {
+                            0
+                        }
+                        val remBoxH = maxOf(remValH, lblH) + 2 * cellPadVPx
+                        val remRowH = remBoxH + ruleWidthPx
+
+                        if (remRowH <= curAvail) {
                             if (sliceRows.isEmpty()) relCursorY += ruleWidthPx
-                            sliceRows.add(row.copy(yOffsetPx = relCursorY))
-                            relCursorY += rowH
-                            fIdx++
+                            val baseCell = fullRow.cells[0]
+                            sliceRows.add(
+                                fullRow.copy(
+                                    yOffsetPx = relCursorY,
+                                    heightPx = remRowH,
+                                    isRowSplitContinuation = startL > 0,
+                                    cells = listOf(
+                                        baseCell.copy(
+                                            boxHeightPx = remBoxH,
+                                            firstLine = startL,
+                                            lastLine = mp.lineCount - 1,
+                                            stackedLabelText = if (startL == 0) baseCell.stackedLabelText else null,
+                                            stackedLabelMeasured = if (startL == 0) baseCell.stackedLabelMeasured else null,
+                                            stackedLabelWidthPx = if (startL == 0) baseCell.stackedLabelWidthPx else 0,
+                                        ),
+                                    ),
+                                ),
+                            )
+                            relCursorY += remRowH
+                            activeCardFieldIdx++
+                            activeFieldLineStart = 0
                         } else if (sliceRows.isNotEmpty()) {
                             break
                         } else {
-                            // Split single oversized field's value lines cleanly
-                            val mp = field.valueMeasured
                             val lineBudget = (curAvail - 2 * cellPadVPx - ruleWidthPx).coerceAtLeast(minSingleLinePx)
-                            val top0 = mp.getLineTop(0)
-                            var endL = 0
-                            while (endL + 1 < mp.lineCount && mp.getLineBottom(endL + 1) - top0 <= lineBudget) {
+                            var endL = startL
+                            while (endL + 1 < mp.lineCount && mp.getLineBottom(endL + 1) - topStart <= lineBudget) {
                                 endL++
                             }
-                            val partValH = (mp.getLineBottom(endL) - top0).coerceAtLeast(minSingleLinePx)
-                            val partBoxH = partValH + 2 * cellPadVPx
+                            val trailing = if (endL == mp.lineCount - 1) mp.lastLineTrailingExtraPx else 0
+                            val partValH = (mp.getLineBottom(endL) - topStart + trailing).coerceAtLeast(minSingleLinePx)
+                            val partBoxH = maxOf(partValH, lblH) + 2 * cellPadVPx
                             val partRowH = partBoxH + ruleWidthPx
                             relCursorY += ruleWidthPx
+                            val baseCell = fullRow.cells[0]
                             sliceRows.add(
-                                row.copy(
+                                fullRow.copy(
                                     yOffsetPx = relCursorY,
                                     heightPx = partRowH,
+                                    isRowSplitContinuation = startL > 0,
                                     cells = listOf(
-                                        row.cells[0].copy(
+                                        baseCell.copy(
                                             boxHeightPx = partBoxH,
+                                            firstLine = startL,
                                             lastLine = endL,
+                                            stackedLabelText = if (startL == 0) baseCell.stackedLabelText else null,
+                                            stackedLabelMeasured = if (startL == 0) baseCell.stackedLabelMeasured else null,
+                                            stackedLabelWidthPx = if (startL == 0) baseCell.stackedLabelWidthPx else 0,
                                         ),
                                     ),
                                 ),
                             )
                             relCursorY += partRowH
-                            fIdx++
+                            if (endL + 1 < mp.lineCount) {
+                                activeFieldLineStart = endL + 1
+                            } else {
+                                activeCardFieldIdx++
+                                activeFieldLineStart = 0
+                            }
                             break
                         }
                     }
-                    val rStart = rowStartGlobalOffset(table, blockGlobalStart, card.sourceRowIndex)
-                    val rEnd = rowEndGlobalOffset(table, blockGlobalStart, blockGlobalEnd, card.sourceRowIndex)
-                    if (sliceCharStart == null) sliceCharStart = if (isSlice0) blockGlobalStart else maxOf(lastEmittedOffset, rStart)
+                }
+
+                if (activeCardFieldIdx >= card.fields.size) {
                     sliceCharEnd = maxOf(sliceCharEnd, rEnd)
+                    activeCardFieldIdx = 0
+                    activeFieldLineStart = 0
                     cardIdx++
+                    break
+                } else {
+                    sliceCharEnd = maxOf(sliceCharEnd, rStart)
                     break
                 }
             }
@@ -1699,11 +1769,27 @@ internal object TableLayoutEngine {
         val probeSingle = measurer.measure(MeasureRequest(RichText.plain("Ag"), baseCellStyle, 256))
         val minSingleLinePx = (probeSingle.getLineBottom(0) - probeSingle.getLineTop(0)).coerceAtLeast(10)
 
-        // Cap visible column widths so page fits within safeW
-        val pageColWidths = visibleCols.map { c ->
-            val maxSingleColInner = (safeW - (visibleCols.size + 1) * ruleWidthPx).coerceAtLeast(24)
-            layout.columnWidthsPx[c].coerceAtMost(maxSingleColInner)
+        // Clamp combined visible column widths so virtualW <= safeW even when Col 0 is pinned
+        val maxPageInnerW = (safeW - (visibleCols.size + 1) * ruleWidthPx).coerceAtLeast(visibleCols.size)
+        val rawPageWidths = IntArray(visibleCols.size) { i ->
+            layout.columnWidthsPx[visibleCols[i]].coerceAtMost(maxPageInnerW)
         }
+        var excess = rawPageWidths.sum() - maxPageInnerW
+        if (excess > 0) {
+            if (layout.effectivePinFirstColumn && visibleCols.size >= 2 && visibleCols[0] == 0) {
+                val nonPinnedRoom = (1 until rawPageWidths.size).sumOf { (rawPageWidths[it] - 24).coerceAtLeast(0) }
+                val nonPinnedCut = minOf(excess, nonPinnedRoom)
+                if (nonPinnedCut > 0) {
+                    shrinkViewerWidths(rawPageWidths, 1, rawPageWidths.size, nonPinnedCut, floorPx = 24)
+                    excess = rawPageWidths.sum() - maxPageInnerW
+                }
+            }
+            if (excess > 0) {
+                val floor = minOf(24, (maxPageInnerW / visibleCols.size).coerceAtLeast(1))
+                shrinkViewerWidths(rawPageWidths, 0, rawPageWidths.size, excess, floorPx = floor)
+            }
+        }
+        val pageColWidths = rawPageWidths.toList()
         val pageColOffsets = IntArray(visibleCols.size)
         val colToLocalIdx = HashMap<Int, Int>(visibleCols.size * 2)
         var xCursor = ruleWidthPx
@@ -2195,5 +2281,53 @@ internal object TableLayoutEngine {
             canPinFirstColumn = canPinCol0,
             truncationNoticeText = notice,
         )
+    }
+
+    private fun shrinkViewerWidths(
+        widths: IntArray,
+        startIdx: Int,
+        endExclusive: Int,
+        amount: Int,
+        floorPx: Int,
+    ) {
+        if (amount <= 0 || endExclusive <= startIdx) return
+        val totalSlack = (startIdx until endExclusive).sumOf { (widths[it] - floorPx).coerceAtLeast(0) }
+        var remaining = amount
+        if (totalSlack > 0) {
+            for (i in startIdx until endExclusive) {
+                val slack = (widths[i] - floorPx).coerceAtLeast(0)
+                if (slack <= 0) continue
+                val cut = minOf(slack, ((amount.toLong() * slack) / totalSlack).toInt())
+                widths[i] -= cut
+                remaining -= cut
+            }
+        }
+        while (remaining > 0) {
+            var widestIdx = -1
+            var widestSlack = 0
+            for (i in startIdx until endExclusive) {
+                val slack = (widths[i] - floorPx).coerceAtLeast(0)
+                if (slack > widestSlack) {
+                    widestSlack = slack
+                    widestIdx = i
+                }
+            }
+            if (widestIdx < 0) break
+            widths[widestIdx]--
+            remaining--
+        }
+        while (remaining > 0) {
+            var widestIdx = -1
+            var widestVal = 1
+            for (i in startIdx until endExclusive) {
+                if (widths[i] > widestVal) {
+                    widestVal = widths[i]
+                    widestIdx = i
+                }
+            }
+            if (widestIdx < 0) break
+            widths[widestIdx]--
+            remaining--
+        }
     }
 }

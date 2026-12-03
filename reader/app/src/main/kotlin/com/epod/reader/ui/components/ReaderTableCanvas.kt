@@ -1087,10 +1087,16 @@ internal fun WideTableHorizontalOverlay(
             }
     }
 
-    LaunchedEffect(sharedHorizontalScrollOffsets[slice.blockIndex]) {
-        val target = sharedHorizontalScrollOffsets[slice.blockIndex] ?: 0
-        if (target != scrollState.value && target in 0..scrollState.maxValue) {
-            scrollState.scrollTo(target)
+    LaunchedEffect(scrollState, slice.blockIndex) {
+        snapshotFlow {
+            (sharedHorizontalScrollOffsets[slice.blockIndex] ?: 0) to scrollState.maxValue
+        }.collect { (target, maxVal) ->
+            if (!scrollState.isScrollInProgress &&
+                target in 0..maxVal &&
+                scrollState.value != target
+            ) {
+                scrollState.scrollTo(target)
+            }
         }
     }
 

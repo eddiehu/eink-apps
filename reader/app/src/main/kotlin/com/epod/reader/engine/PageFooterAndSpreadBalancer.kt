@@ -280,7 +280,8 @@ internal object PageFooterAndSpreadBalancer {
         }
 
         val tailHeaderReservePx = when {
-            tableSlice.renderMode == TableRenderMode.STACKED_CARDS -> tableSlice.expandBarHeightPx
+            tableSlice.renderMode == TableRenderMode.STACKED_CARDS ->
+                tableSlice.expandBarHeightPx + tableSlice.ruleWidthPx
             headerCount > 0 -> tableSlice.ruleWidthPx + (0 until headerCount).sumOf { tableSlice.rows[it].heightPx }
             else -> tableSlice.ruleWidthPx
         }
@@ -289,6 +290,11 @@ internal object PageFooterAndSpreadBalancer {
         var chosenSplitIdx = -1
         var runningMovedH = noticeTotalH
         for (idx in tableSlice.rows.lastIndex downTo (headerCount + 1)) {
+            if (idx < tableSlice.rows.lastIndex) {
+                val curR = tableSlice.rows[idx]
+                val nxtR = tableSlice.rows[idx + 1]
+                runningMovedH += (nxtR.yOffsetPx - (curR.yOffsetPx + curR.heightPx)).coerceAtLeast(0)
+            }
             runningMovedH += tableSlice.rows[idx].heightPx
             if (tailHeaderReservePx + runningMovedH <= availOnFinal) {
                 chosenSplitIdx = idx
@@ -315,7 +321,7 @@ internal object PageFooterAndSpreadBalancer {
 
         val tailRows = ArrayList<RenderedTableRow>(headerCount + movedRowsRaw.size)
         var tailCurY = if (tableSlice.renderMode == TableRenderMode.STACKED_CARDS) {
-            tableSlice.expandBarHeightPx
+            tableSlice.expandBarHeightPx + tableSlice.ruleWidthPx
         } else {
             tableSlice.ruleWidthPx
         }
@@ -346,6 +352,11 @@ internal object PageFooterAndSpreadBalancer {
         }
 
         for ((mIdx, row) in movedRowsRaw.withIndex()) {
+            if (mIdx > 0) {
+                val prevOrig = movedRowsRaw[mIdx - 1]
+                val gap = (row.yOffsetPx - (prevOrig.yOffsetPx + prevOrig.heightPx)).coerceAtLeast(0)
+                tailCurY += gap
+            }
             val updatedCells = if (mIdx == 0 && row.cells.any { !it.hasTopRule }) {
                 row.cells.map { it.copy(hasTopRule = true) }
             } else {

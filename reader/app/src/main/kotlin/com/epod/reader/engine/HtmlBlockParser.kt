@@ -1730,15 +1730,19 @@ object HtmlBlockParser {
                                     flushActiveBlock()
                                     inSocialTable = true
                                 } else {
-                                    if (!tableParser.isInsideNonCellTableGap) {
+                                    val canAttachOuter = !tableParser.isInsideNonCellTableGap &&
+                                        tableParser.ignoredNestedTableDepth == 0
+                                    if (canAttachOuter) {
                                         flushActiveBlock()
                                         cssCascade.closeActiveLeafBlockCss()
-                                        recordAnchor(idAttr)
-                                        if (!token.isSelfClosing && idAttr != null && preDepth == 0) {
-                                            pushAnchorScope(idAttr, tag, token.attrs)
-                                        }
                                     }
                                     if (tableParser.openTable(token.attrs)) {
+                                        if (canAttachOuter) {
+                                            recordAnchor(idAttr)
+                                            if (!token.isSelfClosing && idAttr != null && preDepth == 0) {
+                                                pushAnchorScope(idAttr, tag, token.attrs)
+                                            }
+                                        }
                                         cssCascade.openCssBlockElement(
                                             tag = "table",
                                             attrs = token.attrs,
@@ -1748,11 +1752,13 @@ object HtmlBlockParser {
                                         if (token.isSelfClosing) {
                                             closeActiveTable()
                                         }
+                                    } else if (token.isSelfClosing) {
+                                        tableParser.cancelLastIgnoredOrDiscardedTable()
                                     }
                                 }
                             }
                             "colgroup" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.handleColGroupOpen(token.attrs)
                                     if (!token.isSelfClosing) {
                                         cssCascade.openCssBlockElement(
@@ -1765,12 +1771,12 @@ object HtmlBlockParser {
                                 }
                             }
                             "col" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.handleColTag(token.attrs, cssStylesheet)
                                 }
                             }
                             "thead", "tbody", "tfoot" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     val section = when (tag) {
                                         "thead" -> TableSectionKind.THEAD
                                         "tfoot" -> TableSectionKind.TFOOT
@@ -1791,7 +1797,7 @@ object HtmlBlockParser {
                             "tr" -> {
                                 if (inSocialTable) {
                                     flushSocialTableRow()
-                                } else if (tableParser.isInsideTable) {
+                                } else if (tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.openRow(flushActiveCellContent, ::restoreCellSnapshot)
                                     tableParser.recordGapAnchor(idAttr)
                                     if (!token.isSelfClosing) {
@@ -1805,7 +1811,7 @@ object HtmlBlockParser {
                                 }
                             }
                             "caption" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     val openedCap = tableParser.openCaption(
                                         captureSnapshot = ::captureCellSnapshot,
                                         flushActiveCellContent = flushActiveCellContent,
@@ -1833,7 +1839,7 @@ object HtmlBlockParser {
                                     if (inSocialTableCell) flushSocialTableCell()
                                     inSocialTableCell = true
                                     socialCellIsHeader = (tag == "th")
-                                } else if (tableParser.isInsideTable) {
+                                } else if (tableParser.isInsideAcceptedTableStructure) {
                                     val openedCell = tableParser.openCell(
                                         isHeader = (tag == "th"),
                                         attrs = token.attrs,
@@ -2163,31 +2169,31 @@ object HtmlBlockParser {
                             "th", "td" -> {
                                 if (inSocialTable) {
                                     if (inSocialTableCell) flushSocialTableCell()
-                                } else if (tableParser.isInsideTable) {
+                                } else if (tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.closeCell(flushActiveCellContent, ::restoreCellSnapshot)
                                 }
                             }
                             "caption" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.closeCaption(flushActiveCellContent, ::restoreCellSnapshot)
                                 }
                             }
                             "tr" -> {
                                 if (inSocialTable) {
                                     flushSocialTableRow()
-                                } else if (tableParser.isInsideTable) {
+                                } else if (tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.closeRow(flushActiveCellContent, ::restoreCellSnapshot)
                                     cssCascade.closeCssContainerElement("tr")
                                 }
                             }
                             "thead", "tbody", "tfoot" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     tableParser.closeSection(flushActiveCellContent, ::restoreCellSnapshot)
                                     cssCascade.closeCssContainerElement(tag)
                                 }
                             }
                             "colgroup" -> {
-                                if (!inSocialTable && tableParser.isInsideTable) {
+                                if (!inSocialTable && tableParser.isInsideAcceptedTableStructure) {
                                     cssCascade.closeCssContainerElement("colgroup")
                                 }
                             }

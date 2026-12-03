@@ -113,6 +113,11 @@ internal class HtmlTableParser {
     val isInsideTable: Boolean
         get() = tableStack.isNotEmpty()
 
+    val isInsideAcceptedTableStructure: Boolean
+        get() = tableStack.isNotEmpty() &&
+            ignoredNestedTableDepth == 0 &&
+            tableStack.last().discardedNestedTableDepth == 0
+
     val hasActiveCell: Boolean
         get() {
             val top = tableStack.lastOrNull() ?: return false
@@ -167,8 +172,10 @@ internal class HtmlTableParser {
     }
 
     fun recordGapAnchor(id: String?) {
+        if (ignoredNestedTableDepth > 0) return
         val clean = id?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val top = tableStack.lastOrNull() ?: return
+        if (top.discardedNestedTableDepth > 0) return
         val row = top.currentRow
         if (row != null) {
             row.pendingRowAnchors.add(clean)
@@ -192,11 +199,24 @@ internal class HtmlTableParser {
         return true
     }
 
+    fun cancelLastIgnoredOrDiscardedTable() {
+        if (ignoredNestedTableDepth > 0) {
+            ignoredNestedTableDepth--
+            return
+        }
+        val top = tableStack.lastOrNull() ?: return
+        if (top.discardedNestedTableDepth > 0) {
+            top.discardedNestedTableDepth--
+        }
+    }
+
     fun handleColGroupOpen(attrs: Map<String, String>) {
+        if (ignoredNestedTableDepth > 0) return
         // Explicit <col> tags inside <colgroup> declare individual column alignments; keep container CSS clean.
         val align = parseAlignAttr(attrs["align"]) ?: parseInlineCssAlign(attrs["style"], null, null, null)
         if (align != null) {
             val top = tableStack.lastOrNull() ?: return
+            if (top.discardedNestedTableDepth > 0) return
             if (top.colDefaultAligns.isEmpty()) {
                 top.colDefaultAligns.add(align)
             }
@@ -207,7 +227,9 @@ internal class HtmlTableParser {
         attrs: Map<String, String>,
         cssStylesheet: EpubCssStylesheet?,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
+        if (top.discardedNestedTableDepth > 0) return
         val remaining = (MAX_TABLE_COLS - top.colDefaultAligns.size).coerceAtLeast(0)
         if (remaining <= 0) return
         val span = (attrs["span"]?.trim()?.toIntOrNull() ?: 1).coerceIn(1, remaining)
@@ -223,6 +245,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         closeRow(flushActiveCellContent, restoreSnapshot)
@@ -236,6 +259,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         closeRow(flushActiveCellContent, restoreSnapshot)
@@ -246,6 +270,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         closeRow(flushActiveCellContent, restoreSnapshot)
@@ -267,6 +292,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         closeActiveCellOrCaption(flushActiveCellContent, restoreSnapshot)
@@ -280,6 +306,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ): Boolean {
+        if (ignoredNestedTableDepth > 0) return false
         val top = tableStack.lastOrNull() ?: return false
         if (top.discardedNestedTableDepth > 0) return false
         closeRow(flushActiveCellContent, restoreSnapshot)
@@ -305,6 +332,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         if (top.isDiscardingCell) {
@@ -323,6 +351,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ): Boolean {
+        if (ignoredNestedTableDepth > 0) return false
         val top = tableStack.lastOrNull() ?: return false
         if (top.discardedNestedTableDepth > 0) return false
         closeActiveCellOrCaption(flushActiveCellContent, restoreSnapshot)
@@ -378,6 +407,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.discardedNestedTableDepth > 0) return
         if (top.isDiscardingCell) {
@@ -393,6 +423,7 @@ internal class HtmlTableParser {
         flushActiveCellContent: () -> Unit,
         restoreSnapshot: (CellParseSnapshot) -> Unit,
     ) {
+        if (ignoredNestedTableDepth > 0) return
         val top = tableStack.lastOrNull() ?: return
         if (top.isDiscardingCell) {
             top.isDiscardingCell = false
