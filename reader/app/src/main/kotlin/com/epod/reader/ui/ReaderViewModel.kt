@@ -217,6 +217,9 @@ class ReaderViewModel(
     private var archiveLoadMoreJob: Deferred<Int>? = null
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
+    private var isForegroundActive: Boolean = false
+    private var hasPendingDeferredSync: Boolean = false
+    private var reconnectSyncJob: Job? = null
 
     private val documentOpenHelper: ReaderDocumentOpenHelper by lazy {
         ReaderDocumentOpenHelper(
@@ -298,6 +301,7 @@ class ReaderViewModel(
         observeDocumentsAndSync()
         observePreferences()
         observeFaviconCacheUpdates()
+        observeNetworkReconnect()
         viewModelScope.launch {
             isCoreReadyFlow.first { it }
             sessionController.recoverStartupSessionIfLoggedIn(
@@ -344,6 +348,56 @@ class ReaderViewModel(
                     if (cur.faviconCacheVersion == version) cur else cur.copy(faviconCacheVersion = version)
                 }
             }
+        }
+    }
+
+    private fun observeNetworkReconnect() {
+        val monitor = networkMonitor ?: return
+        var wasOnline = monitor.isOnline
+        viewModelScope.launch {
+            monitor.networkStateFlow
+                .map { it.isConnected }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (!connected) {
+                        wasOnline = false
+                        reconnectSyncJob?.cancel()
+                        reconnectSyncJob = null
+                        return@collect
+                    }
+                    if (wasOnline) return@collect
+                    wasOnline = true
+                    if (!isForegroundActive || !accountStore.hasAnyConfiguredTab()) {
+                        return@collect
+                    }
+                    reconnectSyncJob?.cancel()
+                    reconnectSyncJob = viewModelScope.launch {
+                        delay(RECONNECT_SYNC_DEBOUNCE_MS)
+                        if (!isForegroundActive ||
+                            !monitor.isOnline ||
+                            !accountStore.hasAnyConfiguredTab()
+                        ) {
+                            return@launch
+                        }
+                        if (syncCoordinator.isSyncingFlow.value) return@launch
+                        val now = nowMs()
+                        val needsFullSync = hasPendingDeferredSync ||
+                            lastForegroundSyncAttemptMs == 0L ||
+                            now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS
+                        if (needsFullSync) {
+                            syncNow(
+                                forceFull = false,
+                                reconcileBooksCatalog = _uiState.value.selectedTab == HomeTab.BOOKS,
+                            )
+                        } else {
+                            val hasPendingOutbox = _uiState.value.pendingOutboxCountByTab.values.any { it > 0 } ||
+                                withContext(ioDispatcher) { outboxDao.getAllOrdered().isNotEmpty() }
+                            if (hasPendingOutbox && isForegroundActive && monitor.isOnline) {
+                                syncCoordinator.flushOutbox()
+                            }
+                        }
+                    }
+                }
         }
     }
 
@@ -502,22 +556,21 @@ class ReaderViewModel(
         updatedActiveDoc: ReaderDocumentEntity? = cur.activeDoc,
     ): ReaderUiState {
         val booksUnchanged = snap.books === cur.books || snap.books == cur.books
-        val laterUnchanged = snap.later === cur.laterArticles || snap.later == cur.laterArticles
+        val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
+            laterArticles = snap.later,
+            lastReadLaterArticleId = cur.lastReadLaterArticleId,
+        )
+        val orderedLater = HomePaginationHelper.orderLaterArticles(snap.later, nextContinueLater)
+        val laterUnchanged = orderedLater == cur.laterArticles &&
+            nextContinueLater == cur.continueReadingLaterArticle
         val updated = cur.copy(
             feedUnseenArticles = resolvedFeed.feedUnseen,
             feedSeenArticles = resolvedFeed.feedSeen,
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
-            laterArticles = if (laterUnchanged) cur.laterArticles else snap.later,
+            laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
             archiveArticles = snap.archive,
             books = if (booksUnchanged) cur.books else snap.books,
-            continueReadingLaterArticle = if (laterUnchanged) {
-                cur.continueReadingLaterArticle
-            } else {
-                HomePaginationHelper.resolveContinueReadingLaterArticle(
-                    laterArticles = snap.later,
-                    lastReadLaterArticleId = cur.lastReadLaterArticleId,
-                )
-            },
+            continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
             activeDownloads = snap.downloads,
             isSyncing = snap.syncing,
             activeDoc = updatedActiveDoc,
@@ -531,7 +584,7 @@ class ReaderViewModel(
             state = withOrganized,
             feedUnseenCount = resolvedFeed.feedUnseen.size,
             feedSeenCount = resolvedFeed.feedSeen.size,
-            laterCount = snap.later.size,
+            laterCount = orderedLater.size,
             archiveCount = snap.archive.size,
             booksCount = withOrganized.organizedBooks.size,
         )
@@ -643,12 +696,14 @@ class ReaderViewModel(
                     if (cur.lastReadLaterArticleId == lastReadLaterId) {
                         cur
                     } else {
+                        val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                            laterArticles = cur.laterArticles,
+                            lastReadLaterArticleId = lastReadLaterId,
+                        )
                         cur.copy(
                             lastReadLaterArticleId = lastReadLaterId,
-                            continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                                laterArticles = cur.laterArticles,
-                                lastReadLaterArticleId = lastReadLaterId,
-                            ),
+                            laterArticles = HomePaginationHelper.orderLaterArticles(cur.laterArticles, nextContinueLater),
+                            continueReadingLaterArticle = nextContinueLater,
                         )
                     }
                 }
@@ -718,6 +773,12 @@ class ReaderViewModel(
     fun signOutAccount(accountId: AccountId) = accountController.signOutAccount(accountId)
 
     private fun resetTabUiStateAfterDisconnect(tab: TabSlot) {
+        if (!accountStore.hasAnyConfiguredTab()) {
+            reconnectSyncJob?.cancel()
+            reconnectSyncJob = null
+            hasPendingDeferredSync = false
+            lastForegroundSyncAttemptMs = 0L
+        }
         if (tab == TabSlot.FEED) {
             feedSeenController.cancelAndClearOnSignOut()
             feedLoadMoreJob?.cancel()
@@ -1065,17 +1126,19 @@ class ReaderViewModel(
             val updatedLater = cur.laterArticles.filterNot { it.id == docId }
             val updatedArchive = cur.archiveArticles.filterNot { it.id == docId }
             val nextLastReadLaterId = if (cur.lastReadLaterArticleId == docId) null else cur.lastReadLaterArticleId
+            val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                laterArticles = updatedLater,
+                lastReadLaterArticleId = nextLastReadLaterId,
+            )
+            val orderedLater = HomePaginationHelper.orderLaterArticles(updatedLater, nextContinueLater)
             val articlePageSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
             cur.copy(
-                laterArticles = updatedLater,
+                laterArticles = orderedLater,
                 archiveArticles = updatedArchive,
                 activeDownloads = cur.activeDownloads - docId,
                 lastReadLaterArticleId = nextLastReadLaterId,
-                continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                    laterArticles = updatedLater,
-                    lastReadLaterArticleId = nextLastReadLaterId,
-                ),
-                laterPage = HomePaginationHelper.clampPage(cur.laterPage, updatedLater.size, articlePageSize),
+                continueReadingLaterArticle = nextContinueLater,
+                laterPage = HomePaginationHelper.clampPage(cur.laterPage, orderedLater.size, articlePageSize),
                 archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, articlePageSize),
             )
         }
@@ -1255,12 +1318,31 @@ class ReaderViewModel(
                 }
             }
         }
-        lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
-            syncCoordinator.syncAll(
+            val syncedOk = syncCoordinator.syncAll(
                 forceFullSync = forceFull,
                 reconcileBooksCatalog = reconcileBooksCatalog,
             )
+            if (syncedOk) {
+                hasPendingDeferredSync = false
+                lastForegroundSyncAttemptMs = nowMs()
+            } else {
+                val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
+                val tabStatuses = syncCoordinator.tabStatusFlow.value
+                val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) != null }
+                val hasNonAuthFailure = boundTabs.any { tab ->
+                    val st = tabStatuses[tab]
+                    val acc = accountStore.bindingFor(tab)?.let(accountStore::accountFor)
+                    val authBlocked = acc?.needsReauth == true || st?.needsReauth == true
+                    !authBlocked && (!online || st?.errorMessage != null)
+                }
+                if (hasNonAuthFailure) {
+                    hasPendingDeferredSync = true
+                } else {
+                    hasPendingDeferredSync = false
+                    lastForegroundSyncAttemptMs = nowMs()
+                }
+            }
             val currentRoute = _uiState.value.route
             if (currentRoute == AppRoute.Settings || currentRoute == AppRoute.DevSettings) {
                 refreshStorageStats()
@@ -1285,12 +1367,26 @@ class ReaderViewModel(
                 }
             }
         }
-        lastForegroundSyncAttemptMs = nowMs()
         viewModelScope.launch {
-            syncCoordinator.syncTab(
+            val syncedOk = syncCoordinator.syncTab(
                 tab = tab,
                 forceFullSync = forceFull,
             )
+            if (syncedOk) {
+                hasPendingDeferredSync = false
+                lastForegroundSyncAttemptMs = nowMs()
+            } else {
+                val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
+                val st = syncCoordinator.tabStatusFlow.value[tab]
+                val acc = accountStore.bindingFor(tab)?.let(accountStore::accountFor)
+                val authBlocked = acc?.needsReauth == true || st?.needsReauth == true
+                if (!authBlocked && (!online || st?.errorMessage != null)) {
+                    hasPendingDeferredSync = true
+                } else if (authBlocked) {
+                    hasPendingDeferredSync = false
+                    lastForegroundSyncAttemptMs = nowMs()
+                }
+            }
             refreshStorageStatsIfSettingsOpen()
         }
     }
@@ -1591,14 +1687,24 @@ class ReaderViewModel(
     }
 
     fun onForegroundStart() {
+        isForegroundActive = true
         sessionController.onForegroundStart(_uiState.value)
         syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
     }
 
     private fun syncIfCooldownElapsed(flushOutboxWhenSkipped: Boolean) {
         if (!accountStore.hasAnyConfiguredTab()) return
+        val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
+        if (!online) {
+            hasPendingDeferredSync = true
+            return
+        }
+        if (syncCoordinator.isSyncingFlow.value) return
         val now = nowMs()
-        if (lastForegroundSyncAttemptMs == 0L || now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS) {
+        if (hasPendingDeferredSync ||
+            lastForegroundSyncAttemptMs == 0L ||
+            now - lastForegroundSyncAttemptMs >= FOREGROUND_SYNC_COOLDOWN_MS
+        ) {
             syncNow(
                 forceFull = false,
                 reconcileBooksCatalog = _uiState.value.selectedTab == HomeTab.BOOKS,
@@ -1611,6 +1717,9 @@ class ReaderViewModel(
     }
 
     fun onBackgroundStop() {
+        isForegroundActive = false
+        reconnectSyncJob?.cancel()
+        reconnectSyncJob = null
         val flushedBySession = sessionController.onBackgroundStop(_uiState.value)
         feedSeenController.cancelFlushTimerAndFlushPendingIfNeeded(alreadyFlushingOutbox = flushedBySession)
     }
@@ -1854,6 +1963,7 @@ class ReaderViewModel(
         private const val FEED_SEEN_FLUSH_DEBOUNCE_MS =
             FeedSeenController.DEFAULT_FLUSH_DEBOUNCE_MS
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
+        internal const val RECONNECT_SYNC_DEBOUNCE_MS = 1_500L
         private const val READER_TOAST_DURATION_MS = 2_500L
         internal const val UNCONFIGURED_LATER_TOAST =
             "Connect a Later source in the Later tab to save articles."

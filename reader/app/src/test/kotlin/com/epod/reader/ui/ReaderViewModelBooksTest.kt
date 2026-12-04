@@ -564,6 +564,20 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             addedAtMs = now - 40_000L,
             sortTimestampMs = now - 20_000L,
         )
+        val alpha3 = ReaderDocumentEntity(
+            id = "alpha_3",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Alpha Three",
+            author = "Ada",
+            seriesName = "Alpha",
+            seriesIndex = 3f,
+            readingProgress = 0.15f,
+            lastReadAtMs = now - 30_000L,
+            addedAtMs = now - 35_000L,
+            sortTimestampMs = now - 30_000L,
+        )
         val standaloneWtrBooks = (1..7).map { idx ->
             ReaderDocumentEntity(
                 id = if (idx == 1) "wtr_dl" else "wtr_$idx",
@@ -605,7 +619,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         val harness = createHarness(
             booksBackend = booksBackend,
             assetDownloader = assetDownloader,
-            initialDocs = listOf(alpha1, alpha2, dnfBook, finishedBook) + standaloneWtrBooks,
+            initialDocs = listOf(alpha1, alpha2, alpha3, dnfBook, finishedBook) + standaloneWtrBooks,
         )
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.BOOKS)
@@ -616,17 +630,20 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(BookViewMode.GRID, initialState.bookViewMode)
         assertTrue(initialState.bookPinReadingFirst)
         assertTrue(initialState.bookStackSeries)
-        // Visible items: All = 10 (1 Alpha stack + 7 Beta standalone + 2 Done), Active = 8, Done = 2
-        assertEquals(10, initialState.bookShelfCounts[BookShelfFilter.ALL])
-        assertEquals(8, initialState.bookShelfCounts[BookShelfFilter.ACTIVE])
+        // Visible items: All = 11 (pinned SingleBook alpha_2 + remaining Alpha stack [alpha_1, alpha_3] + 7 Beta + 2 Done), Active = 9, Done = 2
+        assertEquals(11, initialState.bookShelfCounts[BookShelfFilter.ALL])
+        assertEquals(9, initialState.bookShelfCounts[BookShelfFilter.ACTIVE])
         assertEquals(2, initialState.bookShelfCounts[BookShelfFilter.DONE])
 
-        // Pin Reading First places Alpha SeriesStack (hasReadingBook=true) at index 0
-        val firstItem = initialState.organizedBooks.first() as BookLibraryItem.SeriesStack
-        assertEquals("alpha", firstItem.seriesKey)
-        assertEquals("alpha_2", firstItem.representativeBook.id)
+        // Continue Reading alpha_2 is pinned as SingleBook at index 0; remaining Alpha stack (hasReadingBook=true) follows at index 1
+        val pinnedFirst = initialState.organizedBooks[0] as BookLibraryItem.SingleBook
+        assertEquals("alpha_2", pinnedFirst.book.id)
+        val remainderStack = initialState.organizedBooks[1] as BookLibraryItem.SeriesStack
+        assertEquals("alpha", remainderStack.seriesKey)
+        assertEquals("alpha_3", remainderStack.representativeBook.id)
+        assertEquals(listOf("alpha_1", "alpha_3"), remainderStack.books.map { it.id })
 
-        // Page 2 of GRID (4/page -> offset 8? 8 items -> pages 0..1). Set page 1 (offset 4), switch to LIST (6/page -> page 0)
+        // Page 2 of GRID (4/page -> 9 items -> pages 0..2). Set page 1 (offset 4), switch to LIST (6/page -> page 0)
         harness.viewModel.setBooksPage(1)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
         harness.viewModel.selectBookViewMode(BookViewMode.LIST)
@@ -641,7 +658,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.openSeriesStack("alpha")
         advanceUntilIdle()
         assertEquals("alpha", harness.viewModel.uiState.value.openedSeriesKey)
-        assertEquals(listOf("alpha_1", "alpha_2"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
+        assertEquals(listOf("alpha_1", "alpha_2", "alpha_3"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
         harness.viewModel.navigateBack()
         assertNull(harness.viewModel.uiState.value.openedSeriesKey)
         assertEquals(1, harness.viewModel.uiState.value.booksPage)
@@ -659,8 +676,9 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertFalse(afterPrefs.bookPinReadingFirst)
         assertFalse(afterPrefs.bookStackSeries)
         assertFalse(afterPrefs.showBooksSortSheet)
-        assertEquals(9, afterPrefs.organizedBooks.size) // unstacked: alpha1 + alpha2 + 7 Betas
+        assertEquals(10, afterPrefs.organizedBooks.size) // unstacked: alpha1 + alpha2 + alpha3 + 7 Betas
         assertTrue(afterPrefs.organizedBooks.all { it is BookLibraryItem.SingleBook })
+        assertEquals("alpha_2", (afterPrefs.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         // Done shelf shows DNF preserving 60% alongside Finished at 100%
         harness.viewModel.selectBookShelfFilter(BookShelfFilter.DONE)
@@ -1720,9 +1738,24 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        // 1. Seeded lastReadBookId resolves immediately on initial library load
+        // 1. Seeded lastReadBookId resolves immediately on initial library load and pins at organizedBooks[0]
         assertEquals("cr_wtr", harness.viewModel.uiState.value.lastReadBookId)
         assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_wtr", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+
+        // Pinning holds regardless of bookStackSeries, bookSortOption, and bookPinReadingFirst
+        harness.viewModel.setBookPinReadingFirst(false)
+        harness.viewModel.setBookStackSeries(false)
+        for (sortOption in BookSortOption.entries) {
+            harness.viewModel.selectBookSortOption(sortOption)
+            assertEquals(
+                "cr_wtr",
+                (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id,
+            )
+        }
+        harness.viewModel.setBookPinReadingFirst(true)
+        harness.viewModel.setBookStackSeries(true)
+        harness.viewModel.selectBookSortOption(BookSortOption.RECENT_ACTIVITY)
 
         // 2. Opening a Finished/DNF book must NOT overwrite lastReadBookId
         harness.viewModel.openDocument(doneBook)
@@ -1730,23 +1763,26 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
 
-        // 3. Restarting a Finished book sets lastReadBookId and surfaces it in continueReadingBook
+        // 3. Restarting a Finished book sets lastReadBookId and surfaces it in continueReadingBook & organizedBooks[0]
         harness.viewModel.requestConfirmAction(ConfirmAction.READ_BOOK_AGAIN)
         harness.viewModel.confirmPendingAction()
         advanceUntilIdle()
         assertEquals("cr_done", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_done", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_done", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
-        // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId
+        // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId and unpins cleanly
         harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
         harness.viewModel.confirmPendingAction()
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.lastReadBookId)
-        // Fallback picks cr_other (READING) over untouched cr_wtr
+        // Fallback picks cr_other (READING) over untouched cr_wtr and pins cr_other at index 0
         assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+        assertTrue(harness.viewModel.uiState.value.organizedBooks.none { it is BookLibraryItem.SingleBook && it.book.id == "cr_done" })
 
-        // 5. Opening cr_wtr, turning a page, and closeReaderToHome optimistically updates continueReadingBook on Frame 0
+        // 5. Opening cr_wtr, turning a page, and closeReaderToHome optimistically updates continueReadingBook & organizedBooks[0] on Frame 0
         now += 10_000L
         harness.viewModel.openDocument(wtrBook)
         advanceUntilIdle()
@@ -1760,20 +1796,29 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         val frame0HomeState = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0HomeState.route)
         assertEquals("cr_wtr", frame0HomeState.continueReadingBook?.id)
+        assertEquals("cr_wtr", (frame0HomeState.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
         assertEquals(expectedProgress, frame0HomeState.continueReadingBook!!.readingProgress, 0.0001f)
         assertEquals("currently_reading", frame0HomeState.continueReadingBook!!.shelf)
         advanceUntilIdle()
 
-        // 6. setBookStatus -> WANT_TO_READ clears lastReadBookId when matching; READING sets it
+        // 6. setBookStatus -> WANT_TO_READ & DID_NOT_FINISH unpin cleanly; READING pins it
         harness.viewModel.setBookStatus("cr_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         harness.viewModel.setBookStatus("cr_wtr", BookStatus.READING)
         advanceUntilIdle()
         assertEquals("cr_wtr", prefs.lastReadBookIdFlow.value)
         assertEquals("cr_wtr", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_wtr", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+
+        harness.viewModel.setBookStatus("cr_wtr", BookStatus.DID_NOT_FINISH)
+        advanceUntilIdle()
+        assertNull(prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
+        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
         // 7. Evicting a deleted book (404 on open) clears lastReadBookId
         val deletedCloudBook = ReaderDocumentEntity(

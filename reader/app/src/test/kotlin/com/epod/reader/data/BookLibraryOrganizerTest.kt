@@ -312,6 +312,158 @@ class BookLibraryOrganizerTest {
                             BookLibraryOrganizer.organize(books, shelf, sortOption, pin, stack).map { it.stableKey },
                             combined.items.map { it.stableKey },
                         )
+                        assertEquals(
+                            combined.shelfCounts.getValue(shelf),
+                            combined.items.size,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun continueReadingBookId_pinsFirstAcrossAllSortsAndShelvesSurfacesSeriesRemainderAndKeepsCountInvariant() {
+        // 3-book series ("The Expanse": #1 Reading [pinned], #2 WTR, #3 WTR)
+        val exp1 = book("exp_1", "Leviathan Wakes", author = "Corey", shelf = "currently_reading", progress = 0.35f, lastReadAtMs = 9_000L, addedAtMs = 100L, seriesName = "The Expanse", seriesIndex = 1f)
+        val exp2 = book("exp_2", "Caliban's War", author = "Corey", shelf = "want_to_read", addedAtMs = 200L, seriesName = "The Expanse", seriesIndex = 2f)
+        val exp3 = book("exp_3", "Abaddon's Gate", author = "Corey", shelf = "want_to_read", addedAtMs = 300L, seriesName = "The Expanse", seriesIndex = 3f)
+
+        // 2-book series ("Duology": #1 Reading, #2 WTR) -> pinning #1 unstacks #2 to SingleBook
+        val duo1 = book("duo_1", "Duology One", author = "Ada", shelf = "currently_reading", progress = 0.5f, lastReadAtMs = 4_000L, addedAtMs = 400L, seriesName = "Duology", seriesIndex = 1f)
+        val duo2 = book("duo_2", "Duology Two", author = "Ada", shelf = "want_to_read", addedAtMs = 500L, seriesName = "Duology", seriesIndex = 2f)
+
+        // 3-book series where remaining 2 books are ALL DONE ("Trilogy": #1 Reading, #2 Finished, #3 DNF)
+        val tri1 = book("tri_1", "Trilogy One", author = "Ben", shelf = "currently_reading", progress = 0.2f, lastReadAtMs = 6_000L, addedAtMs = 600L, seriesName = "Trilogy", seriesIndex = 1f)
+        val tri2 = book("tri_2", "Trilogy Two", author = "Ben", shelf = "finished", location = DocumentLocations.ARCHIVE, progress = 1f, lastReadAtMs = 7_000L, addedAtMs = 700L, seriesName = "Trilogy", seriesIndex = 2f)
+        val tri3 = book("tri_3", "Trilogy Three", author = "Ben", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, progress = 0.4f, lastReadAtMs = 8_000L, addedAtMs = 800L, seriesName = "Trilogy", seriesIndex = 3f)
+
+        // Standalone WTR ("Aardvark" sorts ahead of "Leviathan" under TITLE) and standalone Finished
+        val wtrA = book("wtr_a", "Aardvark Alpha", author = "Alice", shelf = "want_to_read", addedAtMs = 99_000L)
+        val finSolo = book("fin_solo", "Done Solo", author = "Zed", shelf = "finished", location = DocumentLocations.ARCHIVE, progress = 1f, lastReadAtMs = 50_000L)
+        val articleNonBook = ReaderDocumentEntity(
+            id = "art_non_book",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Not A Book",
+        )
+
+        val books = listOf(exp3, exp1, exp2, duo2, duo1, tri3, tri1, tri2, wtrA, finSolo, articleNonBook)
+
+        // 1. Blank, missing, non-book, or DONE continueReadingBookId behaves identically to null
+        for (ignoredId in listOf(null, "", "   ", "missing", "art_non_book", "fin_solo", "tri_3")) {
+            for (shelf in BookShelfFilter.entries) {
+                assertEquals(
+                    BookLibraryOrganizer.organize(books, shelf, BookSortOption.TITLE, pinReadingFirst = false, stackSeries = true, continueReadingBookId = null).map { it.stableKey },
+                    BookLibraryOrganizer.organize(books, shelf, BookSortOption.TITLE, pinReadingFirst = false, stackSeries = true, continueReadingBookId = ignoredId).map { it.stableKey },
+                )
+                assertEquals(
+                    BookLibraryOrganizer.computeShelfCounts(books, stackSeries = true, continueReadingBookId = null),
+                    BookLibraryOrganizer.computeShelfCounts(books, stackSeries = true, continueReadingBookId = ignoredId),
+                )
+            }
+        }
+
+        // 2. Pinning exp_1 (with whitespace) across ALL sort options & pinReadingFirst=false surfaces #2 on remaining SeriesStack
+        for (sortOption in BookSortOption.entries) {
+            for (pin in listOf(true, false)) {
+                val activeItems = BookLibraryOrganizer.organize(
+                    books = books,
+                    shelf = BookShelfFilter.ACTIVE,
+                    sortOption = sortOption,
+                    pinReadingFirst = pin,
+                    stackSeries = true,
+                    continueReadingBookId = "  exp_1  ",
+                )
+                val first = activeItems[0] as BookLibraryItem.SingleBook
+                assertEquals("exp_1", first.book.id)
+                assertEquals("the expanse", first.seriesKey)
+
+                val expanseRemainder = activeItems.filterIsInstance<BookLibraryItem.SeriesStack>()
+                    .single { it.seriesKey == "the expanse" }
+                assertEquals("exp_2", expanseRemainder.representativeBook.id)
+                assertEquals(listOf("exp_2", "exp_3"), expanseRemainder.books.map { it.id })
+                assertEquals(2, expanseRemainder.totalCount)
+                assertEquals(0, expanseRemainder.doneCount)
+                assertEquals(0, expanseRemainder.readingCount)
+                assertFalse(expanseRemainder.hasReadingBook)
+            }
+        }
+
+        // Untouched WTR book ("wtr_a") pinned at index 0 even when pinReadingFirst=false under STATUS/TITLE
+        val pinnedWtr = BookLibraryOrganizer.organize(
+            books = books,
+            shelf = BookShelfFilter.ACTIVE,
+            sortOption = BookSortOption.STATUS,
+            pinReadingFirst = false,
+            stackSeries = true,
+            continueReadingBookId = "wtr_a",
+        )
+        assertEquals("wtr_a", (pinnedWtr.first() as BookLibraryItem.SingleBook).book.id)
+
+        // 3. Pinning duo_1 in 2-book series unstacks duo_2 into SingleBook (never a 1-book SeriesStack)
+        val duoPinnedActive = BookLibraryOrganizer.organize(
+            books = books,
+            shelf = BookShelfFilter.ACTIVE,
+            sortOption = BookSortOption.TITLE,
+            pinReadingFirst = false,
+            stackSeries = true,
+            continueReadingBookId = "duo_1",
+        )
+        assertEquals("duo_1", (duoPinnedActive[0] as BookLibraryItem.SingleBook).book.id)
+        assertTrue(duoPinnedActive.none { it is BookLibraryItem.SeriesStack && it.seriesKey == "duology" })
+        assertTrue(duoPinnedActive.any { it is BookLibraryItem.SingleBook && it.book.id == "duo_2" })
+
+        // 4. Pinning tri_1 when remaining volumes (#2, #3) are ALL DONE:
+        //    - ACTIVE omits the all-done remaining stack
+        //    - ALL keeps the remaining stack
+        //    - DONE uses full groups (includes #1..#3 in Trilogy stack, excludes pinned tri_1 standalone)
+        val triActive = BookLibraryOrganizer.organize(books, BookShelfFilter.ACTIVE, BookSortOption.TITLE, false, true, "tri_1")
+        assertEquals("tri_1", (triActive[0] as BookLibraryItem.SingleBook).book.id)
+        assertTrue(triActive.none { it is BookLibraryItem.SeriesStack && it.seriesKey == "trilogy" })
+
+        val triAll = BookLibraryOrganizer.organize(books, BookShelfFilter.ALL, BookSortOption.TITLE, false, true, "tri_1")
+        assertEquals("tri_1", (triAll[0] as BookLibraryItem.SingleBook).book.id)
+        val triAllRemainder = triAll.filterIsInstance<BookLibraryItem.SeriesStack>().single { it.seriesKey == "trilogy" }
+        assertEquals(listOf("tri_2", "tri_3"), triAllRemainder.books.map { it.id })
+        assertEquals(2, triAllRemainder.totalCount)
+        assertEquals(2, triAllRemainder.doneCount)
+
+        val triDone = BookLibraryOrganizer.organize(books, BookShelfFilter.DONE, BookSortOption.TITLE, false, true, "tri_1")
+        assertTrue(triDone.none { it is BookLibraryItem.SingleBook && it.book.id == "tri_1" })
+        val triDoneStack = triDone.filterIsInstance<BookLibraryItem.SeriesStack>().single { it.seriesKey == "trilogy" }
+        assertEquals(listOf("tri_1", "tri_2", "tri_3"), triDoneStack.books.map { it.id })
+        assertEquals(3, triDoneStack.totalCount)
+        assertEquals(2, triDoneStack.doneCount)
+
+        // expandSeries stays untouched across all volumes (#1..#N)
+        assertEquals(
+            listOf("exp_1", "exp_2", "exp_3"),
+            BookLibraryOrganizer.expandSeries(books, "the expanse").map { it.id },
+        )
+
+        // 5. Shelf count & organizeWithShelfCounts invariant across all combinations
+        val onlyBooks = books.filter { it.isBook }
+        val testIds = listOf(null, "exp_1", "duo_1", "tri_1", "wtr_a", "fin_solo", "missing")
+        for (id in testIds) {
+            for (shelf in BookShelfFilter.entries) {
+                for (sortOption in BookSortOption.entries) {
+                    for (pin in listOf(true, false)) {
+                        for (stack in listOf(true, false)) {
+                            val result = BookLibraryOrganizer.organizeWithShelfCounts(
+                                books = onlyBooks,
+                                shelf = shelf,
+                                sortOption = sortOption,
+                                pinReadingFirst = pin,
+                                stackSeries = stack,
+                                continueReadingBookId = id,
+                            )
+                            val expectedCounts = BookLibraryOrganizer.computeShelfCounts(onlyBooks, stack, id)
+                            val expectedItems = BookLibraryOrganizer.organize(onlyBooks, shelf, sortOption, pin, stack, id)
+                            assertEquals(expectedCounts, result.shelfCounts)
+                            assertEquals(expectedItems.map { it.stableKey }, result.items.map { it.stableKey })
+                            assertEquals(result.shelfCounts.getValue(shelf), result.items.size)
+                        }
                     }
                 }
             }

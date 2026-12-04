@@ -392,12 +392,17 @@ internal class HomeBooksStateHelper(
 internal fun ReaderUiState.withOrganizedBooks(
     books: List<ReaderDocumentEntity> = this.books,
 ): ReaderUiState {
+    val resolvedContinueReading = BookLibraryOrganizer.resolveContinueReadingBook(
+        books = books,
+        lastReadBookId = lastReadBookId,
+    )
     val organizedResult = BookLibraryOrganizer.organizeWithShelfCounts(
         books = books,
         shelf = bookShelfFilter,
         sortOption = bookSortOption,
         pinReadingFirst = bookPinReadingFirst,
         stackSeries = bookStackSeries,
+        continueReadingBookId = resolvedContinueReading?.id,
     )
     val shelfCounts = organizedResult.shelfCounts
     val organized = organizedResult.items
@@ -408,10 +413,6 @@ internal fun ReaderUiState.withOrganizedBooks(
     val resolvedDetails = selectedBookForDetails?.let { selected ->
         books.firstOrNull { it.id == selected.id }
     }
-    val resolvedContinueReading = BookLibraryOrganizer.resolveContinueReadingBook(
-        books = books,
-        lastReadBookId = lastReadBookId,
-    )
     val pageSize = HomePaginationHelper.booksPageSize(bookViewMode)
     return copy(
         books = books,

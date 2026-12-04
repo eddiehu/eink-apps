@@ -243,6 +243,25 @@ internal object HomePaginationHelper {
         return feedUnseen to feedSeen
     }
 
+    val LATER_SAVED_ORDER_COMPARATOR: Comparator<ReaderDocumentEntity> =
+        compareByDescending<ReaderDocumentEntity> { it.addedAtMs }
+            .thenBy { it.id }
+
+    fun orderLaterArticles(
+        laterArticles: List<ReaderDocumentEntity>,
+        continueReadingArticle: ReaderDocumentEntity?,
+    ): List<ReaderDocumentEntity> {
+        if (laterArticles.size <= 1) return laterArticles
+        val pinned = continueReadingArticle
+            ?.takeIf { it.isActiveLaterArticle }
+            ?.let { target -> laterArticles.firstOrNull { it.id == target.id } }
+            ?: return laterArticles.sortedWith(LATER_SAVED_ORDER_COMPARATOR)
+        return buildList(laterArticles.size) {
+            add(pinned)
+            addAll(laterArticles.filterNot { it.id == pinned.id }.sortedWith(LATER_SAVED_ORDER_COMPARATOR))
+        }
+    }
+
     fun resolveContinueReadingLaterArticle(
         laterArticles: List<ReaderDocumentEntity>,
         lastReadLaterArticleId: String?,

@@ -2587,7 +2587,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertNull(harness.viewModel.uiState.value.continueReadingLaterArticle)
         assertNull(prefs.lastReadLaterArticleIdFlow.value)
 
-        // 2. Opening later_oldest, reading ahead, and closing back to Home updates Continue Reading without reordering Later
+        // 2. Opening later_oldest, reading ahead, and closing back to Home updates Continue Reading and pins later_oldest first
         now += 5_000L
         harness.viewModel.openDocument(laterOldest)
         advanceUntilIdle()
@@ -2602,7 +2602,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         assertEquals(
-            listOf("later_newest", "later_middle", "later_oldest"),
+            listOf("later_oldest", "later_newest", "later_middle"),
             harness.viewModel.uiState.value.laterArticles.map { it.id },
         )
         assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
@@ -2613,7 +2613,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             0.0001f,
         )
 
-        // 3. Restarting ViewModel with persisted preferences + DB preserves continueReadingLaterArticle
+        // 3. Restarting ViewModel with persisted preferences + DB preserves continueReadingLaterArticle and pinned-first ordering
         val restartedHarness = createHarness(
             initialDocs = harness.documentDao.getAll(),
             nowMs = { now },
@@ -2621,14 +2621,22 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
         assertEquals("later_oldest", restartedHarness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals(
+            listOf("later_oldest", "later_newest", "later_middle"),
+            restartedHarness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
 
-        // 4. Opening Feed or Archive article leaves lastReadLaterArticleId untouched
+        // 4. Opening Feed or Archive article leaves lastReadLaterArticleId and Later pinning untouched
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals(
+            listOf("later_oldest", "later_newest", "later_middle"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
 
         harness.viewModel.openDocument(archiveDoc)
         advanceUntilIdle()
@@ -2636,34 +2644,39 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals("later_oldest", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals(
+            listOf("later_oldest", "later_newest", "later_middle"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
 
-        // 5. Opening later_middle switches Continue Reading to later_middle while preserving Later date-saved order
+        // 5. Opening later_middle switches Continue Reading to later_middle and restores later_oldest to date-saved order
         now += 5_000L
         harness.viewModel.openDocument(laterMiddle)
         advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(
-            listOf("later_newest", "later_middle", "later_oldest"),
+            listOf("later_middle", "later_newest", "later_oldest"),
             harness.viewModel.uiState.value.laterArticles.map { it.id },
         )
         assertEquals("later_middle", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_middle", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
 
-        // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and falls back to later_oldest
+        // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and falls back to pinning later_oldest
         harness.viewModel.openDocument(laterMiddle)
         advanceUntilIdle()
         harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         harness.viewModel.confirmPendingAction()
         val frame0ArchiveState = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0ArchiveState.route)
-        assertEquals(listOf("later_newest", "later_oldest"), frame0ArchiveState.laterArticles.map { it.id })
+        assertEquals(listOf("later_oldest", "later_newest"), frame0ArchiveState.laterArticles.map { it.id })
         assertNull(prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_oldest", frame0ArchiveState.continueReadingLaterArticle?.id)
         advanceUntilIdle()
         assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals(listOf("later_oldest", "later_newest"), harness.viewModel.uiState.value.laterArticles.map { it.id })
 
-        // 7. Saving an open Feed article in-place to Later sets lastReadLaterArticleId and Continue Reading
+        // 7. Saving an open Feed article in-place to Later sets lastReadLaterArticleId, Continue Reading, and pins it first
         now += 5_000L
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
@@ -2673,6 +2686,10 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals("feed_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
+        assertEquals(
+            listOf("feed_1", "later_newest", "later_oldest"),
+            harness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
 
         // 8. Deleted uncached Later article (404 on open) evicts itself and clears/falls back Continue Reading
         val laterDeleted = ReaderDocumentEntity(
@@ -2889,5 +2906,174 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(8, prefetchHarness.viewModel.uiState.value.feedSeenArticles.size)
         assertEquals(2, prefetchHarness.viewModel.uiState.value.feedSeenPage)
+    }
+
+    @Test
+    fun orderLaterArticles_pinsActiveContinueReadingAndRestoresDateSavedOrder() {
+        assertTrue(HomePaginationHelper.orderLaterArticles(emptyList(), null).isEmpty())
+
+        val artA = ReaderDocumentEntity(
+            id = "art_a",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "A",
+            addedAtMs = 10_000L,
+        )
+        val artB = artA.copy(id = "art_b", title = "B", addedAtMs = 30_000L)
+        val artC = artA.copy(id = "art_c", title = "C", addedAtMs = 20_000L)
+        val artTie1 = artA.copy(id = "art_tie_1", title = "Tie 1", addedAtMs = 20_000L)
+        val archived = artA.copy(id = "arch", location = DocumentLocations.ARCHIVE, addedAtMs = 99_000L)
+        val book = artA.copy(id = "book", kind = DocumentKinds.BOOK, addedAtMs = 99_000L)
+
+        // Single-item list returned unchanged
+        assertEquals(listOf(artA), HomePaginationHelper.orderLaterArticles(listOf(artA), artA))
+
+        // Pinning artA puts it first; remaining items sorted by addedAtMs DESC, id ASC
+        val pinnedA = HomePaginationHelper.orderLaterArticles(listOf(artB, artTie1, artA, artC), artA)
+        assertEquals(listOf("art_a", "art_b", "art_c", "art_tie_1"), pinnedA.map { it.id })
+
+        // Unpinning (null or non-Later/archived/book target) restores previously pinned artA to addedAtMs DESC order
+        assertEquals(
+            listOf("art_b", "art_c", "art_tie_1", "art_a"),
+            HomePaginationHelper.orderLaterArticles(pinnedA, null).map { it.id },
+        )
+        assertEquals(
+            listOf("art_b", "art_c", "art_tie_1", "art_a"),
+            HomePaginationHelper.orderLaterArticles(pinnedA, archived).map { it.id },
+        )
+        assertEquals(
+            listOf("art_b", "art_c", "art_tie_1", "art_a"),
+            HomePaginationHelper.orderLaterArticles(pinnedA, book).map { it.id },
+        )
+
+        // Switching pinned article to artC moves artC to 0 and restores artA cleanly
+        val pinnedC = HomePaginationHelper.orderLaterArticles(pinnedA, artC)
+        assertEquals(listOf("art_c", "art_b", "art_tie_1", "art_a"), pinnedC.map { it.id })
+    }
+
+    @Test
+    fun reconnectSync_handlesOfflineDeferralNetworkErrorAutoRetryCooldownOutboxFlushAndBackgroundStop() = runTest(testDispatcher) {
+        val baseEpochMs = 1_763_500_000_000L
+        val clock: () -> Long = { baseEpochMs + testScheduler.currentTime }
+
+        // 1. Offline onForegroundStart() marks deferred sync without consuming cooldown -> reconnect false->true runs sync after 1500ms debounce
+        val feedBackend1 = FakeFeedBackend()
+        val laterBackend1 = FakeLaterBackend()
+        val booksBackend1 = FakeBooksBackend()
+        val harness1 = createHarness(
+            feedBackend = feedBackend1,
+            laterBackend = laterBackend1,
+            booksBackend = booksBackend1,
+            nowMs = clock,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        harness1.viewModel.onForegroundStart()
+        advanceUntilIdle()
+        assertEquals(0, feedBackend1.syncCalls.size)
+        assertEquals(0, laterBackend1.syncCalls.size)
+        assertEquals(0, booksBackend1.syncCalls.size)
+
+        harness1.networkMonitor.setState(isConnected = true)
+        advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS - 1L)
+        runCurrent()
+        assertEquals("Must debounce reconnect sync for 1,500ms", 0, feedBackend1.syncCalls.size)
+
+        advanceTimeBy(1L)
+        advanceUntilIdle()
+        assertEquals(1, feedBackend1.syncCalls.size)
+        assertEquals(1, laterBackend1.syncCalls.size)
+        assertEquals(1, booksBackend1.syncCalls.size)
+
+        // Subsequent onForegroundStart() within 5m cooldown does not redundantly sync
+        harness1.viewModel.onForegroundStart()
+        advanceUntilIdle()
+        assertEquals(1, feedBackend1.syncCalls.size)
+
+        // 2. BackendException.Network during syncNow marks deferred sync (does NOT set needsReauth) -> reconnect false->true auto-retries within cooldown
+        feedBackend1.failSyncException = BackendException.Network("Unable to resolve host \"readwise.io\"")
+        harness1.viewModel.syncNow()
+        advanceUntilIdle()
+        assertEquals(2, feedBackend1.syncCalls.size)
+        assertFalse(harness1.accountStore.accountFor(InMemoryAccountStore.LEGACY_ACCOUNT_ID)!!.needsReauth)
+        assertFalse(harness1.viewModel.uiState.value.tabStatusBySlot[TabSlot.FEED]?.needsReauth == true)
+        assertTrue(harness1.viewModel.uiState.value.syncError.orEmpty().contains("Unable to resolve host"))
+
+        feedBackend1.failSyncException = null
+        harness1.networkMonitor.setState(isConnected = false)
+        runCurrent()
+        harness1.networkMonitor.setState(isConnected = true)
+        advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS)
+        advanceUntilIdle()
+        assertEquals("Expected deferred sync after BackendException.Network to auto-retry within cooldown", 3, feedBackend1.syncCalls.size)
+        assertNull(harness1.viewModel.uiState.value.syncError)
+
+        // 3. Offline local mutation queued within 5m cooldown flushes outbox automatically on reconnect while foregrounded (no redundant full sync)
+        val laterHtml = File(tempDir, "reconnect_later.html").apply { writeText("<p>Body</p>") }
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_rec_1",
+            tabSlot = TabSlot.LATER.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Offline Archive Test",
+            localContentPath = laterHtml.absolutePath,
+            isDownloaded = true,
+        )
+        harness1.documentDao.upsert(laterDoc)
+        advanceUntilIdle()
+
+        harness1.networkMonitor.setState(isConnected = false)
+        runCurrent()
+        harness1.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        harness1.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        harness1.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertTrue(laterBackend1.archivedCalls.isEmpty())
+        assertTrue(harness1.outboxDao.getAllOrdered().any { it.docId == "later_rec_1" })
+
+        harness1.networkMonitor.setState(isConnected = true)
+        advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS)
+        advanceUntilIdle()
+        assertTrue("Expected offline queued archive to flush on reconnect", "later_rec_1" in laterBackend1.archivedCalls)
+        assertTrue(harness1.outboxDao.getAllOrdered().isEmpty())
+        assertEquals("Outbox flush within cooldown must not trigger full sync", 3, feedBackend1.syncCalls.size)
+
+        // 4. Reconnect false->true while backgrounded (onBackgroundStop) triggers ZERO syncs until next onForegroundStart()
+        val feedBackendBg = FakeFeedBackend()
+        val harnessBg = createHarness(
+            feedBackend = feedBackendBg,
+            nowMs = clock,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+
+        harnessBg.viewModel.onForegroundStart()
+        advanceUntilIdle()
+        assertEquals(0, feedBackendBg.syncCalls.size)
+
+        // First test cancelling an in-flight debounce timer when onBackgroundStop() arrives mid-debounce
+        harnessBg.networkMonitor.setState(isConnected = true)
+        advanceTimeBy(500L)
+        harnessBg.viewModel.onBackgroundStop()
+        advanceTimeBy(60_000L)
+        advanceUntilIdle()
+        assertEquals(0, feedBackendBg.syncCalls.size)
+
+        // Now test false -> true reconnect entirely while backgrounded
+        harnessBg.networkMonitor.setState(isConnected = false)
+        runCurrent()
+        harnessBg.networkMonitor.setState(isConnected = true)
+        advanceTimeBy(60_000L)
+        advanceUntilIdle()
+        assertEquals("Backgrounded reconnect must trigger zero sync calls", 0, feedBackendBg.syncCalls.size)
+
+        // Next onForegroundStart() while online executes the deferred sync immediately
+        harnessBg.viewModel.onForegroundStart()
+        advanceUntilIdle()
+        assertEquals(1, feedBackendBg.syncCalls.size)
     }
 }

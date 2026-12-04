@@ -1803,12 +1803,12 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             harness.viewModel.uiState.value.laterArticles,
         )
 
-        // Closing Reader applies the deferred shelf snapshot while keeping reverse-chronological date-saved order
+        // Closing Reader applies the deferred shelf snapshot and pins active Later item at index 0
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         val afterCloseState = harness.viewModel.uiState.value
-        assertEquals(listOf("later_0", "later_1"), afterCloseState.laterArticles.map { it.id })
-        assertTrue(afterCloseState.laterArticles[1].readingProgress > 0f)
+        assertEquals(listOf("later_1", "later_0"), afterCloseState.laterArticles.map { it.id })
+        assertTrue(afterCloseState.laterArticles[0].readingProgress > 0f)
         assertEquals("later_1", afterCloseState.continueReadingLaterArticle?.id)
     }
 

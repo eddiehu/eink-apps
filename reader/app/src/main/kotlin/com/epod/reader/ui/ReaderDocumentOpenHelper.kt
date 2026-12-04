@@ -150,16 +150,23 @@ internal class ReaderDocumentOpenHelper(
 
         val initialActiveDoc = mergeLoadedActiveDoc(null, doc)
         uiState.update {
+            val nextContinueLater = if (isActiveLater) {
+                HomePaginationHelper.resolveContinueReadingLaterArticle(it.laterArticles, doc.id)
+            } else {
+                it.continueReadingLaterArticle
+            }
+            val nextLaterArticles = if (isActiveLater) {
+                HomePaginationHelper.orderLaterArticles(it.laterArticles, nextContinueLater)
+            } else {
+                it.laterArticles
+            }
             val updated = it.copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
                 lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
                 lastReadLaterArticleId = if (isActiveLater) doc.id else it.lastReadLaterArticleId,
-                continueReadingLaterArticle = if (isActiveLater) {
-                    HomePaginationHelper.resolveContinueReadingLaterArticle(it.laterArticles, doc.id)
-                } else {
-                    it.continueReadingLaterArticle
-                },
+                laterArticles = nextLaterArticles,
+                continueReadingLaterArticle = nextContinueLater,
                 isDownloadingDocument = !initialActiveDoc.isDownloaded,
                 isLoadingDocument = true,
                 documentLoadError = null,
@@ -1083,17 +1090,19 @@ internal class ReaderDocumentOpenHelper(
                 ConfirmAction.ARCHIVE_ARTICLE -> {
                     val updatedLater = homeState.laterArticles.filterNot { it.id == doc.id }
                     val nextLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
-                    val articlePageSize = homeState.laterArticlesPerPage.coerceAtLeast(HomePaginationHelper.MIN_ARTICLES_PER_PAGE)
-                    homeState.copy(
+                    val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
                         laterArticles = updatedLater,
                         lastReadLaterArticleId = nextLastReadLaterId,
-                        continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                            laterArticles = updatedLater,
-                            lastReadLaterArticleId = nextLastReadLaterId,
-                        ),
+                    )
+                    val orderedLater = HomePaginationHelper.orderLaterArticles(updatedLater, nextContinueLater)
+                    val articlePageSize = homeState.laterArticlesPerPage.coerceAtLeast(HomePaginationHelper.MIN_ARTICLES_PER_PAGE)
+                    homeState.copy(
+                        laterArticles = orderedLater,
+                        lastReadLaterArticleId = nextLastReadLaterId,
+                        continueReadingLaterArticle = nextContinueLater,
                         laterPage = HomePaginationHelper.clampPage(
                             page = homeState.laterPage,
-                            itemCount = updatedLater.size,
+                            itemCount = orderedLater.size,
                             pageSize = articlePageSize,
                         ),
                     )
@@ -1451,13 +1460,14 @@ internal class ReaderDocumentOpenHelper(
                         existing
                     }
                 }
-                homeState.copy(
+                val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
                     laterArticles = updatedLater,
                     lastReadLaterArticleId = resolvedLastReadLaterId,
-                    continueReadingLaterArticle = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                        laterArticles = updatedLater,
-                        lastReadLaterArticleId = resolvedLastReadLaterId,
-                    ),
+                )
+                homeState.copy(
+                    laterArticles = HomePaginationHelper.orderLaterArticles(updatedLater, nextContinueLater),
+                    lastReadLaterArticleId = resolvedLastReadLaterId,
+                    continueReadingLaterArticle = nextContinueLater,
                 )
             }
         } else {
