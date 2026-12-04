@@ -1,13 +1,13 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **Toolchain**: `java` isn't on `$PATH` and fresh worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Pass `JAVA_HOME`, `ANDROID_HOME` (`ANDROID_SDK_ROOT=$ANDROID_HOME` if already set), and `PATH`:
+- **Toolchain**: `java` isn't on `$PATH` and fresh worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Pass `JAVA_HOME`, `ANDROID_HOME` (`ANDROID_SDK_ROOT=$ANDROID_HOME` if set), and `PATH`:
   ```bash
   cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd reader && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   cd podcasts && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
   ```
-  Screenshots (separate from `testDebugUnitTest`; match `ANDROID_SDK_ROOT`): `verifyRoborazziDebug` (`core-eink`) / `:app:verifyRoborazziDebug` (`reader`, `podcasts`), or `record*` to update PNGs.
+  Screenshots (separate; match `ANDROID_SDK_ROOT`): `verifyRoborazziDebug` (`core-eink`) / `:app:verifyRoborazziDebug` (`reader`, `podcasts`), or `record*`.
 - Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. Shared `core-eink/` (`include(":core-eink")` + `core-eink/gradlew`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
@@ -20,6 +20,7 @@
 - **Static Cursors**: `cursorBrush = SolidColor(Color.Unspecified)` + manual static cursor in `drawWithContent` when focused.
 - **Paged Viewports, Icons & Settings**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`). Draw icons via `Canvas` (`EInkIcons.kt`/app icons; no emoji/font glyphs). `fontFeatureSettings="tnum"` on counters/timestamps. Zero `EInkDivider`s in `*SettingsScreen*.kt`; `EInkSettingsScaffold` adds two `1.dp` dividers + pins `Dev Settings` last.
 - **Monochrome Artwork (`MonochromeArtworkRepository` + `SafeKey`)**: Alpha over white -> Rec. 601 luma + `sCurveLut`, `.v2.png` via `SafeKey` (regex/SHA-256 + traversal guard), `RGB_565` (`4 MB` LRU). **Never** photo-invert covers/inline/podcast art in Night Mode.
+- **List Perf**: Keep `SubcomposeLayout`/`BoxWithConstraints` off closed rows (`Layout` + placement writes); `remember`-key list slices & row actions.
 
 ## Runtime, Battery & Security Invariants
 - **0 Hz Screen-Off**: Gate UI tickers/polling on `Lifecycle.State.RESUMED` + `PowerManager.isInteractive`.
@@ -32,7 +33,7 @@
 ## Unit-Test & Screenshot Patterns
 - Inject `CoroutineDispatcher`, clocks (`nowMs`/`clockMs`), `OkHttpClient`/`Call.Factory`. Never `runBlocking` in single-threaded `StandardTestDispatcher` tests (use queued gate); `Test` timeout 2m (5m Roborazzi); headless `--no-daemon` needs `-Dkotlin.compiler.execution.strategy=in-process`.
 - JVM unit tests set `isReturnDefaultValues = true` (`BitmapFactory`->`null`); test images via `ImageHeaderSniffer` or fakes.
-- **JVM Screenshots (Roborazzi + Robolectric Native Graphics)**: `com.epod.*.screenshot.*` tests target `w320dp-h533dp-hdpi` (SDK 34), prewarm fonts via `prewarmComposeFontFamily`, and run separately from `testDebugUnitTest` (`*roborazzi*` filters to screenshot tests).
+- **JVM Screenshots & UI Matrix (Roborazzi + Robolectric)**: `com.epod.*.screenshot.*` targets `w320dp-h533dp-hdpi` (SDK 34), prewarms via `prewarmComposeFontFamily`, runs separately (`*roborazzi*`). Cover E-Ink Day/Night, Non-E-Ink Tonal & `140%` font scale on new/reworked screens, plus Compose UI tests for stateful flows (tabs, strips, dismissals, toasts).
 
 ## Progressive Context Pointers
 - Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
