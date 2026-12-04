@@ -26,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -191,7 +190,7 @@ fun EInkInlineActionRow(
     val isOpen = state.isActive(itemKey)
     val isAnyActive = state.isAnyActive
     val haptic = LocalHapticFeedback.current
-    var normalHeightPx by remember(itemKey) { mutableIntStateOf(0) }
+    val normalHeightHolder = remember(itemKey) { IntArray(1) }
 
     if (!isOpen) {
         val closedClickableModifier = Modifier.eInkCombinedClickable(
@@ -234,14 +233,15 @@ fun EInkInlineActionRow(
                 )
             }
             val placeable = measurables[0].measure(childConstraints)
-            if (!hasBoundedHeight && normalHeightPx != placeable.height) {
-                normalHeightPx = placeable.height
-            }
             layout(placeable.width, placeable.height) {
+                if (!hasBoundedHeight) {
+                    normalHeightHolder[0] = placeable.height
+                }
                 placeable.placeRelative(0, 0)
             }
         }
     } else {
+        val normalHeightPx = normalHeightHolder[0]
         BoxWithConstraints(modifier = modifier) {
             val hasBoundedHeight = constraints.hasBoundedHeight
             val colors = EInkTheme.colors

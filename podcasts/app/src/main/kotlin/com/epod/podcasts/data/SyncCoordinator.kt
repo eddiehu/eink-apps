@@ -720,7 +720,13 @@ class SyncCoordinator(
             return@withContext false
         }
         downloadController.deleteEpisodeFiles(episodeUuid)
+        if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
+            return@withContext false
+        }
         downloadController.reconcileWithQueue(outcome.indexedQueue)
+        if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
+            return@withContext false
+        }
         pruneOrphanedCaches(outcome.indexedQueue)
         if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
             return@withContext false
@@ -817,19 +823,25 @@ class SyncCoordinator(
         }
 
         downloadController.deleteEpisodeFiles(uuid)
-        downloadController.reconcileWithQueue(updatedQueue)
-        pruneOrphanedCaches(updatedQueue)
-
-        if (wasIndexZero) {
-            if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
-                return@withContext null
-            }
-            playbackBridge?.onActiveEpisodeChanged(nextNowPlaying, autoPlay = autoPlayNext)
-        }
-
         if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
             return@withContext null
         }
+        downloadController.reconcileWithQueue(updatedQueue)
+        if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
+            return@withContext null
+        }
+        pruneOrphanedCaches(updatedQueue)
+        if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
+            return@withContext null
+        }
+
+        if (wasIndexZero) {
+            playbackBridge?.onActiveEpisodeChanged(nextNowPlaying, autoPlay = autoPlayNext)
+            if (abortIfSessionInvalidated(expectedEpoch, expectedSessionUuid)) {
+                return@withContext null
+            }
+        }
+
         triggerSyncAsync(silent = false, forceFeed = false)
         nextNowPlaying
     }

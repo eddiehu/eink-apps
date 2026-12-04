@@ -1515,6 +1515,54 @@ class SyncCoordinatorTest {
             assertTrue(activeChanges.none { it.first == "ep-B1" })
             assertEquals(null to false, activeChanges.last())
             assertTrue(api.upNextRequests.isEmpty())
+
+            // 4. Post-lock markPlayedAndAdvance / removeFromUpNext racing with signOut() + signIn(User C) does not prune User C's downloads or metadata
+            authStore.saveSession(AuthSession("tok-b2", "ref-b2", "b@epod.dev", "user-B"))
+            prefs.setSessionOwnerUserUuid("user-B")
+            localStore.replaceQueue(listOf(epB0, epB1))
+            drainTasks()
+            downloads.reconciledQueues.clear()
+            api.upNextRequests.clear()
+
+            val gate4 = CompletableDeferred<Unit>()
+            deleteFilesGate = gate4
+            val removeCJob = launch(dispatcher) {
+                coordinator.removeFromUpNext("ep-B1")
+            }
+            val markCJob = launch(dispatcher) {
+                coordinator.markPlayedAndAdvance("ep-B0", autoPlayNext = true)
+            }
+            runCurrent()
+
+            api.loginHandler = { email, _ ->
+                AuthSession("tok-c", "ref-c", email, "user-C").also(authStore::saveSession)
+            }
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 300L,
+                        episodes = listOf(UpNextEpisodeDto(uuid = "ep-C", podcast = "pod-C", title = "Ep C")),
+                    ),
+                )
+            }
+            deleteFilesGate = null
+            coordinator.signOut()
+            coordinator.signIn("c@epod.dev", "pw").getOrThrow()
+            localStore.saveShowNotes(mapOf("ep-C" to "<p>C notes</p>"), fetchedAtMs = 1L)
+            downloads.reconciledQueues.clear()
+            activeChanges.clear()
+            api.upNextRequests.clear()
+
+            gate4.complete(Unit)
+            removeCJob.join()
+            markCJob.join()
+            drainTasks()
+
+            assertEquals(listOf("ep-C"), localStore.getQueue().map { it.uuid })
+            assertEquals("<p>C notes</p>", localStore.getShowNotes("ep-C"))
+            assertTrue(downloads.reconciledQueues.isEmpty())
+            assertTrue(activeChanges.isEmpty())
+            assertTrue(api.upNextRequests.isEmpty())
         }
 
     @Test
