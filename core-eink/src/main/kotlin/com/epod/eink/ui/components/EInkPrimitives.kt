@@ -29,11 +29,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,6 +85,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkStyle
 import com.epod.eink.ui.theme.EInkTheme
@@ -161,6 +164,30 @@ fun rememberIsScreenInteractive(): Boolean {
 private fun queryPowerInteractive(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
     return pm.isInteractive
+}
+
+/**
+ * Binds Compose-observed E-Ink mode (`!nonEInkMode`), interactive screen state, and soft keyboard
+ * visibility (`WindowInsets.ime`) to [controller].
+ */
+@Composable
+fun BindMuditaDisplayMode(
+    controller: MuditaDisplayModeController,
+    nonEInkMode: Boolean,
+    isScreenInteractive: Boolean,
+) {
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    LaunchedEffect(controller, nonEInkMode) {
+        controller.setEnabled(!nonEInkMode)
+    }
+    LaunchedEffect(controller, isScreenInteractive) {
+        controller.onScreenInteractiveChanged(isScreenInteractive)
+    }
+    LaunchedEffect(controller, imeVisible) {
+        controller.setImeVisible(imeVisible)
+    }
 }
 
 private class TonalPressIndication(

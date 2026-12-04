@@ -1,5 +1,6 @@
 package com.epod.reader
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -42,7 +43,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
+import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.system.formatCutoutDiagnosticsSummary
+import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
@@ -77,6 +80,7 @@ import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 class MainActivity : ComponentActivity() {
 
     private var activeViewModel: ReaderViewModel? = null
+    private var muditaDisplayModeController: MuditaDisplayModeController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val activityCreateRealtimeMs = SystemClock.elapsedRealtime()
@@ -85,6 +89,11 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as ReaderApplication).container
         container.prewarmAsync()
+        val displayModeController = MuditaDisplayModeController(
+            activity = this,
+            initialEnabled = !container.bootstrapNonEInkModeFlow.value,
+        )
+        muditaDisplayModeController = displayModeController
         val viewModelFactory = ReaderViewModel.Factory.fromContainer(container)
         val applySystemBars: (Boolean, Int, Boolean) -> Unit = { nightMode, backgroundArgb, showStatusBar ->
             @Suppress("DEPRECATION")
@@ -112,6 +121,9 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
+                LaunchedEffect(bootstrapNonEInkMode) {
+                    displayModeController.setEnabled(!bootstrapNonEInkMode)
+                }
                 EInkBootstrapSplash(
                     nightModeSetting = bootstrapNightMode,
                     nonEInkMode = bootstrapNonEInkMode,
@@ -125,6 +137,7 @@ class MainActivity : ComponentActivity() {
                 ReaderAppShell(
                     viewModel = viewModel,
                     backendRegistry = container.backendRegistry,
+                    muditaDisplayModeController = displayModeController,
                     onFirstFrameDrawn = {
                         ReaderApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                         runCatching { reportFullyDrawn() }
@@ -133,6 +146,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        muditaDisplayModeController?.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        muditaDisplayModeController?.onConfigurationChanged()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -167,6 +190,7 @@ class MainActivity : ComponentActivity() {
 private fun ReaderAppShell(
     viewModel: ReaderViewModel,
     backendRegistry: BackendRegistry,
+    muditaDisplayModeController: MuditaDisplayModeController,
     onFirstFrameDrawn: () -> Unit,
     onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int, showStatusBar: Boolean) -> Unit,
 ) {
@@ -174,9 +198,16 @@ private fun ReaderAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
+    val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var wasOnConnectSource by remember { mutableStateOf(false) }
     var lastCommittedSeq by remember { mutableLongStateOf(state.connectSourceAuthCommitSeq) }
+
+    BindMuditaDisplayMode(
+        controller = muditaDisplayModeController,
+        nonEInkMode = state.nonEInkMode,
+        isScreenInteractive = isScreenInteractive,
+    )
 
     LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
         val onConnectSource = state.route is AppRoute.ConnectSource
@@ -640,6 +671,7 @@ private fun ReaderAppShell(
                             cutoutOverlayMode = state.cutoutOverlayMode,
                             cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
                             onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
+                            eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
                         )
                     }
                 }

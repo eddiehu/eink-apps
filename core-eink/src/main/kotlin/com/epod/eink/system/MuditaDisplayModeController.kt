@@ -1,0 +1,518 @@
+package com.epod.eink.system
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import android.os.PowerManager
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Mudita Kompakt display waveform modes exposed by `android.meink.IMeinkService` (`setDisplayMode`,
+ * transaction code `5`).
+ */
+enum class MuditaDisplayMode(
+    val modeValue: Int,
+    val label: String,
+) {
+    AUTO(0, "Auto"),
+    CONTRAST(1, "Contrast"),
+    SPEED(2, "Speed"),
+    CLEAR(3, "Clear"),
+    QUALITY(4, "Quality");
+
+    companion object {
+        /**
+         * Highest-fidelity 4-bpp E-Ink rendering mode available to unprivileged 3rd-party apps.
+         */
+        val HIGHEST_QUALITY: MuditaDisplayMode = QUALITY
+    }
+}
+
+internal sealed class MeinkApplyResult {
+    data object UnsupportedDevice : MeinkApplyResult()
+    data object ServiceUnavailable : MeinkApplyResult()
+    data object Applied : MeinkApplyResult()
+    data class Failed(val reason: String) : MeinkApplyResult()
+}
+
+internal interface MeinkServiceTransport {
+    fun isSupportedDevice(): Boolean
+    fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult
+}
+
+internal interface BinderTransactionInvoker {
+    fun transactSetDisplayMode(
+        binder: IBinder,
+        descriptor: String,
+        transactionCode: Int,
+        packageName: String,
+        modeValue: Int,
+    ): MeinkApplyResult
+}
+
+internal object ParcelBinderTransactionInvoker : BinderTransactionInvoker {
+    override fun transactSetDisplayMode(
+        binder: IBinder,
+        descriptor: String,
+        transactionCode: Int,
+        packageName: String,
+        modeValue: Int,
+    ): MeinkApplyResult {
+        val data = runCatching<Parcel?> { Parcel.obtain() }.getOrNull()
+            ?: return MeinkApplyResult.Failed("Parcel unavailable")
+        val reply = runCatching<Parcel?> { Parcel.obtain() }.getOrNull()
+        if (reply == null) {
+            data.recycle()
+            return MeinkApplyResult.Failed("Parcel unavailable")
+        }
+        return try {
+            data.writeInterfaceToken(descriptor)
+            data.writeString(packageName)
+            data.writeInt(modeValue)
+            val transacted = binder.transact(transactionCode, data, reply, 0)
+            if (!transacted) {
+                MeinkApplyResult.Failed("transact returned false")
+            } else {
+                reply.readException()
+                MeinkApplyResult.Applied
+            }
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+}
+
+internal class ReflectionMeinkServiceTransport(
+    private val deviceDetector: () -> Boolean = { isMuditaKompaktDevice() },
+    private val binderLookup: () -> IBinder? = ::lookupMeinkServiceBinder,
+    private val transactionInvoker: BinderTransactionInvoker = ParcelBinderTransactionInvoker,
+) : MeinkServiceTransport {
+
+    private val binderLock = Any()
+    private var cachedBinder: IBinder? = null
+
+    override fun isSupportedDevice(): Boolean = deviceDetector()
+
+    override fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult {
+        if (!isSupportedDevice()) {
+            return MeinkApplyResult.UnsupportedDevice
+        }
+        synchronized(binderLock) {
+            val binder = resolveBinderLocked() ?: return MeinkApplyResult.ServiceUnavailable
+            val result = try {
+                transactionInvoker.transactSetDisplayMode(
+                    binder = binder,
+                    descriptor = MEINK_INTERFACE_DESCRIPTOR,
+                    transactionCode = MEINK_TRANSACTION_SET_DISPLAY_MODE,
+                    packageName = packageName,
+                    modeValue = modeValue,
+                )
+            } catch (t: Throwable) {
+                cachedBinder = null
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                MeinkApplyResult.Failed(reason)
+            }
+            if (result is MeinkApplyResult.Failed) {
+                cachedBinder = null
+            }
+            return result
+        }
+    }
+
+    private fun resolveBinderLocked(): IBinder? {
+        val existing = cachedBinder
+        if (existing != null && existing.isBinderAlive) {
+            return existing
+        }
+        cachedBinder = null
+        val resolved = binderLookup() ?: return null
+        if (!resolved.isBinderAlive) {
+            return null
+        }
+        cachedBinder = resolved
+        return resolved
+    }
+
+    companion object {
+        const val MEINK_SERVICE_NAME = "meink"
+        const val MEINK_INTERFACE_DESCRIPTOR = "android.meink.IMeinkService"
+        const val MEINK_TRANSACTION_SET_DISPLAY_MODE = 5
+    }
+}
+
+@SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+private fun lookupMeinkServiceBinder(): IBinder? = try {
+    val serviceManagerClass = Class.forName("android.os.ServiceManager")
+    val getServiceMethod = serviceManagerClass.getDeclaredMethod("getService", String::class.java)
+    getServiceMethod.invoke(null, ReflectionMeinkServiceTransport.MEINK_SERVICE_NAME) as? IBinder
+} catch (_: Throwable) {
+    null
+}
+
+/**
+ * Returns `true` when running on Mudita Kompakt hardware (case-insensitive check across device
+ * build properties). Non-Mudita devices and Robolectric tests skip `meink` reflection entirely.
+ */
+fun isMuditaKompaktDevice(
+    brand: String? = Build.BRAND,
+    manufacturer: String? = Build.MANUFACTURER,
+    model: String? = Build.MODEL,
+    device: String? = Build.DEVICE,
+    product: String? = Build.PRODUCT,
+): Boolean {
+    val fields = listOf(brand, manufacturer, model, device, product)
+    return fields.any { field ->
+        val normalized = field?.trim()?.lowercase(Locale.US) ?: return@any false
+        normalized.contains("mudita") || normalized.contains("kompakt")
+    }
+}
+
+internal interface DisplayModeScheduler {
+    interface Cancellable {
+        fun cancel()
+    }
+
+    fun schedule(delayMs: Long, action: () -> Unit): Cancellable
+}
+
+internal object MainHandlerBackgroundScheduler : DisplayModeScheduler {
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val executor: Executor by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "epod-meink-display").apply { isDaemon = true }
+        }
+    }
+
+    override fun schedule(delayMs: Long, action: () -> Unit): DisplayModeScheduler.Cancellable {
+        val cancelled = AtomicBoolean(false)
+        val workerRunnable = Runnable {
+            if (!cancelled.get()) {
+                action()
+            }
+        }
+        if (delayMs <= 0L) {
+            executor.execute(workerRunnable)
+            return object : DisplayModeScheduler.Cancellable {
+                override fun cancel() {
+                    cancelled.set(true)
+                }
+            }
+        }
+        val dispatchRunnable = Runnable {
+            if (!cancelled.get()) {
+                executor.execute(workerRunnable)
+            }
+        }
+        mainHandler.postDelayed(dispatchRunnable, delayMs)
+        return object : DisplayModeScheduler.Cancellable {
+            override fun cancel() {
+                cancelled.set(true)
+                mainHandler.removeCallbacks(dispatchRunnable)
+            }
+        }
+    }
+}
+
+internal class MuditaDisplayModeCoordinator(
+    private val packageName: String,
+    private val transport: MeinkServiceTransport,
+    private val scheduler: DisplayModeScheduler,
+    private val isScreenInteractiveProvider: () -> Boolean,
+    private val preferredMode: MuditaDisplayMode = MuditaDisplayMode.HIGHEST_QUALITY,
+    private val imeMode: MuditaDisplayMode = MuditaDisplayMode.CONTRAST,
+    initialEnabled: Boolean = true,
+    private val resumeReapplyDelayMs: Long = DEFAULT_RESUME_REAPPLY_DELAY_MS,
+    private val windowFocusReapplyDelayMs: Long = DEFAULT_WINDOW_FOCUS_REAPPLY_DELAY_MS,
+    private val screenOnReapplyDelayMs: Long = DEFAULT_SCREEN_ON_REAPPLY_DELAY_MS,
+) {
+    private val lock = Any()
+    private val supportedDevice: Boolean = transport.isSupportedDevice()
+    private var enabled: Boolean = initialEnabled
+    private var isResumed: Boolean = false
+    private var windowFocusExplicitlyLost: Boolean = false
+    private var isImeVisible: Boolean = false
+    private var lastScreenInteractive: Boolean? = null
+    private var isDestroyed: Boolean = false
+    private var generation: Long = 0L
+    private var immediateTask: DisplayModeScheduler.Cancellable? = null
+    private var delayedTask: DisplayModeScheduler.Cancellable? = null
+
+    private val _diagnosticsSummaryFlow = MutableStateFlow<String?>(
+        when {
+            !supportedDevice -> null
+            !initialEnabled -> DISABLED_DIAGNOSTICS
+            else -> formatPendingDiagnostics(preferredMode)
+        },
+    )
+    val diagnosticsSummaryFlow: StateFlow<String?> = _diagnosticsSummaryFlow.asStateFlow()
+
+    fun onResume() {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed) return
+            isResumed = true
+            windowFocusExplicitlyLost = false
+            if (!canApplyNowLocked()) return
+            scheduleImmediateLocked()
+            scheduleDelayedLocked(resumeReapplyDelayMs)
+        }
+    }
+
+    fun onPause() {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            isResumed = false
+            cancelPendingAndAdvanceGenerationLocked()
+        }
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed) return
+            if (hasFocus) {
+                windowFocusExplicitlyLost = false
+                if (canApplyNowLocked()) {
+                    scheduleDelayedLocked(windowFocusReapplyDelayMs)
+                }
+            } else {
+                windowFocusExplicitlyLost = true
+                cancelPendingAndAdvanceGenerationLocked()
+            }
+        }
+    }
+
+    fun onConfigurationChanged() {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (!canApplyNowLocked()) return
+            scheduleDelayedLocked(resumeReapplyDelayMs)
+        }
+    }
+
+    fun onScreenInteractiveChanged(interactive: Boolean) {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed) return
+            val previous = lastScreenInteractive
+            lastScreenInteractive = interactive
+            if (!interactive) {
+                cancelPendingAndAdvanceGenerationLocked()
+                return
+            }
+            if (previous == false && canApplyNowLocked()) {
+                scheduleDelayedLocked(screenOnReapplyDelayMs)
+            }
+        }
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed || this.enabled == enabled) return
+            this.enabled = enabled
+            if (!enabled) {
+                cancelPendingAndAdvanceGenerationLocked()
+                _diagnosticsSummaryFlow.value = DISABLED_DIAGNOSTICS
+            } else {
+                _diagnosticsSummaryFlow.value = formatPendingDiagnostics(resolveTargetModeLocked())
+                if (canApplyNowLocked()) {
+                    scheduleImmediateLocked()
+                }
+            }
+        }
+    }
+
+    fun setImeVisible(visible: Boolean) {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed || isImeVisible == visible) return
+            isImeVisible = visible
+            if (canApplyNowLocked()) {
+                scheduleImmediateLocked()
+            }
+        }
+    }
+
+    fun onDestroy() {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            isDestroyed = true
+            isResumed = false
+            cancelPendingAndAdvanceGenerationLocked()
+        }
+    }
+
+    private fun canApplyNowLocked(): Boolean =
+        supportedDevice &&
+            !isDestroyed &&
+            enabled &&
+            isResumed &&
+            !windowFocusExplicitlyLost &&
+            isScreenInteractiveProvider()
+
+    private fun resolveTargetModeLocked(): MuditaDisplayMode =
+        if (isImeVisible) imeMode else preferredMode
+
+    private fun cancelPendingAndAdvanceGenerationLocked() {
+        generation++
+        immediateTask?.cancel()
+        immediateTask = null
+        delayedTask?.cancel()
+        delayedTask = null
+    }
+
+    private fun scheduleImmediateLocked() {
+        immediateTask?.cancel()
+        val expectedGen = generation
+        immediateTask = scheduler.schedule(0L) {
+            runApplyAction(expectedGen)
+        }
+    }
+
+    private fun scheduleDelayedLocked(delayMs: Long) {
+        delayedTask?.cancel()
+        val expectedGen = generation
+        delayedTask = scheduler.schedule(delayMs) {
+            runApplyAction(expectedGen)
+        }
+    }
+
+    private fun runApplyAction(expectedGen: Long) {
+        val targetMode = synchronized(lock) {
+            if (generation != expectedGen || !canApplyNowLocked()) {
+                return
+            }
+            resolveTargetModeLocked()
+        }
+        val result = transport.setDisplayMode(packageName, targetMode.modeValue)
+        synchronized(lock) {
+            if (isDestroyed || !enabled) return
+            formatResultDiagnostics(targetMode, result)?.let { summary ->
+                _diagnosticsSummaryFlow.value = summary
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_RESUME_REAPPLY_DELAY_MS = 150L
+        const val DEFAULT_WINDOW_FOCUS_REAPPLY_DELAY_MS = 200L
+        const val DEFAULT_SCREEN_ON_REAPPLY_DELAY_MS = 150L
+
+        internal const val DISABLED_DIAGNOSTICS = "Mudita Meink: off (Non E-Ink mode)"
+
+        internal fun formatPendingDiagnostics(mode: MuditaDisplayMode): String =
+            "Mudita Meink: ${mode.label} (mode ${mode.modeValue}) · pending"
+
+        internal fun formatResultDiagnostics(
+            mode: MuditaDisplayMode,
+            result: MeinkApplyResult,
+        ): String? = when (result) {
+            MeinkApplyResult.UnsupportedDevice -> null
+            MeinkApplyResult.Applied -> "Mudita Meink: ${mode.label} (mode ${mode.modeValue}) · active"
+            MeinkApplyResult.ServiceUnavailable -> "Mudita Meink: service unavailable"
+            is MeinkApplyResult.Failed -> "Mudita Meink: failed (${result.reason})"
+        }
+    }
+}
+
+/**
+ * Applies Mudita Kompakt's highest-quality E-Ink display waveform (`QUALITY` / mode `4`, dropping
+ * temporarily to `CONTRAST` / mode `1` while the soft keyboard is visible) via
+ * `android.meink.IMeinkService` when running in foreground E-Ink mode with an interactive display.
+ *
+ * Non-Mudita devices short-circuit with zero reflection, zero background threads, and `null`
+ * diagnostics.
+ */
+class MuditaDisplayModeController internal constructor(
+    private val coordinator: MuditaDisplayModeCoordinator,
+    private val lifecycle: Lifecycle?,
+) {
+    constructor(
+        activity: ComponentActivity,
+        initialEnabled: Boolean = true,
+        preferredMode: MuditaDisplayMode = MuditaDisplayMode.HIGHEST_QUALITY,
+    ) : this(
+        coordinator = createCoordinator(
+            appContext = activity.applicationContext ?: activity,
+            initialEnabled = initialEnabled,
+            preferredMode = preferredMode,
+        ),
+        lifecycle = activity.lifecycle,
+    )
+
+    val diagnosticsSummaryFlow: StateFlow<String?>
+        get() = coordinator.diagnosticsSummaryFlow
+
+    private val lifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onResume(owner: LifecycleOwner) {
+            coordinator.onResume()
+        }
+
+        override fun onPause(owner: LifecycleOwner) {
+            coordinator.onPause()
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) {
+            lifecycle?.removeObserver(this)
+            coordinator.onDestroy()
+        }
+    }
+
+    init {
+        lifecycle?.addObserver(lifecycleObserver)
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        coordinator.onWindowFocusChanged(hasFocus)
+    }
+
+    fun onConfigurationChanged() {
+        coordinator.onConfigurationChanged()
+    }
+
+    fun onScreenInteractiveChanged(interactive: Boolean) {
+        coordinator.onScreenInteractiveChanged(interactive)
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        coordinator.setEnabled(enabled)
+    }
+
+    fun setImeVisible(visible: Boolean) {
+        coordinator.setImeVisible(visible)
+    }
+
+    companion object {
+        private fun createCoordinator(
+            appContext: Context,
+            initialEnabled: Boolean,
+            preferredMode: MuditaDisplayMode,
+        ): MuditaDisplayModeCoordinator {
+            val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            return MuditaDisplayModeCoordinator(
+                packageName = appContext.packageName,
+                transport = ReflectionMeinkServiceTransport(),
+                scheduler = MainHandlerBackgroundScheduler,
+                isScreenInteractiveProvider = { powerManager?.isInteractive ?: true },
+                preferredMode = preferredMode,
+                initialEnabled = initialEnabled,
+            )
+        }
+    }
+}

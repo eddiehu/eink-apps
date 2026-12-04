@@ -69,6 +69,7 @@ fun EInkDevSettingsScreen(
     cutoutOverlayMode: CutoutOverlayMode? = null,
     cutoutDiagnosticsSummary: String? = null,
     onSetCutoutOverlayMode: ((CutoutOverlayMode) -> Unit)? = null,
+    eInkDisplayDiagnosticsSummary: String? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -181,6 +182,18 @@ fun EInkDevSettingsScreen(
                                     ),
                                 )
                             }
+                        }
+                    }
+
+                    if (!eInkDisplayDiagnosticsSummary.isNullOrBlank()) {
+                        EInkSettingSection(title = "E-INK DISPLAY") {
+                            BasicText(
+                                text = eInkDisplayDiagnosticsSummary,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.inkSecondary,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
                         }
                     }
 

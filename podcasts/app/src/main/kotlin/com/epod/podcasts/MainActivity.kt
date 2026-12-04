@@ -1,5 +1,6 @@
 package com.epod.podcasts
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.autofill.AutofillManager
@@ -32,6 +33,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.MuditaDisplayModeController
+import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
@@ -63,6 +66,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 class MainActivity : ComponentActivity() {
+
+    private var muditaDisplayModeController: MuditaDisplayModeController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val activityCreateRealtimeMs = SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
@@ -70,6 +76,11 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as PodcastsApplication).container
         container.prewarmAsync()
+        val displayModeController = MuditaDisplayModeController(
+            activity = this,
+            initialEnabled = !container.bootstrapNonEInkModeFlow.value,
+        )
+        muditaDisplayModeController = displayModeController
         val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
         val applySystemBars: (Boolean, Int) -> Unit = { nightMode, backgroundArgb ->
             @Suppress("DEPRECATION")
@@ -89,6 +100,9 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
+                LaunchedEffect(bootstrapNonEInkMode) {
+                    displayModeController.setEnabled(!bootstrapNonEInkMode)
+                }
                 EInkBootstrapSplash(
                     nightModeSetting = bootstrapNightMode,
                     nonEInkMode = bootstrapNonEInkMode,
@@ -100,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 val viewModel: PodcastsViewModel = viewModel(factory = viewModelFactory)
                 PodcastsAppShell(
                     viewModel = viewModel,
+                    muditaDisplayModeController = displayModeController,
                     onFirstFrameDrawn = {
                         PodcastsApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                         runCatching { reportFullyDrawn() }
@@ -109,11 +124,22 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        muditaDisplayModeController?.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        muditaDisplayModeController?.onConfigurationChanged()
+    }
 }
 
 @Composable
 private fun PodcastsAppShell(
     viewModel: PodcastsViewModel,
+    muditaDisplayModeController: MuditaDisplayModeController,
     onFirstFrameDrawn: () -> Unit,
     onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit,
 ) {
@@ -122,8 +148,15 @@ private fun PodcastsAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
+    val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var previousRoute by remember { mutableStateOf(state.route) }
+
+    BindMuditaDisplayMode(
+        controller = muditaDisplayModeController,
+        nonEInkMode = state.nonEInkMode,
+        isScreenInteractive = isScreenInteractive,
+    )
 
     // Commit Android Autofill session when sign-in transitions away from LoginScreen
     LaunchedEffect(state.route, state.isLoggedIn) {
@@ -402,6 +435,7 @@ private fun PodcastsAppShell(
                             onBack = { viewModel.navigateBack() },
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,
+                            eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
                         )
                     }
                 }
