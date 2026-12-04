@@ -11,6 +11,7 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.OpenTypeTableSniffer
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
@@ -1532,5 +1533,20 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             "Initial syncTab for switched FEED account must not be cancelled by subsequent navigation",
             harness.documentDao.getById(expectedLocalId),
         )
+    }
+
+    @Test
+    fun setMuditaDisplayMode_defaultsToQualityAndUpdatesUiStateAndPreferences() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.muditaDisplayMode)
+
+        for (mode in MuditaDisplayMode.entries) {
+            harness.viewModel.setMuditaDisplayMode(mode)
+            advanceUntilIdle()
+            assertEquals(mode, harness.viewModel.uiState.value.muditaDisplayMode)
+            assertEquals(mode, harness.preferences.muditaDisplayModeFlow.value)
+        }
     }
 }
