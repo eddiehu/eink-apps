@@ -77,6 +77,8 @@ interface AppPreferences : TabSyncStateStore {
         get() = MutableStateFlow(CutoutOverlayMode.OFF)
     val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
         get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
+    val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
+        get() = MutableStateFlow(MuditaDisplayMode.READER_DEFAULT)
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
@@ -163,6 +165,7 @@ interface AppPreferences : TabSyncStateStore {
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
     fun setMuditaDisplayMode(mode: MuditaDisplayMode) {}
+    fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTabFlow.value[itemType.readingPaceBucket()]
@@ -240,6 +243,13 @@ class SharedPrefsAppPreferences internal constructor(
     private val _muditaDisplayModeFlow = MutableStateFlow(
         MuditaDisplayMode.readFromPrefs(prefs),
     )
+    private val _readerMuditaDisplayModeFlow = MutableStateFlow(
+        MuditaDisplayMode.readFromPrefs(
+            prefs = prefs,
+            key = MuditaDisplayMode.READER_PREF_KEY,
+            default = MuditaDisplayMode.READER_DEFAULT,
+        ),
+    )
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
@@ -314,6 +324,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
+    override val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
+        _readerMuditaDisplayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> by lazy {
         _readingCharsPerMinuteByTabFlow.asStateFlow()
@@ -534,6 +546,11 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
         MuditaDisplayMode.writeToPrefs(prefs, mode)
         _muditaDisplayModeFlow.value = mode
+    }
+
+    override fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {
+        MuditaDisplayMode.writeToPrefs(prefs, mode, key = MuditaDisplayMode.READER_PREF_KEY)
+        _readerMuditaDisplayModeFlow.value = mode
     }
 
     override fun setLastSyncEpochMs(epochMs: Long?) {

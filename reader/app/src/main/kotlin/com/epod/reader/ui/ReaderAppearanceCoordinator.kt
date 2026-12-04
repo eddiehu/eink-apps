@@ -144,9 +144,8 @@ internal class ReaderAppearanceCoordinator(
                 preferences.darkColorThemeFlow,
                 preferences.launcherIconStyleFlow,
                 preferences.cutoutOverlayModeFlow,
-                preferences.muditaDisplayModeFlow,
-            ) { lightTheme, darkTheme, iconStyle, cutoutOverlayMode, muditaDisplayMode ->
-                ThemeAndCutoutSnapshot(lightTheme, darkTheme, iconStyle, cutoutOverlayMode, muditaDisplayMode)
+            ) { lightTheme, darkTheme, iconStyle, cutoutOverlayMode ->
+                ThemeAndCutoutSnapshot(lightTheme, darkTheme, iconStyle, cutoutOverlayMode)
             }.collect { snap ->
                 updateState { cur ->
                     cur.copy(
@@ -155,7 +154,21 @@ internal class ReaderAppearanceCoordinator(
                         launcherIconStyle = snap.iconStyle,
                         darkAppIcon = snap.iconStyle == LauncherIconStyle.BLACK,
                         cutoutOverlayMode = snap.cutoutOverlayMode,
-                        muditaDisplayMode = snap.muditaDisplayMode,
+                    )
+                }
+            }
+        }
+        scope.launch {
+            combine(
+                preferences.muditaDisplayModeFlow,
+                preferences.readerMuditaDisplayModeFlow,
+            ) { appDisplayMode, readerDisplayMode ->
+                appDisplayMode to readerDisplayMode
+            }.collect { (appDisplayMode, readerDisplayMode) ->
+                updateState { cur ->
+                    cur.copy(
+                        muditaDisplayMode = appDisplayMode,
+                        readerMuditaDisplayMode = readerDisplayMode,
                     )
                 }
             }
@@ -377,7 +390,6 @@ internal class ReaderAppearanceCoordinator(
         val darkTheme: DarkColorTheme,
         val iconStyle: LauncherIconStyle,
         val cutoutOverlayMode: CutoutOverlayMode,
-        val muditaDisplayMode: MuditaDisplayMode,
     )
 
     private data class FontPrefSnapshot(

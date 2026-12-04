@@ -596,22 +596,36 @@ class AppPreferencesFormattingTest {
     }
 
     @Test
-    fun muditaDisplayMode_defaultsToQualityPersistsAllModesAndSurvivesResetSyncState() {
+    fun muditaDisplayModes_defaultToClearForAppAndQualityForReaderAndSurviveResetSyncState() {
         val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
-        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModeFlow.value)
 
         for (mode in MuditaDisplayMode.entries) {
             prefs.setMuditaDisplayMode(mode)
             assertEquals(mode, prefs.muditaDisplayModeFlow.value)
+            assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModeFlow.value)
             assertEquals(mode, SharedPrefsAppPreferences(rawPrefs).muditaDisplayModeFlow.value)
         }
 
         prefs.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        for (mode in MuditaDisplayMode.entries) {
+            prefs.setReaderMuditaDisplayMode(mode)
+            assertEquals(mode, prefs.readerMuditaDisplayModeFlow.value)
+            assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
+            assertEquals(mode, SharedPrefsAppPreferences(rawPrefs).readerMuditaDisplayModeFlow.value)
+        }
+
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.AUTO)
+        prefs.setReaderMuditaDisplayMode(MuditaDisplayMode.CONTRAST)
         prefs.resetSyncState()
-        assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
-        assertEquals(MuditaDisplayMode.SPEED, SharedPrefsAppPreferences(rawPrefs).muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.AUTO, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.CONTRAST, prefs.readerMuditaDisplayModeFlow.value)
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(MuditaDisplayMode.AUTO, reloaded.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.CONTRAST, reloaded.readerMuditaDisplayModeFlow.value)
     }
 
     @Test

@@ -528,7 +528,7 @@ class PodcastsViewModelTest {
     }
 
     @Test
-    fun `setMuditaDisplayMode defaults to Quality and updates uiState and preferences`() = runTest(testDispatcher) {
+    fun `setMuditaDisplayMode defaults to Clear and updates uiState and preferences`() = runTest(testDispatcher) {
         val prefs = InMemoryAppPreferences()
         val (vm, _, _) = createHarness(
             scope = this,
@@ -537,7 +537,7 @@ class PodcastsViewModelTest {
         )
         advanceUntilIdle()
 
-        assertEquals(MuditaDisplayMode.QUALITY, vm.uiState.value.muditaDisplayMode)
+        assertEquals(MuditaDisplayMode.CLEAR, vm.uiState.value.muditaDisplayMode)
 
         for (mode in MuditaDisplayMode.entries) {
             vm.setMuditaDisplayMode(mode)

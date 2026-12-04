@@ -116,11 +116,11 @@ class AppPreferencesTest {
     }
 
     @Test
-    fun `muditaDisplayMode defaults to Quality, persists all modes, and survives resetSyncState`() {
+    fun `muditaDisplayMode defaults to Clear, persists all modes, and survives resetSyncState`() {
         val raw = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(raw)
 
-        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
 
         for (mode in MuditaDisplayMode.entries) {
             prefs.setMuditaDisplayMode(mode)
@@ -128,10 +128,10 @@ class AppPreferencesTest {
             assertEquals(mode, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
         }
 
-        prefs.setMuditaDisplayMode(MuditaDisplayMode.CLEAR)
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.QUALITY)
         prefs.resetSyncState()
-        assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
-        assertEquals(MuditaDisplayMode.CLEAR, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
     }
 
     @Test

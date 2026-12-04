@@ -147,6 +147,7 @@ class InMemoryAppPreferences(
     readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+    readerMuditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.READER_DEFAULT,
     lastSyncEpochMs: Long? = null,
     readingCharsPerMinuteByTab: Map<HomeTabKey, Float> = emptyMap(),
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
@@ -214,6 +215,7 @@ class InMemoryAppPreferences(
     )
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
+    private val _readerMuditaDisplayModeFlow = MutableStateFlow(readerMuditaDisplayMode)
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _readingCharsPerMinuteByTabFlow = MutableStateFlow(
         run {
@@ -274,6 +276,8 @@ class InMemoryAppPreferences(
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
+    override val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
+        _readerMuditaDisplayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> =
         _readingCharsPerMinuteByTabFlow.asStateFlow()
@@ -415,6 +419,10 @@ class InMemoryAppPreferences(
 
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
         _muditaDisplayModeFlow.value = mode
+    }
+
+    override fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {
+        _readerMuditaDisplayModeFlow.value = mode
     }
 
     override fun setLastSyncEpochMs(epochMs: Long?) {

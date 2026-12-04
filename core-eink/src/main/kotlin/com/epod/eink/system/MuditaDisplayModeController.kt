@@ -47,26 +47,43 @@ enum class MuditaDisplayMode(
          */
         val HIGHEST_QUALITY: MuditaDisplayMode = QUALITY
 
-        val DEFAULT: MuditaDisplayMode = QUALITY
+        val DEFAULT: MuditaDisplayMode = CLEAR
 
-        private const val PREF_KEY = "mudita_display_mode"
+        val READER_DEFAULT: MuditaDisplayMode = QUALITY
 
-        fun fromStorageKey(value: String?): MuditaDisplayMode {
+        const val PREF_KEY = "mudita_display_mode"
+        const val READER_PREF_KEY = "reader_mudita_display_mode"
+
+        fun fromStorageKey(
+            value: String?,
+            default: MuditaDisplayMode = DEFAULT,
+        ): MuditaDisplayMode {
             val normalized = value?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-                ?: return DEFAULT
+                ?: return default
             return entries.firstOrNull {
                 it.name == normalized || it.modeValue.toString() == normalized
-            } ?: DEFAULT
+            } ?: default
         }
 
-        fun fromModeValue(modeValue: Int): MuditaDisplayMode =
-            entries.firstOrNull { it.modeValue == modeValue } ?: DEFAULT
+        fun fromModeValue(
+            modeValue: Int,
+            default: MuditaDisplayMode = DEFAULT,
+        ): MuditaDisplayMode =
+            entries.firstOrNull { it.modeValue == modeValue } ?: default
 
-        fun readFromPrefs(prefs: SharedPreferences): MuditaDisplayMode =
-            fromStorageKey(prefs.getString(PREF_KEY, null))
+        fun readFromPrefs(
+            prefs: SharedPreferences,
+            key: String = PREF_KEY,
+            default: MuditaDisplayMode = DEFAULT,
+        ): MuditaDisplayMode =
+            fromStorageKey(prefs.getString(key, null), default = default)
 
-        fun writeToPrefs(prefs: SharedPreferences, mode: MuditaDisplayMode) {
-            prefs.edit().putString(PREF_KEY, mode.storageKey).apply()
+        fun writeToPrefs(
+            prefs: SharedPreferences,
+            mode: MuditaDisplayMode,
+            key: String = PREF_KEY,
+        ) {
+            prefs.edit().putString(key, mode.storageKey).apply()
         }
     }
 }
@@ -483,8 +500,8 @@ internal class MuditaDisplayModeCoordinator(
 }
 
 /**
- * Applies Mudita Kompakt's E-Ink display waveform (`preferredMode`, defaulting to `QUALITY` /
- * mode `4` and dropping temporarily to `CONTRAST` / mode `1` while the soft keyboard is visible in
+ * Applies Mudita Kompakt's E-Ink display waveform (`preferredMode`, defaulting to `CLEAR` /
+ * mode `3` and dropping temporarily to `CONTRAST` / mode `1` while the soft keyboard is visible in
  * `QUALITY` or `CLEAR` mode) via `android.meink.IMeinkService` when running in foreground E-Ink
  * mode with an interactive display.
  *

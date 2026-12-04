@@ -73,6 +73,8 @@ fun EInkDevSettingsScreen(
     eInkDisplayDiagnosticsSummary: String? = null,
     muditaDisplayMode: MuditaDisplayMode? = null,
     onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
+    readerMuditaDisplayMode: MuditaDisplayMode? = null,
+    onSetReaderMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -190,11 +192,15 @@ fun EInkDevSettingsScreen(
 
                     if (!eInkDisplayDiagnosticsSummary.isNullOrBlank()) {
                         if (muditaDisplayMode != null && onSetMuditaDisplayMode != null) {
+                            val hasReaderMode =
+                                readerMuditaDisplayMode != null && onSetReaderMuditaDisplayMode != null
+                            val primaryModeTitle =
+                                if (hasReaderMode) "APP E-INK MODE" else "E-INK DISPLAY MODE"
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 EInkDropdownSettingRow(
                                     pickerId = "mudita_display_mode",
-                                    title = "E-INK DISPLAY MODE",
-                                    pickerTitle = "E-INK DISPLAY MODE",
+                                    title = primaryModeTitle,
+                                    pickerTitle = primaryModeTitle,
                                     options = MuditaDisplayMode.entries,
                                     selectedOption = muditaDisplayMode,
                                     optionLabel = { it.pickerLabel },
@@ -203,6 +209,21 @@ fun EInkDevSettingsScreen(
                                     minControlWidth = 108.dp,
                                     maxControlWidth = 140.dp,
                                 )
+                                if (hasReaderMode) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    EInkDropdownSettingRow(
+                                        pickerId = "reader_mudita_display_mode",
+                                        title = "READER E-INK MODE",
+                                        pickerTitle = "READER E-INK MODE",
+                                        options = MuditaDisplayMode.entries,
+                                        selectedOption = readerMuditaDisplayMode!!,
+                                        optionLabel = { it.pickerLabel },
+                                        onSelectOption = onSetReaderMuditaDisplayMode!!,
+                                        minHeight = 36.dp,
+                                        minControlWidth = 108.dp,
+                                        maxControlWidth = 140.dp,
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 BasicText(
                                     text = eInkDisplayDiagnosticsSummary,

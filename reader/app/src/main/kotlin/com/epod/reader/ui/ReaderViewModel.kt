@@ -180,6 +180,7 @@ class ReaderViewModel(
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
             muditaDisplayMode = preferences.muditaDisplayModeFlow.value,
+            readerMuditaDisplayMode = preferences.readerMuditaDisplayModeFlow.value,
             activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
             formatting = preferences.formattingFor(
                 bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -1767,6 +1768,7 @@ class ReaderViewModel(
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) = preferences.setCutoutOverlayMode(mode)
     fun setMuditaDisplayMode(mode: MuditaDisplayMode) = preferences.setMuditaDisplayMode(mode)
+    fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) = preferences.setReaderMuditaDisplayMode(mode)
 
     fun setNonEInkMode(enabled: Boolean) {
         if (appearanceCoordinator.setNonEInkMode(enabled)) {

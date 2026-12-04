@@ -210,7 +210,11 @@ private fun ReaderAppShell(
         controller = muditaDisplayModeController,
         nonEInkMode = state.nonEInkMode,
         isScreenInteractive = isScreenInteractive,
-        preferredMode = state.muditaDisplayMode,
+        preferredMode = resolveReaderMuditaDisplayMode(
+            route = state.route,
+            appDisplayMode = state.muditaDisplayMode,
+            readerDisplayMode = state.readerMuditaDisplayMode,
+        ),
     )
 
     LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
@@ -684,6 +688,8 @@ private fun ReaderAppShell(
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
                             muditaDisplayMode = state.muditaDisplayMode,
                             onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                            readerMuditaDisplayMode = state.readerMuditaDisplayMode,
+                            onSetReaderMuditaDisplayMode = viewModel::setReaderMuditaDisplayMode,
                         )
                     }
                 }
@@ -699,4 +705,13 @@ private fun ReaderAppShell(
             }
         }
     }
+}
+
+internal fun resolveReaderMuditaDisplayMode(
+    route: AppRoute,
+    appDisplayMode: MuditaDisplayMode,
+    readerDisplayMode: MuditaDisplayMode,
+): MuditaDisplayMode = when (route) {
+    is AppRoute.Reader -> readerDisplayMode
+    else -> appDisplayMode
 }

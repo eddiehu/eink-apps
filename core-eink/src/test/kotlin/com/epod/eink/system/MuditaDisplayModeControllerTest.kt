@@ -142,7 +142,7 @@ class MuditaDisplayModeControllerTest {
     }
 
     @Test
-    fun `onResume schedules immediate and 150ms delayed QUALITY apply with package name`() {
+    fun `onResume schedules immediate and 150ms delayed default CLEAR apply with package name`() {
         val transport = FakeMeinkServiceTransport(supported = true)
         val scheduler = FakeDisplayModeScheduler()
         val coordinator = MuditaDisplayModeCoordinator(
@@ -152,20 +152,20 @@ class MuditaDisplayModeControllerTest {
             isScreenInteractiveProvider = { true },
         )
 
-        assertEquals("Mudita Meink: Quality (mode 4) · pending", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals("Mudita Meink: Clear (mode 3) · pending", coordinator.diagnosticsSummaryFlow.value)
 
         coordinator.onResume()
         assertEquals(listOf(0L, 150L), scheduler.tasks.map { it.delayMs })
 
         scheduler.runPendingAtOrBelow(0L)
-        assertEquals(listOf(RecordedCall("com.epod.reader", MuditaDisplayMode.QUALITY.modeValue)), transport.calls)
-        assertEquals("Mudita Meink: Quality (mode 4) · active", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals(listOf(RecordedCall("com.epod.reader", MuditaDisplayMode.CLEAR.modeValue)), transport.calls)
+        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
 
         scheduler.runAllPending()
         assertEquals(
             listOf(
-                RecordedCall("com.epod.reader", MuditaDisplayMode.QUALITY.modeValue),
-                RecordedCall("com.epod.reader", MuditaDisplayMode.QUALITY.modeValue),
+                RecordedCall("com.epod.reader", MuditaDisplayMode.CLEAR.modeValue),
+                RecordedCall("com.epod.reader", MuditaDisplayMode.CLEAR.modeValue),
             ),
             transport.calls,
         )
@@ -199,8 +199,8 @@ class MuditaDisplayModeControllerTest {
         scheduler.runAllPending()
         assertEquals(
             listOf(
-                RecordedCall("com.epod.podcasts", MuditaDisplayMode.QUALITY.modeValue),
-                RecordedCall("com.epod.podcasts", MuditaDisplayMode.QUALITY.modeValue),
+                RecordedCall("com.epod.podcasts", MuditaDisplayMode.CLEAR.modeValue),
+                RecordedCall("com.epod.podcasts", MuditaDisplayMode.CLEAR.modeValue),
             ),
             transport.calls,
         )
@@ -281,7 +281,7 @@ class MuditaDisplayModeControllerTest {
     }
 
     @Test
-    fun `setImeVisible switches between CONTRAST and QUALITY and overrides pending resume delayed task`() {
+    fun `setImeVisible switches between CONTRAST and CLEAR and overrides pending resume delayed task`() {
         val transport = FakeMeinkServiceTransport(supported = true)
         val scheduler = FakeDisplayModeScheduler()
         val coordinator = MuditaDisplayModeCoordinator(
@@ -304,11 +304,11 @@ class MuditaDisplayModeControllerTest {
         assertTrue(transport.calls.all { it.modeValue == MuditaDisplayMode.CONTRAST.modeValue })
         assertEquals("Mudita Meink: Contrast (mode 1) · active", coordinator.diagnosticsSummaryFlow.value)
 
-        // Closing IME restores QUALITY
+        // Closing IME restores CLEAR
         coordinator.setImeVisible(false)
         scheduler.runAllPending()
-        assertEquals(MuditaDisplayMode.QUALITY.modeValue, transport.calls.last().modeValue)
-        assertEquals("Mudita Meink: Quality (mode 4) · active", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals(MuditaDisplayMode.CLEAR.modeValue, transport.calls.last().modeValue)
+        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
 
         // While paused or unfocused, IME changes do not schedule binder calls
         coordinator.onPause()
@@ -335,11 +335,11 @@ class MuditaDisplayModeControllerTest {
         assertTrue(scheduler.tasks.isEmpty())
         assertTrue(transport.calls.isEmpty())
 
-        // Enabling while resumed immediately applies QUALITY
+        // Enabling while resumed immediately applies CLEAR
         coordinator.setEnabled(true)
         scheduler.runAllPending()
-        assertEquals(listOf(RecordedCall("com.epod.podcasts", MuditaDisplayMode.QUALITY.modeValue)), transport.calls)
-        assertEquals("Mudita Meink: Quality (mode 4) · active", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals(listOf(RecordedCall("com.epod.podcasts", MuditaDisplayMode.CLEAR.modeValue)), transport.calls)
+        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
 
         // Disabling clears pending and updates diagnostics
         coordinator.setEnabled(false)
@@ -513,13 +513,22 @@ class MuditaDisplayModeControllerTest {
 
     @Test
     fun `MuditaDisplayMode storage key, mode value, prefs persistence, and picker labels`() {
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.DEFAULT)
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.DEFAULT)
+        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.READER_DEFAULT)
         assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.HIGHEST_QUALITY)
 
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromStorageKey(null))
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromStorageKey(""))
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromStorageKey("   "))
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromStorageKey("unknown"))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromStorageKey(null))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromStorageKey(""))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromStorageKey("   "))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromStorageKey("unknown"))
+        assertEquals(
+            MuditaDisplayMode.QUALITY,
+            MuditaDisplayMode.fromStorageKey(null, default = MuditaDisplayMode.READER_DEFAULT),
+        )
+        assertEquals(
+            MuditaDisplayMode.QUALITY,
+            MuditaDisplayMode.fromStorageKey("unknown", default = MuditaDisplayMode.READER_DEFAULT),
+        )
 
         assertEquals(MuditaDisplayMode.AUTO, MuditaDisplayMode.fromStorageKey(" auto "))
         assertEquals(MuditaDisplayMode.CONTRAST, MuditaDisplayMode.fromStorageKey("Contrast"))
@@ -536,8 +545,12 @@ class MuditaDisplayModeControllerTest {
         for (mode in MuditaDisplayMode.entries) {
             assertEquals(mode, MuditaDisplayMode.fromModeValue(mode.modeValue))
         }
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromModeValue(-1))
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.fromModeValue(99))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromModeValue(-1))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.fromModeValue(99))
+        assertEquals(
+            MuditaDisplayMode.QUALITY,
+            MuditaDisplayMode.fromModeValue(-1, default = MuditaDisplayMode.READER_DEFAULT),
+        )
 
         assertEquals("0 \u00B7 Auto", MuditaDisplayMode.AUTO.pickerLabel)
         assertEquals("1 \u00B7 Contrast", MuditaDisplayMode.CONTRAST.pickerLabel)
@@ -546,11 +559,30 @@ class MuditaDisplayModeControllerTest {
         assertEquals("4 \u00B7 Quality", MuditaDisplayMode.QUALITY.pickerLabel)
 
         val prefs = EphemeralMemorySharedPreferences()
-        assertEquals(MuditaDisplayMode.QUALITY, MuditaDisplayMode.readFromPrefs(prefs))
+        assertEquals(MuditaDisplayMode.CLEAR, MuditaDisplayMode.readFromPrefs(prefs))
+        assertEquals(
+            MuditaDisplayMode.QUALITY,
+            MuditaDisplayMode.readFromPrefs(
+                prefs = prefs,
+                key = MuditaDisplayMode.READER_PREF_KEY,
+                default = MuditaDisplayMode.READER_DEFAULT,
+            ),
+        )
         for (mode in MuditaDisplayMode.entries) {
             MuditaDisplayMode.writeToPrefs(prefs, mode)
             assertEquals(mode, MuditaDisplayMode.readFromPrefs(prefs))
         }
+        MuditaDisplayMode.writeToPrefs(prefs, MuditaDisplayMode.SPEED)
+        MuditaDisplayMode.writeToPrefs(prefs, MuditaDisplayMode.AUTO, key = MuditaDisplayMode.READER_PREF_KEY)
+        assertEquals(MuditaDisplayMode.SPEED, MuditaDisplayMode.readFromPrefs(prefs))
+        assertEquals(
+            MuditaDisplayMode.AUTO,
+            MuditaDisplayMode.readFromPrefs(
+                prefs = prefs,
+                key = MuditaDisplayMode.READER_PREF_KEY,
+                default = MuditaDisplayMode.READER_DEFAULT,
+            ),
+        )
     }
 
     @Test
@@ -567,11 +599,11 @@ class MuditaDisplayModeControllerTest {
         coordinator.onResume()
         scheduler.runAllPending()
         assertEquals(2, transport.calls.size)
-        assertEquals(MuditaDisplayMode.QUALITY.modeValue, transport.calls.last().modeValue)
+        assertEquals(MuditaDisplayMode.CLEAR.modeValue, transport.calls.last().modeValue)
 
         // Redundant preferredMode is a no-op
         val taskCountBeforeRedundant = scheduler.tasks.size
-        coordinator.setPreferredMode(MuditaDisplayMode.QUALITY)
+        coordinator.setPreferredMode(MuditaDisplayMode.CLEAR)
         assertEquals(taskCountBeforeRedundant, scheduler.tasks.size)
 
         // Live switch while resumed updates pending -> active immediately
@@ -586,14 +618,14 @@ class MuditaDisplayModeControllerTest {
         // Switching while paused updates pending diagnostics without scheduling IPC until resume
         coordinator.onPause()
         val taskCountWhilePaused = scheduler.tasks.size
-        coordinator.setPreferredMode(MuditaDisplayMode.CLEAR)
+        coordinator.setPreferredMode(MuditaDisplayMode.QUALITY)
         assertEquals(taskCountWhilePaused, scheduler.tasks.size)
-        assertEquals("Mudita Meink: Clear (mode 3) · pending", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals("Mudita Meink: Quality (mode 4) · pending", coordinator.diagnosticsSummaryFlow.value)
 
         coordinator.onResume()
         scheduler.runAllPending()
-        assertEquals(MuditaDisplayMode.CLEAR.modeValue, transport.calls.last().modeValue)
-        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY.modeValue, transport.calls.last().modeValue)
+        assertEquals("Mudita Meink: Quality (mode 4) · active", coordinator.diagnosticsSummaryFlow.value)
 
         // Switching while disabled keeps off diagnostics and zero scheduled tasks, then applies on re-enable
         coordinator.setEnabled(false)
@@ -611,9 +643,9 @@ class MuditaDisplayModeControllerTest {
     }
 
     @Test
-    fun `IME drops CLEAR to CONTRAST while keeping AUTO, CONTRAST, and SPEED active`() {
-        // CLEAR drops to CONTRAST during IME and restores CLEAR on close
-        run {
+    fun `IME drops QUALITY and CLEAR to CONTRAST while keeping AUTO, CONTRAST, and SPEED active`() {
+        // QUALITY and CLEAR drop to CONTRAST during IME and restore on close
+        for (mode in listOf(MuditaDisplayMode.QUALITY, MuditaDisplayMode.CLEAR)) {
             val transport = FakeMeinkServiceTransport(supported = true)
             val scheduler = FakeDisplayModeScheduler()
             val coordinator = MuditaDisplayModeCoordinator(
@@ -621,11 +653,11 @@ class MuditaDisplayModeControllerTest {
                 transport = transport,
                 scheduler = scheduler,
                 isScreenInteractiveProvider = { true },
-                preferredMode = MuditaDisplayMode.CLEAR,
+                preferredMode = mode,
             )
             coordinator.onResume()
             scheduler.runAllPending()
-            assertEquals(MuditaDisplayMode.CLEAR.modeValue, transport.calls.last().modeValue)
+            assertEquals(mode.modeValue, transport.calls.last().modeValue)
 
             coordinator.setImeVisible(true)
             scheduler.runAllPending()
@@ -634,8 +666,11 @@ class MuditaDisplayModeControllerTest {
 
             coordinator.setImeVisible(false)
             scheduler.runAllPending()
-            assertEquals(MuditaDisplayMode.CLEAR.modeValue, transport.calls.last().modeValue)
-            assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
+            assertEquals(mode.modeValue, transport.calls.last().modeValue)
+            assertEquals(
+                "Mudita Meink: ${mode.label} (mode ${mode.modeValue}) · active",
+                coordinator.diagnosticsSummaryFlow.value,
+            )
         }
 
         // AUTO, CONTRAST, and SPEED stay active with zero extra IPC when IME toggles
@@ -673,7 +708,7 @@ class MuditaDisplayModeControllerTest {
 
             override fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult {
                 recordedCalls += RecordedCall(packageName, modeValue)
-                if (!switchedMidFlight && modeValue == MuditaDisplayMode.QUALITY.modeValue) {
+                if (!switchedMidFlight && modeValue == MuditaDisplayMode.CLEAR.modeValue) {
                     switchedMidFlight = true
                     coordinator.setPreferredMode(MuditaDisplayMode.SPEED)
                 }
@@ -688,7 +723,7 @@ class MuditaDisplayModeControllerTest {
         )
 
         coordinator.onResume()
-        // Run only the immediate QUALITY task; mid-flight it switches to SPEED and schedules SPEED
+        // Run only the immediate CLEAR task; mid-flight it switches to SPEED and schedules SPEED
         scheduler.tasks.first().runIfActive()
         assertTrue(switchedMidFlight)
         assertEquals("Mudita Meink: Speed (mode 2) · pending", coordinator.diagnosticsSummaryFlow.value)

@@ -32,6 +32,7 @@ import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.resolveReaderMuditaDisplayMode
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
@@ -1536,17 +1537,44 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun setMuditaDisplayMode_defaultsToQualityAndUpdatesUiStateAndPreferences() = runTest(testDispatcher) {
+    fun setMuditaDisplayModes_defaultToClearForAppAndQualityForReaderAndUpdateState() = runTest(testDispatcher) {
         val harness = createHarness()
         advanceUntilIdle()
 
-        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.muditaDisplayMode)
+        assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.muditaDisplayMode)
+        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayMode)
 
         for (mode in MuditaDisplayMode.entries) {
             harness.viewModel.setMuditaDisplayMode(mode)
             advanceUntilIdle()
             assertEquals(mode, harness.viewModel.uiState.value.muditaDisplayMode)
             assertEquals(mode, harness.preferences.muditaDisplayModeFlow.value)
+            assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayMode)
+        }
+
+        harness.viewModel.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        advanceUntilIdle()
+        for (mode in MuditaDisplayMode.entries) {
+            harness.viewModel.setReaderMuditaDisplayMode(mode)
+            advanceUntilIdle()
+            assertEquals(mode, harness.viewModel.uiState.value.readerMuditaDisplayMode)
+            assertEquals(mode, harness.preferences.readerMuditaDisplayModeFlow.value)
+            assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.muditaDisplayMode)
+        }
+
+        val appMode = MuditaDisplayMode.CLEAR
+        val readerMode = MuditaDisplayMode.QUALITY
+        assertEquals(readerMode, resolveReaderMuditaDisplayMode(AppRoute.Reader("doc-1"), appMode, readerMode))
+        for (nonReaderRoute in listOf(
+            AppRoute.Home,
+            AppRoute.Toc("doc-1"),
+            AppRoute.Settings,
+            AppRoute.Accounts,
+            AppRoute.ConnectSource(ProviderType.READWISE),
+            AppRoute.UiFontPicker,
+            AppRoute.DevSettings,
+        )) {
+            assertEquals(appMode, resolveReaderMuditaDisplayMode(nonReaderRoute, appMode, readerMode))
         }
     }
 }
