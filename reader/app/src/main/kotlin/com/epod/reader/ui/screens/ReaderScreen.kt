@@ -200,6 +200,9 @@ fun ReaderScreen(
     val statusClockBatteryLabel = rememberReaderStatusClockBatteryLabel(
         isLifecycleResumed = isLifecycleResumed,
         isScreenInteractive = isScreenInteractive,
+        docId = doc?.id,
+        pageIndex = currentPage,
+        jumpSeq = readerJumpSeq,
     )
     val isPaginated = !nonEInkMode || paginationEnabled
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true

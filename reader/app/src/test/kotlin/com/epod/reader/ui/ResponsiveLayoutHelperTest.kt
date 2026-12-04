@@ -8,6 +8,7 @@ import com.epod.reader.ui.screens.computeArticleMetaRowHeightDp
 import com.epod.reader.ui.screens.computeArticleRowLayout
 import com.epod.reader.ui.screens.computeReaderSettingsEstimatedContentHeightDp
 import com.epod.reader.ui.screens.computeReaderSettingsGapCount
+import com.epod.reader.ui.screens.ReaderStatusClockBatteryState
 import com.epod.reader.ui.screens.extractBatteryPercent
 import org.junit.Assert.assertNull
 import com.epod.reader.data.BookViewMode
@@ -1358,6 +1359,80 @@ class ResponsiveLayoutHelperTest {
         assertEquals(75, extractBatteryPercent(level = 75, scale = 100))
         assertEquals(67, extractBatteryPercent(level = 2, scale = 3))
         assertEquals(100, extractBatteryPercent(level = 120, scale = 100))
+    }
+
+    @Test
+    fun readerStatusClockBatteryState_samplesOnlyOnPageFlipJumpDocChangeOrResume() {
+        var nowMs = 1_000L
+        var batteryPct: Int? = 84
+        var clockCalls = 0
+        var batteryCalls = 0
+        val state = ReaderStatusClockBatteryState(
+            nowMsProvider = {
+                clockCalls++
+                nowMs
+            },
+            batteryPercentProvider = {
+                batteryCalls++
+                batteryPct
+            },
+        )
+
+        // Initial active sample reads clock + battery once
+        val initial = state.sampleIfNeeded(isActive = true, docId = "doc-1", pageIndex = 0, jumpSeq = 0L)
+        assertEquals(1_000L, initial.nowEpochMs)
+        assertEquals(84, initial.batteryPercent)
+        assertEquals(1, clockCalls)
+        assertEquals(1, batteryCalls)
+
+        // Repeated recompositions on the same page do NOT re-sample even when clock/battery change
+        nowMs = 61_000L
+        batteryPct = 83
+        val idleRecompose = state.sampleIfNeeded(isActive = true, docId = "doc-1", pageIndex = 0, jumpSeq = 0L)
+        assertEquals(1_000L, idleRecompose.nowEpochMs)
+        assertEquals(84, idleRecompose.batteryPercent)
+        assertEquals(1, clockCalls)
+        assertEquals(1, batteryCalls)
+
+        // Page flip triggers immediate fresh sample
+        val flipped = state.sampleIfNeeded(isActive = true, docId = "doc-1", pageIndex = 1, jumpSeq = 0L)
+        assertEquals(61_000L, flipped.nowEpochMs)
+        assertEquals(83, flipped.batteryPercent)
+        assertEquals(2, clockCalls)
+        assertEquals(2, batteryCalls)
+
+        // Same-page jump (jumpSeq change) triggers fresh sample
+        nowMs = 121_000L
+        batteryPct = 82
+        val jumped = state.sampleIfNeeded(isActive = true, docId = "doc-1", pageIndex = 1, jumpSeq = 1L)
+        assertEquals(121_000L, jumped.nowEpochMs)
+        assertEquals(82, jumped.batteryPercent)
+        assertEquals(3, clockCalls)
+        assertEquals(3, batteryCalls)
+
+        // Document change triggers fresh sample; transient null preserves prior battery percent
+        nowMs = 181_000L
+        batteryPct = null
+        val docChanged = state.sampleIfNeeded(isActive = true, docId = "doc-2", pageIndex = 1, jumpSeq = 1L)
+        assertEquals(181_000L, docChanged.nowEpochMs)
+        assertEquals(82, docChanged.batteryPercent)
+        assertEquals(4, clockCalls)
+        assertEquals(4, batteryCalls)
+
+        // Inactive (paused/screen-off) performs zero battery IPC and caches snapshot, then re-samples on resume
+        nowMs = 241_000L
+        batteryPct = 80
+        val inactive = state.sampleIfNeeded(isActive = false, docId = "doc-2", pageIndex = 1, jumpSeq = 1L)
+        assertEquals(181_000L, inactive.nowEpochMs)
+        assertEquals(82, inactive.batteryPercent)
+        assertEquals(4, clockCalls)
+        assertEquals(4, batteryCalls)
+
+        val resumed = state.sampleIfNeeded(isActive = true, docId = "doc-2", pageIndex = 1, jumpSeq = 1L)
+        assertEquals(241_000L, resumed.nowEpochMs)
+        assertEquals(80, resumed.batteryPercent)
+        assertEquals(5, clockCalls)
+        assertEquals(5, batteryCalls)
     }
 
     @Test

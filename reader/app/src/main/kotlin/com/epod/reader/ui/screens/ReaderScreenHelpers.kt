@@ -1,13 +1,11 @@
 package com.epod.reader.ui.screens
 
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,55 +48,81 @@ internal fun rememberIsLifecycleResumed(): Boolean {
     return isLifecycleResumed
 }
 
+internal data class ReaderStatusClockBatterySnapshot(
+    val nowEpochMs: Long,
+    val batteryPercent: Int?,
+)
+
+internal fun readStickyBatteryPercent(context: Context): Int? {
+    val stickyBattery = runCatching {
+        ContextCompat.registerReceiver(
+            context,
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }.getOrNull()
+    return extractBatteryPercent(stickyBattery)
+}
+
+internal class ReaderStatusClockBatteryState(
+    private val nowMsProvider: () -> Long = System::currentTimeMillis,
+    private val batteryPercentProvider: () -> Int?,
+) {
+    private var lastSampleKey: Triple<String?, Int, Long>? = null
+    private var lastSnapshot: ReaderStatusClockBatterySnapshot? = null
+
+    fun sampleIfNeeded(
+        isActive: Boolean,
+        docId: String?,
+        pageIndex: Int,
+        jumpSeq: Long,
+    ): ReaderStatusClockBatterySnapshot {
+        if (!isActive) {
+            lastSampleKey = null
+            return lastSnapshot ?: ReaderStatusClockBatterySnapshot(
+                nowEpochMs = nowMsProvider(),
+                batteryPercent = null,
+            ).also { lastSnapshot = it }
+        }
+        val key = Triple(docId, pageIndex, jumpSeq)
+        val existing = lastSnapshot
+        if (existing != null && lastSampleKey == key) {
+            return existing
+        }
+        val sampled = ReaderStatusClockBatterySnapshot(
+            nowEpochMs = nowMsProvider(),
+            batteryPercent = batteryPercentProvider() ?: existing?.batteryPercent,
+        )
+        lastSampleKey = key
+        lastSnapshot = sampled
+        return sampled
+    }
+}
+
 @Composable
 internal fun rememberReaderStatusClockBatteryLabel(
     isLifecycleResumed: Boolean,
     isScreenInteractive: Boolean,
+    docId: String?,
+    pageIndex: Int,
+    jumpSeq: Long,
 ): String {
     val context = LocalContext.current
-    var statusNowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var statusBatteryPercent by remember { mutableStateOf<Int?>(null) }
-    // 0 Hz when paused or screen-off: register system clock/battery receiver only while RESUMED & interactive
-    DisposableEffect(context, isLifecycleResumed, isScreenInteractive) {
-        if (!isLifecycleResumed || !isScreenInteractive) {
-            return@DisposableEffect onDispose { }
-        }
-        statusNowEpochMs = System.currentTimeMillis()
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    Intent.ACTION_TIME_TICK,
-                    Intent.ACTION_TIME_CHANGED,
-                    Intent.ACTION_TIMEZONE_CHANGED,
-                    -> statusNowEpochMs = System.currentTimeMillis()
-                    Intent.ACTION_BATTERY_CHANGED -> {
-                        extractBatteryPercent(intent)?.let { statusBatteryPercent = it }
-                    }
-                }
-            }
-        }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_TIME_TICK)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_TIMEZONE_CHANGED)
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-        }
-        val stickyBattery = runCatching {
-            ContextCompat.registerReceiver(
-                context,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-        }.getOrNull()
-        extractBatteryPercent(stickyBattery)?.let { statusBatteryPercent = it }
-        onDispose {
-            runCatching { context.unregisterReceiver(receiver) }
-        }
+    val state = remember(context) {
+        ReaderStatusClockBatteryState(
+            batteryPercentProvider = { readStickyBatteryPercent(context) },
+        )
     }
+    val snapshot = state.sampleIfNeeded(
+        isActive = isLifecycleResumed && isScreenInteractive,
+        docId = docId,
+        pageIndex = pageIndex,
+        jumpSeq = jumpSeq,
+    )
     return EInkFormatters.formatStatusClockAndBattery(
-        nowEpochMs = statusNowEpochMs,
-        batteryPercent = statusBatteryPercent,
+        nowEpochMs = snapshot.nowEpochMs,
+        batteryPercent = snapshot.batteryPercent,
     )
 }
 
