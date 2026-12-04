@@ -2358,4 +2358,94 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun syncTabLater_fallbackDownloadsNewestFirst_skipsSingleError_andAbortsOnRateLimited() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("later_fallback_download_test").toFile()
+        try {
+            val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord("tok_fallback")
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(readwiseAcc),
+                    tabBindings = mapOf(TabSlot.LATER to readwiseAcc.id),
+                ),
+            )
+            val docs = listOf(
+                testNormalizedDocument(
+                    remoteId = "art_1",
+                    htmlContent = null,
+                    isFullTextContent = false,
+                    addedAtMs = 1_000L,
+                ),
+                testNormalizedDocument(
+                    remoteId = "art_2",
+                    htmlContent = null,
+                    isFullTextContent = false,
+                    addedAtMs = 2_000L,
+                ),
+                testNormalizedDocument(
+                    remoteId = "art_3",
+                    htmlContent = null,
+                    isFullTextContent = false,
+                    addedAtMs = 3_000L,
+                ),
+                testNormalizedDocument(
+                    remoteId = "art_4",
+                    htmlContent = null,
+                    isFullTextContent = false,
+                    addedAtMs = 4_000L,
+                ),
+            )
+            val fetchCalls = ArrayList<String>()
+            val laterBackend = object : FakeLaterBackend(
+                laterDocs = docs,
+                nextSyncWatermark = IsoTimestamps.formatEpochMs(1_700_000_000_000L),
+            ) {
+                override suspend fun fetchArticleHtml(
+                    account: AccountRecord,
+                    remoteId: String,
+                ): com.epod.reader.backends.model.NormalizedDocument? {
+                    fetchCalls.add(remoteId)
+                    return when (remoteId) {
+                        "art_4" -> testNormalizedDocument(
+                            remoteId = "art_4",
+                            htmlContent = "<p>Newest article</p>",
+                            isFullTextContent = true,
+                            addedAtMs = 4_000L,
+                        )
+                        "art_3" -> throw BackendException.PermanentProtocol(413, "Article too large")
+                        "art_2" -> throw BackendException.RateLimited(60_000L, "Rate limited")
+                        else -> error("Unexpected fetch for $remoteId")
+                    }
+                }
+            }
+            val docDao = InMemoryReaderDocumentDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                laterBackend = laterBackend,
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+            val status = harness.syncCoordinator.tabStatusFlow.value.getValue(TabSlot.LATER)
+            assertNull(status.errorMessage)
+            assertFalse(status.isSyncing)
+
+            assertEquals(listOf("art_4", "art_3", "art_2"), fetchCalls)
+            val byRemoteId = docDao.getByTab(TabSlot.LATER.name).associateBy { it.remoteId }
+            assertEquals(setOf("art_1", "art_2", "art_3", "art_4"), byRemoteId.keys)
+            assertTrue(byRemoteId.getValue("art_4").isDownloaded)
+            assertTrue(File(byRemoteId.getValue("art_4").localContentPath!!).exists())
+            assertFalse(byRemoteId.getValue("art_3").isDownloaded)
+            assertFalse(byRemoteId.getValue("art_2").isDownloaded)
+            assertFalse(byRemoteId.getValue("art_1").isDownloaded)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

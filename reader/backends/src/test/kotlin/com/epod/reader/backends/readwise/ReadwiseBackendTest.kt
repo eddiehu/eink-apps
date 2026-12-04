@@ -729,4 +729,346 @@ class ReadwiseBackendTest {
         assertEquals(1, result.items.size)
         assertEquals("https://cdn.read.io/dune.epub", result.items.single().rawDownloadUrl)
     }
+
+    @Test
+    fun `later sync with includeHtmlContent fetches metadata first then preloads eligible non-epub non-pdf categories`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        val recordedPaths = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                recordedPaths.add(path)
+                return when {
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 8,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"epub_1","url":"https://read.io/e1","title":"Big Book","category":"epub","location":"later"},
+                                {"id":"pdf_1","url":"https://read.io/p1","title":"Paper PDF","category":"pdf","location":"later"},
+                                {"id":"art_1","url":"https://read.io/a1","title":"Art 1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","title":"Art 2","category":"article","location":"later"},
+                                {"id":"art_3","url":"https://read.io/a3","title":"Art 3","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","title":"Email 1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","title":"Email 2","category":"email","location":"later"},
+                                {"id":"tweet_1","url":"https://read.io/t1","title":"Singleton Tweet","category":"tweet","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 1,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"arch_1","url":"https://read.io/ar1","title":"Archived","category":"article","location":"archive"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 3,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"<p>A1</p>"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later","html_content":"<p>A2</p>"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later","html_content":"<p>A3</p>"},
+                                {"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive","html_content":"<p>Ignored</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.startsWith("/api/v3/list/") && path.contains("location=later") && path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"<p>M1</p>"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later","html_content":"<p>M2</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = backend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+
+        assertEquals(4, recordedPaths.size)
+        assertTrue(recordedPaths[0].contains("location=later") && !recordedPaths[0].contains("withHtmlContent") && !recordedPaths[0].contains("category="))
+        assertTrue(recordedPaths[1].contains("location=archive") && !recordedPaths[1].contains("withHtmlContent"))
+        assertTrue(recordedPaths[2].contains("location=later") && recordedPaths[2].contains("category=article") && recordedPaths[2].contains("withHtmlContent=true"))
+        assertTrue(recordedPaths[3].contains("location=later") && recordedPaths[3].contains("category=email") && recordedPaths[3].contains("withHtmlContent=true"))
+        assertTrue(recordedPaths.none { it.contains("category=epub") || it.contains("category=pdf") || it.contains("category=tweet") })
+
+        val byId = result.items.associateBy { it.remoteId }
+        assertFalse("epub_1" in byId)
+        assertEquals(setOf("pdf_1", "art_1", "art_2", "art_3", "email_1", "email_2", "tweet_1", "arch_1"), byId.keys)
+
+        for (preloadedId in listOf("art_1", "art_2", "art_3", "email_1", "email_2")) {
+            val doc = byId.getValue(preloadedId)
+            assertNotNull("Expected htmlContent for $preloadedId", doc.htmlContent)
+            assertTrue(doc.isFullTextContent)
+        }
+        for (metadataOnlyId in listOf("pdf_1", "tweet_1", "arch_1")) {
+            val doc = byId.getValue(metadataOnlyId)
+            assertNull("Expected null htmlContent for $metadataOnlyId", doc.htmlContent)
+            assertFalse(doc.isFullTextContent)
+        }
+    }
+
+    @Test
+    fun `later sync recovers from 413 oversized category preload and still completes catalog and remaining categories`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, maxJsonResponseBytes = 2_048)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        val hugeHtml = "x".repeat(3_000)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive"}]}""",
+                        )
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":2,"nextPageCursor":null,"results":[{"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"$hugeHtml"}]}""",
+                        )
+                    path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"<p>E1</p>"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later","html_content":"<p>E2</p>"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = backend.syncLaterAndArchive(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+
+        val byId = result.items.associateBy { it.remoteId }
+        assertEquals(setOf("art_1", "art_2", "email_1", "email_2", "arch_1"), byId.keys)
+        assertNull(byId.getValue("art_1").htmlContent)
+        assertNull(byId.getValue("art_2").htmlContent)
+        assertNull(byId.getValue("arch_1").htmlContent)
+        assertEquals("<p>E1</p>", byId.getValue("email_1").htmlContent)
+        assertEquals("<p>E2</p>", byId.getValue("email_2").htmlContent)
+    }
+
+    @Test
+    fun `later html preload stops cleanly on 429, enforces char budget, and still propagates 401`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val sharedExecutor = RateLimitExecutor(
+            clockMs = { 1_000_000L },
+            sleepFn = { },
+            maxRateLimitRetries = 0,
+            maxAutoWaitMs = 2_000L,
+        )
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, rateLimitExecutor = sharedExecutor)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp", rateLimitExecutor = sharedExecutor)
+        val account429 = testAccount(id = "rw_429", token = "tok_429")
+
+        // 1. 429 during bulk HTML preload preserves Later+Archive catalog and halts further preloading
+        val backend = ReadwiseBackend(api, mcp)
+        val paths429 = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                paths429.add(path)
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"arch_1","url":"https://read.io/ar1","category":"article","location":"archive"}]}""",
+                        )
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(429).addHeader("Retry-After", "60")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val res429 = backend.syncLaterAndArchive(
+            account = account429,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        assertEquals(3, paths429.size)
+        assertEquals(setOf("art_1", "art_2", "email_1", "email_2", "arch_1"), res429.items.map { it.remoteId }.toSet())
+        assertTrue(res429.items.all { it.htmlContent == null })
+
+        // 2. Char budget caps preloaded HTML across articles/pages/categories while returning all metadata
+        val accountBudget = testAccount(id = "rw_budget", token = "tok_budget")
+        val budgetedBackend = ReadwiseBackend(api, mcp, maxPreloadedHtmlChars = 100)
+        val pathsBudget = CopyOnWriteArrayList<String>()
+        val html60 = "a".repeat(60)
+        val html30 = "b".repeat(30)
+        val html40 = "c".repeat(40)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                pathsBudget.add(path)
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 5,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later"},
+                                {"id":"email_1","url":"https://read.io/m1","category":"email","location":"later"},
+                                {"id":"email_2","url":"https://read.io/m2","category":"email","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=article") && path.contains("withHtmlContent=true") && !path.contains("pageCursor=") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 3,
+                              "nextPageCursor": "p2",
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later","html_content":"$html60"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later","html_content":"$html60"},
+                                {"id":"art_3","url":"https://read.io/a3","category":"article","location":"later","html_content":"$html40"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("category=article") && path.contains("pageCursor=p2") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":3,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=email") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":2,"nextPageCursor":null,"results":[{"id":"email_1","url":"https://read.io/m1","category":"email","location":"later","html_content":"$html30"}]}""",
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val resBudget = budgetedBackend.syncLaterAndArchive(
+            account = accountBudget,
+            syncState = null,
+            forceFullSync = true,
+            includeHtmlContent = true,
+        )
+        val byIdBudget = resBudget.items.associateBy { it.remoteId }
+        assertEquals(setOf("art_1", "art_2", "art_3", "email_1", "email_2"), byIdBudget.keys)
+        assertEquals(html60, byIdBudget.getValue("art_1").htmlContent)
+        assertNull(byIdBudget.getValue("art_2").htmlContent)
+        assertEquals(html40, byIdBudget.getValue("art_3").htmlContent)
+        assertNull(byIdBudget.getValue("email_1").htmlContent)
+        assertTrue(pathsBudget.none { it.contains("pageCursor=p2") || it.contains("category=email") })
+
+        // 3. 401 Unauthorized during bulk preload still propagates BackendException.Unauthorized
+        val account401 = testAccount(id = "rw_401", token = "tok_401")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("location=later") && !path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 2,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"art_1","url":"https://read.io/a1","category":"article","location":"later"},
+                                {"id":"art_2","url":"https://read.io/a2","category":"article","location":"later"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("location=archive") ->
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    path.contains("category=article") && path.contains("withHtmlContent=true") ->
+                        MockResponse().setResponseCode(401)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val err401 = runCatching {
+            backend.syncLaterAndArchive(
+                account = account401,
+                syncState = null,
+                forceFullSync = true,
+                includeHtmlContent = true,
+            )
+        }.exceptionOrNull()
+        assertTrue(err401 is BackendException.Unauthorized)
+    }
 }

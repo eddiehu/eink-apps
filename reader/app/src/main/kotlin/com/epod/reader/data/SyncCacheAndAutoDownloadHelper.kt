@@ -317,6 +317,12 @@ internal class SyncCacheAndAutoDownloadHelper(
                 }
             }
         }
+        if (tab == TabSlot.LATER && pendingArticles.size > 1) {
+            pendingArticles.sortWith(
+                compareByDescending<ReaderDocumentEntity> { it.addedAtMs }
+                    .thenBy { it.id },
+            )
+        }
 
         val downloadedBookIds = HashSet<String>()
         val purgedBookIds = HashSet<String>()
@@ -347,12 +353,23 @@ internal class SyncCacheAndAutoDownloadHelper(
                 ) {
                     return
                 }
-                runCatching {
+                val preloadedHtml = preloadedHtmlById[article.id]
+                var shouldAbortRemoteArticleDownloads = false
+                try {
                     downloadManager.downloadArticle(
                         doc = article,
-                        preloadedHtml = preloadedHtmlById[article.id],
+                        preloadedHtml = preloadedHtml,
                     )
-                }.onFailure { if (it is CancellationException) throw it }
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (_: BackendException.RateLimited) {
+                    if (preloadedHtml == null) shouldAbortRemoteArticleDownloads = true
+                } catch (_: BackendException.Unauthorized) {
+                    if (preloadedHtml == null) shouldAbortRemoteArticleDownloads = true
+                } catch (_: Throwable) {
+                    // Skip individual article failure (e.g., 413/404) and continue remaining items.
+                }
+                if (shouldAbortRemoteArticleDownloads) break
                 completedWork++
                 updateTabStatus(tab) {
                     it.copy(

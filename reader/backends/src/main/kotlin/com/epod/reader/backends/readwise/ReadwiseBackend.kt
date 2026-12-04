@@ -29,6 +29,7 @@ internal class ReadwiseBackend(
     private val apiClient: ReadwiseReaderApiClient,
     private val mcpClient: ReadwiseMcpClient,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val maxPreloadedHtmlChars: Int = MAX_PRELOADED_HTML_CHARS,
 ) {
     private val feedCapabilitiesImpl = FEED_CAPABILITIES
     private val laterCapabilitiesImpl = LATER_CAPABILITIES
@@ -334,30 +335,72 @@ internal class ReadwiseBackend(
             val laterDocs = apiClient.listAllDocuments(
                 account = account,
                 location = LOC_LATER,
-                withHtmlContent = includeHtmlContent,
+                withHtmlContent = false,
                 onProgress = onProgress,
             )
+            val laterArticleDocs = ArrayList<ReaderApiDocument>()
             val merged = LinkedHashMap<String, NormalizedDocument>()
             for (doc in laterDocs) {
                 if (isArticleCandidate(doc)) {
+                    laterArticleDocs.add(doc)
                     merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.LATER)
                 }
             }
 
+            var archiveBatch: ReaderPageBatch? = null
+            val movedOutIds = HashSet<String>()
             if (isBootstrapOrForced) {
-                val archiveBatch = apiClient.listDocumentsBatch(
+                val batch = apiClient.listDocumentsBatch(
                     account = account,
                     location = LOC_ARCHIVE,
                     withHtmlContent = false,
                     maxPages = INITIAL_ARCHIVE_SYNC_PAGES,
                     onProgress = onProgress,
                 )
-                for (doc in archiveBatch.documents) {
+                archiveBatch = batch
+                for (doc in batch.documents) {
                     if (isArticleCandidate(doc) && doc.id !in merged) {
                         merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.ARCHIVE)
                     }
                 }
-                val archiveTruncated = archiveBatch.nextPageCursor != null
+            } else {
+                // Routine 24h sync: Later was swept authoritatively above; keep Archive incremental via delta.
+                val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
+                val deltaDocs = getOrFetchDeltaDocs(
+                    account = account,
+                    syncCycleId = syncCycleId,
+                    updatedAfter = updatedAfter,
+                    withRawSourceUrl = includeRawBookUrlsInDelta,
+                    onProgress = onProgress,
+                )
+                for (doc in deltaDocs) {
+                    if (!isArticleCandidate(doc)) continue
+                    when (doc.location?.trim()?.lowercase()) {
+                        LOC_LATER -> Unit // Authoritative Later sweep already captured latest state
+                        LOC_ARCHIVE -> {
+                            if (doc.id !in merged) {
+                                merged[doc.id] = doc.toNormalizedArticle(
+                                    TabSlot.LATER,
+                                    NormalizedArticleLocation.ARCHIVE,
+                                )
+                            }
+                        }
+                        else -> movedOutIds.add(doc.id)
+                    }
+                }
+            }
+
+            if (includeHtmlContent && laterArticleDocs.isNotEmpty()) {
+                preloadLaterArticleHtmlBestEffort(
+                    account = account,
+                    laterArticleDocs = laterArticleDocs,
+                    merged = merged,
+                )
+            }
+
+            val completedArchiveBatch = archiveBatch
+            if (completedArchiveBatch != null) {
+                val archiveTruncated = completedArchiveBatch.nextPageCursor != null
                 return BackendSyncResult(
                     items = merged.values.toList(),
                     authoritativeLocations = setOf(
@@ -369,38 +412,13 @@ internal class ReadwiseBackend(
                     } else {
                         emptySet()
                     },
-                    nextHistoryCursor = archiveBatch.nextPageCursor,
+                    nextHistoryCursor = completedArchiveBatch.nextPageCursor,
                     historyInitialized = true,
                     historyExhausted = !archiveTruncated,
                     syncWatermarkIsoOrMs = watermarkIso,
                 )
             }
 
-            // Routine 24h sync: Later was swept authoritatively above; keep Archive incremental via delta.
-            val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-            val deltaDocs = getOrFetchDeltaDocs(
-                account = account,
-                syncCycleId = syncCycleId,
-                updatedAfter = updatedAfter,
-                withRawSourceUrl = includeRawBookUrlsInDelta,
-                onProgress = onProgress,
-            )
-            val movedOutIds = HashSet<String>()
-            for (doc in deltaDocs) {
-                if (!isArticleCandidate(doc)) continue
-                when (doc.location?.trim()?.lowercase()) {
-                    LOC_LATER -> Unit // Authoritative Later sweep already captured latest state
-                    LOC_ARCHIVE -> {
-                        if (doc.id !in merged) {
-                            merged[doc.id] = doc.toNormalizedArticle(
-                                TabSlot.LATER,
-                                NormalizedArticleLocation.ARCHIVE,
-                            )
-                        }
-                    }
-                    else -> movedOutIds.add(doc.id)
-                }
-            }
             return BackendSyncResult(
                 items = merged.values.toList(),
                 deletedOrMovedOutRemoteIds = movedOutIds,
@@ -853,6 +871,91 @@ internal class ReadwiseBackend(
         mcpBooksCacheByAccount.remove(accountId)
     }
 
+    private suspend fun preloadLaterArticleHtmlBestEffort(
+        account: AccountRecord,
+        laterArticleDocs: List<ReaderApiDocument>,
+        merged: LinkedHashMap<String, NormalizedDocument>,
+    ) {
+        val targetIdsByCategory = LinkedHashMap<String, MutableSet<String>>()
+        for (doc in laterArticleDocs) {
+            val category = doc.category?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: continue
+            if (category == CATEGORY_PDF) continue
+            targetIdsByCategory.getOrPut(category) { HashSet() }.add(doc.id)
+        }
+        val eligibleCategories = targetIdsByCategory.entries
+            .filter { it.value.size >= MIN_BULK_HTML_CATEGORY_COUNT }
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Set<String>>> { it.value.size }
+                    .thenBy { it.key },
+            )
+        if (eligibleCategories.isEmpty()) return
+
+        var totalPreloadedChars = 0
+        fun hasPageFetchHeadroom(): Boolean {
+            if (totalPreloadedChars >= maxPreloadedHtmlChars) return false
+            if (maxPreloadedHtmlChars > MIN_REMAINING_PRELOAD_BUDGET_CHARS &&
+                (maxPreloadedHtmlChars - totalPreloadedChars) < MIN_REMAINING_PRELOAD_BUDGET_CHARS
+            ) {
+                return false
+            }
+            return true
+        }
+
+        for ((category, targetIds) in eligibleCategories) {
+            if (!hasPageFetchHeadroom()) break
+            val seenCursors = HashSet<String>()
+            var cursor: String? = null
+            var pageCount = 0
+            var remainingTargetCount = targetIds.size
+            while (pageCount < MAX_PRELOAD_HTML_PAGES_PER_CATEGORY && remainingTargetCount > 0) {
+                if (!hasPageFetchHeadroom()) break
+                val page = try {
+                    apiClient.listDocuments(
+                        account = account,
+                        location = LOC_LATER,
+                        category = category,
+                        withHtmlContent = true,
+                        pageCursor = cursor,
+                    )
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: BackendException.Unauthorized) {
+                    throw err
+                } catch (_: BackendException.RateLimited) {
+                    return
+                } catch (_: BackendException.Network) {
+                    return
+                } catch (_: BackendException) {
+                    break
+                }
+                pageCount++
+                for (doc in page.results) {
+                    if (doc.id !in targetIds) continue
+                    val existing = merged[doc.id] ?: continue
+                    if (existing.location != NormalizedArticleLocation.LATER || existing.htmlContent != null) {
+                        continue
+                    }
+                    val inlineHtml = doc.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                    if (inlineHtml.length > MAX_SINGLE_PRELOADED_HTML_CHARS) continue
+                    if (totalPreloadedChars.toLong() + inlineHtml.length.toLong() > maxPreloadedHtmlChars.toLong()) {
+                        continue
+                    }
+                    merged[doc.id] = existing.copy(
+                        htmlContent = inlineHtml,
+                        isFullTextContent = true,
+                    )
+                    totalPreloadedChars += inlineHtml.length
+                    remainingTargetCount--
+                }
+                cursor = page.nextPageCursor
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { seenCursors.add(it) }
+                if (cursor == null || remainingTargetCount <= 0) break
+            }
+        }
+    }
+
     private suspend fun getOrFetchDeltaDocs(
         account: AccountRecord,
         syncCycleId: String?,
@@ -1209,6 +1312,13 @@ internal class ReadwiseBackend(
         const val LOC_LATER = "later"
         const val LOC_ARCHIVE = "archive"
         const val CATEGORY_EPUB = "epub"
+        const val CATEGORY_PDF = "pdf"
+
+        private const val MIN_BULK_HTML_CATEGORY_COUNT = 2
+        private const val MAX_PRELOAD_HTML_PAGES_PER_CATEGORY = 10
+        private const val MAX_PRELOADED_HTML_CHARS = 12 * 1024 * 1024
+        private const val MAX_SINGLE_PRELOADED_HTML_CHARS = 8 * 1024 * 1024
+        private const val MIN_REMAINING_PRELOAD_BUDGET_CHARS = 512 * 1024
 
         private const val INITIAL_ARCHIVE_SYNC_PAGES = 2
         private const val LOAD_MORE_PAGES = 1
