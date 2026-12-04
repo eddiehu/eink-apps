@@ -542,10 +542,24 @@ object HtmlBlockParser {
                 return
             }
 
+            val topList = listStack.lastOrNull()
+            val isActiveListItem = if (topList != null) {
+                blockquoteDepth <= topList.openedAtBlockquoteDepth
+            } else {
+                activeBlockKind == ActiveBlockKind.LIST_ITEM
+            }
+            val blockQuoteGroupId = if (blockquoteDepth > 0) currentQuoteGroupId else 0
             when {
                 activeBlockKind == ActiveBlockKind.HEADING -> {
                     val level = activeHeadingLevel.coerceIn(1, 6)
-                    outBlocks.add(DocBlock.Heading(level = level, text = rich, publisherStyle = blockPubStyle))
+                    outBlocks.add(
+                        DocBlock.Heading(
+                            level = level,
+                            text = rich,
+                            publisherStyle = blockPubStyle,
+                            quoteGroupId = blockQuoteGroupId,
+                        ),
+                    )
                     if (tableParser.hasActiveCell && level <= 3) {
                         tableParser.activeCellTocEntries()?.add(
                             TocEntry(
@@ -566,16 +580,25 @@ object HtmlBlockParser {
                         )
                     }
                 }
-                activeBlockKind == ActiveBlockKind.LIST_ITEM || listStack.isNotEmpty() -> {
-                    val ctx = listStack.lastOrNull()
+                isActiveListItem -> {
+                    val ctx = topList
                     val prefix = if (ctx != null && !ctx.prefixConsumed) {
                         ctx.prefixConsumed = true
                         ctx.currentPrefix
                     } else {
                         "•"
                     }
-                    val depth = (listStack.size - 1).coerceAtLeast(0)
-                    outBlocks.add(DocBlock.ListItem(prefix = prefix, text = rich, depth = depth))
+                    val listDepthBase = listStack.indexOfLast { it.openedAtBlockquoteDepth < blockquoteDepth } + 1
+                    val depth = (listStack.size - listDepthBase - 1).coerceAtLeast(0)
+                    outBlocks.add(
+                        DocBlock.ListItem(
+                            prefix = prefix,
+                            text = rich,
+                            depth = depth,
+                            quoteGroupId = blockQuoteGroupId,
+                            publisherStyle = if (blockquoteDepth > 0) blockPubStyle else null,
+                        ),
+                    )
                 }
                 isCaption -> {
                     val italicSpans = buildList {
@@ -1332,7 +1355,7 @@ object HtmlBlockParser {
                             "p", "div", "section", "article", "main", "header", "address", "dd", "dt" -> {
                                 if (!tableParser.isInsideNonCellTableGap && preDepth == 0) {
                                     flushActiveBlock()
-                                    if (listStack.isEmpty()) {
+                                    if (listStack.isEmpty() || blockquoteDepth > listStack.last().openedAtBlockquoteDepth) {
                                         activeBlockKind = ActiveBlockKind.PARAGRAPH
                                     }
                                     val activeSubstack = substackTweetCapture
@@ -1457,7 +1480,12 @@ object HtmlBlockParser {
                                 if (!tableParser.isInsideNonCellTableGap) {
                                     flushActiveBlock()
                                     cssCascade.closeActiveLeafBlockCss()
-                                    listStack.add(ListContext(ordered = false))
+                                    listStack.add(
+                                        ListContext(
+                                            ordered = false,
+                                            openedAtBlockquoteDepth = blockquoteDepth,
+                                        ),
+                                    )
                                 }
                             }
                             "ol" -> {
@@ -1465,7 +1493,13 @@ object HtmlBlockParser {
                                     flushActiveBlock()
                                     cssCascade.closeActiveLeafBlockCss()
                                     val startNum = token.attrs["start"]?.toIntOrNull() ?: 1
-                                    listStack.add(ListContext(ordered = true, nextIndex = startNum - 1))
+                                    listStack.add(
+                                        ListContext(
+                                            ordered = true,
+                                            nextIndex = startNum - 1,
+                                            openedAtBlockquoteDepth = blockquoteDepth,
+                                        ),
+                                    )
                                 }
                             }
                             "li" -> {
@@ -1473,10 +1507,15 @@ object HtmlBlockParser {
                                     flushActiveBlock()
                                     cssCascade.closeActiveLeafBlockCss()
                                     val top = listStack.lastOrNull()
-                                    if (top != null) {
+                                    if (top != null && top.openedAtBlockquoteDepth >= blockquoteDepth) {
                                         top.advanceItem()
                                     } else {
-                                        listStack.add(ListContext(ordered = false).also { it.advanceItem() })
+                                        listStack.add(
+                                            ListContext(
+                                                ordered = false,
+                                                openedAtBlockquoteDepth = blockquoteDepth,
+                                            ).also { it.advanceItem() },
+                                        )
                                     }
                                     activeBlockKind = ActiveBlockKind.LIST_ITEM
                                 }
@@ -2134,6 +2173,16 @@ object HtmlBlockParser {
                                     if (blockquoteDepth == 0) {
                                         currentQuoteGroupId = 0
                                     }
+                                    while (listStack.isNotEmpty() && listStack.last().openedAtBlockquoteDepth > blockquoteDepth) {
+                                        listStack.removeAt(listStack.lastIndex)
+                                    }
+                                    activeBlockKind = if (listStack.isNotEmpty() &&
+                                        blockquoteDepth <= listStack.last().openedAtBlockquoteDepth
+                                    ) {
+                                        ActiveBlockKind.LIST_ITEM
+                                    } else {
+                                        ActiveBlockKind.PARAGRAPH
+                                    }
                                     cssCascade.closeCssContainerElement(tag)
                                 }
                             }
@@ -2149,7 +2198,9 @@ object HtmlBlockParser {
                                 if (listStack.isNotEmpty()) {
                                     listStack.removeAt(listStack.lastIndex)
                                 }
-                                activeBlockKind = if (listStack.isNotEmpty()) {
+                                activeBlockKind = if (listStack.isNotEmpty() &&
+                                    blockquoteDepth <= listStack.last().openedAtBlockquoteDepth
+                                ) {
                                     ActiveBlockKind.LIST_ITEM
                                 } else {
                                     ActiveBlockKind.PARAGRAPH
@@ -2158,7 +2209,9 @@ object HtmlBlockParser {
                             "li" -> {
                                 flushActiveBlock()
                                 popAnchorScopesForTag(tag)
-                                activeBlockKind = if (listStack.isNotEmpty()) {
+                                activeBlockKind = if (listStack.isNotEmpty() &&
+                                    blockquoteDepth <= listStack.last().openedAtBlockquoteDepth
+                                ) {
                                     ActiveBlockKind.LIST_ITEM
                                 } else {
                                     ActiveBlockKind.PARAGRAPH
@@ -2658,6 +2711,7 @@ object HtmlBlockParser {
     internal class ListContext(
         val ordered: Boolean,
         var nextIndex: Int = 0,
+        val openedAtBlockquoteDepth: Int = 0,
     ) {
         var currentPrefix: String = "•"
         var prefixConsumed: Boolean = false
@@ -2668,7 +2722,11 @@ object HtmlBlockParser {
             prefixConsumed = false
         }
 
-        fun copyState(): ListContext = ListContext(ordered = ordered, nextIndex = nextIndex).also {
+        fun copyState(): ListContext = ListContext(
+            ordered = ordered,
+            nextIndex = nextIndex,
+            openedAtBlockquoteDepth = openedAtBlockquoteDepth,
+        ).also {
             it.currentPrefix = currentPrefix
             it.prefixConsumed = prefixConsumed
         }

@@ -1274,6 +1274,13 @@ class PageLayoutEngine(
         return w to h
     }
 
+    private fun DocBlock?.quoteGroupIdOrZero(): Int = when (this) {
+        is DocBlock.Blockquote -> quoteGroupId
+        is DocBlock.ListItem -> quoteGroupId
+        is DocBlock.Heading -> quoteGroupId
+        else -> 0
+    }
+
     private fun buildTextBlockSpec(
         block: DocBlock,
         prevBlock: DocBlock?,
@@ -1291,6 +1298,12 @@ class PageLayoutEngine(
         return when (block) {
             is DocBlock.Heading -> {
                 val ps = block.publisherStyle
+                val isQuoted = block.quoteGroupId > 0
+                val quoteIndentPx = if (isQuoted) (16f * density).roundToInt().coerceAtLeast(8) else 0
+                val barWidthPx = if (isQuoted) (2f * density).roundToInt().coerceAtLeast(2) else 0
+                val sameAsPrev = isQuoted && prevBlock.quoteGroupIdOrZero() == block.quoteGroupId
+                val sameAsNext = isQuoted && nextBlock.quoteGroupIdOrZero() == block.quoteGroupId
+                val baseWidth = if (isQuoted) (contentWidthPx - quoteIndentPx).coerceAtLeast(48) else contentWidthPx
                 val defaultScale = when (block.level) {
                     1 -> 1.34f
                     2 -> 1.22f
@@ -1306,7 +1319,7 @@ class PageLayoutEngine(
                     ps = ps,
                     opts = opts,
                     bodyTextSizePx = bodyTextSizePx,
-                    availableWidthPx = contentWidthPx,
+                    availableWidthPx = baseWidth,
                     defaultBold = true,
                     defaultItalic = false,
                     userJustified = false,
@@ -1315,8 +1328,16 @@ class PageLayoutEngine(
                 val usesCssMargins = opts.paragraphSpacing &&
                     ps != null &&
                     (ps.marginTopEm != null || ps.marginBottomEm != null)
-                val topGap = if (usesCssMargins) cssVerticalMarginPx(ps?.marginTopEm, bodyTextSizePx) else headingTopGapPx
-                val bottomGap = if (usesCssMargins) cssVerticalMarginPx(ps?.marginBottomEm, bodyTextSizePx) else headingBottomGapPx
+                val topGap = when {
+                    usesCssMargins -> cssVerticalMarginPx(ps?.marginTopEm, bodyTextSizePx)
+                    isQuoted && sameAsPrev -> 0
+                    else -> headingTopGapPx
+                }
+                val bottomGap = when {
+                    usesCssMargins -> cssVerticalMarginPx(ps?.marginBottomEm, bodyTextSizePx)
+                    isQuoted && !sameAsNext -> paragraphGapPx
+                    else -> headingBottomGapPx
+                }
                 TextBlockSpec(
                     richText = block.text,
                     style = BlockTextStyle(
@@ -1337,11 +1358,14 @@ class PageLayoutEngine(
                         applyPublisherTextTransform = opts.textTransform,
                         applyPublisherTextDecorations = opts.textDecorations,
                     ),
-                    textLeftPx = contentLeftPx + resolved.leftIndentPx,
+                    textLeftPx = contentLeftPx + quoteIndentPx + resolved.leftIndentPx,
                     textWidthPx = resolved.textWidthPx,
                     topGapPx = topGap,
                     bottomGapPx = bottomGap,
                     isHeading = true,
+                    quoteBarX = if (isQuoted) contentLeftPx + (4f * density).roundToInt() else 0,
+                    quoteBarWidthPx = barWidthPx,
+                    quoteGroupId = if (isQuoted) block.quoteGroupId else 0,
                     role = TextSliceRole.HEADING,
                     usesCssVerticalMargins = usesCssMargins,
                 )
@@ -1483,11 +1507,9 @@ class PageLayoutEngine(
                 val indentPx = (16f * density).roundToInt().coerceAtLeast(8)
                 val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
                 val sameAsPrev = block.quoteGroupId > 0 &&
-                    prevBlock is DocBlock.Blockquote &&
-                    prevBlock.quoteGroupId == block.quoteGroupId
+                    prevBlock.quoteGroupIdOrZero() == block.quoteGroupId
                 val sameAsNext = block.quoteGroupId > 0 &&
-                    nextBlock is DocBlock.Blockquote &&
-                    nextBlock.quoteGroupId == block.quoteGroupId
+                    nextBlock.quoteGroupIdOrZero() == block.quoteGroupId
                 val baseWidth = (contentWidthPx - indentPx).coerceAtLeast(48)
                 val resolved = resolveBlockCssTextProps(
                     ps = ps,
@@ -1540,29 +1562,102 @@ class PageLayoutEngine(
             is DocBlock.ListItem -> {
                 val depthIndent = (block.depth.coerceIn(0, 4) * 14f * density).roundToInt()
                 val gutterPx = (22f * density).roundToInt().coerceAtLeast(14)
-                val totalIndent = depthIndent + gutterPx
-                TextBlockSpec(
-                    richText = block.text,
-                    style = BlockTextStyle(
-                        fontFamily = formatting.fontFamily,
-                        textSizePx = bodyTextSizePx,
-                        lineHeightMultiplier = formatting.lineHeightMultiplier,
-                        justify = formatting.justified,
-                        fontId = formatting.fontId,
-                        fontWeight = formatting.fontWeight,
-                        customFontGeneration = formatting.customFontGeneration,
-                        applyPublisherTextSizing = opts.textSizing,
-                        applyPublisherTextTransform = opts.textTransform,
-                        applyPublisherTextDecorations = opts.textDecorations,
-                    ),
-                    textLeftPx = contentLeftPx + totalIndent,
-                    textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
-                    topGapPx = 0,
-                    bottomGapPx = (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4),
-                    listPrefix = block.prefix,
-                    listPrefixX = contentLeftPx + depthIndent,
-                    role = TextSliceRole.BODY,
-                )
+                if (block.quoteGroupId <= 0) {
+                    val totalIndent = depthIndent + gutterPx
+                    TextBlockSpec(
+                        richText = block.text,
+                        style = BlockTextStyle(
+                            fontFamily = formatting.fontFamily,
+                            textSizePx = bodyTextSizePx,
+                            lineHeightMultiplier = formatting.lineHeightMultiplier,
+                            justify = formatting.justified,
+                            fontId = formatting.fontId,
+                            fontWeight = formatting.fontWeight,
+                            customFontGeneration = formatting.customFontGeneration,
+                            applyPublisherTextSizing = opts.textSizing,
+                            applyPublisherTextTransform = opts.textTransform,
+                            applyPublisherTextDecorations = opts.textDecorations,
+                        ),
+                        textLeftPx = contentLeftPx + totalIndent,
+                        textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
+                        topGapPx = 0,
+                        bottomGapPx = (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4),
+                        listPrefix = block.prefix,
+                        listPrefixX = contentLeftPx + depthIndent,
+                        role = TextSliceRole.BODY,
+                    )
+                } else {
+                    val quoteIndentPx = (16f * density).roundToInt().coerceAtLeast(8)
+                    val barWidthPx = (2f * density).roundToInt().coerceAtLeast(2)
+                    val sameAsPrev = prevBlock.quoteGroupIdOrZero() == block.quoteGroupId
+                    val sameAsNext = nextBlock.quoteGroupIdOrZero() == block.quoteGroupId
+                    val baseWidth = (contentWidthPx - quoteIndentPx).coerceAtLeast(48)
+                    val ps = block.publisherStyle
+                    val bold = if (opts.textDecorations && ps?.fontWeight != null) {
+                        ps.fontWeight == CssFontWeight.BOLD
+                    } else {
+                        false
+                    }
+                    val italic = if (opts.textDecorations && ps?.fontStyle != null) {
+                        ps.fontStyle == CssFontStyle.ITALIC
+                    } else {
+                        true
+                    }
+                    val scale = if (opts.textSizing && ps?.fontSizeScale != null) {
+                        (ps.fontSizeScale * 0.96f).coerceIn(
+                            EpubCssParser.MIN_TEXT_SIZE_SCALE,
+                            EpubCssParser.MAX_TEXT_SIZE_SCALE,
+                        )
+                    } else {
+                        0.96f
+                    }
+                    val (cssLeftIndentPx, cssRightIndentPx, _) = computeHorizontalBlockIndents(
+                        ps = ps,
+                        opts = opts,
+                        bodyTextSizePx = bodyTextSizePx,
+                        availableWidthPx = baseWidth,
+                    )
+                    val availableAfterCss = (baseWidth - cssLeftIndentPx - cssRightIndentPx).coerceAtLeast(48)
+                    val maxListIndent = (availableAfterCss - 48).coerceAtLeast(0)
+                    val effectiveGutterPx = gutterPx.coerceAtMost(maxListIndent)
+                    val effectiveDepthIndent = depthIndent.coerceAtMost((maxListIndent - effectiveGutterPx).coerceAtLeast(0))
+                    val listPrefixX = contentLeftPx + quoteIndentPx + cssLeftIndentPx + effectiveDepthIndent
+                    val textLeftPx = listPrefixX + effectiveGutterPx
+                    val textWidthPx = (availableAfterCss - effectiveDepthIndent - effectiveGutterPx).coerceAtLeast(48)
+                    val topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2)
+                    val bottomGapPx = when {
+                        !sameAsNext -> paragraphGapPx
+                        nextBlock is DocBlock.ListItem -> (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4)
+                        else -> (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4)
+                    }
+                    TextBlockSpec(
+                        richText = block.text,
+                        style = BlockTextStyle(
+                            fontFamily = formatting.fontFamily,
+                            textSizePx = (bodyTextSizePx * scale).coerceAtLeast(10f),
+                            lineHeightMultiplier = formatting.lineHeightMultiplier,
+                            bold = bold,
+                            italic = italic,
+                            justify = formatting.justified,
+                            fontId = formatting.fontId,
+                            fontWeight = formatting.fontWeight,
+                            customFontGeneration = formatting.customFontGeneration,
+                            applyPublisherTextSizing = opts.textSizing,
+                            applyPublisherTextTransform = opts.textTransform,
+                            applyPublisherTextDecorations = opts.textDecorations,
+                        ),
+                        textLeftPx = textLeftPx,
+                        textWidthPx = textWidthPx,
+                        topGapPx = topGapPx,
+                        bottomGapPx = bottomGapPx,
+                        quoteBarX = contentLeftPx + (4f * density).roundToInt(),
+                        quoteBarWidthPx = barWidthPx,
+                        quoteGroupId = block.quoteGroupId,
+                        listPrefix = block.prefix,
+                        listPrefixX = listPrefixX,
+                        role = TextSliceRole.BLOCKQUOTE,
+                    )
+                }
             }
 
             is DocBlock.CodeBlock -> {
@@ -1808,6 +1903,7 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Heading -> {
+                        h = 31 * h + block.quoteGroupId
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
@@ -1823,6 +1919,7 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Blockquote -> {
+                        h = 31 * h + block.quoteGroupId
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
@@ -1830,6 +1927,8 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.ListItem -> {
+                        h = 31 * h + block.quoteGroupId
+                        h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
                         h = hashFootnotes(h, block.text.footnotes)

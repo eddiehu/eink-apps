@@ -3108,6 +3108,156 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_preservesBlockquoteGroupAndContextForQuotedListsAndHeadings() {
+        val dfHtml = """
+            <p>Intro</p>
+            <blockquote>
+              <p>Statement:</p>
+              <ul>
+                <li>Bullet 1</li>
+                <li>Bullet 2</li>
+              </ul>
+            </blockquote>
+            <p>After</p>
+        """.trimIndent()
+        val dfBlocks = HtmlBlockParser.parseBlocks(dfHtml).blocks
+        assertEquals(5, dfBlocks.size)
+        assertTrue(dfBlocks[0] is DocBlock.Paragraph)
+        val leadQuote = dfBlocks[1] as DocBlock.Blockquote
+        val b1 = dfBlocks[2] as DocBlock.ListItem
+        val b2 = dfBlocks[3] as DocBlock.ListItem
+        assertTrue(leadQuote.quoteGroupId > 0)
+        assertEquals(leadQuote.quoteGroupId, b1.quoteGroupId)
+        assertEquals(leadQuote.quoteGroupId, b2.quoteGroupId)
+        assertEquals("•", b1.prefix)
+        assertEquals(0, b1.depth)
+        assertEquals("Bullet 1", b1.text.plainText)
+        assertEquals("•", b2.prefix)
+        assertEquals(0, b2.depth)
+        assertEquals("Bullet 2", b2.text.plainText)
+        assertTrue(dfBlocks[4] is DocBlock.Paragraph)
+
+        val complexHtml = """
+            <blockquote>
+              <h2>Quoted Heading</h2>
+              <p>Lead quote paragraph</p>
+              <ul>
+                <li>Outer bullet
+                  <ul><li>Nested bullet</li></ul>
+                </li>
+              </ul>
+              <ol start="3">
+                <li>Number three</li>
+              </ol>
+            </blockquote>
+            <blockquote>
+              <ul><li>Second quote item</li></ul>
+            </blockquote>
+            <ul><li>Unquoted trailing item</li></ul>
+        """.trimIndent()
+        val blocks = HtmlBlockParser.parseBlocks(complexHtml).blocks
+        val qHeading = blocks[0] as DocBlock.Heading
+        val qPara = blocks[1] as DocBlock.Blockquote
+        val qOuter = blocks[2] as DocBlock.ListItem
+        val qNested = blocks[3] as DocBlock.ListItem
+        val qOrdered = blocks[4] as DocBlock.ListItem
+        val secondQuoteItem = blocks[5] as DocBlock.ListItem
+        val unquotedItem = blocks[6] as DocBlock.ListItem
+
+        assertTrue(qPara.quoteGroupId > 0)
+        assertEquals(qPara.quoteGroupId, qHeading.quoteGroupId)
+        assertEquals(qPara.quoteGroupId, qOuter.quoteGroupId)
+        assertEquals(qPara.quoteGroupId, qNested.quoteGroupId)
+        assertEquals(qPara.quoteGroupId, qOrdered.quoteGroupId)
+        assertEquals(0, qOuter.depth)
+        assertEquals(1, qNested.depth)
+        assertEquals("3.", qOrdered.prefix)
+        assertEquals(0, qOrdered.depth)
+
+        assertTrue(secondQuoteItem.quoteGroupId > 0)
+        assertFalse(secondQuoteItem.quoteGroupId == qPara.quoteGroupId)
+        assertEquals(0, unquotedItem.quoteGroupId)
+    }
+
+    @Test
+    fun htmlBlockParser_preservesReverseListBlockquoteNestingAndRecoversUnclosedQuotedLists() {
+        val reverseHtml = """
+            <ul>
+              <li>Lead
+                <blockquote>
+                  <p>Inner quote</p>
+                  <ul><li>Quoted bullet</li></ul>
+                  <p>Inner end</p>
+                </blockquote>
+                After
+              </li>
+            </ul>
+        """.trimIndent()
+        val reverseBlocks = HtmlBlockParser.parseBlocks(reverseHtml).blocks
+        assertEquals(5, reverseBlocks.size)
+        val leadItem = reverseBlocks[0] as DocBlock.ListItem
+        val innerStart = reverseBlocks[1] as DocBlock.Blockquote
+        val innerBullet = reverseBlocks[2] as DocBlock.ListItem
+        val innerEnd = reverseBlocks[3] as DocBlock.Blockquote
+        val afterItem = reverseBlocks[4] as DocBlock.ListItem
+
+        assertEquals("Lead", leadItem.text.plainText)
+        assertEquals(0, leadItem.quoteGroupId)
+        assertTrue(innerStart.quoteGroupId > 0)
+        assertEquals("Inner quote", innerStart.text.plainText)
+        assertEquals(innerStart.quoteGroupId, innerBullet.quoteGroupId)
+        assertEquals(0, innerBullet.depth)
+        assertEquals("Quoted bullet", innerBullet.text.plainText)
+        assertEquals(innerStart.quoteGroupId, innerEnd.quoteGroupId)
+        assertEquals("Inner end", innerEnd.text.plainText)
+        assertEquals("After", afterItem.text.plainText)
+        assertEquals(0, afterItem.quoteGroupId)
+
+        val unclosedHtml = """
+            <blockquote><ul><li>Unclosed</blockquote>
+            <p>Outside</p>
+        """.trimIndent()
+        val unclosedBlocks = HtmlBlockParser.parseBlocks(unclosedHtml).blocks
+        assertEquals(2, unclosedBlocks.size)
+        val quotedUnclosed = unclosedBlocks[0] as DocBlock.ListItem
+        val outside = unclosedBlocks[1] as DocBlock.Paragraph
+        assertTrue(quotedUnclosed.quoteGroupId > 0)
+        assertEquals("Unclosed", quotedUnclosed.text.plainText)
+        assertEquals("Outside", outside.text.plainText)
+    }
+
+    @Test
+    fun htmlBlockParser_propagatesBlockquoteCssToQuotedListItemsAndKeepsQuotedLeadingHeading() {
+        val sheet = EpubCssParser.parse("blockquote { font-style: normal; font-size: 110%; }")
+        val html = """
+            <blockquote>
+              <h1>Article Title</h1>
+              <ul><li>Styled quoted bullet</li></ul>
+            </blockquote>
+        """.trimIndent()
+        val parsedDoc = HtmlBlockParser.parseDocument(
+            docId = "quoted_css_doc",
+            title = "Article Title",
+            author = null,
+            html = html,
+            cssStylesheet = sheet,
+        )
+        val rawBlocks = parsedDoc.blocks
+        assertEquals(2, rawBlocks.size)
+        val quotedListItem = rawBlocks[1] as DocBlock.ListItem
+        assertTrue(quotedListItem.quoteGroupId > 0)
+        assertEquals(CssFontStyle.NORMAL, quotedListItem.publisherStyle?.fontStyle)
+        assertEquals(1.10f, quotedListItem.publisherStyle?.fontSizeScale!!, 0.001f)
+
+        val withHeader = parsedDoc.withArticleHeader(title = "Article Title", metaLine = "Author")
+        val quotedHeadings = withHeader.blocks.filterIsInstance<DocBlock.Heading>()
+        assertEquals(2, quotedHeadings.size)
+        assertEquals(0, quotedHeadings[0].quoteGroupId)
+        assertTrue(quotedHeadings[1].quoteGroupId > 0)
+        assertEquals("Article Title", quotedHeadings[1].text.plainText)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

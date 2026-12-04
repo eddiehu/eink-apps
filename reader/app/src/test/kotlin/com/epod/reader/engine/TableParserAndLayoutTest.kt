@@ -1067,4 +1067,23 @@ class TableParserAndLayoutTest {
         assertEquals(false, recordedHyphenation["Field"])
         assertEquals(false, recordedHyphenation["Hash"])
     }
+
+    @Test
+    fun htmlTableParser_flattensQuotedListItemInsideCellWithBulletAndItalicSpan() {
+        val html = """
+            <table>
+              <tr><th>Quote</th></tr>
+              <tr><td><blockquote><ul><li>Quoted cell item</li></ul></blockquote></td></tr>
+            </table>
+        """.trimIndent()
+        val table = HtmlBlockParser.parseBlocks(html).blocks.single() as DocBlock.TableBlock
+        val cellText = table.rows[1].cells[0].text
+        assertEquals("• Quoted cell item", cellText.plainText)
+        assertTrue(
+            cellText.spans.any {
+                it.style == InlineStyle.ITALIC &&
+                    cellText.plainText.substring(it.start, it.end) == "Quoted cell item"
+            },
+        )
+    }
 }

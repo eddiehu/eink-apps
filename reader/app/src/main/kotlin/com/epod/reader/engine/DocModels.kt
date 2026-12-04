@@ -124,6 +124,7 @@ sealed interface DocBlock {
         val text: RichText,
         val linkUrl: String? = null,
         val publisherStyle: PublisherBlockStyle? = null,
+        val quoteGroupId: Int = 0,
     ) : DocBlock
 
     data class Paragraph(
@@ -142,6 +143,8 @@ sealed interface DocBlock {
         val prefix: String,
         val text: RichText,
         val depth: Int = 0,
+        val quoteGroupId: Int = 0,
+        val publisherStyle: PublisherBlockStyle? = null,
     ) : DocBlock
 
     data class CodeBlock(
@@ -332,6 +335,7 @@ data class ParsedDocument(
         val leadingHeading = blocks.firstOrNull() as? DocBlock.Heading
         val dropLeadingHeading = cleanTitle.isNotEmpty() &&
             leadingHeading != null &&
+            leadingHeading.quoteGroupId == 0 &&
             leadingHeading.level <= 2 &&
             normalizeHeading(leadingHeading.text.plainText) == normalizeHeading(cleanTitle)
         val resolvedTitleUrl = validTitleUrl ?: if (dropLeadingHeading) {

@@ -3623,6 +3623,209 @@ class PageLayoutEngineTest {
         assertTrue(page2Slices[0].isHeading)
     }
 
+    @Test
+    fun paginate_rendersQuotedListsAndHeadingsInsideContinuousQuoteBars() {
+        val recording = RecordingParagraphMeasurer()
+        val recEngine = PageLayoutEngine(recording)
+        val fmt = ReaderFormatting(fontSizeSp = 20)
+        val bodyTextSizePx = 20f
+        val paragraphGapPx = (bodyTextSizePx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
+        val gutterPx = 22
+
+        val mixedDoc = ParsedDocument.create(
+            docId = "mixed_quoted_list",
+            title = "Mixed Quoted List",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Intro")),
+                DocBlock.Blockquote(RichText.plain("Statement:"), quoteGroupId = 1),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Bullet one"), depth = 0, quoteGroupId = 1),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Nested bullet"), depth = 1, quoteGroupId = 1),
+                DocBlock.Blockquote(RichText.plain("Closing quote."), quoteGroupId = 1),
+                DocBlock.Paragraph(RichText.plain("After")),
+            ),
+        )
+        val mixedRes = recEngine.paginate(
+            doc = mixedDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 1000,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val mixedSlices = mixedRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(6, mixedSlices.size)
+        val runs = computePageQuoteBarRuns(mixedRes.pages.single().items)
+        assertEquals(1, runs.size)
+        assertEquals(mixedSlices[1].yPx, runs[0].topPx)
+        assertEquals(mixedSlices[4].yPx + mixedSlices[4].heightPx, runs[0].bottomPx)
+        assertEquals(mixedSlices[1].xPx, mixedSlices[2].listPrefixX)
+        assertEquals(mixedSlices[2].listPrefixX + gutterPx, mixedSlices[2].xPx)
+        assertEquals(TextSliceRole.BLOCKQUOTE, mixedSlices[2].role)
+        assertEquals(TextSliceRole.BLOCKQUOTE, mixedSlices[3].role)
+
+        val quoteListReq = recording.capturedRequests[2]
+        assertTrue(quoteListReq.style.italic)
+        assertEquals(bodyTextSizePx * 0.96f, quoteListReq.style.textSizePx, 0.01f)
+
+        val expectedQuoteIntraGap = (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4)
+        val expectedListIntraGap = (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4)
+        assertEquals(expectedQuoteIntraGap, mixedSlices[2].yPx - (mixedSlices[1].yPx + mixedSlices[1].heightPx))
+        assertEquals(expectedListIntraGap, mixedSlices[3].yPx - (mixedSlices[2].yPx + mixedSlices[2].heightPx))
+        assertEquals(expectedQuoteIntraGap, mixedSlices[4].yPx - (mixedSlices[3].yPx + mixedSlices[3].heightPx))
+        assertEquals(paragraphGapPx, mixedSlices[5].yPx - (mixedSlices[4].yPx + mixedSlices[4].heightPx))
+
+        // Blockquote starting with a list + two adjacent separate quoted lists do not merge
+        val adjacentDoc = ParsedDocument.create(
+            docId = "adj_quoted_lists",
+            title = "Adjacent Quoted Lists",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Lead")),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Group 1 item"), depth = 0, quoteGroupId = 1),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Group 2 item A"), depth = 0, quoteGroupId = 2),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Group 2 item B"), depth = 0, quoteGroupId = 2),
+                DocBlock.Paragraph(RichText.plain("Tail")),
+            ),
+        )
+        val adjRes = engine.paginate(
+            doc = adjacentDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 1000,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val adjSlices = adjRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        val adjRuns = computePageQuoteBarRuns(adjRes.pages.single().items)
+        assertEquals(2, adjRuns.size)
+        assertEquals(adjSlices[1].yPx, adjRuns[0].topPx)
+        assertEquals(adjSlices[1].yPx + adjSlices[1].heightPx, adjRuns[0].bottomPx)
+        assertEquals(adjSlices[2].yPx, adjRuns[1].topPx)
+        assertEquals(adjSlices[3].yPx + adjSlices[3].heightPx, adjRuns[1].bottomPx)
+        assertEquals(paragraphGapPx + (paragraphGapPx / 2), adjSlices[2].yPx - (adjSlices[1].yPx + adjSlices[1].heightPx))
+
+        // Quoted Heading inside blockquote shares indent and merges into the same QuoteBarRun
+        val headingQuoteDoc = ParsedDocument.create(
+            docId = "heading_quoted",
+            title = "Quoted Heading",
+            author = null,
+            blocks = listOf(
+                DocBlock.Blockquote(RichText.plain("Before heading"), quoteGroupId = 5),
+                DocBlock.Heading(level = 2, text = RichText.plain("Quoted section"), quoteGroupId = 5),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Bullet after heading"), quoteGroupId = 5),
+            ),
+        )
+        val headingQuoteRes = engine.paginate(
+            doc = headingQuoteDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 1000,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        val hqSlices = headingQuoteRes.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(hqSlices[0].xPx, hqSlices[1].xPx)
+        assertEquals(1, computePageQuoteBarRuns(headingQuoteRes.pages.single().items).size)
+    }
+
+    @Test
+    fun paginate_quotedListsSplitAcrossPagesRespectCssAndNarrowWidthBounds() {
+        val recording = RecordingParagraphMeasurer()
+        val recEngine = PageLayoutEngine(recording)
+        val fmt = ReaderFormatting(fontSizeSp = 18, publisherStyles = PublisherStyleOptions.ALL_ON)
+
+        // 1. Multi-page split of a blockquote with long quoted list items keeps 1 continuous QuoteBarRun per page
+        val longItems = (1..5).map { idx ->
+            DocBlock.ListItem(
+                prefix = "•",
+                text = RichText.plain(
+                    "Quoted list item $idx with enough words alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi.",
+                ),
+                quoteGroupId = 9,
+            )
+        }
+        val splitRes = engine.paginate(
+            doc = ParsedDocument.create("split_quoted_list", "Split", null, longItems),
+            viewportWidthPx = 320,
+            viewportHeightPx = 300,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        assertTrue("Expected quoted list to span >= 2 pages", splitRes.pageCount >= 2)
+        for (page in splitRes.pages) {
+            val pageSlices = page.items.filterIsInstance<PageSlice.TextSlice>()
+            assertTrue(pageSlices.isNotEmpty())
+            assertEquals(1, computePageQuoteBarRuns(page.items).size)
+        }
+        val contSlice = splitRes.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.TextSlice>()
+            .first { it.firstLine > 0 }
+        assertNull(contSlice.listPrefix)
+        assertTrue(contSlice.quoteBarWidthPx > 0)
+        assertEquals(9, contSlice.quoteGroupId)
+
+        // 2. CSS fontStyle = NORMAL override toggles with textDecorations and deep depth clamps within narrow width
+        val styledDoc = ParsedDocument.create(
+            docId = "styled_narrow_list",
+            title = "Styled Narrow",
+            author = null,
+            blocks = listOf(
+                DocBlock.ListItem(
+                    prefix = "•",
+                    text = RichText.plain("Styled quoted item"),
+                    depth = 4,
+                    quoteGroupId = 3,
+                    publisherStyle = PublisherBlockStyle(fontStyle = CssFontStyle.NORMAL),
+                ),
+            ),
+        )
+        val resOn = recEngine.paginate(
+            doc = styledDoc,
+            viewportWidthPx = 220,
+            viewportHeightPx = 800,
+            formatting = fmt,
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        assertFalse(recording.capturedRequests.single().style.italic)
+        val narrowSlice = resOn.pages.single().items.filterIsInstance<PageSlice.TextSlice>().single()
+        val contentLeft = resOn.layoutMetrics.outerHorizontalMarginPx
+        val contentWidth = resOn.layoutMetrics.paneWidthPx - 2 * contentLeft
+        assertTrue(narrowSlice.xPx + narrowSlice.widthPx <= contentLeft + contentWidth)
+
+        recording.capturedRequests.clear()
+        recEngine.paginate(
+            doc = styledDoc,
+            viewportWidthPx = 220,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(
+                fontSizeSp = 18,
+                publisherStyles = PublisherStyleOptions.DEFAULT.copy(textDecorations = false),
+            ),
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 0,
+        )
+        assertTrue(recording.capturedRequests.single().style.italic)
+
+        // 3. computeContentStamp distinguishes quoteGroupId = 0 vs 1
+        val stamp0 = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.ListItem("•", RichText.plain("X"), quoteGroupId = 0))),
+        )
+        val stamp1 = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.ListItem("•", RichText.plain("X"), quoteGroupId = 1))),
+        )
+        assertFalse(stamp0 == stamp1)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

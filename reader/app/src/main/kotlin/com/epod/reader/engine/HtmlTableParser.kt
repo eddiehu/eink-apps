@@ -960,7 +960,14 @@ internal class HtmlTableParser {
                     blockTextOffsetStart = start
                     val t = blk.text
                     sb.append(t.plainText)
+                    val end = sb.length
+                    if (blk.quoteGroupId > 0 && end > start) {
+                        spans.add(InlineStyleSpan(start, end, InlineStyle.ITALIC))
+                    }
                     appendShiftedRichSpansAndLinks(t, start, spans, links)
+                    if (blk.quoteGroupId > 0) {
+                        applyPublisherStyleToRange(blk.publisherStyle, start, end, spans)
+                    }
                 }
                 is DocBlock.Blockquote -> {
                     if (sb.isNotEmpty()) sb.append('\n')
