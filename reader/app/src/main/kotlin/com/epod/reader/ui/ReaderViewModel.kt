@@ -843,9 +843,9 @@ class ReaderViewModel(
     }
 
     fun setArticlesPerPage(itemsPerPage: Int) {
-        val clampedSize = itemsPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+        val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         _uiState.update { cur ->
-            val oldSize = cur.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+            val oldSize = cur.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
             if (oldSize == clampedSize) return@update cur
             val reanchoredUnseen = HomePaginationHelper.clampPage(
                 page = (cur.feedUnseenPage * oldSize) / clampedSize,
@@ -879,7 +879,7 @@ class ReaderViewModel(
 
     fun setFeedUnseenPage(targetPage: Int) {
         val state = _uiState.value
-        val feedPageSize = state.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+        val feedPageSize = state.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         val (clampedTarget, sessionSeen) = feedSeenController.onFeedUnseenPageTurn(
             items = state.feedUnseenArticles,
             prevPage = state.feedUnseenPage,
@@ -1049,7 +1049,7 @@ class ReaderViewModel(
             val updatedLater = cur.laterArticles.filterNot { it.id == docId }
             val updatedArchive = cur.archiveArticles.filterNot { it.id == docId }
             val nextLastReadLaterId = if (cur.lastReadLaterArticleId == docId) null else cur.lastReadLaterArticleId
-            val articlePageSize = cur.articlesPerPage.coerceAtLeast(ARTICLES_PER_PAGE)
+            val articlePageSize = cur.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
             cur.copy(
                 laterArticles = updatedLater,
                 archiveArticles = updatedArchive,
@@ -1830,6 +1830,7 @@ class ReaderViewModel(
 
     companion object {
         const val ARTICLES_PER_PAGE = HomePaginationHelper.ARTICLES_PER_PAGE
+        const val MIN_ARTICLES_PER_PAGE = HomePaginationHelper.MIN_ARTICLES_PER_PAGE
         const val BOOKS_PER_PAGE = HomePaginationHelper.BOOKS_PER_PAGE
         const val BOOKS_LIST_PER_PAGE = HomePaginationHelper.BOOKS_LIST_PER_PAGE
         internal const val PROGRESS_PERSIST_DEBOUNCE_MS =

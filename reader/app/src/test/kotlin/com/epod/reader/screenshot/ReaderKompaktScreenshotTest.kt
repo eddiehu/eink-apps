@@ -24,6 +24,7 @@ import com.epod.reader.ui.components.ReaderInlineTableKompaktPreview
 import com.epod.reader.ui.components.ReaderSocialEmbedCardKompaktPreview
 import com.epod.reader.ui.screens.AccountsKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkDayKompaktPreview
+import com.epod.reader.ui.screens.ArticleRowPageEInkLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkNightKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageNavyDarkKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageSepiaLargeFontKompaktPreview
@@ -197,6 +198,11 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun articleRowPageNavyDarkKompakt() = captureSized(heightDp = 437) {
         ArticleRowPageNavyDarkKompaktPreview()
+    }
+
+    @Test
+    fun articleRowPageEInkLargeUiFontKompakt() = captureSized(heightDp = 413) {
+        ArticleRowPageEInkLargeUiFontKompaktPreview()
     }
 
     @Test

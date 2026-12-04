@@ -397,7 +397,7 @@ internal fun ArticleRowPage(
     loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
 ) {
-    val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
+    val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val density = LocalDensity.current
     val faviconSpecs = remember(items) {
         items.associate { it.id to FaviconKeyResolver.resolve(it) }
@@ -613,13 +613,15 @@ internal fun ArticleRow(
         fontWeight = if (isSeenDisplay) FontWeight.Normal else FontWeight.Bold,
     )
     val clampedTitleMaxLines = titleMaxLines.coerceIn(1, 2)
+    val baseSnippetMaxLines = snippetMaxLines.coerceIn(0, 2)
     val effectiveSnippetMaxLines = if (
+        baseSnippetMaxLines == 0 ||
         doc.summary.isBlank() ||
-        singleLineTitleSnippetMaxLines <= snippetMaxLines
+        singleLineTitleSnippetMaxLines <= baseSnippetMaxLines
     ) {
-        snippetMaxLines.coerceIn(1, 2)
+        baseSnippetMaxLines
     } else if (clampedTitleMaxLines <= 1) {
-        singleLineTitleSnippetMaxLines.coerceIn(1, 2)
+        singleLineTitleSnippetMaxLines.coerceIn(baseSnippetMaxLines, 2)
     } else if (textMeasurer != null && titleMaxWidthPx > 0) {
         val measuredTitleLines = remember(
             textMeasurer,
@@ -638,11 +640,11 @@ internal fun ArticleRow(
         }
         resolveArticleSnippetMaxLines(
             titleLineCount = measuredTitleLines,
-            snippetMaxLines = snippetMaxLines,
+            snippetMaxLines = baseSnippetMaxLines,
             singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
         )
     } else {
-        snippetMaxLines.coerceIn(1, 2)
+        baseSnippetMaxLines
     }
     HomeClickableRowShell(
         verticalPadding = verticalPadding,
@@ -700,7 +702,7 @@ internal fun ArticleRow(
             maxLines = clampedTitleMaxLines,
             overflow = TextOverflow.Ellipsis,
         )
-        if (doc.summary.isNotBlank()) {
+        if (effectiveSnippetMaxLines > 0 && doc.summary.isNotBlank()) {
             BasicText(
                 text = doc.summary,
                 style = EInkTypography.caption.copy(
@@ -787,58 +789,84 @@ private fun SourceAndDetailText(
 }
 
 @Composable
-private fun ArticleRowPagePreviewContent(nonEInkMode: Boolean) {
+private fun ArticleRowPagePreviewContent(
+    nonEInkMode: Boolean,
+    includeFourthDoc: Boolean = false,
+) {
     val sampleBitmap = remember {
         Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.rgb(34, 116, 165))
         }
     }
     val previewNowMs = remember { Instant.parse("2026-11-30T22:00:00Z").toEpochMilli() }
-    val docs = remember(previewNowMs) {
-        listOf(
-            ReaderDocumentEntity(
-                id = "p1",
-                tabSlot = TabSlot.FEED.name,
-                providerId = ProviderType.FEEDBIN.id,
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "Understanding E-Ink Refresh Cycles on Mudita Kompakt",
-                sourceName = "Stratechery",
-                sourceUrl = "https://stratechery.com/2026/eink",
-                summary = "A look at waveform tables, partial updates, and why single-batch rendering eliminates flash.",
-                readingMinutes = 6,
-                feedPublishedAtMs = previewNowMs - 3 * 3_600_000L,
-                isFavorite = true,
-            ),
-            ReaderDocumentEntity(
-                id = "p2",
-                tabSlot = TabSlot.FEED.name,
-                providerId = ProviderType.READWISE.id,
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "A Very Long Metadata Line Test With Seen And Favorite Badges",
-                sourceName = "The Pragmatic Engineer",
-                sourceUrl = "https://newsletter.pragmaticengineer.com/p/test",
-                summary = "Testing 320dp metadata eyebrow truncation with 18dp badge, heart, and right-aligned date.",
-                readingMinutes = 12,
-                feedPublishedAtMs = Instant.parse("2026-11-25T00:00:00Z").toEpochMilli(),
-                isSeen = true,
-                isFavorite = true,
-            ),
-            ReaderDocumentEntity(
-                id = "p3",
-                tabSlot = TabSlot.FEED.name,
-                providerId = ProviderType.GREADER.id,
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "日本語ニュースフィードのテスト記事",
-                sourceName = "日本語",
-                sourceUrl = "https://example.jp/article",
-                summary = "Fallback Canvas document glyph when source name and host yield no ASCII alphanumeric.",
-                readingMinutes = 4,
-                feedPublishedAtMs = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli(),
-            ),
-        )
+    val docs = remember(previewNowMs, includeFourthDoc) {
+        buildList {
+            add(
+                ReaderDocumentEntity(
+                    id = "p1",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Understanding E-Ink Refresh Cycles on Mudita Kompakt",
+                    sourceName = "Stratechery",
+                    sourceUrl = "https://stratechery.com/2026/eink",
+                    summary = "A look at waveform tables, partial updates, and why single-batch rendering eliminates flash.",
+                    readingMinutes = 6,
+                    feedPublishedAtMs = previewNowMs - 3 * 3_600_000L,
+                    isFavorite = true,
+                ),
+            )
+            add(
+                ReaderDocumentEntity(
+                    id = "p2",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.READWISE.id,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "A Very Long Metadata Line Test With Seen And Favorite Badges",
+                    sourceName = "The Pragmatic Engineer",
+                    sourceUrl = "https://newsletter.pragmaticengineer.com/p/test",
+                    summary = "Testing 320dp metadata eyebrow truncation with 18dp badge, heart, and right-aligned date.",
+                    readingMinutes = 12,
+                    feedPublishedAtMs = Instant.parse("2026-11-25T00:00:00Z").toEpochMilli(),
+                    isSeen = true,
+                    isFavorite = true,
+                ),
+            )
+            add(
+                ReaderDocumentEntity(
+                    id = "p3",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.GREADER.id,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "日本語ニュースフィードのテスト記事",
+                    sourceName = "日本語",
+                    sourceUrl = "https://example.jp/article",
+                    summary = "Fallback Canvas document glyph when source name and host yield no ASCII alphanumeric.",
+                    readingMinutes = 4,
+                    feedPublishedAtMs = Instant.parse("2025-11-18T12:00:00Z").toEpochMilli(),
+                ),
+            )
+            if (includeFourthDoc) {
+                add(
+                    ReaderDocumentEntity(
+                        id = "p4",
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.READWISE.id,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Designing Calm Typography for Small E-Ink Displays",
+                        sourceName = "Readwise Blog",
+                        sourceUrl = "https://blog.readwise.io/typography",
+                        summary = "Balancing line height, contrast, and margins for long-form mobile reading.",
+                        readingMinutes = 8,
+                        feedPublishedAtMs = Instant.parse("2025-11-10T09:00:00Z").toEpochMilli(),
+                    ),
+                )
+            }
+        }
     }
     Box(
         modifier = Modifier
@@ -900,5 +928,17 @@ internal fun ArticleRowPageNavyDarkKompaktPreview() {
         darkColorTheme = DarkColorTheme.NAVY,
     ) {
         ArticleRowPagePreviewContent(nonEInkMode = true)
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 413, showBackground = true)
+@Composable
+internal fun ArticleRowPageEInkLargeUiFontKompaktPreview() {
+    EInkTheme(
+        nightModeSetting = NightModeSetting.OFF,
+        nonEInkMode = false,
+        uiFontScalePercent = 140,
+    ) {
+        ArticleRowPagePreviewContent(nonEInkMode = false, includeFourthDoc = true)
     }
 }

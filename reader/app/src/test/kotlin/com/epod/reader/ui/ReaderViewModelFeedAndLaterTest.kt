@@ -799,13 +799,21 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(1, harness.viewModel.uiState.value.laterPage)
         assertEquals(1, harness.viewModel.uiState.value.archivePage)
 
-        // Minimum clamp to ARTICLES_PER_PAGE (4)
+        // Shrinks to MIN_ARTICLES_PER_PAGE (3) cleanly and clamps values below 3 to 3
+        harness.viewModel.setArticlesPerPage(3)
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
+        assertEquals(5, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage) // (1 * 6) / 3 = 2
+        assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
+        assertEquals(2, harness.viewModel.uiState.value.laterPage)
+        assertEquals(2, harness.viewModel.uiState.value.archivePage)
+
         harness.viewModel.setArticlesPerPage(2)
-        assertEquals(4, harness.viewModel.uiState.value.articlesPerPage)
-        assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage) // (1 * 6) / 4 = 1
-        assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
-        assertEquals(1, harness.viewModel.uiState.value.laterPage)
-        assertEquals(1, harness.viewModel.uiState.value.archivePage)
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
+        assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage) // (2 * 3) / 3 = 2
+        assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
+        assertEquals(2, harness.viewModel.uiState.value.laterPage)
+        assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
         // Reset to fresh harness to verify exact 6-item mark-seen-on-flip and final-page flush
         val markFeedBackend = FakeFeedBackend()
@@ -843,6 +851,43 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         for (i in 1..15) {
             assertTrue(markHarness.documentDao.getById("feed_dyn_$i")!!.isSeen)
             assertTrue("feed_dyn_$i" in allSeenIds)
+        }
+
+        // Verify exact 3-item mark-seen-on-flip and final-page flush at MIN_ARTICLES_PER_PAGE
+        val markThreeBackend = FakeFeedBackend()
+        val markThreeHarness = createHarness(
+            feedBackend = markThreeBackend,
+            initialDocs = unseenDocs,
+        )
+        advanceUntilIdle()
+
+        markThreeHarness.viewModel.setArticlesPerPage(3)
+        assertEquals(5, ReaderViewModel.homePageCount(15, markThreeHarness.viewModel.uiState.value.articlesPerPage))
+
+        markThreeHarness.viewModel.setFeedUnseenPage(1)
+        advanceUntilIdle()
+        assertEquals(
+            (1..3).map { "feed_dyn_$it" }.toSet(),
+            markThreeHarness.viewModel.uiState.value.sessionSeenIds,
+        )
+        for (i in 1..3) {
+            assertTrue(markThreeHarness.documentDao.getById("feed_dyn_$i")!!.isSeen)
+        }
+        assertFalse(markThreeHarness.documentDao.getById("feed_dyn_4")!!.isSeen)
+
+        markThreeHarness.viewModel.setFeedUnseenPage(2)
+        advanceUntilIdle()
+        markThreeHarness.viewModel.setFeedUnseenPage(3)
+        advanceUntilIdle()
+        markThreeHarness.viewModel.setFeedUnseenPage(4)
+        advanceUntilIdle()
+        markThreeHarness.viewModel.advancePastFinalFeedUnseenPage()
+        advanceUntilIdle()
+        assertTrue(markThreeHarness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        val allThreeSeenIds = markThreeBackend.bulkSetSeenCalls.filter { it.second }.flatMap { it.first }.toSet()
+        for (i in 1..15) {
+            assertTrue(markThreeHarness.documentDao.getById("feed_dyn_$i")!!.isSeen)
+            assertTrue("feed_dyn_$i" in allThreeSeenIds)
         }
     }
 

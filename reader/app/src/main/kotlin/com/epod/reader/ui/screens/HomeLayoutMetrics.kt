@@ -43,15 +43,22 @@ internal fun computeArticleMetaRowHeightDp(fontScale: Float): Float {
     return maxOf(17f * safeScale, FAVICON_BADGE_SIZE_DP_VALUE)
 }
 
-internal fun computeArticleMinSlotDp(fontScale: Float): Float {
+internal fun computeArticleMinTwoLineNoSnippetSlotDp(fontScale: Float): Float {
     val safeScale = fontScale.coerceAtLeast(0.85f)
-    return (20f + 17f) * safeScale + computeArticleMetaRowHeightDp(safeScale) + 8f
+    // 2 lines title (40sp) + 1 line meta (max(17sp, 18dp)) + 2*2dp vertical padding + 1*2dp row gap
+    return 40f * safeScale + computeArticleMetaRowHeightDp(safeScale) + 6f
 }
+
+internal fun computeArticleMinSlotDp(fontScale: Float): Float =
+    computeArticleMinTwoLineNoSnippetSlotDp(fontScale)
 
 internal fun computeArticleItemsPerPage(
     availableHeightDp: Float,
     fontScale: Float = 1f,
 ): Int {
+    if (!availableHeightDp.isFinite() || availableHeightDp <= 0f) {
+        return ReaderViewModel.ARTICLES_PER_PAGE
+    }
     val safeScale = fontScale.coerceAtLeast(0.85f)
     val metaRowDp = computeArticleMetaRowHeightDp(safeScale)
     // 2 lines title (2 * 20sp = 40sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
@@ -59,7 +66,15 @@ internal fun computeArticleItemsPerPage(
     // 2 * 3dp inter-line gaps + 2 * 9dp minimum top/bottom breathing room = 24dp
     val minDynamicSlotDp = twoLineTitleTwoLineSnippetDp + 24f
     val fit = ((availableHeightDp + 1f) / (minDynamicSlotDp + 1f)).toInt()
-    return fit.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
+    if (fit >= ReaderViewModel.ARTICLES_PER_PAGE) return fit
+    val minFourRowHeightDp =
+        computeArticleMinTwoLineNoSnippetSlotDp(safeScale) * ReaderViewModel.ARTICLES_PER_PAGE +
+            (ReaderViewModel.ARTICLES_PER_PAGE - 1).toFloat()
+    return if (availableHeightDp + 0.01f >= minFourRowHeightDp) {
+        ReaderViewModel.ARTICLES_PER_PAGE
+    } else {
+        ReaderViewModel.MIN_ARTICLES_PER_PAGE
+    }
 }
 
 internal fun computeArticleRowLayout(
@@ -78,8 +93,10 @@ internal fun computeArticleRowLayout(
     val twoLineTitleOneLineSnippetDp = (40f + 17f) * safeScale + metaRowDp
     // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 2 lines snippet (34sp)
     val oneLineTitleTwoLineSnippetDp = (20f + 34f) * safeScale + metaRowDp
-    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp)
-    val oneLineTitleOneLineSnippetDp = (20f + 17f) * safeScale + metaRowDp
+    // 2 lines title (40sp) + 1 line meta (max(17sp, 18dp)), no snippet (single row gap)
+    val twoLineTitleOnlyDp = 40f * safeScale + metaRowDp
+    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)), no snippet (single row gap)
+    val oneLineTitleOnlyDp = 20f * safeScale + metaRowDp
     val baseSpec = when {
         slotHeightDp >= twoLineTitleTwoLineSnippetDp + 24f -> ArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
@@ -116,23 +133,37 @@ internal fun computeArticleRowLayout(
             verticalPaddingDp = 1f,
             rowGapDp = 2f,
         )
-        slotHeightDp >= oneLineTitleOneLineSnippetDp + 8f -> ArticleRowLayoutSpec(
+        slotHeightDp >= twoLineTitleOnlyDp + 11f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            snippetMaxLines = 0,
+            verticalPaddingDp = 4f,
+            rowGapDp = 3f,
+        )
+        slotHeightDp >= twoLineTitleOnlyDp + 6f -> ArticleRowLayoutSpec(
+            slotHeightDp = slotHeightDp,
+            titleMaxLines = 2,
+            snippetMaxLines = 0,
+            verticalPaddingDp = 2f,
+            rowGapDp = 2f,
+        )
+        slotHeightDp >= oneLineTitleOnlyDp + 6f -> ArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 1,
-            snippetMaxLines = 1,
+            snippetMaxLines = 0,
             verticalPaddingDp = 2f,
             rowGapDp = 2f,
         )
         else -> ArticleRowLayoutSpec(
             slotHeightDp = slotHeightDp,
             titleMaxLines = 1,
-            snippetMaxLines = 1,
+            snippetMaxLines = 0,
             verticalPaddingDp = 1f,
             rowGapDp = 1f,
         )
     }
     val singleLineTitleSnippetMaxLines = if (
-        baseSpec.snippetMaxLines < 2 &&
+        baseSpec.snippetMaxLines == 1 &&
         slotHeightDp >= oneLineTitleTwoLineSnippetDp + baseSpec.verticalPaddingDp * 2f + baseSpec.rowGapDp * 2f
     ) {
         2
@@ -147,7 +178,8 @@ internal fun resolveArticleSnippetMaxLines(
     snippetMaxLines: Int,
     singleLineTitleSnippetMaxLines: Int,
 ): Int {
-    val base = snippetMaxLines.coerceIn(1, 2)
+    val base = snippetMaxLines.coerceIn(0, 2)
+    if (base == 0) return 0
     val expanded = singleLineTitleSnippetMaxLines.coerceIn(base, 2)
     return if (titleLineCount <= 1) expanded else base
 }
@@ -157,9 +189,8 @@ internal fun computeAdaptiveArticleRowsPerPage(
     fontScale: Float = 1f,
     requestedRowsPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
 ): Int {
-    val maxRows = requestedRowsPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
+    val maxRows = requestedRowsPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val safeScale = fontScale.coerceAtLeast(0.85f)
-    // 1 line title (20sp) + 1 line meta (max(17sp, 18dp)) + 1 line snippet (17sp) + min gaps/padding (8dp)
     val minSlotDp = computeArticleMinSlotDp(safeScale)
     val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
     return fit.coerceIn(2, maxRows)

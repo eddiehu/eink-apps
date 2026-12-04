@@ -261,7 +261,7 @@ fun HomeScreen(
         FeedFilter.UNSEEN -> feedUnseenPage
         FeedFilter.SEEN -> feedSeenPage
     }
-    val effectiveArticlesPerPage = articlesPerPage.coerceAtLeast(ReaderViewModel.ARTICLES_PER_PAGE)
+    val effectiveArticlesPerPage = articlesPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val feedTotalPages = ReaderViewModel.homePageCount(
         activeFeedItems.size,
         effectiveArticlesPerPage,
@@ -568,12 +568,18 @@ fun HomeScreen(
                     val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
                     val chromeVerticalDp =
                         chromePadding.calculateTopPadding().value + chromePadding.calculateBottomPadding().value
-                    val measuredArticlesPerPage = computeArticleItemsPerPage(
-                        availableHeightDp = (maxHeight.value - chromeVerticalDp).coerceAtLeast(0f),
-                        fontScale = density.fontScale,
-                    )
-                    LaunchedEffect(measuredArticlesPerPage) {
-                        latestOnArticlesPerPageChange(measuredArticlesPerPage)
+                    val measuredArticlesPerPage = if (maxHeight.value > 0f) {
+                        computeArticleItemsPerPage(
+                            availableHeightDp = (maxHeight.value - chromeVerticalDp).coerceAtLeast(0f),
+                            fontScale = density.fontScale,
+                        )
+                    } else {
+                        effectiveArticlesPerPage
+                    }
+                    LaunchedEffect(maxHeight.value > 0f, measuredArticlesPerPage) {
+                        if (maxHeight.value > 0f) {
+                            latestOnArticlesPerPageChange(measuredArticlesPerPage)
+                        }
                     }
 
                     Box(

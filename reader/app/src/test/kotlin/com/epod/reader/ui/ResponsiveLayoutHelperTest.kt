@@ -1256,11 +1256,12 @@ class ResponsiveLayoutHelperTest {
             availableHeightDp = 413.33f,
             fontScale = 1.35f,
         )
-        assertEquals(1, largeScaleSpec.titleMaxLines)
-        assertEquals(1, largeScaleSpec.snippetMaxLines)
+        assertEquals(2, largeScaleSpec.titleMaxLines)
+        assertEquals(0, largeScaleSpec.snippetMaxLines)
+        assertEquals(0, largeScaleSpec.singleLineTitleSnippetMaxLines)
         assertTrue(
-            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp * 2f +
-                37f * 1.35f + computeArticleMetaRowHeightDp(1.35f) <=
+            largeScaleSpec.verticalPaddingDp * 2f + largeScaleSpec.rowGapDp +
+                40f * 1.35f + computeArticleMetaRowHeightDp(1.35f) <=
                 largeScaleSpec.slotHeightDp + 0.01f,
         )
     }
@@ -1336,11 +1337,12 @@ class ResponsiveLayoutHelperTest {
             fontScale = 1.5f,
             rowsPerPage = kompaktLargeScaleBannerRows,
         )
-        assertEquals(1, kompaktLargeScaleBannerSpec.titleMaxLines)
-        assertEquals(1, kompaktLargeScaleBannerSpec.snippetMaxLines)
+        assertEquals(2, kompaktLargeScaleBannerSpec.titleMaxLines)
+        assertEquals(0, kompaktLargeScaleBannerSpec.snippetMaxLines)
+        assertEquals(0, kompaktLargeScaleBannerSpec.singleLineTitleSnippetMaxLines)
         assertTrue(
-            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp * 2f +
-                37f * 1.5f + computeArticleMetaRowHeightDp(1.5f) <=
+            kompaktLargeScaleBannerSpec.verticalPaddingDp * 2f + kompaktLargeScaleBannerSpec.rowGapDp +
+                40f * 1.5f + computeArticleMetaRowHeightDp(1.5f) <=
                 kompaktLargeScaleBannerSpec.slotHeightDp + 0.01f,
         )
     }
@@ -1528,7 +1530,7 @@ class ResponsiveLayoutHelperTest {
             assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = heightDp, fontScale = 1.5f))
         }
 
-        // 3-button nav on Kompakt still fits 4 rows at 1.0x with 1-line title + 1-line snippet, no overflow
+        // 3-button nav on Kompakt keeps 4 rows at 1.0x by hiding snippets to preserve 2-line titles
         assertEquals(4, computeArticleItemsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.0f))
         assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.0f))
         val threeButtonSpec = computeArticleRowLayout(
@@ -1536,33 +1538,127 @@ class ResponsiveLayoutHelperTest {
             fontScale = 1.0f,
             rowsPerPage = 4,
         )
-        assertEquals(1, threeButtonSpec.titleMaxLines)
-        assertEquals(1, threeButtonSpec.snippetMaxLines)
-        assertEquals(1, threeButtonSpec.singleLineTitleSnippetMaxLines)
+        assertEquals(2, threeButtonSpec.titleMaxLines)
+        assertEquals(0, threeButtonSpec.snippetMaxLines)
+        assertEquals(0, threeButtonSpec.singleLineTitleSnippetMaxLines)
         assertTrue(
-            threeButtonSpec.verticalPaddingDp * 2f + threeButtonSpec.rowGapDp * 2f +
-                37f + computeArticleMetaRowHeightDp(1.0f) <=
+            threeButtonSpec.verticalPaddingDp * 2f + threeButtonSpec.rowGapDp +
+                40f + computeArticleMetaRowHeightDp(1.0f) <=
                 threeButtonSpec.slotHeightDp + 0.01f,
         )
 
-        // When a 1-line-title slot has room for 2 snippet lines (80.5dp/slot >= 72 + 8 = 80dp), expand to 2 lines cleanly
-        val singleTitleTwoSnippetSpec = computeArticleRowLayout(
+        // Two-line titles take priority over 1-line title + snippet before dropping to extreme compact fallback
+        val prioritizeTitleSpec = computeArticleRowLayout(
             availableHeightDp = 325f,
             fontScale = 1.0f,
             rowsPerPage = 4,
         )
-        assertEquals(1, singleTitleTwoSnippetSpec.titleMaxLines)
-        assertEquals(1, singleTitleTwoSnippetSpec.snippetMaxLines)
-        assertEquals(2, singleTitleTwoSnippetSpec.singleLineTitleSnippetMaxLines)
+        assertEquals(2, prioritizeTitleSpec.titleMaxLines)
+        assertEquals(0, prioritizeTitleSpec.snippetMaxLines)
+        assertEquals(0, prioritizeTitleSpec.singleLineTitleSnippetMaxLines)
+
+        val extremeCompactSpec = computeArticleRowLayout(
+            availableHeightDp = 220f,
+            fontScale = 1.0f,
+            rowsPerPage = 4,
+        )
+        assertEquals(1, extremeCompactSpec.titleMaxLines)
+        assertEquals(0, extremeCompactSpec.snippetMaxLines)
+        assertEquals(0, extremeCompactSpec.singleLineTitleSnippetMaxLines)
         assertTrue(
-            singleTitleTwoSnippetSpec.verticalPaddingDp * 2f + singleTitleTwoSnippetSpec.rowGapDp * 2f +
-                54f + computeArticleMetaRowHeightDp(1.0f) <=
-                singleTitleTwoSnippetSpec.slotHeightDp + 0.01f,
+            extremeCompactSpec.verticalPaddingDp * 2f + extremeCompactSpec.rowGapDp +
+                20f + computeArticleMetaRowHeightDp(1.0f) <=
+                extremeCompactSpec.slotHeightDp + 0.01f,
         )
 
         // Larger fontScale on 3-button nav clamps rows < 4 and delegates cleanly to ArticleRowPage scroll fallback
         assertTrue(
             computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.35f) < 4,
         )
+    }
+
+    @Test
+    fun articleLayout_keepsFourWithoutSnippetsAtLargeFontBeforeSteppingToThree() {
+        val gestureNavAfterBar = 369.83f
+        for (scale in listOf(1.0f, 1.25f, 1.30f, 1.35f, 1.40f)) {
+            assertEquals(
+                "Expected 4 items per page at gesture-nav + bar for scale $scale",
+                4,
+                computeArticleItemsPerPage(availableHeightDp = gestureNavAfterBar, fontScale = scale),
+            )
+        }
+        val gesture140 = computeArticleRowLayout(
+            availableHeightDp = gestureNavAfterBar,
+            fontScale = 1.40f,
+            rowsPerPage = 4,
+        )
+        assertEquals(2, gesture140.titleMaxLines)
+        assertEquals(0, gesture140.snippetMaxLines)
+        assertEquals(0, gesture140.singleLineTitleSnippetMaxLines)
+        assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = gestureNavAfterBar, fontScale = 1.40f, requestedRowsPerPage = 4))
+        assertTrue(
+            gesture140.verticalPaddingDp * 2f + gesture140.rowGapDp +
+                40f * 1.40f + computeArticleMetaRowHeightDp(1.40f) <=
+                gesture140.slotHeightDp + 0.01f,
+        )
+
+        val threeButtonNavAfterBar = 321.83f
+        for (scale in listOf(1.0f, 1.25f)) {
+            assertEquals(
+                "Expected 4 items per page at 3-button + bar for scale $scale",
+                4,
+                computeArticleItemsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = scale),
+            )
+        }
+        for (scale in listOf(1.30f, 1.35f, 1.40f)) {
+            assertEquals(
+                "Expected fallback to 3 items per page at 3-button + bar for scale $scale",
+                3,
+                computeArticleItemsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = scale),
+            )
+        }
+
+        val threeButton135 = computeArticleRowLayout(
+            availableHeightDp = threeButtonNavAfterBar,
+            fontScale = 1.35f,
+            rowsPerPage = 3,
+        )
+        assertEquals(2, threeButton135.titleMaxLines)
+        assertEquals(1, threeButton135.snippetMaxLines)
+        assertEquals(3, computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.35f, requestedRowsPerPage = 3))
+        assertTrue(
+            threeButton135.verticalPaddingDp * 2f + threeButton135.rowGapDp * 2f +
+                57f * 1.35f + computeArticleMetaRowHeightDp(1.35f) <=
+                threeButton135.slotHeightDp + 0.01f,
+        )
+
+        val threeButton140 = computeArticleRowLayout(
+            availableHeightDp = threeButtonNavAfterBar,
+            fontScale = 1.40f,
+            rowsPerPage = 3,
+        )
+        assertEquals(2, threeButton140.titleMaxLines)
+        assertEquals(0, threeButton140.snippetMaxLines)
+        assertEquals(0, threeButton140.singleLineTitleSnippetMaxLines)
+        assertEquals(3, computeAdaptiveArticleRowsPerPage(availableHeightDp = threeButtonNavAfterBar, fontScale = 1.40f, requestedRowsPerPage = 3))
+        assertTrue(
+            threeButton140.verticalPaddingDp * 2f + threeButton140.rowGapDp +
+                40f * 1.40f + computeArticleMetaRowHeightDp(1.40f) <=
+                threeButton140.slotHeightDp + 0.01f,
+        )
+
+        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 333f, fontScale = 1.30f))
+        assertEquals(3, computeArticleItemsPerPage(availableHeightDp = 333f, fontScale = 1.35f))
+        assertEquals(3, computeArticleItemsPerPage(availableHeightDp = 333f, fontScale = 1.40f))
+
+        assertEquals(0, resolveArticleSnippetMaxLines(titleLineCount = 1, snippetMaxLines = 0, singleLineTitleSnippetMaxLines = 0))
+        assertEquals(0, resolveArticleSnippetMaxLines(titleLineCount = 1, snippetMaxLines = 0, singleLineTitleSnippetMaxLines = 2))
+
+        for (badHeight in listOf(0f, -10f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertEquals(
+                ReaderViewModel.ARTICLES_PER_PAGE,
+                computeArticleItemsPerPage(availableHeightDp = badHeight, fontScale = 1.4f),
+            )
+        }
     }
 }

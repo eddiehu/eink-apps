@@ -1083,7 +1083,7 @@ internal class ReaderDocumentOpenHelper(
                 ConfirmAction.ARCHIVE_ARTICLE -> {
                     val updatedLater = homeState.laterArticles.filterNot { it.id == doc.id }
                     val nextLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
-                    val articlePageSize = homeState.articlesPerPage.coerceAtLeast(HomePaginationHelper.ARTICLES_PER_PAGE)
+                    val articlePageSize = homeState.articlesPerPage.coerceAtLeast(HomePaginationHelper.MIN_ARTICLES_PER_PAGE)
                     homeState.copy(
                         laterArticles = updatedLater,
                         lastReadLaterArticleId = nextLastReadLaterId,
