@@ -3,6 +3,7 @@ package com.epod.reader.data
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -592,6 +593,25 @@ class AppPreferencesFormattingTest {
         reloaded.resetSyncState()
         assertEquals(CutoutOverlayMode.CUTOUT, reloaded.cutoutOverlayModeFlow.value)
         assertEquals(CutoutOverlayMode.CUTOUT, SharedPrefsAppPreferences(rawPrefs).cutoutOverlayModeFlow.value)
+    }
+
+    @Test
+    fun muditaDisplayMode_defaultsToQualityPersistsAllModesAndSurvivesResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+
+        for (mode in MuditaDisplayMode.entries) {
+            prefs.setMuditaDisplayMode(mode)
+            assertEquals(mode, prefs.muditaDisplayModeFlow.value)
+            assertEquals(mode, SharedPrefsAppPreferences(rawPrefs).muditaDisplayModeFlow.value)
+        }
+
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        prefs.resetSyncState()
+        assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.SPEED, SharedPrefsAppPreferences(rawPrefs).muditaDisplayModeFlow.value)
     }
 
     @Test

@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.system.formatCutoutDiagnosticsSummary
 import com.epod.eink.ui.components.BindMuditaDisplayMode
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
         val displayModeController = MuditaDisplayModeController(
             activity = this,
             initialEnabled = !container.bootstrapNonEInkModeFlow.value,
+            preferredMode = container.bootstrapMuditaDisplayModeFlow.value,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = ReaderViewModel.Factory.fromContainer(container)
@@ -118,10 +120,12 @@ class MainActivity : ComponentActivity() {
                 activeViewModel = null
                 val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
+                val bootstrapMuditaDisplayMode by container.bootstrapMuditaDisplayModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode) {
+                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode) {
                     displayModeController.setEnabled(!bootstrapNonEInkMode)
+                    displayModeController.setPreferredMode(bootstrapMuditaDisplayMode)
                 }
                 EInkBootstrapSplash(
                     nightModeSetting = bootstrapNightMode,
@@ -206,6 +210,7 @@ private fun ReaderAppShell(
         controller = muditaDisplayModeController,
         nonEInkMode = state.nonEInkMode,
         isScreenInteractive = isScreenInteractive,
+        preferredMode = state.muditaDisplayMode,
     )
 
     LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
@@ -677,6 +682,8 @@ private fun ReaderAppShell(
                             cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
                             onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+                            muditaDisplayMode = state.muditaDisplayMode,
+                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                         )
                     }
                 }

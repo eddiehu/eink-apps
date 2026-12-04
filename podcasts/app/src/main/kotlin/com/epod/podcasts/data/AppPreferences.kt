@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkUiFontScale
@@ -32,6 +33,8 @@ interface AppPreferences {
     val playbackSpeedFlow: StateFlow<Float>
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
+    val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
+        get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
 
     var upNextServerModified: Long
 
@@ -49,6 +52,7 @@ interface AppPreferences {
     fun setPlaybackSpeed(speed: Float)
     fun setLastSyncEpochMs(epochMs: Long?)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
+    fun setMuditaDisplayMode(mode: MuditaDisplayMode) {}
     fun resetSyncState()
 
     companion object {
@@ -86,6 +90,9 @@ class SharedPrefsAppPreferences internal constructor(
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
+    private val _muditaDisplayModeFlow = MutableStateFlow(
+        MuditaDisplayMode.readFromPrefs(prefs),
+    )
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -100,6 +107,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
         _kompaktPreviewModeFlow.asStateFlow()
+    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
+        _muditaDisplayModeFlow.asStateFlow()
 
     override var upNextServerModified: Long
         get() = prefs.getLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
@@ -181,6 +190,11 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
         _kompaktPreviewModeFlow.value = mode
+    }
+
+    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
+        MuditaDisplayMode.writeToPrefs(prefs, mode)
+        _muditaDisplayModeFlow.value = mode
     }
 
     override fun resetSyncState() {

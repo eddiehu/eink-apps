@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP
@@ -524,6 +525,26 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(KompaktPreviewMode.OFF, vm.uiState.value.kompaktPreviewMode)
         assertEquals(KompaktPreviewMode.OFF, prefs.kompaktPreviewModeFlow.value)
+    }
+
+    @Test
+    fun `setMuditaDisplayMode defaults to Quality and updates uiState and preferences`() = runTest(testDispatcher) {
+        val prefs = InMemoryAppPreferences()
+        val (vm, _, _) = createHarness(
+            scope = this,
+            prefs = prefs,
+            initialQueue = listOf(sampleEpisode("ep-1", 0)),
+        )
+        advanceUntilIdle()
+
+        assertEquals(MuditaDisplayMode.QUALITY, vm.uiState.value.muditaDisplayMode)
+
+        for (mode in MuditaDisplayMode.entries) {
+            vm.setMuditaDisplayMode(mode)
+            advanceUntilIdle()
+            assertEquals(mode, vm.uiState.value.muditaDisplayMode)
+            assertEquals(mode, prefs.muditaDisplayModeFlow.value)
+        }
     }
 
     @Test

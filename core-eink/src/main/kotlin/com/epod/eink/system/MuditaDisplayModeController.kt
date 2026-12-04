@@ -2,6 +2,7 @@ package com.epod.eink.system
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -34,11 +35,39 @@ enum class MuditaDisplayMode(
     CLEAR(3, "Clear"),
     QUALITY(4, "Quality");
 
+    val storageKey: String
+        get() = name
+
+    val pickerLabel: String
+        get() = "$modeValue \u00B7 $label"
+
     companion object {
         /**
          * Highest-fidelity 4-bpp E-Ink rendering mode available to unprivileged 3rd-party apps.
          */
         val HIGHEST_QUALITY: MuditaDisplayMode = QUALITY
+
+        val DEFAULT: MuditaDisplayMode = QUALITY
+
+        private const val PREF_KEY = "mudita_display_mode"
+
+        fun fromStorageKey(value: String?): MuditaDisplayMode {
+            val normalized = value?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+                ?: return DEFAULT
+            return entries.firstOrNull {
+                it.name == normalized || it.modeValue.toString() == normalized
+            } ?: DEFAULT
+        }
+
+        fun fromModeValue(modeValue: Int): MuditaDisplayMode =
+            entries.firstOrNull { it.modeValue == modeValue } ?: DEFAULT
+
+        fun readFromPrefs(prefs: SharedPreferences): MuditaDisplayMode =
+            fromStorageKey(prefs.getString(PREF_KEY, null))
+
+        fun writeToPrefs(prefs: SharedPreferences, mode: MuditaDisplayMode) {
+            prefs.edit().putString(PREF_KEY, mode.storageKey).apply()
+        }
     }
 }
 
@@ -233,7 +262,7 @@ internal class MuditaDisplayModeCoordinator(
     private val transport: MeinkServiceTransport,
     private val scheduler: DisplayModeScheduler,
     private val isScreenInteractiveProvider: () -> Boolean,
-    private val preferredMode: MuditaDisplayMode = MuditaDisplayMode.HIGHEST_QUALITY,
+    preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     private val imeMode: MuditaDisplayMode = MuditaDisplayMode.CONTRAST,
     initialEnabled: Boolean = true,
     private val resumeReapplyDelayMs: Long = DEFAULT_RESUME_REAPPLY_DELAY_MS,
@@ -242,6 +271,7 @@ internal class MuditaDisplayModeCoordinator(
 ) {
     private val lock = Any()
     private val supportedDevice: Boolean = transport.isSupportedDevice()
+    private var preferredMode: MuditaDisplayMode = preferredMode
     private var enabled: Boolean = initialEnabled
     private var isResumed: Boolean = false
     private var windowFocusExplicitlyLost: Boolean = false
@@ -338,12 +368,30 @@ internal class MuditaDisplayModeCoordinator(
         }
     }
 
+    fun setPreferredMode(mode: MuditaDisplayMode) {
+        if (!supportedDevice) return
+        synchronized(lock) {
+            if (isDestroyed || this.preferredMode == mode) return
+            val previousTarget = resolveTargetModeLocked()
+            this.preferredMode = mode
+            if (!enabled) return
+            val newTarget = resolveTargetModeLocked()
+            if (newTarget == previousTarget) return
+            _diagnosticsSummaryFlow.value = formatPendingDiagnostics(newTarget)
+            if (canApplyNowLocked()) {
+                scheduleImmediateLocked()
+            }
+        }
+    }
+
     fun setImeVisible(visible: Boolean) {
         if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed || isImeVisible == visible) return
+            val previousTarget = resolveTargetModeLocked()
             isImeVisible = visible
-            if (canApplyNowLocked()) {
+            val newTarget = resolveTargetModeLocked()
+            if (newTarget != previousTarget && canApplyNowLocked()) {
                 scheduleImmediateLocked()
             }
         }
@@ -366,8 +414,11 @@ internal class MuditaDisplayModeCoordinator(
             !windowFocusExplicitlyLost &&
             isScreenInteractiveProvider()
 
+    private fun shouldDropToImeMode(mode: MuditaDisplayMode): Boolean =
+        mode == MuditaDisplayMode.QUALITY || mode == MuditaDisplayMode.CLEAR
+
     private fun resolveTargetModeLocked(): MuditaDisplayMode =
-        if (isImeVisible) imeMode else preferredMode
+        if (isImeVisible && shouldDropToImeMode(preferredMode)) imeMode else preferredMode
 
     private fun cancelPendingAndAdvanceGenerationLocked() {
         generation++
@@ -402,7 +453,7 @@ internal class MuditaDisplayModeCoordinator(
         }
         val result = transport.setDisplayMode(packageName, targetMode.modeValue)
         synchronized(lock) {
-            if (isDestroyed || !enabled) return
+            if (isDestroyed || !enabled || generation != expectedGen || resolveTargetModeLocked() != targetMode) return
             formatResultDiagnostics(targetMode, result)?.let { summary ->
                 _diagnosticsSummaryFlow.value = summary
             }
@@ -432,9 +483,10 @@ internal class MuditaDisplayModeCoordinator(
 }
 
 /**
- * Applies Mudita Kompakt's highest-quality E-Ink display waveform (`QUALITY` / mode `4`, dropping
- * temporarily to `CONTRAST` / mode `1` while the soft keyboard is visible) via
- * `android.meink.IMeinkService` when running in foreground E-Ink mode with an interactive display.
+ * Applies Mudita Kompakt's E-Ink display waveform (`preferredMode`, defaulting to `QUALITY` /
+ * mode `4` and dropping temporarily to `CONTRAST` / mode `1` while the soft keyboard is visible in
+ * `QUALITY` or `CLEAR` mode) via `android.meink.IMeinkService` when running in foreground E-Ink
+ * mode with an interactive display.
  *
  * Non-Mudita devices short-circuit with zero reflection, zero background threads, and `null`
  * diagnostics.
@@ -446,7 +498,7 @@ class MuditaDisplayModeController internal constructor(
     constructor(
         activity: ComponentActivity,
         initialEnabled: Boolean = true,
-        preferredMode: MuditaDisplayMode = MuditaDisplayMode.HIGHEST_QUALITY,
+        preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     ) : this(
         coordinator = createCoordinator(
             appContext = activity.applicationContext ?: activity,
@@ -492,6 +544,10 @@ class MuditaDisplayModeController internal constructor(
 
     fun setEnabled(enabled: Boolean) {
         coordinator.setEnabled(enabled)
+    }
+
+    fun setPreferredMode(mode: MuditaDisplayMode) {
+        coordinator.setPreferredMode(mode)
     }
 
     fun setImeVisible(visible: Boolean) {

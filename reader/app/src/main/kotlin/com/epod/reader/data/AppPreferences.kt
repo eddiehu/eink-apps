@@ -6,6 +6,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -74,6 +75,8 @@ interface AppPreferences : TabSyncStateStore {
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode>
         get() = MutableStateFlow(CutoutOverlayMode.OFF)
+    val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
+        get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
@@ -159,6 +162,7 @@ interface AppPreferences : TabSyncStateStore {
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
+    fun setMuditaDisplayMode(mode: MuditaDisplayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTabFlow.value[itemType.readingPaceBucket()]
@@ -233,6 +237,9 @@ class SharedPrefsAppPreferences internal constructor(
     private val _cutoutOverlayModeFlow = MutableStateFlow(
         CutoutOverlayMode.fromStorageKey(prefs.getString(KEY_CUTOUT_OVERLAY_MODE, null)),
     )
+    private val _muditaDisplayModeFlow = MutableStateFlow(
+        MuditaDisplayMode.readFromPrefs(prefs),
+    )
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
@@ -306,6 +313,7 @@ class SharedPrefsAppPreferences internal constructor(
     }
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
+    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> by lazy {
         _readingCharsPerMinuteByTabFlow.asStateFlow()
@@ -521,6 +529,11 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setCutoutOverlayMode(mode: CutoutOverlayMode) {
         prefs.edit().putString(KEY_CUTOUT_OVERLAY_MODE, mode.storageKey).apply()
         _cutoutOverlayModeFlow.value = mode
+    }
+
+    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
+        MuditaDisplayMode.writeToPrefs(prefs, mode)
+        _muditaDisplayModeFlow.value = mode
     }
 
     override fun setLastSyncEpochMs(epochMs: Long?) {

@@ -3,6 +3,7 @@ package com.epod.podcasts.data
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
@@ -112,6 +113,25 @@ class AppPreferencesTest {
             migratedDark.setLauncherIconStyle(accentStyle)
             assertEquals(accentStyle, SharedPrefsAppPreferences(legacyDarkPrefs).launcherIconStyleFlow.value)
         }
+    }
+
+    @Test
+    fun `muditaDisplayMode defaults to Quality, persists all modes, and survives resetSyncState`() {
+        val raw = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(raw)
+
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+
+        for (mode in MuditaDisplayMode.entries) {
+            prefs.setMuditaDisplayMode(mode)
+            assertEquals(mode, prefs.muditaDisplayModeFlow.value)
+            assertEquals(mode, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
+        }
+
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.CLEAR)
+        prefs.resetSyncState()
+        assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.CLEAR, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
     }
 
     @Test

@@ -85,6 +85,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkStyle
@@ -167,20 +168,24 @@ private fun queryPowerInteractive(context: Context): Boolean {
 }
 
 /**
- * Binds Compose-observed E-Ink mode (`!nonEInkMode`), interactive screen state, and soft keyboard
- * visibility (`WindowInsets.ime`) to [controller].
+ * Binds Compose-observed E-Ink mode (`!nonEInkMode`), preferred display mode ([preferredMode]),
+ * interactive screen state, and soft keyboard visibility (`WindowInsets.ime`) to [controller].
  */
 @Composable
 fun BindMuditaDisplayMode(
     controller: MuditaDisplayModeController,
     nonEInkMode: Boolean,
     isScreenInteractive: Boolean,
+    preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     LaunchedEffect(controller, nonEInkMode) {
         controller.setEnabled(!nonEInkMode)
+    }
+    LaunchedEffect(controller, preferredMode) {
+        controller.setPreferredMode(preferredMode)
     }
     LaunchedEffect(controller, isScreenInteractive) {
         controller.onScreenInteractiveChanged(isScreenInteractive)

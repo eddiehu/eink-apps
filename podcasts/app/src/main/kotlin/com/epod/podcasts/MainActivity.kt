@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
         val displayModeController = MuditaDisplayModeController(
             activity = this,
             initialEnabled = !container.bootstrapNonEInkModeFlow.value,
+            preferredMode = container.bootstrapMuditaDisplayModeFlow.value,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
@@ -97,10 +99,12 @@ class MainActivity : ComponentActivity() {
             if (!isCoreReady) {
                 val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
+                val bootstrapMuditaDisplayMode by container.bootstrapMuditaDisplayModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode) {
+                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode) {
                     displayModeController.setEnabled(!bootstrapNonEInkMode)
+                    displayModeController.setPreferredMode(bootstrapMuditaDisplayMode)
                 }
                 EInkBootstrapSplash(
                     nightModeSetting = bootstrapNightMode,
@@ -155,6 +159,7 @@ private fun PodcastsAppShell(
         controller = muditaDisplayModeController,
         nonEInkMode = state.nonEInkMode,
         isScreenInteractive = isScreenInteractive,
+        preferredMode = state.muditaDisplayMode,
     )
 
     // Commit Android Autofill session when sign-in transitions away from LoginScreen
@@ -439,6 +444,8 @@ private fun PodcastsAppShell(
                             onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                             onRefreshStorageStats = viewModel::refreshStorageStats,
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+                            muditaDisplayMode = state.muditaDisplayMode,
+                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                         )
                     }
                 }

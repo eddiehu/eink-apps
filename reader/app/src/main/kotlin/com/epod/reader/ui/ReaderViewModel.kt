@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -178,6 +179,7 @@ class ReaderViewModel(
             activeReadingFontSelection = preferences.readingFontSelectionFor(initialReadingTabKey),
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
+            muditaDisplayMode = preferences.muditaDisplayModeFlow.value,
             activeConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
             formatting = preferences.formattingFor(
                 bucket = DisplayConfigBucket.COMPACT_PORTRAIT,
@@ -1764,6 +1766,7 @@ class ReaderViewModel(
     }
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) = preferences.setCutoutOverlayMode(mode)
+    fun setMuditaDisplayMode(mode: MuditaDisplayMode) = preferences.setMuditaDisplayMode(mode)
 
     fun setNonEInkMode(enabled: Boolean) {
         if (appearanceCoordinator.setNonEInkMode(enabled)) {

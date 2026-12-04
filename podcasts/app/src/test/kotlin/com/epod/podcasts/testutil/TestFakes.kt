@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkUiFontScale
@@ -414,6 +415,7 @@ class InMemoryAppPreferences(
     override var upNextServerModified: Long = 0L,
     lastSyncEpochMs: Long? = null,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     sessionOwnerUserUuid: String? = null,
 ) : AppPreferences {
     @Volatile
@@ -431,6 +433,7 @@ class InMemoryAppPreferences(
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
+    private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -445,6 +448,8 @@ class InMemoryAppPreferences(
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
         _kompaktPreviewModeFlow.asStateFlow()
+    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
+        _muditaDisplayModeFlow.asStateFlow()
 
     override fun getSessionOwnerUserUuid(): String? = sessionOwnerUuid
 
@@ -499,6 +504,10 @@ class InMemoryAppPreferences(
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         _kompaktPreviewModeFlow.value = mode
+    }
+
+    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
+        _muditaDisplayModeFlow.value = mode
     }
 
     override fun resetSyncState() {

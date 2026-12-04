@@ -3,6 +3,7 @@ package com.epod.reader.ui
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -181,6 +182,7 @@ data class ReaderUiState(
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
+    val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val hasActiveBookStyleOverride: Boolean = false,

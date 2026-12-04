@@ -4,6 +4,7 @@ import android.net.Uri
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -143,8 +144,9 @@ internal class ReaderAppearanceCoordinator(
                 preferences.darkColorThemeFlow,
                 preferences.launcherIconStyleFlow,
                 preferences.cutoutOverlayModeFlow,
-            ) { lightTheme, darkTheme, iconStyle, cutoutOverlayMode ->
-                ThemeAndCutoutSnapshot(lightTheme, darkTheme, iconStyle, cutoutOverlayMode)
+                preferences.muditaDisplayModeFlow,
+            ) { lightTheme, darkTheme, iconStyle, cutoutOverlayMode, muditaDisplayMode ->
+                ThemeAndCutoutSnapshot(lightTheme, darkTheme, iconStyle, cutoutOverlayMode, muditaDisplayMode)
             }.collect { snap ->
                 updateState { cur ->
                     cur.copy(
@@ -153,6 +155,7 @@ internal class ReaderAppearanceCoordinator(
                         launcherIconStyle = snap.iconStyle,
                         darkAppIcon = snap.iconStyle == LauncherIconStyle.BLACK,
                         cutoutOverlayMode = snap.cutoutOverlayMode,
+                        muditaDisplayMode = snap.muditaDisplayMode,
                     )
                 }
             }
@@ -374,6 +377,7 @@ internal class ReaderAppearanceCoordinator(
         val darkTheme: DarkColorTheme,
         val iconStyle: LauncherIconStyle,
         val cutoutOverlayMode: CutoutOverlayMode,
+        val muditaDisplayMode: MuditaDisplayMode,
     )
 
     private data class FontPrefSnapshot(

@@ -3,6 +3,7 @@ package com.epod.podcasts
 import android.content.Context
 import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -51,6 +52,10 @@ class AppContainer(context: Context) {
 
     private val _bootstrapNonEInkModeFlow = MutableStateFlow(false)
     val bootstrapNonEInkModeFlow: StateFlow<Boolean> = _bootstrapNonEInkModeFlow.asStateFlow()
+
+    private val _bootstrapMuditaDisplayModeFlow = MutableStateFlow(MuditaDisplayMode.DEFAULT)
+    val bootstrapMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
+        _bootstrapMuditaDisplayModeFlow.asStateFlow()
 
     private val _bootstrapLightColorThemeFlow = MutableStateFlow(LightColorTheme.WHITE)
     val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = _bootstrapLightColorThemeFlow.asStateFlow()
@@ -167,6 +172,7 @@ class AppContainer(context: Context) {
                 appPreferences
                 _bootstrapNightModeFlow.value = appPreferences.nightModeSettingFlow.value
                 _bootstrapNonEInkModeFlow.value = appPreferences.nonEInkModeFlow.value
+                _bootstrapMuditaDisplayModeFlow.value = appPreferences.muditaDisplayModeFlow.value
                 _bootstrapLightColorThemeFlow.value = appPreferences.lightColorThemeFlow.value
                 _bootstrapDarkColorThemeFlow.value = appPreferences.darkColorThemeFlow.value
                 LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)

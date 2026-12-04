@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontFamily
@@ -107,6 +108,7 @@ data class PodcastsUiState(
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     val queue: List<QueuedEpisodeEntity> = emptyList(),
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
     val playbackState: PlaybackState = PlaybackState(),
@@ -266,7 +268,8 @@ class PodcastsViewModel(
             mediaFlow,
             localUiFlow,
             appPreferences.kompaktPreviewModeFlow,
-        ) { core, media, local, kompaktPreviewMode ->
+            appPreferences.muditaDisplayModeFlow,
+        ) { core, media, local, kompaktPreviewMode, muditaDisplayMode ->
             val isLoggedIn = core.session != null
             val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
             PodcastsUiState(
@@ -282,6 +285,7 @@ class PodcastsViewModel(
                 wifiOnlyDownloads = core.wifiOnly,
                 playbackSpeed = core.playbackSpeed,
                 kompaktPreviewMode = kompaktPreviewMode,
+                muditaDisplayMode = muditaDisplayMode,
                 queue = media.queue,
                 nowPlayingEpisode = media.nowPlaying,
                 playbackState = media.playbackState,
@@ -327,6 +331,7 @@ class PodcastsViewModel(
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
+            muditaDisplayMode = appPreferences.muditaDisplayModeFlow.value,
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
             nowPlayingEpisode = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value),
             playbackState = playerController.playbackStateFlow.value,
@@ -872,6 +877,10 @@ class PodcastsViewModel(
 
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         appPreferences.setKompaktPreviewMode(mode)
+    }
+
+    fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
+        appPreferences.setMuditaDisplayMode(mode)
     }
 
     fun refreshStorageStats() {
