@@ -14,6 +14,7 @@ import com.epod.podcasts.api.UpNextPayload
 import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastEpisodeDto
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,6 +85,7 @@ class SyncCoordinator(
     private var lastPodcastListFetchEpochMs: Long = 0L
     private val podcastMetadataCache = mutableMapOf<String, PodcastCacheInfoDto?>()
     private val subscribedPodcastTitlesCache = mutableMapOf<String, String>()
+    private val recentlyReplayedAtMs = ConcurrentHashMap<String, Long>()
     private val fullCatalogFetchedPodcasts = mutableSetOf<String>()
     private val episodeLookupAttemptedUuids = mutableSetOf<String>()
 
@@ -280,6 +282,7 @@ class SyncCoordinator(
         lastPodcastListFetchEpochMs = 0L
         podcastMetadataCache.clear()
         subscribedPodcastTitlesCache.clear()
+        recentlyReplayedAtMs.clear()
         fullCatalogFetchedPodcasts.clear()
         episodeLookupAttemptedUuids.clear()
     }
@@ -527,6 +530,7 @@ class SyncCoordinator(
             )
 
             if (isCompleted) {
+                recentlyReplayedAtMs[target.uuid] = now
                 localStore.deleteOutboxForEpisode(
                     episodeUuid = target.uuid,
                     types = listOf(OutboxActionType.EPISODE_PROGRESS, OutboxActionType.EPISODE_MARK_PLAYED),
@@ -639,13 +643,13 @@ class SyncCoordinator(
     }
 
     suspend fun playNext(episode: QueuedEpisodeEntity): Boolean =
-        placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_NEXT)
+        placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_NEXT, requireInQueue = true)
 
     suspend fun playFeedEpisodeNext(episode: FeedEpisodeEntity): Boolean =
         placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_NEXT)
 
     suspend fun playLast(episode: QueuedEpisodeEntity): Boolean =
-        placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_LAST)
+        placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_LAST, requireInQueue = true)
 
     suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean =
         placeEpisode(episode.toQueueCandidate(), QueuePlacement.PLAY_LAST)
@@ -660,6 +664,7 @@ class SyncCoordinator(
         val outcome = localMutationMutex.withLock {
             val currentQueue = localStore.getQueue()
             val target = currentQueue.firstOrNull { it.uuid == episodeUuid } ?: return@withLock null
+            recentlyReplayedAtMs.remove(episodeUuid)
             val wasFirst = currentQueue.firstOrNull()?.uuid == episodeUuid
             val remaining = currentQueue
                 .filterNot { it.uuid == episodeUuid }
@@ -722,6 +727,7 @@ class SyncCoordinator(
             val remaining = currentQueue
                 .filterNot { it.uuid == uuid }
                 .mapIndexed { idx, ep -> ep.copy(queuePosition = idx) }
+            recentlyReplayedAtMs.remove(uuid)
 
             localStore.replaceQueue(remaining)
 
@@ -830,7 +836,7 @@ class SyncCoordinator(
                 val hadPendingOutboxAtStart = localStore.getOutboxEntries().isNotEmpty()
 
                 // 1. Flush episode progress & mark-played outbox actions first
-                flushEpisodeOutbox()
+                val flushedUncompletedProgressUuids = flushEpisodeOutbox()
 
                 // 2. Flush Up Next queue changes and merge authoritative server queue
                 val (queueAfterUpNext, wasNotModified) = flushAndReconcileUpNext()
@@ -850,7 +856,11 @@ class SyncCoordinator(
 
                 if (canSkipEpisodeReconcile) {
                     if (includeFeed) {
-                        syncFeedIfNeeded(syncStartedMs = syncStartedMs, force = false)
+                        syncFeedIfNeeded(
+                            syncStartedMs = syncStartedMs,
+                            force = false,
+                            flushedUncompletedProgressUuids = flushedUncompletedProgressUuids,
+                        )
                     }
                     if (_syncStatusFlow.value !is SyncStatus.Synced) {
                         _syncStatusFlow.value = SyncStatus.Synced(clockMs())
@@ -858,11 +868,19 @@ class SyncCoordinator(
                     return@runCatching
                 }
 
-                val fullyReconciledQueue = enrichAndReconcileEpisodes(queueAfterUpNext, syncStartedMs)
+                val fullyReconciledQueue = enrichAndReconcileEpisodes(
+                    queue = queueAfterUpNext,
+                    syncStartedMs = syncStartedMs,
+                    flushedUncompletedProgressUuids = flushedUncompletedProgressUuids,
+                )
                 lastFullReconcileEpochMs = clockMs()
 
                 if (includeFeed) {
-                    syncFeedIfNeeded(syncStartedMs = syncStartedMs, force = !silent)
+                    syncFeedIfNeeded(
+                        syncStartedMs = syncStartedMs,
+                        force = !silent,
+                        flushedUncompletedProgressUuids = flushedUncompletedProgressUuids,
+                    )
                 }
 
                 // Prune in-memory podcast/episode metadata caches to active queue identifiers
@@ -934,10 +952,11 @@ class SyncCoordinator(
         artworkRepository?.pruneOrphanedArtwork(activePodcastUuids)
     }
 
-    private suspend fun flushEpisodeOutbox() {
+    private suspend fun flushEpisodeOutbox(): Set<String> {
         val outbox = localStore.getOutboxEntries().filter {
             it.type == OutboxActionType.EPISODE_PROGRESS || it.type == OutboxActionType.EPISODE_MARK_PLAYED
         }
+        val flushedUncompletedProgressUuids = mutableSetOf<String>()
         for (entry in outbox) {
             if (entry.podcastUuid.isNotBlank()) {
                 api.updateEpisodeProgress(
@@ -950,10 +969,16 @@ class SyncCoordinator(
                     ),
                 )
             }
+            if (entry.type == OutboxActionType.EPISODE_PROGRESS &&
+                entry.playingStatus != EpisodePlayingStatus.COMPLETED.code
+            ) {
+                flushedUncompletedProgressUuids.add(entry.episodeUuid)
+            }
             localMutationMutex.withLock {
                 localStore.deleteOutboxEntries(listOf(entry.id))
             }
         }
+        return flushedUncompletedProgressUuids
     }
 
     private suspend fun flushAndReconcileUpNext(): Pair<List<QueuedEpisodeEntity>, Boolean> {
@@ -1116,6 +1141,7 @@ class SyncCoordinator(
     private suspend fun enrichAndReconcileEpisodes(
         queue: List<QueuedEpisodeEntity>,
         syncStartedMs: Long,
+        flushedUncompletedProgressUuids: Set<String> = emptySet(),
     ): List<QueuedEpisodeEntity> {
         if (queue.isEmpty()) return emptyList()
 
@@ -1244,15 +1270,21 @@ class SyncCoordinator(
                 }
 
                 val isActivelyPlaying = playbackBridge?.isActivelyPlaying(live.uuid) == true
+                val remoteStatus = remoteState?.let { EpisodePlayingStatus.fromCode(it.playingStatus) }
+                if (remoteStatus != null && remoteStatus != EpisodePlayingStatus.COMPLETED) {
+                    recentlyReplayedAtMs.remove(live.uuid)
+                }
+                val isWithinReplayGrace = isWithinReplayGrace(live.uuid, syncStartedMs)
                 val hasNewerLocalProgress = live.uuid in pendingProgressUuids ||
+                    live.uuid in flushedUncompletedProgressUuids ||
+                    isWithinReplayGrace ||
                     live.localModifiedAtMs > syncStartedMs
 
                 var playedUpToMs = live.playedUpToMs
                 var playingStatus = live.playingStatus
                 var localModifiedAtMs = live.localModifiedAtMs
 
-                if (remoteState != null && !isActivelyPlaying && !hasNewerLocalProgress) {
-                    val remoteStatus = EpisodePlayingStatus.fromCode(remoteState.playingStatus)
+                if (remoteState != null && remoteStatus != null && !isActivelyPlaying && !hasNewerLocalProgress) {
                     if (remoteStatus == EpisodePlayingStatus.COMPLETED) {
                         remotelyCompletedUuids.add(live.uuid)
                         continue
@@ -1375,7 +1407,11 @@ class SyncCoordinator(
             artworkUrl = entry.podcastUuid.takeIf { it.isNotBlank() }?.let { api.podcastArtworkUrl(it) },
         )
 
-    private suspend fun syncFeedIfNeeded(syncStartedMs: Long, force: Boolean) {
+    private suspend fun syncFeedIfNeeded(
+        syncStartedMs: Long,
+        force: Boolean,
+        flushedUncompletedProgressUuids: Set<String> = emptySet(),
+    ) {
         val currentFeed = localStore.getFeed()
         val nowMs = clockMs()
         val shouldFetch = force ||
@@ -1472,7 +1508,12 @@ class SyncCoordinator(
                             posMs to st
                         }
                         liveQueued != null &&
-                            (liveQueued.localModifiedAtMs > syncStartedMs || playbackBridge?.isActivelyPlaying(dto.uuid) == true) -> {
+                            (
+                                liveQueued.uuid in flushedUncompletedProgressUuids ||
+                                    isWithinReplayGrace(liveQueued.uuid, syncStartedMs) ||
+                                    liveQueued.localModifiedAtMs > syncStartedMs ||
+                                    playbackBridge?.isActivelyPlaying(dto.uuid) == true
+                                ) -> {
                             liveQueued.playedUpToMs to liveQueued.playingStatus
                         }
                         else -> dtoPlayedUpToMs to dtoPlayingStatus
@@ -1509,9 +1550,21 @@ class SyncCoordinator(
         }
     }
 
+    private fun isWithinReplayGrace(uuid: String, referenceMs: Long): Boolean {
+        val replayedAt = recentlyReplayedAtMs[uuid] ?: return false
+        val ageMs = referenceMs - replayedAt
+        return if (ageMs in 0L..REPLAY_RECONCILE_GRACE_MS || ageMs < 0L) {
+            true
+        } else {
+            recentlyReplayedAtMs.remove(uuid, replayedAt)
+            false
+        }
+    }
+
     companion object {
         private const val POSITION_RECONCILE_THRESHOLD_MS = 2_000L
         private const val MAX_CONCURRENT_PODCAST_FETCHES = 4
+        private const val REPLAY_RECONCILE_GRACE_MS = 2 * 60_000L
         internal const val FULL_RECONCILE_TTL_MS = 5 * 60_000L
         internal const val FEED_SYNC_TTL_MS = 5 * 60_000L
         internal const val MAX_FEED_EPISODES = 500
