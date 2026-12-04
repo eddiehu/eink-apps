@@ -616,10 +616,12 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             sortTimestampMs = now - 2_000L,
         )
 
+        val prefs = InMemoryAppPreferences(lastReadBookId = "alpha_2")
         val harness = createHarness(
             booksBackend = booksBackend,
             assetDownloader = assetDownloader,
             initialDocs = listOf(alpha1, alpha2, alpha3, dnfBook, finishedBook) + standaloneWtrBooks,
+            preferences = prefs,
         )
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.BOOKS)
@@ -711,6 +713,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         val updatedAlpha2 = harness.documentDao.getById("alpha_2")!!
         assertEquals(BookStatus.DID_NOT_FINISH, updatedAlpha2.resolvedBookStatus)
         assertEquals(0.40f, updatedAlpha2.readingProgress, 0.001f)
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
         harness.viewModel.closeBookDetails()
         assertNull(harness.viewModel.uiState.value.selectedBookForDetails)
     }
@@ -1771,15 +1774,13 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("cr_done", harness.viewModel.uiState.value.continueReadingBook?.id)
         assertEquals("cr_done", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
 
-        // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId and unpins cleanly
+        // 4. Marking active book Finished via confirmPendingAction clears lastReadBookId and clears Continue Reading without falling back
         harness.viewModel.requestConfirmAction(ConfirmAction.FINISH_BOOK)
         harness.viewModel.confirmPendingAction()
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
         assertNull(harness.viewModel.uiState.value.lastReadBookId)
-        // Fallback picks cr_other (READING) over untouched cr_wtr and pins cr_other at index 0
-        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
-        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
         assertTrue(harness.viewModel.uiState.value.organizedBooks.none { it is BookLibraryItem.SingleBook && it.book.id == "cr_done" })
 
         // 5. Opening cr_wtr, turning a page, and closeReaderToHome optimistically updates continueReadingBook & organizedBooks[0] on Frame 0
@@ -1801,12 +1802,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("currently_reading", frame0HomeState.continueReadingBook!!.shelf)
         advanceUntilIdle()
 
-        // 6. setBookStatus -> WANT_TO_READ & DID_NOT_FINISH unpin cleanly; READING pins it
+        // 6. setBookStatus -> WANT_TO_READ & DID_NOT_FINISH clear Continue Reading without falling back; READING pins it
         harness.viewModel.setBookStatus("cr_wtr", BookStatus.WANT_TO_READ)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
-        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
-        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
 
         harness.viewModel.setBookStatus("cr_wtr", BookStatus.READING)
         advanceUntilIdle()
@@ -1817,8 +1817,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.setBookStatus("cr_wtr", BookStatus.DID_NOT_FINISH)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)
-        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
-        assertEquals("cr_other", (harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook).book.id)
+        assertNull(harness.viewModel.uiState.value.continueReadingBook)
 
         // 7. Evicting a deleted book (404 on open) clears lastReadBookId
         val deletedCloudBook = ReaderDocumentEntity(
@@ -1843,9 +1842,37 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertNull(failingHarness.preferences.lastReadBookIdFlow.value)
         assertNull(failingHarness.viewModel.uiState.value.lastReadBookId)
-        assertEquals("cr_other", failingHarness.viewModel.uiState.value.continueReadingBook?.id)
+        assertNull(failingHarness.viewModel.uiState.value.continueReadingBook)
 
-        // 8. signOutAccount clears lastReadBookId and continueReadingBook
+        // 8. Remotely marking the current Continue Reading book Finished in Room clears continueReadingBook without falling back
+        val remotePrefs = InMemoryAppPreferences(lastReadBookId = "cr_wtr")
+        val remoteHarness = createHarness(
+            initialDocs = listOf(
+                wtrBook.copy(shelf = "currently_reading", readingProgress = 0.5f, lastReadAtMs = 10_000L),
+                readingOther,
+            ),
+            nowMs = { now },
+            preferences = remotePrefs,
+            networkOnline = false,
+        )
+        advanceUntilIdle()
+        assertEquals("cr_wtr", remoteHarness.viewModel.uiState.value.continueReadingBook?.id)
+        remoteHarness.documentDao.upsert(
+            wtrBook.copy(
+                location = DocumentLocations.ARCHIVE,
+                shelf = "finished",
+                readingProgress = 1f,
+                lastReadAtMs = 15_000L,
+            ),
+        )
+        advanceUntilIdle()
+        assertNull(remoteHarness.viewModel.uiState.value.continueReadingBook)
+
+        // 9. signOutAccount clears lastReadBookId and continueReadingBook
+        harness.viewModel.setBookStatus("cr_other", BookStatus.READING)
+        advanceUntilIdle()
+        assertEquals("cr_other", prefs.lastReadBookIdFlow.value)
+        assertEquals("cr_other", harness.viewModel.uiState.value.continueReadingBook?.id)
         harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
         advanceUntilIdle()
         assertNull(prefs.lastReadBookIdFlow.value)

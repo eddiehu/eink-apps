@@ -260,21 +260,9 @@ object BookLibraryOrganizer {
         lastReadBookId: String?,
     ): ReaderDocumentEntity? {
         if (books.isEmpty()) return null
-        val cleanId = lastReadBookId?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanId != null) {
-            val matched = books.firstOrNull { it.id == cleanId }
-            if (matched != null && matched.isBook && !matched.isDoneBook) {
-                return matched
-            }
-        }
-        return books
-            .asSequence()
-            .filter {
-                it.isBook &&
-                    !it.isDoneBook &&
-                    (it.resolvedBookStatus == BookStatus.READING || it.lastReadAtMs > 0L || it.readingProgress > 0f)
-            }
-            .minWithOrNull(CONTINUE_READING_FALLBACK_COMPARATOR)
+        val cleanId = lastReadBookId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val matched = books.firstOrNull { it.id == cleanId } ?: return null
+        return matched.takeIf { it.isBook && !it.isDoneBook }
     }
 
     private data class GroupedBooks(
@@ -526,22 +514,5 @@ object BookLibraryOrganizer {
             val titleCmp = normalizeTitleSortKey(a.title).compareTo(normalizeTitleSortKey(b.title))
             if (titleCmp != 0) titleCmp else a.id.compareTo(b.id)
         }
-    }
-
-    private val CONTINUE_READING_FALLBACK_COMPARATOR: Comparator<ReaderDocumentEntity> = Comparator { a, b ->
-        val aReading = a.resolvedBookStatus == BookStatus.READING
-        val bReading = b.resolvedBookStatus == BookStatus.READING
-        if (aReading != bReading) {
-            return@Comparator if (aReading) -1 else 1
-        }
-        val readCmp = b.lastReadAtMs.compareTo(a.lastReadAtMs)
-        if (readCmp != 0) return@Comparator readCmp
-        val aProgress = a.readingProgress.takeIf { it.isFinite() } ?: 0f
-        val bProgress = b.readingProgress.takeIf { it.isFinite() } ?: 0f
-        val progressCmp = bProgress.compareTo(aProgress)
-        if (progressCmp != 0) return@Comparator progressCmp
-        val activityCmp = maxOf(b.sortTimestampMs, b.addedAtMs).compareTo(maxOf(a.sortTimestampMs, a.addedAtMs))
-        if (activityCmp != 0) return@Comparator activityCmp
-        a.id.compareTo(b.id)
     }
 }

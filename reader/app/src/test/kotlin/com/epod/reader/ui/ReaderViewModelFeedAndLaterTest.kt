@@ -2372,7 +2372,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun resolveContinueReadingLaterArticle_prioritizesPersistedIdThenFallbackOrderingAndIgnoresNonLater() {
+    fun resolveContinueReadingLaterArticle_resolvesOnlyActiveLastReadArticleWithNoFallback() {
         assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(emptyList(), "any"))
 
         val feedArticle = ReaderDocumentEntity(
@@ -2415,87 +2415,35 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             readingProgress = 0f,
             addedAtMs = 800_000L,
         )
-        val nanLater = ReaderDocumentEntity(
-            id = "later_nan",
+        val inProgressLater = ReaderDocumentEntity(
+            id = "later_in_progress",
             tabSlot = TabSlot.LATER.name,
             kind = DocumentKinds.ARTICLE,
             location = DocumentLocations.LATER,
-            title = "NaN Progress Later",
-            lastReadAtMs = 0L,
-            readingProgress = Float.NaN,
-            addedAtMs = 850_000L,
+            title = "In Progress Later",
+            lastReadAtMs = 500_000L,
+            readingProgress = 0.6f,
+            addedAtMs = 700_000L,
         )
 
-        // Ignored non-Later items and unopened/NaN Later items return null when no activity exists
-        val nonActivePool = listOf(feedArticle, archiveArticle, laterSlotBook, unreadLater, nanLater)
-        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "feed_art"))
-        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "arch_art"))
-        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "later_book"))
-        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "missing"))
+        val poolWithInProgress = listOf(feedArticle, archiveArticle, laterSlotBook, unreadLater, inProgressLater)
+
+        // Null, blank, missing, and non-active-Later IDs return null even when other in-progress Later articles exist
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, null))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "   "))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "feed_art"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "arch_art"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "later_book"))
+        assertNull(HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "missing"))
 
         // Persisted ID (including padded whitespace) selects active Later article even with 0 progress & lastReadAtMs == 0
         assertEquals(
             "later_unread",
-            HomePaginationHelper.resolveContinueReadingLaterArticle(nonActivePool, "  later_unread ")?.id,
-        )
-
-        // Fallback ordering: lastReadAtMs DESC -> finite readingProgress DESC -> addedAtMs DESC -> id ASC
-        val progressOnlyLow = ReaderDocumentEntity(
-            id = "prog_low",
-            tabSlot = TabSlot.LATER.name,
-            kind = DocumentKinds.ARTICLE,
-            location = DocumentLocations.LATER,
-            title = "Low Progress",
-            lastReadAtMs = 0L,
-            readingProgress = 0.25f,
-            addedAtMs = 50_000L,
-        )
-        val progressOnlyHigh = progressOnlyLow.copy(
-            id = "prog_high",
-            readingProgress = 0.60f,
-            addedAtMs = 40_000L,
-        )
-        val progressOnlyTieB = progressOnlyLow.copy(
-            id = "tie_b",
-            readingProgress = 0.60f,
-            addedAtMs = 60_000L,
-        )
-        val progressOnlyTieASameAdded = progressOnlyLow.copy(
-            id = "tie_a",
-            readingProgress = 0.60f,
-            addedAtMs = 60_000L,
-        )
-        val readOlder = progressOnlyLow.copy(
-            id = "read_older",
-            lastReadAtMs = 10_000L,
-            readingProgress = 0.10f,
-        )
-        val readNewerZeroProg = progressOnlyLow.copy(
-            id = "read_newer_zero",
-            lastReadAtMs = 20_000L,
-            readingProgress = 0f,
-        )
-
-        assertEquals(
-            "prog_high",
-            HomePaginationHelper.resolveContinueReadingLaterArticle(
-                listOf(unreadLater, progressOnlyLow, progressOnlyHigh),
-                lastReadLaterArticleId = "   ",
-            )?.id,
+            HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "  later_unread ")?.id,
         )
         assertEquals(
-            "tie_a",
-            HomePaginationHelper.resolveContinueReadingLaterArticle(
-                listOf(progressOnlyTieB, progressOnlyTieASameAdded, progressOnlyHigh),
-                lastReadLaterArticleId = null,
-            )?.id,
-        )
-        assertEquals(
-            "read_newer_zero",
-            HomePaginationHelper.resolveContinueReadingLaterArticle(
-                nonActivePool + listOf(progressOnlyHigh, readOlder, readNewerZeroProg),
-                lastReadLaterArticleId = "arch_art",
-            )?.id,
+            "later_in_progress",
+            HomePaginationHelper.resolveContinueReadingLaterArticle(poolWithInProgress, "later_in_progress")?.id,
         )
     }
 
@@ -2662,19 +2610,31 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals("later_middle", prefs.lastReadLaterArticleIdFlow.value)
         assertEquals("later_middle", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
 
-        // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and falls back to pinning later_oldest
+        // 6. Archiving later_middle removes it immediately on Frame 0, clears persisted ID, and clears Continue Reading without falling back to later_oldest
         harness.viewModel.openDocument(laterMiddle)
         advanceUntilIdle()
         harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         harness.viewModel.confirmPendingAction()
         val frame0ArchiveState = harness.viewModel.uiState.value
         assertEquals(AppRoute.Home, frame0ArchiveState.route)
-        assertEquals(listOf("later_oldest", "later_newest"), frame0ArchiveState.laterArticles.map { it.id })
+        assertEquals(listOf("later_newest", "later_oldest"), frame0ArchiveState.laterArticles.map { it.id })
         assertNull(prefs.lastReadLaterArticleIdFlow.value)
-        assertEquals("later_oldest", frame0ArchiveState.continueReadingLaterArticle?.id)
+        assertNull(frame0ArchiveState.continueReadingLaterArticle)
         advanceUntilIdle()
-        assertEquals("later_oldest", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
-        assertEquals(listOf("later_oldest", "later_newest"), harness.viewModel.uiState.value.laterArticles.map { it.id })
+        assertNull(harness.viewModel.uiState.value.continueReadingLaterArticle)
+        assertEquals(listOf("later_newest", "later_oldest"), harness.viewModel.uiState.value.laterArticles.map { it.id })
+
+        val afterArchiveRestart = createHarness(
+            initialDocs = harness.documentDao.getAll(),
+            nowMs = { now },
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+        assertNull(afterArchiveRestart.viewModel.uiState.value.continueReadingLaterArticle)
+        assertEquals(
+            listOf("later_newest", "later_oldest"),
+            afterArchiveRestart.viewModel.uiState.value.laterArticles.map { it.id },
+        )
 
         // 7. Saving an open Feed article in-place to Later sets lastReadLaterArticleId, Continue Reading, and pins it first
         now += 5_000L
@@ -2723,7 +2683,34 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(listOf("later_oldest"), postDeleteState.laterArticles.map { it.id })
         assertNull(deletedPrefs.lastReadLaterArticleIdFlow.value)
         assertNull(postDeleteState.lastReadLaterArticleId)
-        assertEquals("later_oldest", postDeleteState.continueReadingLaterArticle?.id)
+        assertNull(postDeleteState.continueReadingLaterArticle)
+
+        // 9. Remotely archiving the current Continue Reading Later article in Room clears continueReadingLaterArticle without falling back
+        val remoteArchivePrefs = InMemoryAppPreferences(lastReadLaterArticleId = "later_middle")
+        val remoteHarness = createHarness(
+            initialDocs = listOf(
+                laterNewest,
+                laterMiddle.copy(lastReadAtMs = 1_002_000L, readingProgress = 0.5f),
+                laterOldest.copy(lastReadAtMs = 1_001_000L, readingProgress = 0.3f),
+            ),
+            nowMs = { now },
+            preferences = remoteArchivePrefs,
+        )
+        advanceUntilIdle()
+        assertEquals("later_middle", remoteHarness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        remoteHarness.documentDao.upsert(
+            laterMiddle.copy(
+                location = DocumentLocations.ARCHIVE,
+                readingProgress = 1f,
+                lastReadAtMs = 1_003_000L,
+            ),
+        )
+        advanceUntilIdle()
+        assertNull(remoteHarness.viewModel.uiState.value.continueReadingLaterArticle)
+        assertEquals(
+            listOf("later_newest", "later_oldest"),
+            remoteHarness.viewModel.uiState.value.laterArticles.map { it.id },
+        )
     }
 
     @Test
