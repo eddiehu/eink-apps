@@ -776,9 +776,10 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        assertEquals(ReaderViewModel.ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
+        assertEquals(ReaderViewModel.ARTICLES_PER_PAGE, harness.viewModel.uiState.value.feedArticlesPerPage)
+        assertEquals(ReaderViewModel.ARTICLES_PER_PAGE, harness.viewModel.uiState.value.laterArticlesPerPage)
         assertEquals(15, harness.viewModel.uiState.value.feedUnseenArticles.size)
-        assertEquals(4, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(4, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.feedArticlesPerPage))
 
         // Anchor preservation across Feed Unseen/Seen, Later, and Archive when resizing between 4 and 6 rows/page
         harness.viewModel.setFeedUnseenPage(2) // first visible item index = 8
@@ -792,8 +793,9 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
         harness.viewModel.setArticlesPerPage(6)
-        assertEquals(6, harness.viewModel.uiState.value.articlesPerPage)
-        assertEquals(3, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(6, harness.viewModel.uiState.value.feedArticlesPerPage)
+        assertEquals(6, harness.viewModel.uiState.value.laterArticlesPerPage)
+        assertEquals(3, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.feedArticlesPerPage))
         assertEquals(1, harness.viewModel.uiState.value.feedUnseenPage) // (2 * 4) / 6 = 1
         assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
         assertEquals(1, harness.viewModel.uiState.value.laterPage)
@@ -801,15 +803,17 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
 
         // Shrinks to MIN_ARTICLES_PER_PAGE (3) cleanly and clamps values below 3 to 3
         harness.viewModel.setArticlesPerPage(3)
-        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
-        assertEquals(5, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.feedArticlesPerPage)
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.laterArticlesPerPage)
+        assertEquals(5, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.feedArticlesPerPage))
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage) // (1 * 6) / 3 = 2
         assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
         assertEquals(2, harness.viewModel.uiState.value.laterPage)
         assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
         harness.viewModel.setArticlesPerPage(2)
-        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.articlesPerPage)
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.feedArticlesPerPage)
+        assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.laterArticlesPerPage)
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage) // (2 * 3) / 3 = 2
         assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
         assertEquals(2, harness.viewModel.uiState.value.laterPage)
@@ -824,7 +828,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         markHarness.viewModel.setArticlesPerPage(6)
-        assertEquals(3, ReaderViewModel.homePageCount(15, markHarness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(3, ReaderViewModel.homePageCount(15, markHarness.viewModel.uiState.value.feedArticlesPerPage))
 
         markHarness.viewModel.setFeedUnseenPage(1)
         advanceUntilIdle()
@@ -861,8 +865,8 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        markThreeHarness.viewModel.setArticlesPerPage(3)
-        assertEquals(5, ReaderViewModel.homePageCount(15, markThreeHarness.viewModel.uiState.value.articlesPerPage))
+        markThreeHarness.viewModel.setFeedArticlesPerPage(3)
+        assertEquals(5, ReaderViewModel.homePageCount(15, markThreeHarness.viewModel.uiState.value.feedArticlesPerPage))
 
         markThreeHarness.viewModel.setFeedUnseenPage(1)
         advanceUntilIdle()
@@ -1369,11 +1373,11 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-        harness.viewModel.setArticlesPerPage(6)
+        harness.viewModel.setFeedArticlesPerPage(6)
 
         // 20 seen items at 6 rows/page = 4 UI pages (0..3)
         assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.articlesPerPage))
+        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.feedArticlesPerPage))
 
         // Flip to non-final page 2 -> no prefetch
         feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
@@ -2703,5 +2707,187 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertNull(deletedPrefs.lastReadLaterArticleIdFlow.value)
         assertNull(postDeleteState.lastReadLaterArticleId)
         assertEquals("later_oldest", postDeleteState.continueReadingLaterArticle?.id)
+    }
+
+    @Test
+    fun crossTabPageSizesRemainIndependentAndThreePerPageClampAndPrefetchWork() = runTest(testDispatcher) {
+        val now = DEFAULT_TEST_NOW_MS
+        val dayMs = 86_400_000L
+
+        // 1. Cross-tab page sizes: changing Later (4 <-> 3) never drifts Feed pages, and vice versa
+        val unseenDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "xt_unseen_$idx",
+                tabSlot = TabSlot.FEED.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "XT Unseen $idx",
+                isSeen = false,
+                feedPublishedAtMs = idx * 1_000L,
+            )
+        }
+        val seenDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "xt_seen_$idx",
+                tabSlot = TabSlot.FEED.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "XT Seen $idx",
+                isSeen = true,
+                feedPublishedAtMs = (200 - idx) * 1_000L,
+            )
+        }
+        val laterDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "xt_later_$idx",
+                tabSlot = TabSlot.LATER.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "XT Later $idx",
+                addedAtMs = (300 - idx) * 1_000L,
+                sortTimestampMs = (300 - idx) * 1_000L,
+            )
+        }
+        val archiveDocs = (1..15).map { idx ->
+            ReaderDocumentEntity(
+                id = "xt_arch_$idx",
+                tabSlot = TabSlot.LATER.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "XT Archive $idx",
+                sortTimestampMs = (400 - idx) * 1_000L,
+            )
+        }
+        val xtHarness = createHarness(
+            initialDocs = unseenDocs + seenDocs + laterDocs + archiveDocs,
+        )
+        advanceUntilIdle()
+
+        xtHarness.viewModel.setFeedSeenPage(2)
+        xtHarness.viewModel.setFeedUnseenPage(1)
+        xtHarness.viewModel.setLaterPage(1)
+        xtHarness.viewModel.setArchivePage(1)
+        advanceUntilIdle()
+
+        // Switching Later 4 -> 3 -> 4 must not move Feed pages or mutate feedArticlesPerPage
+        xtHarness.viewModel.setLaterArticlesPerPage(3)
+        assertEquals(3, xtHarness.viewModel.uiState.value.laterArticlesPerPage)
+        assertEquals(4, xtHarness.viewModel.uiState.value.feedArticlesPerPage)
+        assertEquals(1, xtHarness.viewModel.uiState.value.feedUnseenPage)
+        assertEquals(2, xtHarness.viewModel.uiState.value.feedSeenPage)
+
+        // Setting Later page to 2 (3/page) while toggling Feed 4 -> 3 -> 4 must not move Later/Archive pages
+        xtHarness.viewModel.setLaterPage(2)
+        xtHarness.viewModel.setArchivePage(2)
+        xtHarness.viewModel.setFeedArticlesPerPage(3)
+        xtHarness.viewModel.setFeedArticlesPerPage(4)
+        assertEquals(2, xtHarness.viewModel.uiState.value.laterPage)
+        assertEquals(2, xtHarness.viewModel.uiState.value.archivePage)
+        assertEquals(3, xtHarness.viewModel.uiState.value.laterArticlesPerPage)
+
+        // 2. ConfirmAction.ARCHIVE_ARTICLE clamps laterPage 1 -> 0 when 4 items shrink to 3 at 3 rows/page
+        val fourLaterDocs = (1..4).map { idx ->
+            ReaderDocumentEntity(
+                id = "arch3_later_$idx",
+                tabSlot = TabSlot.LATER.name,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Arch3 Later $idx",
+                addedAtMs = (100 - idx) * 1_000L,
+                sortTimestampMs = (100 - idx) * 1_000L,
+            )
+        }
+        val archClampHarness = createHarness(
+            laterBackend = FakeLaterBackend(
+                docById = mutableMapOf(
+                    "arch3_later_4" to testNormalizedDocument(
+                        remoteId = "arch3_later_4",
+                        tabSlot = TabSlot.LATER,
+                        location = NormalizedArticleLocation.LATER,
+                        title = "Arch3 Later 4",
+                        htmlContent = "<p>Article body for archiving.</p>",
+                    ),
+                ),
+            ),
+            initialDocs = fourLaterDocs,
+        )
+        advanceUntilIdle()
+        archClampHarness.viewModel.setLaterArticlesPerPage(3)
+        archClampHarness.viewModel.setLaterPage(1)
+        assertEquals(1, archClampHarness.viewModel.uiState.value.laterPage)
+        archClampHarness.viewModel.openDocument(fourLaterDocs[3])
+        advanceUntilIdle()
+        archClampHarness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        archClampHarness.viewModel.confirmPendingAction()
+        advanceUntilIdle()
+        assertEquals(3, archClampHarness.viewModel.uiState.value.laterArticles.size)
+        assertEquals(0, archClampHarness.viewModel.uiState.value.laterPage)
+
+        // 3. Archive & Feed Seen final-page detection and advancePastFinal*Page at 3 rows/page
+        val apiArchiveDocs = (1..8).map { idx ->
+            val ts = now - idx * 60_000L
+            testNormalizedDocument(
+                remoteId = "arch3_item_$idx",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.ARCHIVE,
+                title = "Archive3 $idx",
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
+            )
+        }
+        val apiFeedSeenDocs = (1..8).map { idx ->
+            val ts = now - (idx + 5) * dayMs
+            testNormalizedDocument(
+                remoteId = "seen3_item_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                title = "FeedSeen3 $idx",
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
+            )
+        }
+        val prefetchHarness = createHarness(
+            feedBackend = FakeFeedBackend(feedDocs = apiFeedSeenDocs, feedPageSize = 4),
+            laterBackend = FakeLaterBackend(archiveDocs = apiArchiveDocs, archivePageSize = 4),
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+        prefetchHarness.viewModel.setFeedArticlesPerPage(3)
+        prefetchHarness.viewModel.setLaterArticlesPerPage(3)
+
+        // Archive: 4 loaded items at 3/page = pages 0..1
+        prefetchHarness.viewModel.selectHomeTab(HomeTab.LATER)
+        prefetchHarness.viewModel.syncTab(TabSlot.LATER)
+        advanceUntilIdle()
+        prefetchHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
+        assertEquals(4, prefetchHarness.viewModel.uiState.value.archiveArticles.size)
+        assertFalse(HomePaginationHelper.isAtFinalArchivePage(prefetchHarness.viewModel.uiState.value))
+        prefetchHarness.viewModel.setArchivePage(1)
+        assertTrue(HomePaginationHelper.isAtFinalArchivePage(prefetchHarness.viewModel.uiState.value))
+        prefetchHarness.viewModel.advancePastFinalArchivePage()
+        advanceUntilIdle()
+        assertEquals(8, prefetchHarness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals(2, prefetchHarness.viewModel.uiState.value.archivePage)
+
+        // Feed Seen: 4 loaded items at 3/page = pages 0..1
+        prefetchHarness.viewModel.selectHomeTab(HomeTab.FEED)
+        prefetchHarness.viewModel.syncTab(TabSlot.FEED)
+        advanceUntilIdle()
+        prefetchHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        assertEquals(4, prefetchHarness.viewModel.uiState.value.feedSeenArticles.size)
+        assertFalse(HomePaginationHelper.isAtFinalFeedSeenPage(prefetchHarness.viewModel.uiState.value))
+        prefetchHarness.viewModel.setFeedSeenPage(1)
+        assertTrue(HomePaginationHelper.isAtFinalFeedSeenPage(prefetchHarness.viewModel.uiState.value))
+        prefetchHarness.viewModel.advancePastFinalFeedSeenPage()
+        advanceUntilIdle()
+        assertEquals(8, prefetchHarness.viewModel.uiState.value.feedSeenArticles.size)
+        assertEquals(2, prefetchHarness.viewModel.uiState.value.feedSeenPage)
     }
 }

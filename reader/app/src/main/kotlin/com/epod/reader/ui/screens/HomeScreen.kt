@@ -111,7 +111,8 @@ fun HomeScreen(
     feedUnseenPage: Int = 0,
     feedSeenPage: Int = 0,
     feedUnseenScrollResetGeneration: Int = 0,
-    articlesPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
+    feedArticlesPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
+    laterArticlesPerPage: Int = ReaderViewModel.ARTICLES_PER_PAGE,
     laterPage: Int,
     archivePage: Int,
     booksPage: Int,
@@ -136,7 +137,8 @@ fun HomeScreen(
     onSelectArticleFilter: (ArticleFilter) -> Unit,
     onFeedUnseenPageChange: (Int) -> Unit = {},
     onFeedSeenPageChange: (Int) -> Unit = {},
-    onArticlesPerPageChange: (Int) -> Unit = {},
+    onFeedArticlesPerPageChange: (Int) -> Unit = {},
+    onLaterArticlesPerPageChange: (Int) -> Unit = {},
     onAdvancePastFinalFeedUnseenPage: () -> Unit = {},
     onAdvancePastFinalFeedSeenPage: () -> Unit = {},
     onMarkFeedArticlesSeenOnScroll: (List<String>) -> Unit = {},
@@ -261,10 +263,11 @@ fun HomeScreen(
         FeedFilter.UNSEEN -> feedUnseenPage
         FeedFilter.SEEN -> feedSeenPage
     }
-    val effectiveArticlesPerPage = articlesPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
+    val effectiveFeedArticlesPerPage = feedArticlesPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
+    val effectiveLaterArticlesPerPage = laterArticlesPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val feedTotalPages = ReaderViewModel.homePageCount(
         activeFeedItems.size,
-        effectiveArticlesPerPage,
+        effectiveFeedArticlesPerPage,
     )
 
     val activeArticles = when (articleFilter) {
@@ -277,7 +280,7 @@ fun HomeScreen(
     }
     val articlesTotalPages = ReaderViewModel.homePageCount(
         activeArticles.size,
-        effectiveArticlesPerPage,
+        effectiveLaterArticlesPerPage,
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
     val activeBookLibraryItems = remember(selectedTab, openedSeriesBooks, openedSeriesKey, organizedBooks) {
@@ -475,7 +478,8 @@ fun HomeScreen(
                     isTabConfigured,
                 ),
             )
-            val latestOnArticlesPerPageChange by rememberUpdatedState(onArticlesPerPageChange)
+            val latestOnFeedArticlesPerPageChange by rememberUpdatedState(onFeedArticlesPerPageChange)
+            val latestOnLaterArticlesPerPageChange by rememberUpdatedState(onLaterArticlesPerPageChange)
 
             EInkCollapsibleChromeLayout(
                 overlayBars = useScrollableList,
@@ -568,17 +572,27 @@ fun HomeScreen(
                     val bookScrollColumns = computeScrollableBookColumns(effectiveBookGridWidthDp)
                     val chromeVerticalDp =
                         chromePadding.calculateTopPadding().value + chromePadding.calculateBottomPadding().value
-                    val measuredArticlesPerPage = if (maxHeight.value > 0f) {
+                    val activeArticleTab = if (
+                        isTabConfigured && (selectedTab == HomeTab.FEED || selectedTab == HomeTab.LATER)
+                    ) {
+                        selectedTab
+                    } else {
+                        null
+                    }
+                    val measuredArticlesPerPage = if (activeArticleTab != null && maxHeight.value > 0f) {
                         computeArticleItemsPerPage(
                             availableHeightDp = (maxHeight.value - chromeVerticalDp).coerceAtLeast(0f),
                             fontScale = density.fontScale,
                         )
                     } else {
-                        effectiveArticlesPerPage
+                        null
                     }
-                    LaunchedEffect(maxHeight.value > 0f, measuredArticlesPerPage) {
-                        if (maxHeight.value > 0f) {
-                            latestOnArticlesPerPageChange(measuredArticlesPerPage)
+                    LaunchedEffect(activeArticleTab, measuredArticlesPerPage) {
+                        val measured = measuredArticlesPerPage ?: return@LaunchedEffect
+                        when (activeArticleTab) {
+                            HomeTab.FEED -> latestOnFeedArticlesPerPageChange(measured)
+                            HomeTab.LATER -> latestOnLaterArticlesPerPageChange(measured)
+                            else -> Unit
                         }
                     }
 
@@ -727,7 +741,7 @@ fun HomeScreen(
                                     HomePagedTabBody(
                                         items = activeFeedItems,
                                         currentPage = activePage,
-                                        pageSize = effectiveArticlesPerPage,
+                                        pageSize = effectiveFeedArticlesPerPage,
                                         isSyncing = isTabSyncing,
                                         syncProgress = displayedSyncProgress,
                                         syncingMessage = activeSyncingMessage,
@@ -737,7 +751,7 @@ fun HomeScreen(
                                     ) { pageItems ->
                                         ArticleRowPage(
                                             items = pageItems,
-                                            rowsPerPage = effectiveArticlesPerPage,
+                                            rowsPerPage = effectiveFeedArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
                                             nowEpochMs = relativeTimeNowMs,
@@ -826,7 +840,7 @@ fun HomeScreen(
                                     HomePagedTabBody(
                                         items = activeArticles,
                                         currentPage = activePage,
-                                        pageSize = effectiveArticlesPerPage,
+                                        pageSize = effectiveLaterArticlesPerPage,
                                         isSyncing = isTabSyncing,
                                         syncProgress = displayedSyncProgress,
                                         syncingMessage = activeSyncingMessage,
@@ -836,7 +850,7 @@ fun HomeScreen(
                                     ) { pageItems ->
                                         ArticleRowPage(
                                             items = pageItems,
-                                            rowsPerPage = effectiveArticlesPerPage,
+                                            rowsPerPage = effectiveLaterArticlesPerPage,
                                             activeDownloads = activeDownloads,
                                             readingCharsPerMinute = articleCharsPerMinute,
                                             nowEpochMs = relativeTimeNowMs,

@@ -842,10 +842,10 @@ class ReaderViewModel(
         _uiState.update { it.copy(articleFilter = filter) }
     }
 
-    fun setArticlesPerPage(itemsPerPage: Int) {
+    fun setFeedArticlesPerPage(itemsPerPage: Int) {
         val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         _uiState.update { cur ->
-            val oldSize = cur.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+            val oldSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
             if (oldSize == clampedSize) return@update cur
             val reanchoredUnseen = HomePaginationHelper.clampPage(
                 page = (cur.feedUnseenPage * oldSize) / clampedSize,
@@ -857,6 +857,19 @@ class ReaderViewModel(
                 itemCount = cur.feedSeenArticles.size,
                 pageSize = clampedSize,
             )
+            cur.copy(
+                feedArticlesPerPage = clampedSize,
+                feedUnseenPage = reanchoredUnseen,
+                feedSeenPage = reanchoredSeen,
+            )
+        }
+    }
+
+    fun setLaterArticlesPerPage(itemsPerPage: Int) {
+        val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+        _uiState.update { cur ->
+            val oldSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+            if (oldSize == clampedSize) return@update cur
             val reanchoredLater = HomePaginationHelper.clampPage(
                 page = (cur.laterPage * oldSize) / clampedSize,
                 itemCount = cur.laterArticles.size,
@@ -868,18 +881,21 @@ class ReaderViewModel(
                 pageSize = clampedSize,
             )
             cur.copy(
-                articlesPerPage = clampedSize,
-                feedUnseenPage = reanchoredUnseen,
-                feedSeenPage = reanchoredSeen,
+                laterArticlesPerPage = clampedSize,
                 laterPage = reanchoredLater,
                 archivePage = reanchoredArchive,
             )
         }
     }
 
+    fun setArticlesPerPage(itemsPerPage: Int) {
+        setFeedArticlesPerPage(itemsPerPage)
+        setLaterArticlesPerPage(itemsPerPage)
+    }
+
     fun setFeedUnseenPage(targetPage: Int) {
         val state = _uiState.value
-        val feedPageSize = state.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+        val feedPageSize = state.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
         val (clampedTarget, sessionSeen) = feedSeenController.onFeedUnseenPageTurn(
             items = state.feedUnseenArticles,
             prevPage = state.feedUnseenPage,
@@ -1049,7 +1065,7 @@ class ReaderViewModel(
             val updatedLater = cur.laterArticles.filterNot { it.id == docId }
             val updatedArchive = cur.archiveArticles.filterNot { it.id == docId }
             val nextLastReadLaterId = if (cur.lastReadLaterArticleId == docId) null else cur.lastReadLaterArticleId
-            val articlePageSize = cur.articlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+            val articlePageSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
             cur.copy(
                 laterArticles = updatedLater,
                 archiveArticles = updatedArchive,
@@ -1171,7 +1187,7 @@ class ReaderViewModel(
         val requiredTab = if (slice == HomeSlice.ARCHIVE) TabSlot.LATER else TabSlot.FEED
         if (accountStore.bindingFor(requiredTab) == null || !canLoadMore || items.isEmpty()) return
         val boundaryPage = HomePaginationHelper.currentPage(state, slice)
-        val prevPageSize = HomePaginationHelper.pageSize(slice, state.articlesPerPage)
+        val prevPageSize = HomePaginationHelper.pageSize(state, slice)
         val prevPageCount = HomePaginationHelper.homePageCount(items.size, prevPageSize)
         val job = launchLoadMore() ?: return
         viewModelScope.launch {
@@ -1182,7 +1198,7 @@ class ReaderViewModel(
                 }
             }
             val latest = _uiState.value
-            val latestPageSize = HomePaginationHelper.pageSize(slice, latest.articlesPerPage)
+            val latestPageSize = HomePaginationHelper.pageSize(latest, slice)
             val newPageCount = HomePaginationHelper.homePageCount(itemsSelector(latest).size, latestPageSize)
             if (newPageCount > prevPageCount &&
                 HomePaginationHelper.activeSlice(latest) == slice &&

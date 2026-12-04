@@ -192,7 +192,13 @@ internal fun computeAdaptiveArticleRowsPerPage(
     val maxRows = requestedRowsPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val safeScale = fontScale.coerceAtLeast(0.85f)
     val minSlotDp = computeArticleMinSlotDp(safeScale)
-    val fit = ((availableHeightDp + 1f) / (minSlotDp + 1f)).toInt()
+    var fit = ((availableHeightDp + 1.01f) / (minSlotDp + 1f)).toInt()
+    while (fit < maxRows && availableHeightDp + 0.01f >= minSlotDp * (fit + 1) + fit.toFloat()) {
+        fit++
+    }
+    while (fit > 2 && availableHeightDp + 0.01f < minSlotDp * fit + (fit - 1).toFloat()) {
+        fit--
+    }
     return fit.coerceIn(2, maxRows)
 }
 

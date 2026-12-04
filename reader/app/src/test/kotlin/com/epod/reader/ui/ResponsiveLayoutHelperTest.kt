@@ -42,6 +42,7 @@ import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeAdaptiveArticleRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
+import com.epod.reader.ui.screens.computeArticleMinTwoLineNoSnippetSlotDp
 import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
 import com.epod.reader.ui.screens.computeContinuousScrollPage0CutoutTrimPx
@@ -1659,6 +1660,25 @@ class ResponsiveLayoutHelperTest {
                 ReaderViewModel.ARTICLES_PER_PAGE,
                 computeArticleItemsPerPage(availableHeightDp = badHeight, fontScale = 1.4f),
             )
+        }
+
+        // Exact boundary parity: computeAdaptiveArticleRowsPerPage must never drop below
+        // computeArticleItemsPerPage across [minFourRowHeightDp - 0.01f, minFourRowHeightDp)
+        for (scale in listOf(1.0f, 1.25f, 1.30f, 1.35f, 1.40f, 1.50f)) {
+            val minFourRowHeightDp = computeArticleMinTwoLineNoSnippetSlotDp(scale) * 4f + 3f
+            for (offset in listOf(-0.02f, -0.01f, -0.005f, 0f, 0.005f)) {
+                val h = minFourRowHeightDp + offset
+                val items = computeArticleItemsPerPage(availableHeightDp = h, fontScale = scale)
+                assertEquals(
+                    "Parity mismatch at scale=$scale height=$h (minFour=$minFourRowHeightDp)",
+                    items,
+                    computeAdaptiveArticleRowsPerPage(
+                        availableHeightDp = h,
+                        fontScale = scale,
+                        requestedRowsPerPage = items,
+                    ),
+                )
+            }
         }
     }
 }
