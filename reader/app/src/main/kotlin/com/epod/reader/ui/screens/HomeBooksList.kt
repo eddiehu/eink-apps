@@ -22,6 +22,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +59,7 @@ internal fun BooksSixRowListPage(
     activeDownloads: Set<String>,
     isInsideSeriesStack: Boolean,
     horizontalPadding: Dp = 12.dp,
+    continueReadingBookId: String? = null,
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
     onOpenSeriesStack: (String) -> Unit,
     onOpenBookDetails: (String) -> Unit,
@@ -92,6 +96,7 @@ internal fun BooksSixRowListPage(
                         verticalPadding = verticalPadding,
                         rowGap = rowGap,
                         horizontalPadding = horizontalPadding,
+                        continueReadingBookId = continueReadingBookId,
                         onOpenDocument = onOpenDocument,
                         onOpenSeriesStack = onOpenSeriesStack,
                         onOpenBookDetails = onOpenBookDetails,
@@ -120,6 +125,7 @@ internal fun BooksSixRowListPage(
                             verticalPadding = verticalPadding,
                             rowGap = rowGap,
                             horizontalPadding = horizontalPadding,
+                            continueReadingBookId = continueReadingBookId,
                             onOpenDocument = onOpenDocument,
                             onOpenSeriesStack = onOpenSeriesStack,
                             onOpenBookDetails = onOpenBookDetails,
@@ -147,12 +153,14 @@ internal fun BookListRow(
     onOpenBookDetails: (String) -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
+    continueReadingBookId: String? = null,
 ) {
     when (item) {
         is BookLibraryItem.SingleBook -> {
             SingleBookListRow(
                 book = item.book,
                 isDownloading = item.book.id in activeDownloads,
+                isContinueReading = item.book.id == continueReadingBookId,
                 isInsideSeriesStack = isInsideSeriesStack,
                 titleMaxLines = titleMaxLines,
                 verticalPadding = verticalPadding,
@@ -182,6 +190,7 @@ internal fun BookListRow(
 private fun SingleBookListRow(
     book: ReaderDocumentEntity,
     isDownloading: Boolean,
+    isContinueReading: Boolean,
     isInsideSeriesStack: Boolean,
     titleMaxLines: Int,
     verticalPadding: Dp,
@@ -213,8 +222,25 @@ private fun SingleBookListRow(
 
     Box(
         modifier = modifier
+            .then(
+                if (isContinueReading) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            color = colors.accent,
+                            topLeft = Offset.Zero,
+                            size = Size(4.dp.toPx(), size.height),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .eInkCombinedClickable(
-                contentDescription = displayTitle,
+                contentDescription = if (isContinueReading) {
+                    EInkFormatters.formatContinueReadingContentDescription(book, isDownloading)
+                } else {
+                    displayTitle
+                },
                 onLongClick = onOpenDetails,
                 onClick = onOpenBook,
             )
@@ -232,15 +258,37 @@ private fun SingleBookListRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
             ) {
-                BasicText(
-                    text = displayTitle,
-                    style = EInkTypography.rowTitle.copy(
-                        color = colors.ink,
-                        fontFeatureSettings = if (isInsideSeriesStack && indexLabel.isNotEmpty()) "tnum" else null,
-                    ),
-                    maxLines = titleMaxLines.coerceIn(1, 2),
-                    overflow = TextOverflow.Ellipsis,
+                val titleStyle = EInkTypography.rowTitle.copy(
+                    color = colors.ink,
+                    fontFeatureSettings = if (isInsideSeriesStack && indexLabel.isNotEmpty()) "tnum" else null,
                 )
+                if (isContinueReading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BasicText(
+                            text = displayTitle,
+                            style = titleStyle,
+                            maxLines = titleMaxLines.coerceIn(1, 2),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        ContinueReadingBadge(
+                            horizontalPadding = 5.dp,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                        )
+                    }
+                } else {
+                    BasicText(
+                        text = displayTitle,
+                        style = titleStyle,
+                        maxLines = titleMaxLines.coerceIn(1, 2),
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

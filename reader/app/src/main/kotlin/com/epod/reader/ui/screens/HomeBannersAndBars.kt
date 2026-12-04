@@ -42,10 +42,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.BackArrowGlyph
-import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -59,7 +60,6 @@ import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.eInkCombinedClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -71,8 +71,10 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookLibraryOrganizer
 import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
@@ -82,7 +84,6 @@ import com.epod.reader.ui.HomeScrollPosition
 import com.epod.reader.ui.HomeSlice
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.OpenBookGlyph
 import com.epod.reader.ui.components.SortArrowsGlyph
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -474,70 +475,29 @@ internal fun HomeBottomTabBar(
 }
 
 @Composable
-internal fun HomeContinueReadingBar(
-    doc: ReaderDocumentEntity,
-    isDownloading: Boolean,
-    horizontalPadding: Dp = 12.dp,
-    onOpenDocument: () -> Unit,
-    onOpenDetails: (() -> Unit)? = null,
+internal fun ContinueReadingBadge(
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 5.dp,
+    fontSize: TextUnit = 10.sp,
+    lineHeight: TextUnit = 13.sp,
 ) {
     val colors = EInkTheme.colors
-    val contentDescription = EInkFormatters.formatContinueReadingContentDescription(doc, isDownloading)
-    val clickModifier = if (onOpenDetails != null) {
-        Modifier.eInkCombinedClickable(
-            contentDescription = contentDescription,
-            onLongClick = onOpenDetails,
-            onClick = onOpenDocument,
-        )
-    } else {
-        Modifier.eInkClickable(
-            contentDescription = contentDescription,
-            onClick = onOpenDocument,
-        )
-    }
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 42.dp)
-            .background(colors.surface)
-            .then(clickModifier)
-            .padding(horizontal = horizontalPadding, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .background(colors.accent)
+            .padding(horizontal = horizontalPadding, vertical = 1.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 30.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OpenBookGlyph(
-                color = colors.ink,
-                modifier = Modifier.size(16.dp),
-            )
-            BasicText(
-                text = EInkFormatters.formatContinueReadingTitle(doc),
-                style = EInkTypography.button.copy(color = colors.ink),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            BasicText(
-                text = EInkFormatters.formatContinueReadingStatusLabel(doc, isDownloading),
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-            ChevronGlyph(
-                color = colors.inkSecondary,
-                directionLeft = false,
-                modifier = Modifier.size(12.dp),
-            )
-        }
+        BasicText(
+            text = "CONTINUE",
+            style = EInkTypography.caption.copy(
+                color = colors.onAccent,
+                fontWeight = FontWeight.Bold,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -669,17 +629,29 @@ internal fun UnconfiguredTabOnboarding(
     }
 }
 
-@Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-internal fun BooksContinueReadingHomeKompaktPreview() {
+private fun BooksContinueReadingPreviewContent(bookViewMode: BookViewMode) {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_legacy"),
         provider = ProviderType.READWISE,
         displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
         credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
     )
-    val expanseBook = ReaderDocumentEntity(
+    val expanseBook1 = ReaderDocumentEntity(
         id = "b1",
+        tabSlot = TabSlot.BOOKS.name,
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.ARCHIVE,
+        shelf = "finished",
+        title = "Leviathan Wakes",
+        author = "James S. A. Corey",
+        seriesName = "The Expanse",
+        seriesIndex = 1f,
+        readingProgress = 1f,
+        isDownloaded = false,
+    )
+    val expanseBook2 = ReaderDocumentEntity(
+        id = "b2",
         tabSlot = TabSlot.BOOKS.name,
         kind = DocumentKinds.BOOK,
         location = DocumentLocations.LATER,
@@ -691,20 +663,21 @@ internal fun BooksContinueReadingHomeKompaktPreview() {
         readingProgress = 0.42f,
         isDownloaded = true,
     )
-    val stack = BookLibraryItem.SeriesStack(
-        seriesKey = "the expanse",
+    val expanseBook3 = ReaderDocumentEntity(
+        id = "b3",
+        tabSlot = TabSlot.BOOKS.name,
+        kind = DocumentKinds.BOOK,
+        location = DocumentLocations.LATER,
+        shelf = "want_to_read",
+        title = "Abaddon's Gate",
+        author = "James S. A. Corey",
         seriesName = "The Expanse",
-        books = listOf(expanseBook),
-        representativeBook = expanseBook,
-        totalCount = 9,
-        doneCount = 1,
-        readingCount = 1,
-        hasReadingBook = true,
-        activityTimestampMs = 100L,
-        addedAtMs = 100L,
+        seriesIndex = 3f,
+        readingProgress = 0f,
+        isDownloaded = false,
     )
     val singleBook = ReaderDocumentEntity(
-        id = "b2",
+        id = "b4",
         tabSlot = TabSlot.BOOKS.name,
         kind = DocumentKinds.BOOK,
         location = DocumentLocations.LATER,
@@ -716,9 +689,14 @@ internal fun BooksContinueReadingHomeKompaktPreview() {
         readingProgress = 0f,
         isDownloaded = true,
     )
-    val single = BookLibraryItem.SingleBook(
-        book = singleBook,
-        seriesKey = "kingkiller",
+    val books = listOf(expanseBook1, expanseBook2, expanseBook3, singleBook)
+    val organized = BookLibraryOrganizer.organizeWithShelfCounts(
+        books = books,
+        shelf = BookShelfFilter.ACTIVE,
+        sortOption = BookSortOption.RECENT_ACTIVITY,
+        pinReadingFirst = true,
+        stackSeries = true,
+        continueReadingBookId = expanseBook2.id,
     )
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         HomeScreen(
@@ -726,14 +704,11 @@ internal fun BooksContinueReadingHomeKompaktPreview() {
             articleFilter = ArticleFilter.LATER,
             laterArticles = emptyList(),
             archiveArticles = emptyList(),
-            books = listOf(expanseBook, singleBook),
-            organizedBooks = listOf(stack, single),
-            continueReadingBook = expanseBook,
-            bookShelfCounts = mapOf(
-                BookShelfFilter.ALL to 2,
-                BookShelfFilter.ACTIVE to 2,
-                BookShelfFilter.DONE to 0,
-            ),
+            books = books,
+            organizedBooks = organized.items,
+            continueReadingBook = expanseBook2,
+            bookViewMode = bookViewMode,
+            bookShelfCounts = organized.shelfCounts,
             laterPage = 0,
             archivePage = 0,
             booksPage = 0,
@@ -760,7 +735,18 @@ internal fun BooksContinueReadingHomeKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-internal fun LaterContinueReadingHomeKompaktPreview() {
+internal fun BooksContinueReadingHomeKompaktPreview() {
+    BooksContinueReadingPreviewContent(bookViewMode = BookViewMode.GRID)
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun BooksListContinueReadingKompaktPreview() {
+    BooksContinueReadingPreviewContent(bookViewMode = BookViewMode.LIST)
+}
+
+@Composable
+private fun LaterContinueReadingPreviewContent(uiFontScalePercent: Int = 100) {
     val rwAcc = AccountRecord(
         id = AccountId("readwise_legacy"),
         provider = ProviderType.READWISE,
@@ -824,7 +810,10 @@ internal fun LaterContinueReadingHomeKompaktPreview() {
             isDownloaded = false,
         ),
     )
-    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+    EInkTheme(
+        nightModeSetting = NightModeSetting.OFF,
+        uiFontScalePercent = uiFontScalePercent,
+    ) {
         HomeScreen(
             selectedTab = HomeTab.LATER,
             articleFilter = ArticleFilter.LATER,
@@ -854,6 +843,18 @@ internal fun LaterContinueReadingHomeKompaktPreview() {
             loadCoverBitmap = { null },
         )
     }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun LaterContinueReadingHomeKompaktPreview() {
+    LaterContinueReadingPreviewContent(uiFontScalePercent = 100)
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun LaterContinueReadingLargeUiFontKompaktPreview() {
+    LaterContinueReadingPreviewContent(uiFontScalePercent = 140)
 }
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)

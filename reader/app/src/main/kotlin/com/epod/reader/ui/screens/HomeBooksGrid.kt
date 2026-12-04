@@ -25,6 +25,9 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +59,7 @@ internal fun BooksTwoByTwoGridPage(
     onOpenBookDetails: (String) -> Unit,
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
+    continueReadingBookId: String? = null,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useSingleRow = shouldUseCompactLandscapeBookRow(
@@ -82,6 +86,7 @@ internal fun BooksTwoByTwoGridPage(
                                     item = item,
                                     nonEInkMode = nonEInkMode,
                                     activeDownloads = activeDownloads,
+                                    continueReadingBookId = continueReadingBookId,
                                     onOpenDocument = onOpenDocument,
                                     onOpenSeriesStack = onOpenSeriesStack,
                                     onOpenBookDetails = onOpenBookDetails,
@@ -120,6 +125,7 @@ internal fun BooksTwoByTwoGridPage(
                                             item = item,
                                             nonEInkMode = nonEInkMode,
                                             activeDownloads = activeDownloads,
+                                            continueReadingBookId = continueReadingBookId,
                                             onOpenDocument = onOpenDocument,
                                             onOpenSeriesStack = onOpenSeriesStack,
                                             onOpenBookDetails = onOpenBookDetails,
@@ -148,6 +154,7 @@ internal fun BookGridItemCell(
     peekCachedCover: (String) -> Bitmap?,
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     scrollable: Boolean = false,
+    continueReadingBookId: String? = null,
 ) {
     when (item) {
         is BookLibraryItem.SingleBook -> {
@@ -155,6 +162,7 @@ internal fun BookGridItemCell(
                 book = item.book,
                 nonEInkMode = nonEInkMode,
                 isDownloading = item.book.id in activeDownloads,
+                isContinueReading = item.book.id == continueReadingBookId,
                 onClick = { onOpenDocument(item.book) },
                 onLongClick = { onOpenBookDetails(item.book.id) },
                 peekCachedCover = peekCachedCover,
@@ -186,10 +194,16 @@ internal fun BookGridCell(
     loadCoverBitmap: suspend (ReaderDocumentEntity) -> Bitmap?,
     scrollable: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    isContinueReading: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val coverBorderWidth = style.subtleBorderWidth
+    val coverBorderWidth = if (isContinueReading) {
+        (style.controlBorderWidth + 0.5.dp).coerceAtLeast(2.dp)
+    } else {
+        style.subtleBorderWidth
+    }
+    val coverBorderColor = if (isContinueReading) colors.accent else colors.border
     val coverBitmap by produceState<Bitmap?>(
         initialValue = peekCachedCover(book.id),
         key1 = book.id,
@@ -204,7 +218,11 @@ internal fun BookGridCell(
         modifier = Modifier
             .then(if (scrollable) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
             .eInkCombinedClickable(
-                contentDescription = book.title.ifBlank { "Untitled Book" },
+                contentDescription = if (isContinueReading) {
+                    EInkFormatters.formatContinueReadingContentDescription(book, isDownloading)
+                } else {
+                    book.title.ifBlank { "Untitled Book" }
+                },
                 onLongClick = onLongClick,
                 onClick = onClick,
             ),
@@ -230,7 +248,7 @@ internal fun BookGridCell(
                 modifier = Modifier
                     .aspectRatio(2f / 3f, matchHeightConstraintsFirst = !scrollable)
                     .then(if (scrollable) Modifier.fillMaxSize() else Modifier)
-                    .border(width = coverBorderWidth, color = colors.border)
+                    .border(width = coverBorderWidth, color = coverBorderColor)
                     // Never invert covers in Night Mode; keep paper-white backing on E-Ink and surfaceSubtle in tonal mode
                     .background(if (coverBitmap != null) loadedCoverBg else colors.surface),
                 contentAlignment = Alignment.Center,
@@ -258,6 +276,49 @@ internal fun BookGridCell(
                             .align(Alignment.TopStart)
                             .padding(4.dp),
                     )
+                }
+                if (isContinueReading) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                start = coverBorderWidth,
+                                end = coverBorderWidth,
+                                bottom = coverBorderWidth,
+                            )
+                            .then(
+                                if (!style.isTonal) {
+                                    Modifier
+                                        .drawBehind {
+                                            drawRect(
+                                                color = colors.background,
+                                                topLeft = Offset.Zero,
+                                                size = Size(size.width, 1.dp.toPx()),
+                                            )
+                                        }
+                                        .padding(top = 1.dp)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .background(colors.accent)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BasicText(
+                            text = "CONTINUE",
+                            style = EInkTypography.caption.copy(
+                                color = colors.onAccent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

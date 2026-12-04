@@ -1481,14 +1481,14 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
-    fun articleRowLayout_withContinueReadingBarOnKompakt_fitsFourRowsWithoutOverflow() {
-        // Continue Reading bar adds 1.5dp EInkDivider + 42dp HomeContinueReadingBar = 43.5dp
-        val continueBarHeightDp = 43.5f
-        val previewAfterBar = 437.33f - continueBarHeightDp // 393.83f
-        val gestureNavAfterBar = 413.33f - continueBarHeightDp // 369.83f
-        val threeButtonNavAfterBar = 365.33f - continueBarHeightDp // 321.83f
+    fun articleRowLayout_compactViewportOnKompakt_fitsFourRowsWithoutOverflow() {
+        // Reduced compact viewports (e.g. 3-button nav or sync banners subtracting ~43.5dp) still fit 4 rows
+        val reducedChromeDp = 43.5f
+        val previewCompact = 437.33f - reducedChromeDp // 393.83f
+        val gestureNavCompact = 413.33f - reducedChromeDp // 369.83f
+        val threeButtonNavAfterBar = 365.33f - reducedChromeDp // 321.83f
 
-        for (heightDp in listOf(previewAfterBar, gestureNavAfterBar)) {
+        for (heightDp in listOf(previewCompact, gestureNavCompact)) {
             assertEquals(4, computeArticleItemsPerPage(availableHeightDp = heightDp, fontScale = 1.0f))
             assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = heightDp, fontScale = 1.0f))
             val spec = computeArticleRowLayout(availableHeightDp = heightDp, fontScale = 1.0f, rowsPerPage = 4)

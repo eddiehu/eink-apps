@@ -30,6 +30,7 @@ import com.epod.reader.ui.screens.ArticleRowPageNavyDarkKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageSepiaLargeFontKompaktPreview
 import com.epod.reader.ui.screens.BookDetailsSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksContinueReadingHomeKompaktPreview
+import com.epod.reader.ui.screens.BooksListContinueReadingKompaktPreview
 import com.epod.reader.ui.screens.BooksSixRowListPageKompaktPreview
 import com.epod.reader.ui.screens.BooksSortAndViewSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPageKompaktPreview
@@ -39,6 +40,7 @@ import com.epod.reader.ui.screens.ConnectReadwiseKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseMismatchKompaktPreview
 import com.epod.reader.ui.screens.FinalPageInlineActionBarKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
+import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
@@ -286,8 +288,18 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
+    fun booksListContinueReadingKompakt() = captureFullScreen {
+        BooksListContinueReadingKompaktPreview()
+    }
+
+    @Test
     fun laterContinueReadingHomeKompakt() = captureFullScreen {
         LaterContinueReadingHomeKompaktPreview()
+    }
+
+    @Test
+    fun laterContinueReadingLargeUiFontKompakt() = captureFullScreen {
+        LaterContinueReadingLargeUiFontKompaktPreview()
     }
 
     @Test

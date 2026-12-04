@@ -12,7 +12,7 @@
 - **Sync/Auth**:
   - Home;`DefaultAccountStore`+`DefaultBackendRegistry`+`StrictTransportGuardInterceptor`(HTTPS/LAN).Locks:`tabSync->tabFlush->outboxDb`,`googleProbe->sem(4)->diskWrite`;64DL.
   - Room v8(`sync_outbox,isFullTextFetched`),tx/dedupe;`ARCHIVE/SET_BOOK` drop prog;`NonCancellable` del.
-  - `TabSyncState`(`needsReauth`):boot feed30d/arch200;24h Later/Books,delta(+Books FG/!trunc),+100p;DL Later/Books/covers,Range EPUB(noS3/404);500/14d RSS,25/7d Arch/Books;4h `FeedSyncScheduler`;`ensureIntegrity`.
+  - `TabSyncState`(`needsReauth`):boot feed30d/arch200;24h Later/Books,delta(+Books FG/!trunc),+100p;DL Later/Books/covers,Range EPUB(noS3/404);500/14d RSS,25/7d Arch/Books;4h `FeedSyncScheduler`;`ensureIntegrity`;silent offline/transient errors+reconnect auto-retry.
   - Favicons(`ARTICLE`):src->s2(30d)->mono;`IcoDecoder`+Transcoder(<=512px/256KB,<=64px `.mono/.color_icon.png`);Cache(1MB/1k,24h `.fail`,epoch,40 prefetch).
 
 ## Engine
@@ -22,4 +22,4 @@
 ## UI
 - **Pace/Sessions**:Later/Books EWMA(400..4k,2.5..180s,120ch;Feed=Later).JSON(3m/10m/<60s);`anchoredProgress`(`footnoteReturnAnchor` locks),15s SQLite,defer Home.
 - **Start/Keys**:Splash->VM+`reportFullyDrawn`,Autofill(`connectSourceAuthCommitSeq`).Cutout(+6/4dp,`readerOverlayTopInset`);Vol `isPaginated`(+FootnoteBox/TableViewer);Back:footnote/link/tableViewer->sheets->returnAnchor;Toc `resolveActiveReaderCharOffset`.
-- **UI**:680dp Main/TOC,600dp Settings/Accts,36dp gutter,2-4col Books.Home:Onboarding,Error/SyncBanners,ArticleRowPage;Later(`addedAtMs DESC`,Archive `sortTimestampMs DESC`);18dp FaviconBadge(RESUMED,no invert);ContinueBar(Later `lastReadLaterArticleId`/Books `lastReadBookId`);Books Shelf/Sort/SeriesStack/DetailsSheet.Connect/Accts:Auth/TABS/`DestructiveConfirmRow`.Reader:!showOverlay/modal,CollapsibleChrome(unified TopBar:Back+right actions/Confirm,scroll-docked at top,no bottom bar),`findPageTapHit`(FootnoteBox,ReturnPill,LinkSheet,EmbedCanvas,TableCanvas[HScroll],TableViewerSheet[E-Ink paging+Pin1,Non-E-Ink 2D sticky]),FormattingSheet(FontPicker,BookStyles),Settings.
+- **UI**:680dp Main/TOC,600dp Settings/Accts,36dp gutter,2-4col Books.Home:Onboarding,Reauth/SyncBanners,ArticleRowPage;Later(`addedAtMs DESC`,Archive `sortTimestampMs DESC`);18dp FaviconBadge(RESUMED,no invert);Pinned#1Continue(Later stripe+`ContinueReadingBadge`,Books Grid border+strip/List stripe+badge);Books Shelf/Sort/SeriesStack/DetailsSheet.Connect/Accts:Auth/TABS/`DestructiveConfirmRow`.Reader:!showOverlay/modal,CollapsibleChrome(unified TopBar:Back+right actions/Confirm,scroll-docked at top,no bottom bar),`findPageTapHit`(FootnoteBox,ReturnPill,LinkSheet,EmbedCanvas,TableCanvas[HScroll],TableViewerSheet[E-Ink paging+Pin1,Non-E-Ink 2D sticky]),FormattingSheet(FontPicker,BookStyles),Settings.

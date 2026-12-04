@@ -33,7 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -361,10 +365,25 @@ private fun HomeClickableRowShell(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
     contentDescription: String? = null,
+    showStartAccentStripe: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val accentColor = EInkTheme.colors.accent
     Box(
         modifier = modifier
+            .then(
+                if (showStartAccentStripe) {
+                    Modifier.drawBehind {
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero,
+                            size = Size(4.dp.toPx(), size.height),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .eInkClickable(contentDescription = contentDescription, onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
@@ -387,6 +406,7 @@ internal fun ArticleRowPage(
     readingCharsPerMinute: Float,
     nowEpochMs: Long = System.currentTimeMillis(),
     metaFormatter: (ReaderDocumentEntity, Boolean, Float, Long) -> ArticleCardMeta,
+    continueReadingDocId: String? = null,
     sessionSeenIds: Set<String> = emptySet(),
     showSeenState: Boolean = false,
     horizontalPadding: Dp = 12.dp,
@@ -483,6 +503,8 @@ internal fun ArticleRowPage(
                         doc = doc,
                         meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
                         isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
+                        isContinueReading = doc.id == continueReadingDocId,
+                        isDownloading = doc.id in activeDownloads,
                         titleMaxLines = titleMaxLines,
                         snippetMaxLines = snippetMaxLines,
                         singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
@@ -510,6 +532,8 @@ internal fun ArticleRowPage(
                     doc = doc,
                     meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
                     isSeenDisplay = showSeenState && (doc.isSeen || doc.id in sessionSeenIds),
+                    isContinueReading = doc.id == continueReadingDocId,
+                    isDownloading = doc.id in activeDownloads,
                     titleMaxLines = titleMaxLines,
                     snippetMaxLines = snippetMaxLines,
                     singleLineTitleSnippetMaxLines = singleLineTitleSnippetMaxLines,
@@ -542,6 +566,8 @@ internal fun ScrollableArticleRow(
     loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap?,
     onOpenDocument: () -> Unit,
     modifier: Modifier = Modifier,
+    isContinueReading: Boolean = false,
+    isDownloading: Boolean = false,
 ) {
     val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
         FaviconKeyResolver.resolve(doc)
@@ -569,6 +595,8 @@ internal fun ScrollableArticleRow(
         doc = doc,
         meta = meta,
         isSeenDisplay = isSeenDisplay,
+        isContinueReading = isContinueReading,
+        isDownloading = isDownloading,
         titleMaxLines = 2,
         snippetMaxLines = 2,
         verticalPadding = 10.dp,
@@ -600,6 +628,8 @@ internal fun ArticleRow(
     singleLineTitleSnippetMaxLines: Int = snippetMaxLines,
     titleMaxWidthPx: Int = 0,
     textMeasurer: TextMeasurer? = null,
+    isContinueReading: Boolean = false,
+    isDownloading: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val metaTextStyle = EInkTypography.caption.copy(
@@ -652,6 +682,12 @@ internal fun ArticleRow(
         onClick = onOpenDocument,
         modifier = modifier,
         horizontalPadding = horizontalPadding,
+        contentDescription = if (isContinueReading) {
+            EInkFormatters.formatContinueReadingContentDescription(doc, isDownloading)
+        } else {
+            null
+        },
+        showStartAccentStripe = isContinueReading,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -685,15 +721,24 @@ internal fun ArticleRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
-            val dateLabel = meta.dateLabel
-            if (!dateLabel.isNullOrEmpty()) {
+            if (isContinueReading) {
                 Spacer(modifier = Modifier.width(8.dp))
-                BasicText(
-                    text = dateLabel,
-                    style = metaTextStyle,
-                    maxLines = 1,
-                    softWrap = false,
+                ContinueReadingBadge(
+                    horizontalPadding = 5.dp,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
                 )
+            } else {
+                val dateLabel = meta.dateLabel
+                if (!dateLabel.isNullOrEmpty()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    BasicText(
+                        text = dateLabel,
+                        style = metaTextStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
         BasicText(

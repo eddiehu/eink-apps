@@ -448,8 +448,7 @@ fun HomeScreen(
                 }
             }.value
             val useScrollableList = isTabConfigured && nonEInkMode && !currentListIsEmpty
-            val showErrorBanner = isTabConfigured &&
-                (tabNeedsReauth || (!tabSyncError.isNullOrBlank() && !currentListIsEmpty))
+            val showErrorBanner = isTabConfigured && tabNeedsReauth
             val activeIsNearTopState = remember(activeScrollState) {
                 derivedStateOf {
                     when (activeScrollState) {
@@ -538,26 +537,6 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .background(colors.background),
                     ) {
-                        val continueReadingDoc = when (selectedTab) {
-                            HomeTab.LATER -> continueReadingLaterArticle
-                            HomeTab.BOOKS -> continueReadingBook
-                            HomeTab.FEED -> null
-                        }
-                        if (isTabConfigured && continueReadingDoc != null) {
-                            EInkDivider(thickness = style.subtleBorderWidth)
-                            HomeContinueReadingBar(
-                                doc = continueReadingDoc,
-                                isDownloading = continueReadingDoc.id in activeDownloads,
-                                horizontalPadding = rowHorizPadDp,
-                                onOpenDocument = { onOpenDocument(continueReadingDoc) },
-                                onOpenDetails = if (selectedTab == HomeTab.BOOKS) {
-                                    { onOpenBookDetails(continueReadingDoc.id) }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-
                         EInkDivider(thickness = style.barDividerWidth)
                         HomeBottomTabBar(
                             selectedTab = selectedTab,
@@ -640,7 +619,7 @@ fun HomeScreen(
                                     else -> null
                                 }
                                 val emptyMessage = when {
-                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
+                                    tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
                                     feedFilter == FeedFilter.UNSEEN -> "All caught up.\nPull down to refresh."
                                     else -> "No seen feed items.\nPull down to refresh."
                                 }
@@ -653,7 +632,7 @@ fun HomeScreen(
                                             emptyMessage = emptyMessage,
                                         )
                                     } else {
-                                        val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && !tabNeedsReauth && tabSyncError == null) {
+                                        val scrollableNearEnd = if (feedFilter == FeedFilter.SEEN && !tabNeedsReauth) {
                                             onAdvancePastFinalFeedSeenPage
                                         } else {
                                             null
@@ -786,9 +765,14 @@ fun HomeScreen(
                                     null
                                 }
                                 val emptyMessage = when {
-                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
+                                    tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
                                     articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
                                     else -> "Archive is empty.\nPull down to refresh."
+                                }
+                                val activeLaterContinueId = if (articleFilter == ArticleFilter.LATER) {
+                                    continueReadingLaterArticle?.id
+                                } else {
+                                    null
                                 }
                                 if (nonEInkMode) {
                                     if (activeArticles.isEmpty()) {
@@ -810,7 +794,7 @@ fun HomeScreen(
                                                     onPullToRefresh = onSyncNow,
                                                     isRefreshing = isRefreshingIndicator,
                                                     refreshBarTopOffsetPx = visibleTopBarBottomPx,
-                                                    onNearEnd = if (!tabNeedsReauth && tabSyncError == null) swipePastEndHandler else null,
+                                                    onNearEnd = if (!tabNeedsReauth) swipePastEndHandler else null,
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
@@ -823,6 +807,8 @@ fun HomeScreen(
                                                             nowEpochMs = relativeTimeNowMs,
                                                         ),
                                                         isSeenDisplay = false,
+                                                        isContinueReading = doc.id == activeLaterContinueId,
+                                                        isDownloading = doc.id in activeDownloads,
                                                         horizontalPadding = rowHorizPadDp,
                                                         nonEInkMode = nonEInkMode,
                                                         isScreenInteractive = isScreenInteractive,
@@ -857,6 +843,7 @@ fun HomeScreen(
                                             metaFormatter = { d, isDl, cpm, nowMs ->
                                                 EInkFormatters.formatArticleCardMeta(d, isDl, cpm, nowMs)
                                             },
+                                            continueReadingDocId = activeLaterContinueId,
                                             showSeenState = false,
                                             horizontalPadding = rowHorizPadDp,
                                             nonEInkMode = nonEInkMode,
@@ -872,10 +859,18 @@ fun HomeScreen(
 
                             HomeTab.BOOKS -> {
                                 val emptyMessage = when {
-                                    !tabSyncError.isNullOrBlank() -> "Sync failed: $tabSyncError\nPull down to retry."
+                                    tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
                                     books.isEmpty() || bookShelfFilter == BookShelfFilter.ALL -> "No EPUB books.\nPull down to refresh."
                                     bookShelfFilter == BookShelfFilter.DONE -> "No finished or DNF books."
                                     else -> "No active books.\nCheck All or Done shelf, or pull down to refresh."
+                                }
+                                val activeBookContinueId = if (
+                                    !isInsideSeriesStack &&
+                                    bookShelfFilter != BookShelfFilter.DONE
+                                ) {
+                                    continueReadingBook?.id
+                                } else {
+                                    null
                                 }
                                 val onBooksTabPageChange = if (isInsideSeriesStack) {
                                     onSeriesBooksPageChange
@@ -912,6 +907,7 @@ fun HomeScreen(
                                                         verticalPadding = 10.dp,
                                                         rowGap = 3.dp,
                                                         horizontalPadding = rowHorizPadDp,
+                                                        continueReadingBookId = activeBookContinueId,
                                                         onOpenDocument = onOpenDocument,
                                                         onOpenSeriesStack = onOpenSeriesStack,
                                                         onOpenBookDetails = onOpenBookDetails,
@@ -953,6 +949,7 @@ fun HomeScreen(
                                                             peekCachedCover = peekCachedCover,
                                                             loadCoverBitmap = loadCoverBitmap,
                                                             scrollable = true,
+                                                            continueReadingBookId = activeBookContinueId,
                                                         )
                                                     }
                                                 }
@@ -993,6 +990,7 @@ fun HomeScreen(
                                                                 onOpenBookDetails = onOpenBookDetails,
                                                                 peekCachedCover = peekCachedCover,
                                                                 loadCoverBitmap = loadCoverBitmap,
+                                                                continueReadingBookId = activeBookContinueId,
                                                             )
                                                         }
                                                     }
@@ -1004,6 +1002,7 @@ fun HomeScreen(
                                                         activeDownloads = activeDownloads,
                                                         isInsideSeriesStack = isInsideSeriesStack,
                                                         horizontalPadding = rowHorizPadDp,
+                                                        continueReadingBookId = activeBookContinueId,
                                                         onOpenDocument = onOpenDocument,
                                                         onOpenSeriesStack = onOpenSeriesStack,
                                                         onOpenBookDetails = onOpenBookDetails,
