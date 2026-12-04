@@ -1307,8 +1307,10 @@ class SyncCoordinator(
         flushImmediately: Boolean = true,
     ) = mutationDelegate.markArticlesSeen(docIds, flushImmediately)
 
-    suspend fun markArticleUnseen(docId: String) =
-        mutationDelegate.markArticleUnseen(docId)
+    suspend fun markArticleUnseen(
+        docId: String,
+        flushImmediately: Boolean = true,
+    ) = mutationDelegate.markArticleUnseen(docId, flushImmediately)
 
     suspend fun archiveArticle(docId: String) =
         mutationDelegate.archiveArticle(docId)

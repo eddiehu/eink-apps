@@ -163,6 +163,7 @@ internal class ReaderDocumentOpenHelper(
             val updated = it.copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
+                homeToastMessage = null,
                 lastReadBookId = if (isActiveBook) doc.id else it.lastReadBookId,
                 lastReadLaterArticleId = if (isActiveLater) doc.id else it.lastReadLaterArticleId,
                 laterArticles = nextLaterArticles,
@@ -1409,11 +1410,11 @@ internal class ReaderDocumentOpenHelper(
         if (!doc.isFeed) return
         cancelReaderJobsAndCaches()
         sessionController.onFeedArticleMarkedUnseen()
-        val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = true)
+        val sessionSeen = feedSeenController.markSingleArticleUnseen(
+            docId = doc.id,
+            flushImmediately = true,
+        )
         resetReaderToHomeState { it.copy(sessionSeenIds = sessionSeen) }
-        scope.launch {
-            syncCoordinator.markArticleUnseen(doc.id)
-        }
     }
 
     fun closeReaderToHome() {

@@ -40,6 +40,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
@@ -47,12 +48,14 @@ import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
+import com.epod.eink.ui.components.rememberEInkInlineActionState
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -126,7 +129,9 @@ fun HomeScreen(
         HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
     accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
     tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    laterCapabilities: BackendCapabilities = BackendCapabilities(supportsArchive = true, supportsFavorites = true),
     allDescriptors: List<BackendDescriptor> = emptyList(),
+    homeToastMessage: String? = null,
     isLoadingMoreFeed: Boolean = false,
     isLoadingMoreArchive: Boolean = false,
     onSelectTab: (HomeTab) -> Unit,
@@ -143,6 +148,10 @@ fun HomeScreen(
     onAdvancePastFinalFeedSeenPage: () -> Unit = {},
     onMarkFeedArticlesSeenOnScroll: (List<String>) -> Unit = {},
     onMarkAllFeedUnseenSeen: () -> Unit = {},
+    onToggleFeedSeen: (ReaderDocumentEntity) -> Unit = {},
+    onSaveFeedToLater: (ReaderDocumentEntity) -> Unit = {},
+    onToggleLaterArchive: (ReaderDocumentEntity) -> Unit = {},
+    onToggleLaterFavorite: (ReaderDocumentEntity) -> Unit = {},
     onLaterPageChange: (Int) -> Unit,
     onArchivePageChange: (Int) -> Unit,
     onAdvancePastFinalArchivePage: () -> Unit = {},
@@ -177,6 +186,7 @@ fun HomeScreen(
     loadFaviconBitmap: suspend (ReaderDocumentEntity) -> FaviconBitmap? = { null },
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -464,7 +474,8 @@ fun HomeScreen(
                     pickerState.activePicker != null ||
                     showTopSyncBanner ||
                     selectedBookForDetails != null ||
-                    showBooksSortSheet,
+                    showBooksSortSheet ||
+                    inlineActionState.isAnyActive,
                 canScroll = activeCanScroll,
                 isNearTop = { activeIsNearTopState.value },
                 resetKey = listOf(
@@ -477,6 +488,44 @@ fun HomeScreen(
                     isTabConfigured,
                 ),
             )
+            val activeInlineItemKeys = remember(selectedTab, activeFeedItems, activeArticles) {
+                when (selectedTab) {
+                    HomeTab.FEED -> activeFeedItems.mapTo(HashSet(activeFeedItems.size)) { it.id }
+                    HomeTab.LATER -> activeArticles.mapTo(HashSet(activeArticles.size)) { it.id }
+                    HomeTab.BOOKS -> emptySet()
+                }
+            }
+            var lastInlineResetKey by remember {
+                mutableStateOf(listOf(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode))
+            }
+            LaunchedEffect(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode) {
+                val currentKey = listOf(selectedTab, feedFilter, articleFilter, activePage, nonEInkMode)
+                if (currentKey != lastInlineResetKey) {
+                    lastInlineResetKey = currentKey
+                    inlineActionState.dismiss()
+                }
+            }
+            LaunchedEffect(activeListState) {
+                val listState = activeListState ?: return@LaunchedEffect
+                snapshotFlow { listState.isScrollInProgress }
+                    .distinctUntilChanged()
+                    .collect { scrolling ->
+                        if (scrolling) {
+                            inlineActionState.dismiss()
+                        }
+                    }
+            }
+            LaunchedEffect(selectedTab, activeInlineItemKeys) {
+                val activeKey = inlineActionState.activeKey
+                if (activeKey != null && activeKey !in activeInlineItemKeys) {
+                    inlineActionState.dismiss()
+                }
+            }
+            val latestOnToggleFeedSeen by rememberUpdatedState(onToggleFeedSeen)
+            val latestOnSaveFeedToLater by rememberUpdatedState(onSaveFeedToLater)
+            val latestOnToggleLaterArchive by rememberUpdatedState(onToggleLaterArchive)
+            val latestOnToggleLaterFavorite by rememberUpdatedState(onToggleLaterFavorite)
+            val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
             val latestOnFeedArticlesPerPageChange by rememberUpdatedState(onFeedArticlesPerPageChange)
             val latestOnLaterArticlesPerPageChange by rememberUpdatedState(onLaterArticlesPerPageChange)
 
@@ -512,13 +561,25 @@ fun HomeScreen(
                             useEqualToggleWeights = useEqualToggleWeights,
                             topBarHorizPadDp = topBarHorizPadDp,
                             pickerState = pickerState,
-                            onSelectFeedFilter = onSelectFeedFilter,
-                            onSelectArticleFilter = onSelectArticleFilter,
+                            onSelectFeedFilter = {
+                                inlineActionState.dismiss()
+                                onSelectFeedFilter(it)
+                            },
+                            onSelectArticleFilter = {
+                                inlineActionState.dismiss()
+                                onSelectArticleFilter(it)
+                            },
                             onCloseSeriesStack = onCloseSeriesStack,
                             onSelectBookShelfFilter = onSelectBookShelfFilter,
                             onSetBooksSortSheetVisible = onSetBooksSortSheetVisible,
-                            onResetPageToZero = onResetPageToZero,
-                            onOpenSettings = onOpenSettings,
+                            onResetPageToZero = {
+                                inlineActionState.dismiss()
+                                onResetPageToZero()
+                            },
+                            onOpenSettings = {
+                                inlineActionState.dismiss()
+                                onOpenSettings()
+                            },
                         )
                         if (showErrorBanner) {
                             HomeTabErrorBanner(
@@ -540,7 +601,10 @@ fun HomeScreen(
                         EInkDivider(thickness = style.barDividerWidth)
                         HomeBottomTabBar(
                             selectedTab = selectedTab,
-                            onSelectTab = onSelectTab,
+                            onSelectTab = {
+                                inlineActionState.dismiss()
+                                onSelectTab(it)
+                            },
                         )
                     }
                 },
@@ -585,6 +649,7 @@ fun HomeScreen(
                                     Modifier.eInkVerticalSwipe(
                                         threshold = 56.dp,
                                         onSwipeDown = {
+                                            inlineActionState.dismiss()
                                             if (!nonEInkMode) {
                                                 refreshToastTrigger++
                                             }
@@ -671,7 +736,10 @@ fun HomeScreen(
                                                             ) {
                                                                 EInkButton(
                                                                     text = "Mark All Seen",
-                                                                    onClick = onMarkAllFeedUnseenSeen,
+                                                                    onClick = {
+                                                                        inlineActionState.dismiss()
+                                                                        onMarkAllFeedUnseenSeen()
+                                                                    },
                                                                     minHeight = 36.dp,
                                                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                                                 )
@@ -686,7 +754,10 @@ fun HomeScreen(
                                                     state = listState,
                                                     contentPadding = chromePadding,
                                                     key = { _, doc -> doc.id },
-                                                    onPullToRefresh = onSyncNow,
+                                                    onPullToRefresh = {
+                                                        inlineActionState.dismiss()
+                                                        onSyncNow()
+                                                    },
                                                     isRefreshing = isRefreshingIndicator,
                                                     refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     onNearEnd = scrollableNearEnd,
@@ -694,6 +765,18 @@ fun HomeScreen(
                                                     footerContent = footerContent,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
+                                                    val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
+                                                    val inlineActions = remember(doc, isEffectivelySeen) {
+                                                        buildFeedInlineActions(
+                                                            doc = doc,
+                                                            isEffectivelySeen = isEffectivelySeen,
+                                                            onToggleSeen = { latestOnToggleFeedSeen(doc) },
+                                                            onSaveToLater = { latestOnSaveFeedToLater(doc) },
+                                                        )
+                                                    }
+                                                    val onOpenDocClick = remember(doc) {
+                                                        { latestOnOpenDocument(doc) }
+                                                    }
                                                     ScrollableArticleRow(
                                                         doc = doc,
                                                         meta = EInkFormatters.formatFeedCardMeta(
@@ -702,14 +785,16 @@ fun HomeScreen(
                                                             charsPerMinute = articleCharsPerMinute,
                                                             nowEpochMs = relativeTimeNowMs,
                                                         ),
-                                                        isSeenDisplay = doc.isSeen || doc.id in sessionSeenIds,
+                                                        isSeenDisplay = isEffectivelySeen,
                                                         horizontalPadding = rowHorizPadDp,
                                                         nonEInkMode = nonEInkMode,
                                                         isScreenInteractive = isScreenInteractive,
                                                         faviconCacheVersion = faviconCacheVersion,
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
-                                                        onOpenDocument = { onOpenDocument(doc) },
+                                                        onOpenDocument = onOpenDocClick,
+                                                        inlineActionState = inlineActionState,
+                                                        inlineActions = inlineActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -746,6 +831,18 @@ fun HomeScreen(
                                             peekCachedFavicon = peekCachedFavicon,
                                             loadFaviconsForPage = loadFaviconsForPage,
                                             onOpenDocument = onOpenDocument,
+                                            inlineActionState = inlineActionState,
+                                            inlineActionsFor = { doc ->
+                                                val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
+                                                remember(doc, isEffectivelySeen) {
+                                                    buildFeedInlineActions(
+                                                        doc = doc,
+                                                        isEffectivelySeen = isEffectivelySeen,
+                                                        onToggleSeen = { latestOnToggleFeedSeen(doc) },
+                                                        onSaveToLater = { latestOnSaveFeedToLater(doc) },
+                                                    )
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -791,13 +888,32 @@ fun HomeScreen(
                                                     state = listState,
                                                     contentPadding = chromePadding,
                                                     key = { _, doc -> doc.id },
-                                                    onPullToRefresh = onSyncNow,
+                                                    onPullToRefresh = {
+                                                        inlineActionState.dismiss()
+                                                        onSyncNow()
+                                                    },
                                                     isRefreshing = isRefreshingIndicator,
                                                     refreshBarTopOffsetPx = visibleTopBarBottomPx,
                                                     onNearEnd = if (!tabNeedsReauth) swipePastEndHandler else null,
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
+                                                    val inlineActions = remember(
+                                                        doc,
+                                                        laterCapabilities.supportsArchive,
+                                                        laterCapabilities.supportsFavorites,
+                                                    ) {
+                                                        buildLaterInlineActions(
+                                                            doc = doc,
+                                                            supportsArchive = laterCapabilities.supportsArchive,
+                                                            supportsFavorites = laterCapabilities.supportsFavorites,
+                                                            onToggleArchive = { latestOnToggleLaterArchive(doc) },
+                                                            onToggleFavorite = { latestOnToggleLaterFavorite(doc) },
+                                                        )
+                                                    }
+                                                    val onOpenDocClick = remember(doc) {
+                                                        { latestOnOpenDocument(doc) }
+                                                    }
                                                     ScrollableArticleRow(
                                                         doc = doc,
                                                         meta = EInkFormatters.formatArticleCardMeta(
@@ -815,7 +931,9 @@ fun HomeScreen(
                                                         faviconCacheVersion = faviconCacheVersion,
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
-                                                        onOpenDocument = { onOpenDocument(doc) },
+                                                        onOpenDocument = onOpenDocClick,
+                                                        inlineActionState = inlineActionState,
+                                                        inlineActions = inlineActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -852,6 +970,22 @@ fun HomeScreen(
                                             peekCachedFavicon = peekCachedFavicon,
                                             loadFaviconsForPage = loadFaviconsForPage,
                                             onOpenDocument = onOpenDocument,
+                                            inlineActionState = inlineActionState,
+                                            inlineActionsFor = { doc ->
+                                                remember(
+                                                    doc,
+                                                    laterCapabilities.supportsArchive,
+                                                    laterCapabilities.supportsFavorites,
+                                                ) {
+                                                    buildLaterInlineActions(
+                                                        doc = doc,
+                                                        supportsArchive = laterCapabilities.supportsArchive,
+                                                        supportsFavorites = laterCapabilities.supportsFavorites,
+                                                        onToggleArchive = { latestOnToggleLaterArchive(doc) },
+                                                        onToggleFavorite = { latestOnToggleLaterFavorite(doc) },
+                                                    )
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -1026,12 +1160,18 @@ fun HomeScreen(
                             )
                         }
 
-                        if (!nonEInkMode && showRefreshingToast) {
+                        val activeHomeToast = homeToastMessage ?: if (!nonEInkMode && showRefreshingToast) {
+                            "Refreshing…"
+                        } else {
+                            null
+                        }
+                        if (activeHomeToast != null) {
                             EInkToastBanner(
-                                text = "Refreshing…",
+                                text = activeHomeToast,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 12.dp),
+                                    .padding(horizontal = rowHorizPadDp)
+                                    .padding(bottom = chromePadding.calculateBottomPadding() + 12.dp),
                             )
                         }
                     }

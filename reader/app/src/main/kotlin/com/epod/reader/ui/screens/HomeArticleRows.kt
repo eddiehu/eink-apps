@@ -3,11 +3,14 @@ package com.epod.reader.ui.screens
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -55,7 +58,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.components.EInkButtonShape
+import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkInlineAction
+import com.epod.eink.ui.components.EInkInlineActionRow
+import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -63,6 +70,11 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.DocumentKinds
@@ -72,6 +84,9 @@ import com.epod.reader.data.FaviconKeyResolver
 import com.epod.reader.data.FaviconMonogram
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncProgress
+import com.epod.reader.ui.ArticleFilter
+import com.epod.reader.ui.FeedFilter
+import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.ArticleCardMeta
 import com.epod.reader.ui.components.EInkFormatters
@@ -337,6 +352,7 @@ private fun HomeEmptyState(message: String) {
 private fun <T> FixedSlotRowPage(
     items: List<T>,
     rowsPerPage: Int,
+    inlineActionState: EInkInlineActionState? = null,
     rowContent: @Composable (item: T, modifier: Modifier) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -351,20 +367,75 @@ private fun <T> FixedSlotRowPage(
             if (item != null) {
                 rowContent(item, rowModifier)
             } else {
-                Spacer(modifier = rowModifier)
+                val emptyModifier = if (inlineActionState != null && inlineActionState.isAnyActive) {
+                    val interactionSource = remember { MutableInteractionSource() }
+                    rowModifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = { inlineActionState.dismiss() },
+                    )
+                } else {
+                    rowModifier
+                }
+                Spacer(modifier = emptyModifier)
             }
         }
     }
 }
 
+internal fun buildFeedInlineActions(
+    doc: ReaderDocumentEntity,
+    isEffectivelySeen: Boolean,
+    onToggleSeen: () -> Unit,
+    onSaveToLater: () -> Unit,
+): List<EInkInlineAction> = listOf(
+    EInkInlineAction(
+        id = if (isEffectivelySeen) "mark_unseen" else "mark_seen",
+        label = if (isEffectivelySeen) "Mark Unseen" else "Mark Seen",
+        contentDescription = if (isEffectivelySeen) "Mark unseen" else "Mark seen",
+        tone = EInkButtonTone.NEUTRAL,
+        onClick = onToggleSeen,
+    ),
+    EInkInlineAction(
+        id = "save_to_later",
+        label = "Save to Later",
+        contentDescription = "Save to Later",
+        tone = EInkButtonTone.PRIMARY,
+        onClick = onSaveToLater,
+    ),
+)
+
+internal fun buildLaterInlineActions(
+    doc: ReaderDocumentEntity,
+    supportsArchive: Boolean,
+    supportsFavorites: Boolean,
+    onToggleArchive: () -> Unit,
+    onToggleFavorite: () -> Unit,
+): List<EInkInlineAction> = listOf(
+    EInkInlineAction(
+        id = if (doc.isArchived) "move_to_later" else "archive",
+        label = if (doc.isArchived) "Move to Later" else "Archive",
+        contentDescription = if (doc.isArchived) "Move article to Later" else "Archive article",
+        tone = EInkButtonTone.PRIMARY,
+        enabled = supportsArchive,
+        onClick = onToggleArchive,
+    ),
+    EInkInlineAction(
+        id = if (doc.isFavorite) "remove_favorite" else "favorite",
+        label = if (doc.isFavorite) "Remove Favorite" else "Favorite",
+        contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
+        tone = EInkButtonTone.NEUTRAL,
+        enabled = supportsFavorites,
+        onClick = onToggleFavorite,
+    ),
+)
+
 @Composable
-private fun HomeClickableRowShell(
+private fun HomeArticleRowContent(
     verticalPadding: Dp,
     rowGap: Dp,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
-    contentDescription: String? = null,
     showStartAccentStripe: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -384,7 +455,6 @@ private fun HomeClickableRowShell(
                     Modifier
                 },
             )
-            .eInkClickable(contentDescription = contentDescription, onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
@@ -416,6 +486,8 @@ internal fun ArticleRowPage(
     peekCachedFavicon: (ReaderDocumentEntity) -> FaviconBitmap? = { null },
     loadFaviconsForPage: suspend (List<ReaderDocumentEntity>) -> Map<String, FaviconBitmap?> = { emptyMap() },
     onOpenDocument: (ReaderDocumentEntity) -> Unit,
+    inlineActionState: EInkInlineActionState? = null,
+    inlineActionsFor: @Composable (ReaderDocumentEntity) -> List<EInkInlineAction> = { emptyList() },
 ) {
     val requestedRowsPerPage = rowsPerPage.coerceAtLeast(ReaderViewModel.MIN_ARTICLES_PER_PAGE)
     val density = LocalDensity.current
@@ -499,6 +571,12 @@ internal fun ArticleRowPage(
             ) {
                 items.forEachIndexed { index, doc ->
                     if (index > 0) EInkDivider(thickness = 1.dp)
+                    val rowInlineActions = if (inlineActionState != null) {
+                        inlineActionsFor(doc)
+                    } else {
+                        emptyList()
+                    }
+                    val rowOnOpen = remember(doc, onOpenDocument) { { onOpenDocument(doc) } }
                     ArticleRow(
                         doc = doc,
                         meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
@@ -516,7 +594,11 @@ internal fun ArticleRowPage(
                         favicon = faviconsByDocId[doc.id],
                         faviconMonogram = faviconSpecs[doc.id]?.monogram,
                         nonEInkMode = nonEInkMode,
-                        onOpenDocument = { onOpenDocument(doc) },
+                        onOpenDocument = rowOnOpen,
+                        inlineActionState = inlineActionState,
+                        inlineActions = rowInlineActions,
+                        fillBoundedHeight = false,
+                        minRowHeight = minSlotDp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = minSlotDp),
@@ -527,7 +609,14 @@ internal fun ArticleRowPage(
             FixedSlotRowPage(
                 items = items,
                 rowsPerPage = adaptiveRowsPerPage,
+                inlineActionState = inlineActionState,
             ) { doc, rowModifier ->
+                val rowInlineActions = if (inlineActionState != null) {
+                    inlineActionsFor(doc)
+                } else {
+                    emptyList()
+                }
+                val rowOnOpen = remember(doc, onOpenDocument) { { onOpenDocument(doc) } }
                 ArticleRow(
                     doc = doc,
                     meta = metaFormatter(doc, doc.id in activeDownloads, readingCharsPerMinute, nowEpochMs),
@@ -545,7 +634,10 @@ internal fun ArticleRowPage(
                     favicon = faviconsByDocId[doc.id],
                     faviconMonogram = faviconSpecs[doc.id]?.monogram,
                     nonEInkMode = nonEInkMode,
-                    onOpenDocument = { onOpenDocument(doc) },
+                    onOpenDocument = rowOnOpen,
+                    inlineActionState = inlineActionState,
+                    inlineActions = rowInlineActions,
+                    fillBoundedHeight = true,
                     modifier = rowModifier,
                 )
             }
@@ -568,6 +660,8 @@ internal fun ScrollableArticleRow(
     modifier: Modifier = Modifier,
     isContinueReading: Boolean = false,
     isDownloading: Boolean = false,
+    inlineActionState: EInkInlineActionState? = null,
+    inlineActions: List<EInkInlineAction> = emptyList(),
 ) {
     val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
         FaviconKeyResolver.resolve(doc)
@@ -606,6 +700,9 @@ internal fun ScrollableArticleRow(
         faviconMonogram = spec.monogram,
         nonEInkMode = nonEInkMode,
         onOpenDocument = onOpenDocument,
+        inlineActionState = inlineActionState,
+        inlineActions = inlineActions,
+        fillBoundedHeight = false,
         modifier = modifier,
     )
 }
@@ -630,6 +727,10 @@ internal fun ArticleRow(
     textMeasurer: TextMeasurer? = null,
     isContinueReading: Boolean = false,
     isDownloading: Boolean = false,
+    inlineActionState: EInkInlineActionState? = null,
+    inlineActions: List<EInkInlineAction> = emptyList(),
+    fillBoundedHeight: Boolean = true,
+    minRowHeight: Dp = Dp.Unspecified,
 ) {
     val colors = EInkTheme.colors
     val metaTextStyle = EInkTypography.caption.copy(
@@ -676,19 +777,12 @@ internal fun ArticleRow(
     } else {
         baseSnippetMaxLines
     }
-    HomeClickableRowShell(
-        verticalPadding = verticalPadding,
-        rowGap = rowGap,
-        onClick = onOpenDocument,
-        modifier = modifier,
-        horizontalPadding = horizontalPadding,
-        contentDescription = if (isContinueReading) {
-            EInkFormatters.formatContinueReadingContentDescription(doc, isDownloading)
-        } else {
-            null
-        },
-        showStartAccentStripe = isContinueReading,
-    ) {
+    val rowContentDescription = if (isContinueReading) {
+        EInkFormatters.formatContinueReadingContentDescription(doc, isDownloading)
+    } else {
+        null
+    }
+    val innerContent: @Composable ColumnScope.() -> Unit = {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -758,6 +852,43 @@ internal fun ArticleRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+    if (inlineActionState != null) {
+        val innerModifier = when {
+            fillBoundedHeight -> Modifier.fillMaxSize()
+            minRowHeight != Dp.Unspecified -> Modifier.fillMaxWidth().defaultMinSize(minHeight = minRowHeight)
+            else -> Modifier.fillMaxWidth()
+        }
+        EInkInlineActionRow(
+            itemKey = doc.id,
+            state = inlineActionState,
+            actions = inlineActions,
+            onClick = onOpenDocument,
+            stripPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
+            normalContentDescription = rowContentDescription,
+            modifier = modifier,
+        ) {
+            HomeArticleRowContent(
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                modifier = innerModifier,
+                horizontalPadding = horizontalPadding,
+                showStartAccentStripe = isContinueReading,
+                content = innerContent,
+            )
+        }
+    } else {
+        HomeArticleRowContent(
+            verticalPadding = verticalPadding,
+            rowGap = rowGap,
+            modifier = modifier.eInkClickable(
+                contentDescription = rowContentDescription,
+                onClick = onOpenDocument,
+            ),
+            horizontalPadding = horizontalPadding,
+            showStartAccentStripe = isContinueReading,
+            content = innerContent,
+        )
     }
 }
 
@@ -986,4 +1117,278 @@ internal fun ArticleRowPageEInkLargeUiFontKompaktPreview() {
     ) {
         ArticleRowPagePreviewContent(nonEInkMode = false, includeFourthDoc = true)
     }
+}
+
+@Composable
+private fun HomeInlineActionsPreviewHost(
+    selectedTab: HomeTab,
+    feedFilter: FeedFilter = FeedFilter.UNSEEN,
+    articleFilter: ArticleFilter = ArticleFilter.LATER,
+    openDocId: String,
+    nightModeSetting: NightModeSetting = NightModeSetting.OFF,
+    nonEInkMode: Boolean = false,
+    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    uiFontScalePercent: Int = 100,
+) {
+    val rwAcc = AccountRecord(
+        id = AccountId("readwise_legacy"),
+        provider = ProviderType.READWISE,
+        displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
+        credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
+    )
+    val previewNowMs = remember { Instant.parse("2026-11-30T22:00:00Z").toEpochMilli() }
+    val feedUnseen = remember(previewNowMs) {
+        listOf(
+            ReaderDocumentEntity(
+                id = "fu1",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Understanding E-Ink Refresh Cycles on Mudita Kompakt",
+                sourceName = "Stratechery",
+                summary = "Waveform tables, partial updates, and crisp 2-token UI.",
+                readingMinutes = 6,
+                feedPublishedAtMs = previewNowMs - 3 * 3_600_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "fu2",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "StaticLayout Pagination Without Layout Jitter",
+                sourceName = "Pragmatic Engineer",
+                summary = "Measuring line breaks off the main thread for instant page flips.",
+                readingMinutes = 9,
+                feedPublishedAtMs = previewNowMs - 5 * 3_600_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "fu3",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Why Reverse-Chronological Feeds Work Best",
+                sourceName = "Ribbonfarm",
+                summary = "Predictable chronological streams without ranking noise.",
+                readingMinutes = 5,
+                feedPublishedAtMs = previewNowMs - 9 * 3_600_000L,
+            ),
+            ReaderDocumentEntity(
+                id = "fu4",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Designing Calm Typography for Small Displays",
+                sourceName = "Readwise Blog",
+                summary = "Balancing line height, contrast, and page density.",
+                readingMinutes = 8,
+                feedPublishedAtMs = previewNowMs - 14 * 3_600_000L,
+            ),
+        )
+    }
+    val feedSeen = remember(previewNowMs) {
+        listOf(
+            ReaderDocumentEntity(
+                id = "fs1",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Seen Feed Article With Inline Triage Strip",
+                sourceName = "Stratechery",
+                summary = "Toggle back to Unseen or save to Later right from the Feed list.",
+                readingMinutes = 7,
+                feedPublishedAtMs = previewNowMs - 2 * 3_600_000L,
+                isSeen = true,
+            ),
+            ReaderDocumentEntity(
+                id = "fs2",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Notes on Calibre Series Metadata Over HTTP Range",
+                sourceName = "EPUB Journal",
+                summary = "Sniffing OPF package attributes cleanly.",
+                readingMinutes = 4,
+                feedPublishedAtMs = previewNowMs - 18 * 3_600_000L,
+                isSeen = true,
+            ),
+        )
+    }
+    val laterArticles = remember(previewNowMs) {
+        listOf(
+            ReaderDocumentEntity(
+                id = "l1",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Designing Crisp E-Ink Interfaces for Pocket Readers",
+                sourceName = "Stratechery",
+                summary = "Fixed-slot paging and 2-token palettes keep Carta 1300 crisp.",
+                readingMinutes = 8,
+                readingProgress = 0.42f,
+                addedAtMs = previewNowMs - 2 * 3_600_000L,
+                isDownloaded = true,
+            ),
+            ReaderDocumentEntity(
+                id = "l2",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "A Field Guide to StaticLayout Pagination",
+                sourceName = "Pragmatic Engineer",
+                summary = "Measuring line heights off the main thread.",
+                readingMinutes = 12,
+                addedAtMs = previewNowMs - 6 * 3_600_000L,
+                isDownloaded = true,
+                isFavorite = true,
+            ),
+            ReaderDocumentEntity(
+                id = "l3",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Why Reverse-Chronological Saved Order Matters",
+                sourceName = "Ribbonfarm",
+                summary = "Keeping newly saved essays pinned at the top.",
+                readingMinutes = 5,
+                addedAtMs = previewNowMs - 24 * 3_600_000L,
+                isDownloaded = true,
+            ),
+        )
+    }
+    val archiveArticles = remember(previewNowMs) {
+        listOf(
+            ReaderDocumentEntity(
+                id = "a1",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Archived Deep Dive With Long Press Triage Actions",
+                sourceName = "Stratechery",
+                summary = "Restore to Later or remove favorite in place.",
+                readingMinutes = 10,
+                readingProgress = 1f,
+                addedAtMs = previewNowMs - 48 * 3_600_000L,
+                sortTimestampMs = previewNowMs - 3_600_000L,
+                isFavorite = true,
+            ),
+            ReaderDocumentEntity(
+                id = "a2",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Offline Caching and Incremental Deltas",
+                sourceName = "Pragmatic Engineer",
+                summary = "Syncing incremental article state reliably.",
+                readingMinutes = 6,
+                readingProgress = 1f,
+                addedAtMs = previewNowMs - 72 * 3_600_000L,
+                sortTimestampMs = previewNowMs - 7_200_000L,
+            ),
+        )
+    }
+    val inlineActionState = remember(openDocId) {
+        EInkInlineActionState().apply { open(openDocId) }
+    }
+    EInkTheme(
+        nightModeSetting = nightModeSetting,
+        nonEInkMode = nonEInkMode,
+        lightColorTheme = lightColorTheme,
+        uiFontScalePercent = uiFontScalePercent,
+    ) {
+        HomeScreen(
+            selectedTab = selectedTab,
+            feedFilter = feedFilter,
+            articleFilter = articleFilter,
+            feedUnseenArticles = feedUnseen,
+            feedSeenArticles = feedSeen,
+            laterArticles = laterArticles,
+            archiveArticles = archiveArticles,
+            books = emptyList(),
+            continueReadingLaterArticle = laterArticles[0],
+            laterPage = 0,
+            archivePage = 0,
+            booksPage = 0,
+            nonEInkMode = nonEInkMode,
+            activeDownloads = emptySet(),
+            accountSnapshot = AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(rwAcc),
+                tabBindings = mapOf(
+                    TabSlot.FEED to rwAcc.id,
+                    TabSlot.LATER to rwAcc.id,
+                ),
+            ),
+            laterCapabilities = BackendCapabilities(
+                supportsArchive = true,
+                supportsFavorites = true,
+            ),
+            onSelectTab = {},
+            onSelectArticleFilter = {},
+            onLaterPageChange = {},
+            onArchivePageChange = {},
+            onBooksPageChange = {},
+            onResetPageToZero = {},
+            onSyncNow = {},
+            onOpenSettings = {},
+            onOpenDocument = {},
+            peekCachedCover = { null },
+            loadCoverBitmap = { null },
+            inlineActionState = inlineActionState,
+        )
+    }
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun HomeFeedInlineActionsEInkDayKompaktPreview() {
+    HomeInlineActionsPreviewHost(
+        selectedTab = HomeTab.FEED,
+        feedFilter = FeedFilter.UNSEEN,
+        openDocId = "fu2",
+    )
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun HomeFeedInlineActionsEInkNightKompaktPreview() {
+    HomeInlineActionsPreviewHost(
+        selectedTab = HomeTab.FEED,
+        feedFilter = FeedFilter.SEEN,
+        openDocId = "fs1",
+        nightModeSetting = NightModeSetting.ON,
+    )
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun HomeLaterInlineActionsSepiaKompaktPreview() {
+    HomeInlineActionsPreviewHost(
+        selectedTab = HomeTab.LATER,
+        articleFilter = ArticleFilter.LATER,
+        openDocId = "l1",
+        nonEInkMode = true,
+        lightColorTheme = LightColorTheme.SEPIA,
+    )
+}
+
+@Preview(widthDp = 320, heightDp = 533, showBackground = true)
+@Composable
+internal fun HomeArchiveInlineActionsLargeUiFontKompaktPreview() {
+    HomeInlineActionsPreviewHost(
+        selectedTab = HomeTab.LATER,
+        articleFilter = ArticleFilter.ARCHIVE,
+        openDocId = "a1",
+        uiFontScalePercent = 140,
+    )
 }

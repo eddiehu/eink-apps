@@ -1,0 +1,416 @@
+package com.epod.reader.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.BackendCapabilities
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.ui.screens.HomeScreen
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class HomeScreenInlineActionsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val rwAccount = AccountRecord(
+        id = AccountId("readwise_legacy"),
+        provider = ProviderType.READWISE,
+        displayLabel = "Token ••••4f9a",
+        credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
+    )
+
+    private val accountSnapshot = AccountStoreSnapshot(
+        legacyMigrationDone = true,
+        accounts = listOf(rwAccount),
+        tabBindings = mapOf(
+            TabSlot.FEED to rwAccount.id,
+            TabSlot.LATER to rwAccount.id,
+            TabSlot.BOOKS to rwAccount.id,
+        ),
+    )
+
+    private fun sampleFeed(count: Int = 5, seen: Boolean = false): List<ReaderDocumentEntity> =
+        (1..count).map { idx ->
+            ReaderDocumentEntity(
+                id = if (seen) "feed_s_$idx" else "feed_u_$idx",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = if (seen) "Seen Feed Story $idx" else "Unseen Feed Story $idx",
+                sourceName = "Source $idx",
+                summary = "Summary $idx",
+                readingMinutes = 4,
+                feedPublishedAtMs = 1_796_385_600_000L - idx * 60_000L,
+                isSeen = seen,
+            )
+        }
+
+    private fun sampleArticles(count: Int = 5, archived: Boolean = false): List<ReaderDocumentEntity> =
+        (1..count).map { idx ->
+            ReaderDocumentEntity(
+                id = if (archived) "arch_$idx" else "later_$idx",
+                tabSlot = TabSlot.LATER.name,
+                kind = DocumentKinds.ARTICLE,
+                location = if (archived) DocumentLocations.ARCHIVE else DocumentLocations.LATER,
+                title = if (archived) "Archived Essay $idx" else "Later Essay $idx",
+                sourceName = "Pub $idx",
+                summary = "Essay summary $idx",
+                readingMinutes = 6,
+                addedAtMs = 1_796_385_600_000L - idx * 60_000L,
+                sortTimestampMs = 1_796_385_600_000L - idx * 60_000L,
+                isFavorite = idx == 2,
+            )
+        }
+
+    @Test
+    fun feedUnseenSessionSeenAndSeenLongPress_showCorrectLabelsAndExecuteCallbacks() {
+        var feedFilter by mutableStateOf(FeedFilter.UNSEEN)
+        var sessionSeenIds by mutableStateOf(setOf("feed_u_2"))
+        val toggledSeen = mutableListOf<String>()
+        val savedToLater = mutableListOf<String>()
+        val unseenDocs = sampleFeed(count = 3, seen = false)
+        val seenDocs = sampleFeed(count = 2, seen = true)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    feedFilter = feedFilter,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = unseenDocs,
+                    feedSeenArticles = seenDocs,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    sessionSeenIds = sessionSeenIds,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSelectFeedFilter = { feedFilter = it },
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    onToggleFeedSeen = { toggledSeen += it.id },
+                    onSaveFeedToLater = { savedToLater += it.id },
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        // Unseen item shows "Mark Seen" + "Save to Later"
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mark Seen").assertIsDisplayed()
+        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark Seen").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed_u_1"), toggledSeen)
+        composeRule.onNodeWithText("Mark Seen").assertDoesNotExist()
+
+        // Session-seen item on Unseen tab shows "Mark Unseen" + "Save to Later"
+        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
+        composeRule.onNodeWithText("Save to Later").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed_u_2"), savedToLater)
+        composeRule.onNodeWithText("Mark Unseen").assertDoesNotExist()
+
+        // Seen filter item shows "Mark Unseen" + "Save to Later"
+        feedFilter = FeedFilter.SEEN
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
+        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Mark Unseen").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed_u_1", "feed_s_1"), toggledSeen)
+    }
+
+    @Test
+    fun laterAndArchiveLongPress_respectContinueReadingAndCapabilities() {
+        var articleFilter by mutableStateOf(ArticleFilter.LATER)
+        var capabilities by mutableStateOf(BackendCapabilities(supportsArchive = true, supportsFavorites = true))
+        val laterDocs = sampleArticles(count = 3, archived = false)
+        val archiveDocs = sampleArticles(count = 2, archived = true)
+        val archivedIds = mutableListOf<String>()
+        val favoritedIds = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.LATER,
+                    articleFilter = articleFilter,
+                    laterArticles = laterDocs,
+                    archiveArticles = archiveDocs,
+                    books = emptyList(),
+                    continueReadingLaterArticle = laterDocs[0],
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    laterCapabilities = capabilities,
+                    onSelectTab = {},
+                    onSelectArticleFilter = { articleFilter = it },
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    onToggleLaterArchive = { archivedIds += it.id },
+                    onToggleLaterFavorite = { favoritedIds += it.id },
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        // Continue Reading row on Later opens inline strip cleanly
+        composeRule.onNodeWithText("Later Essay 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Archive article").assertIsDisplayed()
+        composeRule.onNodeWithText("Favorite").assertIsDisplayed()
+        composeRule.onNodeWithText("Favorite").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("later_1"), favoritedIds)
+
+        // Already-favorited row shows "Remove Favorite"
+        composeRule.onNodeWithText("Later Essay 2").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove Favorite").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Archive article").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("later_2"), archivedIds)
+
+        // Archive tab shows "Move to Later" + "Remove Favorite"/"Favorite"
+        articleFilter = ArticleFilter.ARCHIVE
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Archived Essay 2").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Move to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove Favorite").assertIsDisplayed()
+
+        // Disabled capabilities stay open and do not invoke callbacks on tap
+        capabilities = BackendCapabilities(supportsArchive = false, supportsFavorites = false)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Move to Later").performClick()
+        composeRule.onNodeWithText("Remove Favorite").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("later_2"), archivedIds)
+        assertEquals(listOf("later_1"), favoritedIds)
+        composeRule.onNodeWithText("Move to Later").assertIsDisplayed()
+    }
+
+    @Test
+    fun inlineStripDismisses_onTabFilterFlipTapAnotherRowEmptySlotScrollAndRemoval() {
+        var selectedTab by mutableStateOf(HomeTab.FEED)
+        var feedFilter by mutableStateOf(FeedFilter.UNSEEN)
+        var feedUnseenPage by mutableStateOf(0)
+        var nonEInkMode by mutableStateOf(false)
+        var homeToastMessage by mutableStateOf<String?>(null)
+        var feedDocs by mutableStateOf(sampleFeed(count = 15, seen = false))
+        val feedSeen = sampleFeed(count = 3, seen = true)
+        val laterDocs = sampleArticles(count = 3, archived = false)
+        val openedDocIds = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = nonEInkMode) {
+                HomeScreen(
+                    selectedTab = selectedTab,
+                    feedFilter = feedFilter,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = feedDocs,
+                    feedSeenArticles = feedSeen,
+                    laterArticles = laterDocs,
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    feedUnseenPage = feedUnseenPage,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    nonEInkMode = nonEInkMode,
+                    homeToastMessage = homeToastMessage,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = { selectedTab = it },
+                    onSelectFeedFilter = { feedFilter = it },
+                    onSelectArticleFilter = {},
+                    onFeedUnseenPageChange = { feedUnseenPage = it },
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = { openedDocIds += it.id },
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        // 1. Tapping another row dismisses without opening it
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Unseen Feed Story 2").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        assertTrue(openedDocIds.isEmpty())
+
+        // 2. E-Ink page flip dismisses open strip
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        assertEquals(1, feedUnseenPage)
+
+        // 3. Filter switch dismisses open strip
+        feedUnseenPage = 0
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Seen").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        assertEquals(FeedFilter.SEEN, feedFilter)
+
+        // 4. Tab switch dismisses open strip
+        composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Later").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        assertEquals(HomeTab.LATER, selectedTab)
+
+        // 5. E-Ink homeToastMessage renders above tab bar, and removing active item dismisses strip
+        selectedTab = HomeTab.FEED
+        feedFilter = FeedFilter.UNSEEN
+        feedDocs = sampleFeed(count = 1, seen = false)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        // Tap empty slot area below slot 0 (on a 1-item 4-row page, y ~ 70% is empty slot space)
+        composeRule.onRoot().performTouchInput {
+            click(Offset(x = width * 0.5f, y = height * 0.65f))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+
+        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        feedDocs = sampleFeed(count = 15, seen = false).filterNot { it.id == "feed_u_1" }
+        homeToastMessage = "Saved to Later"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Saved to Later").assertIsDisplayed()
+
+        // 6. Non-E-Ink scroll dismisses strip and toast renders cleanly above bottom tab bar
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Unseen Feed Story 3").performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Saved to Later").assertIsDisplayed()
+    }
+
+    @Test
+    fun booksTabLongPress_remainsUntouchedAndOpensBookDetails() {
+        val openedDetails = mutableListOf<String>()
+        val sampleBook = ReaderDocumentEntity(
+            id = "book_1",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Leviathan Wakes",
+            author = "James S. A. Corey",
+            readingProgress = 0.4f,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF) {
+                HomeScreen(
+                    selectedTab = HomeTab.BOOKS,
+                    articleFilter = ArticleFilter.LATER,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = listOf(sampleBook),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onOpenBookDetails = { openedDetails += it },
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Leviathan Wakes").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(listOf("book_1"), openedDetails)
+        composeRule.onNodeWithText("Archive").assertDoesNotExist()
+        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+    }
+}

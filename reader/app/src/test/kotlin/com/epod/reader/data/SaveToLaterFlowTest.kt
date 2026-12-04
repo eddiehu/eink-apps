@@ -13,23 +13,25 @@ import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
-import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
-import com.epod.reader.engine.PageLayoutEngine
-import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.FakeLaterBackend
+import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
+import com.epod.reader.testutil.TEST_READWISE_LATER_CAPS
+import com.epod.reader.testutil.testGReaderAccount
+import com.epod.reader.testutil.testNormalizedDocument
+import com.epod.reader.ui.HomeTab
+import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
-import com.epod.reader.testutil.testGReaderAccount
-import com.epod.reader.testutil.testNormalizedDocument
-import com.epod.reader.ui.HomeTab
-import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.backends.readwise.maskReadwiseToken
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -495,6 +497,234 @@ class SaveToLaterFlowTest {
                 harness.downloadManager.articleHtmlFile(pageLocalId).readText(),
             )
             assertEquals(0, fetchArticleCalls)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun homeSaveFeedArticleToLater_coversInPlacePinPreservationCrossBackendSeenGuardAndValidation() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
+        val tempDir = Files.createTempDirectory("home_save_later").toFile()
+        try {
+            // 1. Same-account Readwise in-place move from Home preserves Continue Reading pin, removes from Feed, clamps page
+            val rwPrefs = InMemoryAppPreferences()
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord("rw_tok")
+            val feedItems = (1..5).map { idx ->
+                ReaderDocumentEntity(
+                    id = "rw_feed_$idx",
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = rwAcc.id.value,
+                    remoteId = "rw_feed_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "RW Feed $idx",
+                    feedPublishedAtMs = idx * 1_000L,
+                )
+            }
+            val existingContinueLater = ReaderDocumentEntity(
+                id = "existing_later_pin",
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = rwAcc.id.value,
+                remoteId = "existing_later_pin",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Existing Pinned Later",
+                addedAtMs = 1_000L,
+            )
+            val rwFeedBackend = FakeFeedBackend()
+            val rwLaterBackend = FakeLaterBackend()
+            val rwBooksBackend = FakeBooksBackend()
+            val rwHarness = TestSyncHarness(
+                tempDir = tempDir.resolve("rw").apply { mkdirs() },
+                ioDispatcher = dispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(rwAcc),
+                        tabBindings = mapOf(
+                            TabSlot.FEED to rwAcc.id,
+                            TabSlot.LATER to rwAcc.id,
+                            TabSlot.BOOKS to rwAcc.id,
+                        ),
+                    ),
+                ),
+                documentDao = InMemoryReaderDocumentDao(feedItems + existingContinueLater),
+                preferences = rwPrefs,
+                feedBackend = rwFeedBackend,
+                laterBackend = rwLaterBackend,
+                booksBackend = rwBooksBackend,
+            )
+            rwPrefs.setLastReadLaterArticleId("existing_later_pin")
+            val rwVm = createViewModel(rwHarness, dispatcher, dispatcher)
+            advanceUntilIdle()
+
+            rwVm.setFeedUnseenPage(1) // page 1 holds rw_feed_5
+            runCurrent()
+            assertEquals(1, rwVm.uiState.value.feedUnseenPage)
+
+            rwVm.saveFeedArticleToLater(feedItems.last())
+            runCurrent()
+            assertEquals("Saved to Later", rwVm.uiState.value.homeToastMessage)
+            assertEquals(0, rwVm.uiState.value.feedUnseenPage)
+            assertEquals("existing_later_pin", rwPrefs.lastReadLaterArticleIdFlow.value)
+            assertEquals("existing_later_pin", rwVm.uiState.value.continueReadingLaterArticle?.id)
+            assertFalse("rw_feed_5" in rwVm.uiState.value.feedUnseenArticles.map { it.id })
+            advanceUntilIdle()
+            assertEquals(DocumentLocations.LATER, rwHarness.documentDao.getById("rw_feed_5")!!.location)
+            assertEquals("existing_later_pin", rwVm.uiState.value.continueReadingLaterArticle?.id)
+
+            // 2. Cross-backend: GReader FEED -> Readwise LATER: unseen marks seen in-place, already-seen never leaks to sessionSeenIds
+            val greaderAcc = testGReaderAccount("gr_home")
+            val crossRwAcc = InMemoryAccountStore.readwiseLegacyRecord("cross_tok", AccountId("cross_rw"), useBareLocalIds = false)
+            val grUnseen = ReaderDocumentEntity(
+                id = buildLocalDocId(greaderAcc, "gr_u1"),
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                accountId = greaderAcc.id.value,
+                remoteId = "gr_u1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "GR Unseen",
+                sourceUrl = "https://example.com/unseen",
+                isSeen = false,
+            )
+            val grSeen = ReaderDocumentEntity(
+                id = buildLocalDocId(greaderAcc, "gr_s1"),
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                accountId = greaderAcc.id.value,
+                remoteId = "gr_s1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "GR Seen",
+                sourceUrl = "https://example.com/seen",
+                isSeen = true,
+            )
+            val grInvalidUrl = ReaderDocumentEntity(
+                id = buildLocalDocId(greaderAcc, "gr_bad"),
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.GREADER.id,
+                accountId = greaderAcc.id.value,
+                remoteId = "gr_bad",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "GR Bad URL",
+                sourceUrl = "   ",
+                isSeen = false,
+            )
+            val crossFeedBackend = FakeFeedBackend()
+            val crossLaterBackend = FakeLaterBackend()
+            val grProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.GREADER,
+                    displayName = ProviderType.GREADER.displayName,
+                    supportedTabs = ProviderType.GREADER.supportedTabs,
+                    authSpec = AuthSpec.GReaderLogin(helperText = "GR"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
+                ),
+                feed = crossFeedBackend,
+            )
+            val rwProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.READWISE,
+                    displayName = ProviderType.READWISE.displayName,
+                    supportedTabs = ProviderType.READWISE.supportedTabs,
+                    authSpec = AuthSpec.TokenAuth(helperText = "RW"),
+                    capabilitiesByTab = mapOf(
+                        TabSlot.FEED to TEST_READWISE_FEED_CAPS,
+                        TabSlot.LATER to TEST_READWISE_LATER_CAPS,
+                    ),
+                ),
+                feed = crossFeedBackend,
+                later = crossLaterBackend,
+            )
+            val crossHarness = TestSyncHarness(
+                tempDir = tempDir.resolve("cross").apply { mkdirs() },
+                ioDispatcher = dispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(greaderAcc, crossRwAcc),
+                        tabBindings = mapOf(
+                            TabSlot.FEED to greaderAcc.id,
+                            TabSlot.LATER to crossRwAcc.id,
+                        ),
+                    ),
+                ),
+                documentDao = InMemoryReaderDocumentDao(listOf(grUnseen, grSeen, grInvalidUrl)),
+                feedBackend = crossFeedBackend,
+                laterBackend = crossLaterBackend,
+                backendRegistry = FakeBackendRegistry(listOf(grProvider, rwProvider)),
+            )
+            val crossVm = createViewModel(crossHarness, dispatcher, dispatcher)
+            advanceUntilIdle()
+
+            crossVm.saveFeedArticleToLater(grUnseen)
+            runCurrent()
+            assertEquals("Saved to Later", crossVm.uiState.value.homeToastMessage)
+            assertTrue(grUnseen.id in crossVm.uiState.value.sessionSeenIds)
+            advanceUntilIdle()
+            assertTrue("https://example.com/unseen" in crossLaterBackend.savedUrls)
+            assertTrue(crossFeedBackend.bulkSetSeenCalls.any { it.second && "gr_u1" in it.first })
+
+            crossFeedBackend.bulkSetSeenCalls.clear()
+            crossVm.saveFeedArticleToLater(grSeen)
+            advanceUntilIdle()
+            assertFalse("Already-seen item must not enter sessionSeenIds", grSeen.id in crossVm.uiState.value.sessionSeenIds)
+            assertTrue(crossFeedBackend.bulkSetSeenCalls.isEmpty())
+            assertTrue("https://example.com/seen" in crossLaterBackend.savedUrls)
+
+            // Invalid/blank URL shows toast and does not queue
+            val savedBeforeBad = crossLaterBackend.savedUrls.size
+            crossVm.saveFeedArticleToLater(grInvalidUrl)
+            runCurrent()
+            assertEquals("No article URL available to save.", crossVm.uiState.value.homeToastMessage)
+            advanceUntilIdle()
+            assertEquals(savedBeforeBad, crossLaterBackend.savedUrls.size)
+
+            // 3. Unconfigured Later tab shows UNCONFIGURED_LATER_TOAST without mutation
+            crossHarness.accountStore.unbindTab(TabSlot.LATER)
+            advanceUntilIdle()
+            val feedCountBeforeUnconfigured = crossFeedBackend.bulkSetSeenCalls.size
+            crossVm.saveFeedArticleToLater(grInvalidUrl.copy(sourceUrl = "https://example.com/ok"))
+            runCurrent()
+            assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, crossVm.uiState.value.homeToastMessage)
+            advanceUntilIdle()
+            assertEquals(feedCountBeforeUnconfigured, crossFeedBackend.bulkSetSeenCalls.size)
+
+            // 4. supportsSaveUrl = false shows provider unsupported toast without mutation
+            val noSaveUrlProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.READWISE,
+                    displayName = ProviderType.READWISE.displayName,
+                    supportedTabs = ProviderType.READWISE.supportedTabs,
+                    authSpec = AuthSpec.TokenAuth(helperText = "RW"),
+                    capabilitiesByTab = mapOf(
+                        TabSlot.LATER to TEST_READWISE_LATER_CAPS.copy(supportsSaveUrl = false),
+                    ),
+                ),
+                later = crossLaterBackend,
+            )
+            crossHarness.accountStore.bindTab(TabSlot.LATER, crossRwAcc.id)
+            val noSaveHarness = TestSyncHarness(
+                tempDir = tempDir.resolve("nosave").apply { mkdirs() },
+                ioDispatcher = dispatcher,
+                accountStore = crossHarness.accountStore,
+                documentDao = InMemoryReaderDocumentDao(listOf(grUnseen.copy(isSeen = false))),
+                feedBackend = crossFeedBackend,
+                laterBackend = crossLaterBackend,
+                backendRegistry = FakeBackendRegistry(listOf(grProvider, noSaveUrlProvider)),
+            )
+            val noSaveVm = createViewModel(noSaveHarness, dispatcher, dispatcher)
+            advanceUntilIdle()
+            noSaveVm.saveFeedArticleToLater(grUnseen)
+            runCurrent()
+            assertEquals("Readwise does not support saving URLs.", noSaveVm.uiState.value.homeToastMessage)
+            advanceUntilIdle()
+            assertFalse(noSaveHarness.documentDao.getById(grUnseen.id)!!.isSeen)
         } finally {
             tempDir.deleteRecursively()
         }

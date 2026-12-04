@@ -2,6 +2,7 @@ package com.epod.reader.ui
 
 import android.content.ContextWrapper
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.computeSettingsVerticalRhythm
@@ -58,6 +59,8 @@ import com.epod.reader.ui.screens.READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP
 import com.epod.reader.ui.screens.READER_SETTINGS_GAP_COUNT
 import com.epod.reader.ui.screens.TabConnectOption
 import com.epod.reader.ui.screens.VisiblePageItemBounds
+import com.epod.reader.ui.screens.buildFeedInlineActions
+import com.epod.reader.ui.screens.buildLaterInlineActions
 import com.epod.reader.ui.screens.buildTabConnectOptions
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeArticleRowLayout
@@ -3062,5 +3065,439 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         harnessBg.viewModel.onForegroundStart()
         advanceUntilIdle()
         assertEquals(1, feedBackendBg.syncCalls.size)
+    }
+
+    @Test
+    fun buildFeedInlineActions_andBuildLaterInlineActions_coverLabelsTonesAndCapabilities() {
+        val unseenFeedDoc = ReaderDocumentEntity(
+            id = "f1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Unseen Feed",
+            isSeen = false,
+        )
+        val seenFeedActions = buildFeedInlineActions(
+            doc = unseenFeedDoc,
+            isEffectivelySeen = true,
+            onToggleSeen = {},
+            onSaveToLater = {},
+        )
+        assertEquals(listOf("mark_unseen", "save_to_later"), seenFeedActions.map { it.id })
+        assertEquals(listOf("Mark Unseen", "Save to Later"), seenFeedActions.map { it.label })
+        assertEquals(listOf(EInkButtonTone.NEUTRAL, EInkButtonTone.PRIMARY), seenFeedActions.map { it.tone })
+
+        val unseenFeedActions = buildFeedInlineActions(
+            doc = unseenFeedDoc,
+            isEffectivelySeen = false,
+            onToggleSeen = {},
+            onSaveToLater = {},
+        )
+        assertEquals(listOf("mark_seen", "save_to_later"), unseenFeedActions.map { it.id })
+        assertEquals(listOf("Mark Seen", "Save to Later"), unseenFeedActions.map { it.label })
+
+        val laterUnfav = ReaderDocumentEntity(
+            id = "l1",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later",
+            isFavorite = false,
+        )
+        val laterActions = buildLaterInlineActions(
+            doc = laterUnfav,
+            supportsArchive = true,
+            supportsFavorites = true,
+            onToggleArchive = {},
+            onToggleFavorite = {},
+        )
+        assertEquals(listOf("archive", "favorite"), laterActions.map { it.id })
+        assertEquals(listOf("Archive", "Favorite"), laterActions.map { it.label })
+        assertEquals(listOf(EInkButtonTone.PRIMARY, EInkButtonTone.NEUTRAL), laterActions.map { it.tone })
+        assertTrue(laterActions.all { it.enabled })
+
+        val archiveFavDisabled = buildLaterInlineActions(
+            doc = laterUnfav.copy(location = DocumentLocations.ARCHIVE, isFavorite = true),
+            supportsArchive = false,
+            supportsFavorites = false,
+            onToggleArchive = {},
+            onToggleFavorite = {},
+        )
+        assertEquals(listOf("move_to_later", "remove_favorite"), archiveFavDisabled.map { it.id })
+        assertEquals(listOf("Move to Later", "Remove Favorite"), archiveFavDisabled.map { it.label })
+        assertFalse(archiveFavDisabled[0].enabled)
+        assertFalse(archiveFavDisabled[1].enabled)
+    }
+
+    @Test
+    fun toggleFeedArticleSeen_supportsUnseenAndSeenTabsDebounceAndRapidSerialization() = runTest(testDispatcher) {
+        val feedUnseen1 = ReaderDocumentEntity(
+            id = "feed_u1",
+            tabSlot = TabSlot.FEED.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Unseen 1",
+            feedPublishedAtMs = 1_000L,
+            isSeen = false,
+        )
+        val feedUnseen2 = ReaderDocumentEntity(
+            id = "feed_u2",
+            tabSlot = TabSlot.FEED.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Unseen 2",
+            feedPublishedAtMs = 2_000L,
+            isSeen = false,
+        )
+        val seenDocs = (1..5).map { idx ->
+            ReaderDocumentEntity(
+                id = "feed_s$idx",
+                tabSlot = TabSlot.FEED.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Seen $idx",
+                feedPublishedAtMs = (100 - idx) * 1_000L,
+                readingProgress = 1f,
+                isSeen = true,
+            )
+        }
+        val feedBackend = FakeFeedBackend()
+        val harness = createHarness(
+            feedBackend = feedBackend,
+            initialDocs = listOf(feedUnseen1, feedUnseen2) + seenDocs,
+        )
+        advanceUntilIdle()
+
+        // 1. Mark unseen -> seen: stays in sessionSeenIds on Unseen tab + 1.5s debounced bulk flush
+        harness.viewModel.toggleFeedArticleSeen(feedUnseen1)
+        runCurrent()
+        assertEquals("Marked seen", harness.viewModel.uiState.value.homeToastMessage)
+        assertTrue("feed_u1" in harness.viewModel.uiState.value.sessionSeenIds)
+        assertEquals(listOf("feed_u1", "feed_u2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertTrue(harness.documentDao.getById("feed_u1")!!.isSeen)
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
+
+        advanceTimeBy(1_499L)
+        runCurrent()
+        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf(listOf("feed_u1") to true), feedBackend.bulkSetSeenCalls)
+
+        // 2. Toggle session-seen item back to unseen -> zero-flicker retention in feedUnseenArticles, isSeen = false
+        val sessionMarkedDoc = harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u1" }
+        harness.viewModel.toggleFeedArticleSeen(sessionMarkedDoc)
+        runCurrent()
+        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+        assertFalse("feed_u1" in harness.viewModel.uiState.value.sessionSeenIds)
+        assertEquals(listOf("feed_u1", "feed_u2"), harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertFalse(harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u1" }.isSeen)
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertFalse(harness.documentDao.getById("feed_u1")!!.isSeen)
+        assertEquals(false, feedBackend.bulkSetSeenCalls.last().second)
+
+        // 3. On Seen tab (5 items -> page 1 holds feed_s5): mark feed_s5 unseen -> leaves Seen, enters Unseen, clamps page 1 -> 0
+        feedBackend.bulkSetSeenCalls.clear()
+        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
+        harness.viewModel.setFeedSeenPage(1)
+        runCurrent()
+        assertEquals(1, harness.viewModel.uiState.value.feedSeenPage)
+
+        harness.viewModel.toggleFeedArticleSeen(seenDocs.last())
+        runCurrent()
+        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+        assertFalse("feed_s5" in harness.viewModel.uiState.value.feedSeenArticles.map { it.id })
+        assertTrue("feed_s5" in harness.viewModel.uiState.value.feedUnseenArticles.map { it.id })
+        assertEquals(0, harness.viewModel.uiState.value.feedSeenPage)
+
+        advanceUntilIdle()
+        assertFalse(harness.documentDao.getById("feed_s5")!!.isSeen)
+        assertEquals(listOf(listOf("feed_s5") to false), feedBackend.bulkSetSeenCalls)
+
+        // 4. Rapid Seen -> Unseen -> Seen serialization ends consistently seen in DB + remote
+        feedBackend.bulkSetSeenCalls.clear()
+        harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
+        runCurrent()
+        harness.viewModel.toggleFeedArticleSeen(feedUnseen2)
+        runCurrent()
+        harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u2" })
+        runCurrent()
+        harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedUnseenArticles.first { it.id == "feed_u2" })
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("feed_u2")!!.isSeen)
+        assertEquals(true, feedBackend.bulkSetSeenCalls.last().second)
+
+        // 5. Disconnect FEED clears pendingUnseenIds without stale leak when reconnecting
+        harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedSeenArticles.first())
+        harness.viewModel.disconnectTab(TabSlot.FEED)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
+        assertTrue(harness.viewModel.uiState.value.sessionSeenIds.isEmpty())
+    }
+
+    @Test
+    fun toggleLaterArticleArchive_togglesArchiveAndRestoresWithPinPreservationAndSerialization() = runTest(testDispatcher) {
+        val later1 = ReaderDocumentEntity(
+            id = "lat_1",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Pinned Later Article",
+            addedAtMs = 5_000L,
+            localContentPath = File(tempDir, "lat_1.html").apply { writeText("<p>Later 1</p>") }.absolutePath,
+            isDownloaded = true,
+        )
+        val laterOthers = (2..5).map { idx ->
+            ReaderDocumentEntity(
+                id = "lat_$idx",
+                tabSlot = TabSlot.LATER.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Later Article $idx",
+                addedAtMs = (5 - idx) * 1_000L,
+            )
+        }
+        val archOther = ReaderDocumentEntity(
+            id = "arch_existing",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Old Archived",
+            addedAtMs = 100L,
+            sortTimestampMs = 100L,
+        )
+        val laterBackend = FakeLaterBackend()
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            initialDocs = listOf(later1) + laterOthers + listOf(archOther),
+        )
+        harness.preferences.setLastReadLaterArticleId("lat_1")
+        advanceUntilIdle()
+
+        // Move to page 1 (5th item = lat_5); archiving lat_5 clamps laterPage 1 -> 0 and preserves Continue pin lat_1
+        harness.viewModel.setLaterPage(1)
+        runCurrent()
+        assertEquals(1, harness.viewModel.uiState.value.laterPage)
+        assertEquals("lat_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+
+        harness.viewModel.toggleLaterArticleArchive(laterOthers.last())
+        runCurrent()
+        assertEquals("Archived", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals(0, harness.viewModel.uiState.value.laterPage)
+        assertFalse("lat_5" in harness.viewModel.uiState.value.laterArticles.map { it.id })
+        assertTrue("lat_5" in harness.viewModel.uiState.value.archiveArticles.map { it.id })
+        assertEquals("lat_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.ARCHIVE, harness.documentDao.getById("lat_5")!!.location)
+        assertTrue("lat_5" in laterBackend.archivedCalls)
+
+        // Archive -> Later restores to Later WITHOUT hijacking Continue Reading pin
+        harness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
+        harness.viewModel.toggleLaterArticleArchive(harness.viewModel.uiState.value.archiveArticles.first { it.id == "lat_5" })
+        runCurrent()
+        assertEquals("Moved to Later", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("lat_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
+        assertEquals("lat_1", harness.viewModel.uiState.value.laterArticles.first().id)
+        assertTrue("lat_5" in harness.viewModel.uiState.value.laterArticles.map { it.id })
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.LATER, harness.documentDao.getById("lat_5")!!.location)
+        assertTrue(laterBackend.movedToLaterCalls.any { it.first == "lat_5" })
+
+        // Archiving the pinned Continue Reading article itself clears lastReadLaterArticleId and prunes local file
+        harness.viewModel.toggleLaterArticleArchive(later1)
+        advanceUntilIdle()
+        assertNull(harness.preferences.lastReadLaterArticleIdFlow.value)
+        assertNull(harness.viewModel.uiState.value.continueReadingLaterArticle)
+        assertFalse(harness.documentDao.getById("lat_1")!!.isDownloaded)
+
+        // Rapid Archive -> Move to Later serialization on same docId preserves final state
+        val rapidTarget = harness.viewModel.uiState.value.laterArticles.first { it.id == "lat_2" }
+        harness.viewModel.toggleLaterArticleArchive(rapidTarget)
+        harness.viewModel.toggleLaterArticleArchive(harness.viewModel.uiState.value.archiveArticles.first { it.id == "lat_2" })
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.LATER, harness.documentDao.getById("lat_2")!!.location)
+
+        // Capability guard: supportsArchive = false is a strict no-op
+        val noArchiveLater = FakeLaterBackend(
+            capabilities = TEST_READWISE_LATER_CAPS.copy(supportsArchive = false),
+        )
+        val noArchHarness = createHarness(
+            laterBackend = noArchiveLater,
+            initialDocs = listOf(later1.copy(localContentPath = null, isDownloaded = false)),
+        )
+        advanceUntilIdle()
+        noArchHarness.viewModel.toggleLaterArticleArchive(later1)
+        advanceUntilIdle()
+        assertEquals(DocumentLocations.LATER, noArchHarness.documentDao.getById("lat_1")!!.location)
+        assertTrue(noArchiveLater.archivedCalls.isEmpty())
+    }
+
+    @Test
+    fun toggleLaterArticleFavorite_updatesLaterAndArchiveOptimisticallySupportsMultiDocAndDisconnectIsolation() = runTest(testDispatcher) {
+        val laterA = ReaderDocumentEntity(
+            id = "fav_a",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Favorite A",
+            addedAtMs = 3_000L,
+            isFavorite = false,
+            tagsJson = """["reading"]""",
+        )
+        val laterB = ReaderDocumentEntity(
+            id = "fav_b",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Favorite B",
+            addedAtMs = 2_000L,
+            isFavorite = false,
+        )
+        val archC = ReaderDocumentEntity(
+            id = "fav_arch_c",
+            tabSlot = TabSlot.LATER.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.ARCHIVE,
+            title = "Archive Favorite C",
+            addedAtMs = 1_000L,
+            sortTimestampMs = 1_000L,
+            isFavorite = true,
+        )
+        val bookD = ReaderDocumentEntity(
+            id = "book_d",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book D",
+            isFavorite = false,
+        )
+        val bookFavoriteGate = CompletableDeferred<Unit>()
+        val laterGate = CompletableDeferred<Unit>()
+        var gateLaterFav = false
+        val laterBackend = object : FakeLaterBackend() {
+            override suspend fun setFavorite(
+                account: AccountRecord,
+                remoteId: String,
+                isFavorite: Boolean,
+                knownOpaqueTagsJson: String,
+            ): String? {
+                if (gateLaterFav) {
+                    laterGate.await()
+                }
+                return super.setFavorite(account, remoteId, isFavorite, knownOpaqueTagsJson)
+            }
+        }
+        val booksBackend = object : FakeBooksBackend() {
+            override suspend fun setFavorite(
+                account: AccountRecord,
+                remoteDocId: String,
+                isFavorite: Boolean,
+                knownOpaqueTagsJson: String,
+            ): String? {
+                bookFavoriteGate.await()
+                return super.setFavorite(account, remoteDocId, isFavorite, knownOpaqueTagsJson)
+            }
+        }
+        val harness = createHarness(
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            initialDocs = listOf(laterA, laterB, archC, bookD),
+        )
+        harness.preferences.setLastReadLaterArticleId("fav_a")
+        advanceUntilIdle()
+
+        // 1. Pinned Continue Reading article favorite toggle & Archive unfavorite
+        harness.viewModel.toggleLaterArticleFavorite(laterA)
+        runCurrent()
+        assertEquals("Favorited", harness.viewModel.uiState.value.homeToastMessage)
+        assertTrue(harness.viewModel.uiState.value.continueReadingLaterArticle!!.isFavorite)
+        assertTrue(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_a" }.isFavorite)
+
+        harness.viewModel.toggleLaterArticleFavorite(archC)
+        runCurrent()
+        assertEquals("Removed from favorites", harness.viewModel.uiState.value.homeToastMessage)
+        assertFalse(harness.viewModel.uiState.value.archiveArticles.first { it.id == "fav_arch_c" }.isFavorite)
+
+        advanceUntilIdle()
+        assertTrue(harness.documentDao.getById("fav_a")!!.isFavorite)
+        assertFalse(harness.documentDao.getById("fav_arch_c")!!.isFavorite)
+
+        // 2. Concurrent multi-doc toggles (fav_a & fav_b) both preserve optimistic overrides without clobbering, and opening fav_a preserves optimistic favorite
+        gateLaterFav = true
+        harness.viewModel.toggleLaterArticleFavorite(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_a" }) // true -> false
+        harness.viewModel.toggleLaterArticleFavorite(laterB) // false -> true
+        runCurrent()
+        assertFalse(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_a" }.isFavorite)
+        assertTrue(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_b" }.isFavorite)
+
+        // Passing stale fav_a snapshot (with old isFavorite = true) preserves optimistic false in Reader activeDoc
+        harness.viewModel.openDocument(laterA.copy(isFavorite = true))
+        assertFalse(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
+        harness.viewModel.closeReaderToHome()
+
+        laterGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(harness.documentDao.getById("fav_a")!!.isFavorite)
+        assertTrue(harness.documentDao.getById("fav_b")!!.isFavorite)
+
+        // 3. Disconnecting TabSlot.LATER cancels only Later overrides while keeping queued Books favorite intact
+        gateLaterFav = false
+        harness.viewModel.openDocument(bookD)
+        runCurrent()
+        harness.viewModel.toggleActiveDocumentFavorite()
+        harness.viewModel.closeReaderToHome()
+        harness.viewModel.toggleLaterArticleFavorite(harness.viewModel.uiState.value.laterArticles.first { it.id == "fav_b" })
+        runCurrent()
+
+        harness.viewModel.disconnectTab(TabSlot.LATER)
+        bookFavoriteGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.laterArticles.isEmpty())
+        assertTrue("Books favorite queued before LATER disconnect must still persist", harness.documentDao.getById("book_d")!!.isFavorite)
+
+        // 4. Capability guard: supportsFavorites = false is a strict no-op
+        val noFavLater = FakeLaterBackend(
+            capabilities = TEST_READWISE_LATER_CAPS.copy(supportsFavorites = false),
+        )
+        val noFavHarness = createHarness(
+            laterBackend = noFavLater,
+            initialDocs = listOf(laterB),
+        )
+        advanceUntilIdle()
+        noFavHarness.viewModel.toggleLaterArticleFavorite(laterB)
+        advanceUntilIdle()
+        assertFalse(noFavHarness.documentDao.getById("fav_b")!!.isFavorite)
+        assertTrue(noFavLater.favoriteCalls.isEmpty())
+    }
+
+    @Test
+    fun homeToastMessage_autoClearsAndClearsOnOpenDocument() = runTest(testDispatcher) {
+        val doc = ReaderDocumentEntity(
+            id = "toast_doc",
+            tabSlot = TabSlot.FEED.name,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Toast Story",
+            localContentPath = File(tempDir, "toast.html").apply { writeText("<p>Toast</p>") }.absolutePath,
+            isDownloaded = true,
+        )
+        val harness = createHarness(initialDocs = listOf(doc))
+        advanceUntilIdle()
+
+        harness.viewModel.toggleFeedArticleSeen(doc)
+        runCurrent()
+        assertEquals("Marked seen", harness.viewModel.uiState.value.homeToastMessage)
+
+        advanceTimeBy(1_800L)
+        runCurrent()
+        assertNull(harness.viewModel.uiState.value.homeToastMessage)
+
+        harness.viewModel.toggleFeedArticleSeen(harness.viewModel.uiState.value.feedUnseenArticles.single())
+        runCurrent()
+        assertEquals("Marked unseen", harness.viewModel.uiState.value.homeToastMessage)
+
+        harness.viewModel.openDocument(doc)
+        runCurrent()
+        assertNull(harness.viewModel.uiState.value.homeToastMessage)
     }
 }

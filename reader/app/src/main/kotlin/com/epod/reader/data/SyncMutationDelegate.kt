@@ -231,7 +231,10 @@ internal class SyncMutationDelegate(
         }
     }
 
-    suspend fun markArticleUnseen(docId: String) {
+    suspend fun markArticleUnseen(
+        docId: String,
+        flushImmediately: Boolean = true,
+    ) {
         val cleanId = docId.trim()
         if (cleanId.isEmpty()) return
         val callerEpoch = tabEpochs.getValue(TabSlot.FEED).get()
@@ -262,7 +265,7 @@ internal class SyncMutationDelegate(
                 )
                 true
             }
-            if (updated) {
+            if (updated && flushImmediately) {
                 flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
             }
         }

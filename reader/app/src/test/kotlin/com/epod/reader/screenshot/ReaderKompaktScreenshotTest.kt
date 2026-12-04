@@ -39,6 +39,10 @@ import com.epod.reader.ui.screens.ConnectGReaderKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseKompaktPreview
 import com.epod.reader.ui.screens.ConnectReadwiseMismatchKompaktPreview
 import com.epod.reader.ui.screens.FinalPageInlineActionBarKompaktPreview
+import com.epod.reader.ui.screens.HomeArchiveInlineActionsLargeUiFontKompaktPreview
+import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkDayKompaktPreview
+import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkNightKompaktPreview
+import com.epod.reader.ui.screens.HomeLaterInlineActionsSepiaKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
@@ -305,6 +309,26 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun unconfiguredFeedHomeKompakt() = captureFullScreen {
         UnconfiguredFeedHomeKompaktPreview()
+    }
+
+    @Test
+    fun homeFeedInlineActionsEInkDayKompakt() = captureFullScreen {
+        HomeFeedInlineActionsEInkDayKompaktPreview()
+    }
+
+    @Test
+    fun homeFeedInlineActionsEInkNightKompakt() = captureFullScreen {
+        HomeFeedInlineActionsEInkNightKompaktPreview()
+    }
+
+    @Test
+    fun homeLaterInlineActionsSepiaKompakt() = captureFullScreen {
+        HomeLaterInlineActionsSepiaKompaktPreview()
+    }
+
+    @Test
+    fun homeArchiveInlineActionsLargeUiFontKompakt() = captureFullScreen {
+        HomeArchiveInlineActionsLargeUiFontKompaktPreview()
     }
 
     private companion object {

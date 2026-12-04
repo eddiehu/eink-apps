@@ -119,6 +119,7 @@ data class ReaderUiState(
     val booksCapabilities: BackendCapabilities = BackendCapabilities(),
     val pendingOutboxCountByTab: Map<TabSlot, Int> = emptyMap(),
     val accountsButtonLabel: String = "Accounts",
+    val homeToastMessage: String? = null,
     val readerToastMessage: String? = null,
     val isFetchingFullArticle: Boolean = false,
     val connectSourceState: ConnectSourceUiState? = null,

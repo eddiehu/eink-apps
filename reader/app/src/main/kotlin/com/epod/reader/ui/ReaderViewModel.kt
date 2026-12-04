@@ -216,7 +216,10 @@ class ReaderViewModel(
     private var deferredLibrarySnapshot: LibrarySnapshot? = null
     private val homeScrollPositions = mutableMapOf<HomeSlice, HomeScrollPosition>()
     private val homeScrollGenerations = mutableMapOf<HomeSlice, Int>()
+    private var homeToastJob: Job? = null
     private var readerToastJob: Job? = null
+    private val laterArchiveJobLock = Any()
+    private val pendingLaterArchiveJobs = mutableMapOf<String, Job>()
     private var archiveLoadMoreJob: Deferred<Int>? = null
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
@@ -445,9 +448,17 @@ class ReaderViewModel(
             val feedPartitionFlow = combine(
                 rawFeedFlow,
                 feedSeenController.sessionSeenIdsFlow,
-            ) { feedDocs, sessionSeen ->
+                feedSeenController.pendingUnseenIdsFlow,
+            ) { feedDocs, sessionSeen, pendingUnseen ->
+                val effectiveFeedDocs = if (pendingUnseen.isEmpty()) {
+                    feedDocs
+                } else {
+                    feedDocs.map { doc ->
+                        if (doc.id in pendingUnseen && doc.isSeen) doc.copy(isSeen = false) else doc
+                    }
+                }
                 val (feedUnseen, feedSeen) = HomePaginationHelper.partitionFeedArticles(
-                    feedDocs = feedDocs,
+                    feedDocs = effectiveFeedDocs,
                     sessionSeenIds = sessionSeen,
                 )
                 FeedPartitionSnapshot(
@@ -558,12 +569,15 @@ class ReaderViewModel(
         ),
         updatedActiveDoc: ReaderDocumentEntity? = cur.activeDoc,
     ): ReaderUiState {
-        val booksUnchanged = snap.books === cur.books || snap.books == cur.books
+        val effectiveLater = favoriteMutationQueue.applyOverrides(snap.later)
+        val effectiveArchive = favoriteMutationQueue.applyOverrides(snap.archive)
+        val effectiveBooks = favoriteMutationQueue.applyOverrides(snap.books)
+        val booksUnchanged = effectiveBooks === cur.books || effectiveBooks == cur.books
         val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
-            laterArticles = snap.later,
+            laterArticles = effectiveLater,
             lastReadLaterArticleId = cur.lastReadLaterArticleId,
         )
-        val orderedLater = HomePaginationHelper.orderLaterArticles(snap.later, nextContinueLater)
+        val orderedLater = HomePaginationHelper.orderLaterArticles(effectiveLater, nextContinueLater)
         val laterUnchanged = orderedLater == cur.laterArticles &&
             nextContinueLater == cur.continueReadingLaterArticle
         val updated = cur.copy(
@@ -571,8 +585,8 @@ class ReaderViewModel(
             feedSeenArticles = resolvedFeed.feedSeen,
             sessionSeenIds = resolvedFeed.effectiveSessionSeen,
             laterArticles = if (laterUnchanged) cur.laterArticles else orderedLater,
-            archiveArticles = snap.archive,
-            books = if (booksUnchanged) cur.books else snap.books,
+            archiveArticles = effectiveArchive,
+            books = if (booksUnchanged) cur.books else effectiveBooks,
             continueReadingLaterArticle = if (laterUnchanged) cur.continueReadingLaterArticle else nextContinueLater,
             activeDownloads = snap.downloads,
             isSyncing = snap.syncing,
@@ -581,14 +595,14 @@ class ReaderViewModel(
         val withOrganized = if (booksUnchanged) {
             updated.withResolvedReaderModes()
         } else {
-            updated.withOrganizedBooks(snap.books).withResolvedReaderModes()
+            updated.withOrganizedBooks(effectiveBooks).withResolvedReaderModes()
         }
         return HomePaginationHelper.clampAllPages(
             state = withOrganized,
             feedUnseenCount = resolvedFeed.feedUnseen.size,
             feedSeenCount = resolvedFeed.feedSeen.size,
             laterCount = orderedLater.size,
-            archiveCount = snap.archive.size,
+            archiveCount = effectiveArchive.size,
             booksCount = withOrganized.organizedBooks.size,
         )
     }
@@ -733,19 +747,25 @@ class ReaderViewModel(
         documentOpenHelper.repaginateLastViewportIfOpen()
     }
 
-    fun openAccounts() = accountController.openAccounts()
+    fun openAccounts() {
+        dismissHomeToast()
+        accountController.openAccounts()
+    }
 
     fun openConnectSource(
         provider: ProviderType,
         targetTab: TabSlot? = null,
         reauthAccountId: AccountId? = null,
         returnToAccounts: Boolean = false,
-    ) = accountController.openConnectSource(
-        provider = provider,
-        targetTab = targetTab,
-        reauthAccountId = reauthAccountId,
-        returnToAccounts = returnToAccounts,
-    )
+    ) {
+        dismissHomeToast()
+        accountController.openConnectSource(
+            provider = provider,
+            targetTab = targetTab,
+            reauthAccountId = reauthAccountId,
+            returnToAccounts = returnToAccounts,
+        )
+    }
 
     fun clearConnectSourceError() = accountController.clearConnectSourceError()
 
@@ -782,6 +802,7 @@ class ReaderViewModel(
             hasPendingDeferredSync = false
             lastForegroundSyncAttemptMs = 0L
         }
+        favoriteMutationQueue.cancelForTab(tab)
         if (tab == TabSlot.FEED) {
             feedSeenController.cancelAndClearOnSignOut()
             feedLoadMoreJob?.cancel()
@@ -793,6 +814,10 @@ class ReaderViewModel(
             homeScrollGenerations[HomeSlice.FEED_SEEN] =
                 (homeScrollGenerations[HomeSlice.FEED_SEEN] ?: 0) + 1
         } else if (tab == TabSlot.LATER) {
+            val jobsToCancel = synchronized(laterArchiveJobLock) {
+                pendingLaterArchiveJobs.values.toList().also { pendingLaterArchiveJobs.clear() }
+            }
+            jobsToCancel.forEach { it.cancel() }
             archiveLoadMoreJob?.cancel()
             archiveLoadMoreJob = null
             homeScrollPositions.remove(HomeSlice.LATER)
@@ -816,7 +841,6 @@ class ReaderViewModel(
         if (activeBelongsToTab) {
             documentOpenHelper.cancelReaderJobsAndCaches()
             deferredLibrarySnapshot = null
-            favoriteMutationQueue.cancelAndClear()
             _uiState.update { cur ->
                 val targetRoute = if (cur.route is AppRoute.Reader || cur.route is AppRoute.Toc) {
                     AppRoute.Home
@@ -1394,8 +1418,10 @@ class ReaderViewModel(
         }
     }
 
-    fun openDocument(doc: ReaderDocumentEntity) =
+    fun openDocument(doc: ReaderDocumentEntity) {
+        dismissHomeToast()
         documentOpenHelper.openDocument(doc)
+    }
 
     fun retryOpenActiveDocument() =
         documentOpenHelper.retryOpenActiveDocument()
@@ -1488,6 +1514,28 @@ class ReaderViewModel(
     fun toggleTablePinFirstColumn() =
         documentOpenHelper.toggleTablePinFirstColumn()
 
+    fun showHomeToast(
+        message: String,
+        durationMs: Long = HOME_TOAST_DURATION_MS,
+    ) {
+        homeToastJob?.cancel()
+        _uiState.update { it.copy(homeToastMessage = message) }
+        homeToastJob = viewModelScope.launch {
+            delay(durationMs)
+            _uiState.update { cur ->
+                if (cur.homeToastMessage == message) cur.copy(homeToastMessage = null) else cur
+            }
+        }
+    }
+
+    fun dismissHomeToast() {
+        homeToastJob?.cancel()
+        homeToastJob = null
+        if (_uiState.value.homeToastMessage != null) {
+            _uiState.update { it.copy(homeToastMessage = null) }
+        }
+    }
+
     fun showReaderToast(message: String) {
         readerToastJob?.cancel()
         _uiState.update { it.copy(readerToastMessage = message) }
@@ -1531,6 +1579,253 @@ class ReaderViewModel(
     fun markActiveFeedArticleUnseen() =
         documentOpenHelper.markActiveFeedArticleUnseen()
 
+    fun toggleFeedArticleSeen(doc: ReaderDocumentEntity) {
+        if (!doc.isFeed) return
+        if (accountStore.bindingFor(TabSlot.FEED) == null) return
+        dismissHomeToast()
+        val curState = _uiState.value
+        val currentDoc = curState.feedUnseenArticles.firstOrNull { it.id == doc.id }
+            ?: curState.feedSeenArticles.firstOrNull { it.id == doc.id }
+            ?: return
+        val currentlySeen = currentDoc.isSeen || currentDoc.id in curState.sessionSeenIds
+        if (!currentlySeen) {
+            val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
+            _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
+            showHomeToast("Marked seen")
+        } else {
+            val sessionSeen = feedSeenController.markSingleArticleUnseen(
+                docId = currentDoc.id,
+                flushImmediately = false,
+            )
+            _uiState.update { cur ->
+                val unseenCopy = currentDoc.copy(isSeen = false, readingProgress = 0f)
+                val updatedUnseen = if (cur.feedUnseenArticles.any { it.id == currentDoc.id }) {
+                    cur.feedUnseenArticles.map {
+                        if (it.id == currentDoc.id) it.copy(isSeen = false, readingProgress = 0f) else it
+                    }
+                } else {
+                    (cur.feedUnseenArticles + unseenCopy)
+                        .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+                }
+                val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
+                val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+                cur.copy(
+                    feedUnseenArticles = updatedUnseen,
+                    feedSeenArticles = updatedSeen,
+                    sessionSeenIds = sessionSeen,
+                    feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
+                    feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
+                )
+            }
+            showHomeToast("Marked unseen")
+        }
+    }
+
+    fun saveFeedArticleToLater(doc: ReaderDocumentEntity) {
+        if (!doc.isFeed) return
+        dismissHomeToast()
+        val curState = _uiState.value
+        val currentDoc = curState.feedUnseenArticles.firstOrNull { it.id == doc.id }
+            ?: curState.feedSeenArticles.firstOrNull { it.id == doc.id }
+            ?: return
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+        val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        if (laterAccount == null) {
+            showHomeToast(UNCONFIGURED_LATER_TOAST, READER_TOAST_DURATION_MS)
+            return
+        }
+        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+        val sameAccountInPlace = currentDoc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
+        if (sameAccountInPlace) {
+            val sessionSeen = feedSeenController.removeFromSessionSeen(currentDoc.id, alsoUnsuppress = true)
+            _uiState.update { cur ->
+                val updatedUnseen = cur.feedUnseenArticles.filterNot { it.id == currentDoc.id }
+                val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
+                val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+                cur.copy(
+                    feedUnseenArticles = updatedUnseen,
+                    feedSeenArticles = updatedSeen,
+                    sessionSeenIds = sessionSeen,
+                    feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
+                    feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
+                )
+            }
+            showHomeToast("Saved to Later")
+            (appScope ?: viewModelScope).launch {
+                syncCoordinator.moveArticleToLater(currentDoc.id)
+            }
+        } else {
+            if (!laterCaps.supportsSaveUrl) {
+                showHomeToast("${laterAccount.provider.displayName} does not support saving URLs.", READER_TOAST_DURATION_MS)
+                return
+            }
+            val targetUrl = resolveExternalHttpUrl(currentDoc.sourceUrl)
+            if (targetUrl == null) {
+                showHomeToast("No article URL available to save.", READER_TOAST_DURATION_MS)
+                return
+            }
+            val alreadySessionSeen = currentDoc.id in feedSeenController.sessionSeenIdsFlow.value
+            if (!currentDoc.isSeen && !alreadySessionSeen) {
+                val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
+                _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
+            }
+            showHomeToast("Saved to Later")
+            (appScope ?: viewModelScope).launch {
+                syncCoordinator.saveExternalUrlToLater(targetUrl)
+            }
+        }
+    }
+
+    fun toggleLaterArticleArchive(doc: ReaderDocumentEntity) {
+        if (doc.isBook || doc.isFeed) return
+        dismissHomeToast()
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return
+        val laterAccount = accountStore.accountFor(laterAccountId) ?: return
+        if (!backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER).supportsArchive) return
+
+        val curState = _uiState.value
+        val currentDoc = curState.laterArticles.firstOrNull { it.id == doc.id }
+            ?: curState.archiveArticles.firstOrNull { it.id == doc.id }
+            ?: return
+        val archive = !currentDoc.isArchived
+        val now = nowMs()
+
+        if (archive && preferences.lastReadLaterArticleIdFlow.value == currentDoc.id) {
+            preferences.setLastReadLaterArticleId(null)
+        }
+
+        _uiState.update { cur ->
+            val nextLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
+            val rawUpdatedLater = if (archive) {
+                cur.laterArticles.filterNot { it.id == currentDoc.id }
+            } else {
+                val movedDoc = currentDoc.copy(
+                    location = DocumentLocations.LATER,
+                    sortTimestampMs = maxOf(now, currentDoc.addedAtMs),
+                )
+                cur.laterArticles.filterNot { it.id == currentDoc.id } + movedDoc
+            }
+            val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
+                laterArticles = rawUpdatedLater,
+                lastReadLaterArticleId = nextLastReadLaterId,
+            )
+            val orderedLater = HomePaginationHelper.orderLaterArticles(rawUpdatedLater, nextContinueLater)
+            val updatedArchive = if (archive) {
+                val archivedDoc = currentDoc.copy(
+                    location = DocumentLocations.ARCHIVE,
+                    readingProgress = 1f,
+                    isSeen = true,
+                    isDownloaded = false,
+                    localContentPath = null,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, currentDoc.addedAtMs),
+                )
+                (cur.archiveArticles.filterNot { it.id == currentDoc.id } + archivedDoc)
+                    .sortedWith(
+                        compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
+                            .thenBy { it.id },
+                    )
+            } else {
+                cur.archiveArticles.filterNot { it.id == currentDoc.id }
+            }
+            val pageSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+            cur.copy(
+                laterArticles = orderedLater,
+                archiveArticles = updatedArchive,
+                lastReadLaterArticleId = nextLastReadLaterId,
+                continueReadingLaterArticle = nextContinueLater,
+                laterPage = HomePaginationHelper.clampPage(cur.laterPage, orderedLater.size, pageSize),
+                archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, pageSize),
+            )
+        }
+        showHomeToast(if (archive) "Archived" else "Moved to Later")
+
+        val docId = currentDoc.id
+        synchronized(laterArchiveJobLock) {
+            val previousJob = pendingLaterArchiveJobs[docId]
+            lateinit var nextJob: Job
+            nextJob = (appScope ?: viewModelScope).launch {
+                previousJob?.join()
+                if (archive) {
+                    syncCoordinator.archiveArticle(docId)
+                } else {
+                    syncCoordinator.moveArticleToLater(docId)
+                }
+                refreshStorageStatsIfSettingsOpen()
+            }
+            pendingLaterArchiveJobs[docId] = nextJob
+            nextJob.invokeOnCompletion {
+                synchronized(laterArchiveJobLock) {
+                    if (pendingLaterArchiveJobs[docId] === nextJob) {
+                        pendingLaterArchiveJobs.remove(docId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleLaterArticleFavorite(doc: ReaderDocumentEntity) {
+        if (doc.isBook || doc.isFeed) return
+        dismissHomeToast()
+        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return
+        val laterAccount = accountStore.accountFor(laterAccountId) ?: return
+        if (!backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER).supportsFavorites) return
+
+        val curState = _uiState.value
+        val currentDoc = curState.laterArticles.firstOrNull { it.id == doc.id }
+            ?: curState.archiveArticles.firstOrNull { it.id == doc.id }
+            ?: return
+        val nextFavorite = favoriteMutationQueue.enqueueToggle(currentDoc) { docId, latestDoc ->
+            _uiState.update { cur ->
+                val updatedActive = cur.activeDoc?.let { active ->
+                    if (active.id == docId) documentOpenHelper.mergeLoadedActiveDoc(active, latestDoc) else active
+                }
+                val updatedLater = cur.laterArticles.map { existing ->
+                    if (existing.id == docId) {
+                        existing.copy(isFavorite = latestDoc.isFavorite, tagsJson = latestDoc.tagsJson)
+                    } else {
+                        existing
+                    }
+                }
+                val updatedArchive = cur.archiveArticles.map { existing ->
+                    if (existing.id == docId) {
+                        existing.copy(isFavorite = latestDoc.isFavorite, tagsJson = latestDoc.tagsJson)
+                    } else {
+                        existing
+                    }
+                }
+                val updatedContinue = if (cur.continueReadingLaterArticle?.id == docId) {
+                    cur.continueReadingLaterArticle.copy(
+                        isFavorite = latestDoc.isFavorite,
+                        tagsJson = latestDoc.tagsJson,
+                    )
+                } else {
+                    cur.continueReadingLaterArticle
+                }
+                cur.copy(
+                    activeDoc = updatedActive,
+                    laterArticles = updatedLater,
+                    archiveArticles = updatedArchive,
+                    continueReadingLaterArticle = updatedContinue,
+                )
+            }
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                laterArticles = cur.laterArticles.map { existing ->
+                    if (existing.id == currentDoc.id) existing.copy(isFavorite = nextFavorite) else existing
+                },
+                archiveArticles = cur.archiveArticles.map { existing ->
+                    if (existing.id == currentDoc.id) existing.copy(isFavorite = nextFavorite) else existing
+                },
+                continueReadingLaterArticle = cur.continueReadingLaterArticle?.let { cont ->
+                    if (cont.id == currentDoc.id) cont.copy(isFavorite = nextFavorite) else cont
+                },
+            )
+        }
+        showHomeToast(if (nextFavorite) "Favorited" else "Removed from favorites")
+    }
+
     fun closeReaderToHome() =
         documentOpenHelper.closeReaderToHome()
 
@@ -1547,6 +1842,7 @@ class ReaderViewModel(
         documentOpenHelper.jumpToTocEntry(entry)
 
     fun openSettings() {
+        dismissHomeToast()
         refreshStorageStats()
         _uiState.update { it.copy(route = AppRoute.Settings) }
     }
@@ -1969,6 +2265,7 @@ class ReaderViewModel(
             FeedSeenController.DEFAULT_FLUSH_DEBOUNCE_MS
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
         internal const val RECONNECT_SYNC_DEBOUNCE_MS = 1_500L
+        private const val HOME_TOAST_DURATION_MS = 1_800L
         private const val READER_TOAST_DURATION_MS = 2_500L
         internal const val UNCONFIGURED_LATER_TOAST =
             "Connect a Later source in the Later tab to save articles."
