@@ -1,0 +1,273 @@
+package com.epod.podcasts.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FeedEpisodeEntity
+import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.ui.screens.QueueScreen
+import kotlinx.coroutines.flow.MutableSharedFlow
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class QueueScreenTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun sampleQueue(upNextCount: Int = 3): List<QueuedEpisodeEntity> {
+        val nowPlaying = QueuedEpisodeEntity(
+            uuid = "ep-0",
+            queuePosition = 0,
+            podcastUuid = "pod-0",
+            podcastTitle = "Head Podcast",
+            title = "Active Head Episode",
+            durationSec = 1800L,
+            downloadStatus = DownloadStatus.DOWNLOADED,
+        )
+        val upNext = (1..upNextCount).map { idx ->
+            QueuedEpisodeEntity(
+                uuid = "ep-$idx",
+                queuePosition = idx,
+                podcastUuid = "pod-$idx",
+                podcastTitle = "Podcast $idx",
+                title = "Queue Episode $idx",
+                durationSec = 1800L,
+                downloadStatus = DownloadStatus.DOWNLOADED,
+            )
+        }
+        return listOf(nowPlaying) + upNext
+    }
+
+    private fun sampleFeed(count: Int = 3): List<FeedEpisodeEntity> =
+        (1..count).map { idx ->
+            FeedEpisodeEntity(
+                uuid = "feed-$idx",
+                podcastUuid = "pod-f-$idx",
+                podcastTitle = "Feed Podcast $idx",
+                title = "Feed Episode $idx",
+                publishedIso = "2026-12-04T12:00:00Z",
+                publishedEpochMs = 1_796_385_600_000L - idx * 60_000L,
+                durationSec = 1500L,
+            )
+        }
+
+    @Test
+    fun `tab switch dismisses open inline action strip`() {
+        var selectedTab by mutableStateOf(PodcastsHomeTab.UP_NEXT)
+        val queue = sampleQueue(upNextCount = 2)
+        val feed = sampleFeed(count = 2)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = selectedTab,
+                    feedEpisodes = feed,
+                    onSelectTab = { selectedTab = it },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Feed").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(PodcastsHomeTab.FEED, selectedTab)
+        composeRule.onNodeWithText("Remove").assertDoesNotExist()
+        composeRule.onNodeWithText("Feed Episode 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun `eink page flip dismisses open inline action strip`() {
+        val queue = sampleQueue(upNextCount = 8)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = false,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Next").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Queue Episode 2").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Next").assertDoesNotExist()
+    }
+
+    @Test
+    fun `nonEInk scroll dismisses open inline action strip`() {
+        val queue = sampleQueue(upNextCount = 15)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Next").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Queue Episode 3").performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Play Next").assertDoesNotExist()
+    }
+
+    @Test
+    fun `removing active item from activeTabItemKeys dismisses open inline action strip`() {
+        var queueState by mutableStateOf(sampleQueue(upNextCount = 3))
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queueState,
+                    nowPlayingTitle = queueState.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+
+        queueState = queueState.filterNot { it.uuid == "ep-1" }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Remove").assertDoesNotExist()
+        composeRule.onNodeWithText("Queue Episode 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun `tapping inline action invokes callback, shows EInkToastBanner, and auto-clears after 1400ms`() {
+        val queue = sampleQueue(upNextCount = 2)
+        val toastFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        var movedUuid: String? = null
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    actionToastEvents = toastFlow,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onPlayUpNextNext = { ep ->
+                        movedUuid = ep.uuid
+                        toastFlow.tryEmit("Moved to Play Next")
+                    },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Next").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("ep-1", movedUuid)
+        composeRule.onNodeWithText("Play Next").assertDoesNotExist()
+        composeRule.onNodeWithText("Moved to Play Next").assertIsDisplayed()
+
+        composeRule.mainClock.advanceTimeBy(1_500L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Moved to Play Next").assertDoesNotExist()
+    }
+
+    @Test
+    fun `feed empty state toggles between loading and pull-to-refresh message`() {
+        var isFeedLoading by mutableStateOf(true)
+        val queue = sampleQueue(upNextCount = 1)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = emptyList(),
+                    isFeedLoading = isFeedLoading,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Loading feed…").assertIsDisplayed()
+
+        isFeedLoading = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No recent episodes.\nPull down to refresh.").assertIsDisplayed()
+    }
+}

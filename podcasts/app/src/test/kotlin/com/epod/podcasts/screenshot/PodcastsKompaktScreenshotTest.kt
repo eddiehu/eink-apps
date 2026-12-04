@@ -498,6 +498,96 @@ class PodcastsKompaktScreenshotTest {
         composeRule.onRoot().captureRoboImage()
     }
 
+    @Test
+    fun queueScreen_nonEInkTonal_longPressMenu() {
+        val queue = sampleQueue()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun feedScreen_largeScale_einkDay() {
+        val queue = sampleQueue()
+        val feed = sampleFeedEpisodes()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun queueScreen_largeScale_longPressMenu_einkDay() {
+        val queue = sampleQueue()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
     private fun sampleQueue(): List<QueuedEpisodeEntity> = listOf(
         QueuedEpisodeEntity(
             uuid = "ep-1",

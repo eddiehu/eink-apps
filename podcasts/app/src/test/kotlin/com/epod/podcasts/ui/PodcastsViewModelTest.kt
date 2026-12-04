@@ -96,12 +96,15 @@ class PodcastsViewModelTest {
     ) : PlayerController, PlaybackSyncBridge {
         private val _state = MutableStateFlow(initialState)
         override val playbackStateFlow: StateFlow<PlaybackState> = _state.asStateFlow()
+        var playCallCount = 0
+        var playFeedEpisodeCallCount = 0
 
         init {
             syncCoordinator.playbackBridge = this
         }
 
         override fun play() {
+            playCallCount++
             _state.update { it.copy(isPlaying = true) }
         }
 
@@ -134,6 +137,7 @@ class PodcastsViewModelTest {
         }
 
         override suspend fun playFeedEpisode(episode: FeedEpisodeEntity) {
+            playFeedEpisodeCallCount++
             syncCoordinator.playFeedEpisode(episode)
         }
 
@@ -1596,5 +1600,108 @@ class PodcastsViewModelTest {
             vm.signOut()
             advanceUntilIdle()
             assertEquals(PodcastsHomeTab.UP_NEXT, vm.uiState.value.selectedHomeTab)
+        }
+
+    @Test
+    fun `onFeedEpisodeClicked resumes paused head without reset, and resets head when COMPLETED`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0).copy(
+                playedUpToMs = 120_000L,
+                playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+            )
+            val feedEp0 = makeFeedEpisode(
+                uuid = "ep-0",
+                podcastUuid = ep0.podcastUuid,
+                durationSec = ep0.durationSec,
+                playedUpToMs = 120_000L,
+                playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+            )
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep0))
+                replaceFeed(listOf(feedEp0))
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController(StorageStats(0, 0L))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(
+                syncCoordinator = syncCoordinator,
+                appPreferences = prefs,
+                initialState = PlaybackState(
+                    episodeUuid = ep0.uuid,
+                    podcastUuid = ep0.podcastUuid,
+                    podcastTitle = ep0.podcastTitle,
+                    episodeTitle = ep0.title,
+                    isPlaying = false,
+                    durationMs = ep0.durationSec * 1000L,
+                ),
+            )
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = downloads,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            // Case 1: Episode at index 0 and paused -> calls play() without playFeedEpisode
+            player.playCallCount = 0
+            player.playFeedEpisodeCallCount = 0
+            vm.onFeedEpisodeClicked(feedEp0)
+            advanceUntilIdle()
+
+            assertEquals(1, player.playCallCount)
+            assertEquals(0, player.playFeedEpisodeCallCount)
+            assertTrue(player.playbackStateFlow.value.isPlaying)
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            // Case 2: Episode at index 0 with COMPLETED status -> calls playFeedEpisode to reset progress
+            val completedEp0 = ep0.copy(
+                playedUpToMs = 2_400_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            val completedFeedEp0 = feedEp0.copy(
+                playedUpToMs = 2_400_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.replaceQueue(listOf(completedEp0))
+            localStore.replaceFeed(listOf(completedFeedEp0))
+            testScheduler.runCurrent()
+            advanceUntilIdle()
+            assertEquals(
+                "Expected syncCoordinator.queueFlow head to be COMPLETED",
+                EpisodePlayingStatus.COMPLETED.code,
+                syncCoordinator.queueFlow.value.firstOrNull()?.playingStatus,
+            )
+            vm.openQueue()
+            player.pause()
+            player.playCallCount = 0
+            player.playFeedEpisodeCallCount = 0
+
+            vm.onFeedEpisodeClicked(completedFeedEp0)
+            advanceUntilIdle()
+
+            assertEquals(
+                "Expected play() not to be called for COMPLETED head (playFeedCount=${player.playFeedEpisodeCallCount}, queue=${syncCoordinator.queueFlow.value.firstOrNull()})",
+                0,
+                player.playCallCount,
+            )
+            assertEquals(1, player.playFeedEpisodeCallCount)
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getQueue().first().playingStatus)
+            assertEquals(0L, localStore.getQueue().first().playedUpToMs)
         }
 }

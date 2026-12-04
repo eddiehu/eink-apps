@@ -373,4 +373,75 @@ class EInkInlineActionRowTest {
         composeRule.waitForIdle()
         assertTrue(selectedTabs == listOf("feed"))
     }
+
+    @Test
+    fun `disabled inline action and disabled row respect enabled flag while still dismissing active strips`() {
+        var enabledActionCount = 0
+        var disabledActionCount = 0
+        var disabledRowClicks = 0
+        var disabledRowMenuOpened = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                val state = rememberEInkInlineActionState()
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "ep-1",
+                            state = state,
+                            actions = listOf(
+                                EInkInlineAction("now", "Play Now", enabled = true) { enabledActionCount++ },
+                                EInkInlineAction("rm", "Disabled Action", enabled = false) { disabledActionCount++ },
+                            ),
+                            onClick = {},
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BasicText("Active Row", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "ep-disabled",
+                            state = state,
+                            enabled = false,
+                            actions = listOf(
+                                EInkInlineAction("now", "Should Not Open") {},
+                            ),
+                            onClick = { disabledRowClicks++ },
+                            onMenuOpened = { disabledRowMenuOpened++ },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BasicText("Disabled Row", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Disabled row ignores long-press and click when idle
+        composeRule.onNodeWithText("Disabled Row").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Should Not Open").assertDoesNotExist()
+        assertEquals(0, disabledRowMenuOpened)
+
+        composeRule.onNodeWithText("Disabled Row").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, disabledRowClicks)
+
+        // Open row 1; tapping disabled action neither fires nor dismisses strip
+        composeRule.onNodeWithText("Active Row").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Disabled Action").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, disabledActionCount)
+        composeRule.onNodeWithText("Disabled Action").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+
+        // Tapping disabled row while another strip is active dismisses the strip without firing row click
+        composeRule.onNodeWithText("Disabled Row").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+        assertEquals(0, disabledRowClicks)
+        assertEquals(0, enabledActionCount)
+    }
 }

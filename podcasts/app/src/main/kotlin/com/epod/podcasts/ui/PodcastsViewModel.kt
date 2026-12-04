@@ -787,45 +787,31 @@ class PodcastsViewModel(
         }
     }
 
-    fun onPlayFeedNext(episode: FeedEpisodeEntity) {
+    private inline fun runQueueMutation(
+        toastText: String,
+        crossinline block: suspend () -> Boolean,
+    ) {
         viewModelScope.launch {
-            if (playerController.playFeedEpisodeNext(episode)) {
-                _actionToastEvents.tryEmit("Added to Play Next")
+            if (block()) {
+                _actionToastEvents.tryEmit(toastText)
             }
         }
     }
 
-    fun onPlayFeedLast(episode: FeedEpisodeEntity) {
-        viewModelScope.launch {
-            if (playerController.playFeedEpisodeLast(episode)) {
-                _actionToastEvents.tryEmit("Added to Play Last")
-            }
-        }
-    }
+    fun onPlayFeedNext(episode: FeedEpisodeEntity) =
+        runQueueMutation("Added to Play Next") { playerController.playFeedEpisodeNext(episode) }
 
-    fun onPlayUpNextNext(episode: QueuedEpisodeEntity) {
-        viewModelScope.launch {
-            if (playerController.playNext(episode)) {
-                _actionToastEvents.tryEmit("Moved to Play Next")
-            }
-        }
-    }
+    fun onPlayFeedLast(episode: FeedEpisodeEntity) =
+        runQueueMutation("Added to Play Last") { playerController.playFeedEpisodeLast(episode) }
 
-    fun onPlayUpNextLast(episode: QueuedEpisodeEntity) {
-        viewModelScope.launch {
-            if (playerController.playLast(episode)) {
-                _actionToastEvents.tryEmit("Moved to Play Last")
-            }
-        }
-    }
+    fun onPlayUpNextNext(episode: QueuedEpisodeEntity) =
+        runQueueMutation("Moved to Play Next") { playerController.playNext(episode) }
 
-    fun onRemoveFromUpNext(episode: QueuedEpisodeEntity) {
-        viewModelScope.launch {
-            if (playerController.removeFromUpNext(episode.uuid)) {
-                _actionToastEvents.tryEmit("Removed from Up Next")
-            }
-        }
-    }
+    fun onPlayUpNextLast(episode: QueuedEpisodeEntity) =
+        runQueueMutation("Moved to Play Last") { playerController.playLast(episode) }
+
+    fun onRemoveFromUpNext(episode: QueuedEpisodeEntity) =
+        runQueueMutation("Removed from Up Next") { playerController.removeFromUpNext(episode.uuid) }
 
     // =========================================================================
     // Now Playing 3-State In-Place Top Bar

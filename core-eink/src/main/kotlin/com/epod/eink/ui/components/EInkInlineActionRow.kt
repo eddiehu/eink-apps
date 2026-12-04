@@ -35,7 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -191,44 +191,61 @@ fun EInkInlineActionRow(
     val isOpen = state.isActive(itemKey)
     val isAnyActive = state.isAnyActive
     val haptic = LocalHapticFeedback.current
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
     var normalHeightPx by remember(itemKey) { mutableIntStateOf(0) }
 
-    BoxWithConstraints(modifier = modifier) {
-        val hasBoundedHeight = constraints.hasBoundedHeight
-        if (!isOpen) {
-            val closedModifier = (if (hasBoundedHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                .then(
-                    if (!hasBoundedHeight) {
-                        Modifier.onSizeChanged { normalHeightPx = it.height }
-                    } else {
-                        Modifier
-                    },
+    if (!isOpen) {
+        val closedClickableModifier = Modifier.eInkCombinedClickable(
+            enabled = enabled || isAnyActive,
+            contentDescription = normalContentDescription,
+            onLongClickLabel = if (enabled && actions.isNotEmpty()) longClickLabel else null,
+            onLongClick = if (enabled && actions.isNotEmpty()) {
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    state.open(itemKey)
+                    onMenuOpened?.invoke()
+                }
+            } else {
+                null
+            },
+            onClick = {
+                if (state.isAnyActive) {
+                    state.dismiss()
+                } else if (enabled) {
+                    onClick()
+                }
+            },
+        )
+        Layout(
+            modifier = modifier,
+            content = {
+                Box(modifier = closedClickableModifier, content = content)
+            },
+        ) { measurables, constraints ->
+            val hasBoundedHeight = constraints.hasBoundedHeight
+            val minWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+            val childConstraints = if (hasBoundedHeight) {
+                constraints.copy(
+                    minWidth = minWidth,
+                    minHeight = constraints.maxHeight,
                 )
-                .eInkCombinedClickable(
-                    enabled = enabled || isAnyActive,
-                    contentDescription = normalContentDescription,
-                    onLongClickLabel = if (enabled && actions.isNotEmpty()) longClickLabel else null,
-                    onLongClick = if (enabled && actions.isNotEmpty()) {
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state.open(itemKey)
-                            onMenuOpened?.invoke()
-                        }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        if (state.isAnyActive) {
-                            state.dismiss()
-                        } else if (enabled) {
-                            onClick()
-                        }
-                    },
+            } else {
+                constraints.copy(
+                    minWidth = minWidth,
                 )
-            Box(modifier = closedModifier, content = content)
-        } else {
+            }
+            val placeable = measurables[0].measure(childConstraints)
+            if (!hasBoundedHeight && normalHeightPx != placeable.height) {
+                normalHeightPx = placeable.height
+            }
+            layout(placeable.width, placeable.height) {
+                placeable.placeRelative(0, 0)
+            }
+        }
+    } else {
+        BoxWithConstraints(modifier = modifier) {
+            val hasBoundedHeight = constraints.hasBoundedHeight
+            val colors = EInkTheme.colors
+            val style = EInkTheme.style
             BackHandler(enabled = true) { state.dismiss() }
 
             val density = LocalDensity.current

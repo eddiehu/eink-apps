@@ -5,7 +5,7 @@ Minimal, high-contrast E-Ink Pocket Casts player built for **Mudita Kompakt** (`
 ## Highlights
 
 - **Auth & Per-User Isolation**: Signs in to Pocket Casts (`POST /user/login_pocket_casts`) with automatic `POST /user/token` refresh, `EncryptedSharedPreferences` Keystore recovery, an ephemeral in-memory-only fallback (never plaintext on disk), and full local cache wipe on logout or account switch.
-- **Up Next Sync & Offline Cache**: Bidirectional Room `sync_outbox` pushes `PLAY_NOW` (bumps tapped episode to queue index `0`) and `Mark Played` (completes + removes from Up Next). Sequentially auto-downloads 100% of queued episodes (`filesDir/episodes/{uuid}.audio` with HTTP `Range` resume), seamlessly upgrades active streams to local files, and immediately prunes completed/removed audio.
+- **Feed, Up Next & Offline Cache**: Bidirectional Room `sync_outbox` pushes `PLAY_NOW` (bumps tapped episode to queue index `0`), `PLAY_NEXT`, `PLAY_LAST`, `UP_NEXT_REMOVE`, and `Mark Played` (completes + removes from Up Next). Sequentially auto-downloads 100% of queued episodes (`filesDir/episodes/{uuid}.audio` with HTTP `Range` resume), seamlessly upgrades active streams to local files, and immediately prunes completed/removed audio.
 - **Media3 Background Playback**: `PlaybackService` runs with `WAKE_MODE_NETWORK`, speech audio focus, silent `IMPORTANCE_LOW` notifications, automatic queue advance, and an in-app **Background Activity** helper in Settings for MuditaOS K / MediaTek DuraSpeed survival.
 - **3-Tier Chapters & Show Notes**: Resolves Podcasting 2.0 JSON chapters, embedded MP3 ID3v2 `CHAP` / MP4 `chpl` chapters, and sanitized HTML show notes with tappable `mm:ss` / `hh:mm:ss` seek links.
 - **E-Ink UI, ART Profile & Diagnostics**: Strict 2-token Day/Night palette (`#FFFFFF` / `#000000`, or opt-in tonal Light `White`/`Light`/`Sepia` and Dark `Black`/`Dark`/`Navy` themes when **Non E-Ink Mode** is enabled) with automatic device dark-theme switching (`Auto` / `Off` / `On`), zero animations/ripples/overscroll (aside from opt-in **Non E-Ink Mode** press feedback and pull-to-refresh/scroll-hide chrome), `960×960` max smoothstep S-curve `.v2.png` (or resized `.color.png` when **Non E-Ink Mode** is enabled in Settings) `RGB_565` artwork (non-inverted in Night Mode), adaptive & fallback mipmap launcher icons (Settings groups options with `1.dp` dividers into Appearance — 1-tap **E-Ink Mode** switch, `Dark Mode`, adaptive swatch-equipped `Light Theme`/`Dark Theme` when E-Ink Mode is Off, `App Icon` with 2-column 6-style Non E-Ink swatches (`White`/`Black`/`Blue`/`Navy`/`Red`/`Green`) when E-Ink Mode is Off, `UI Font` full-page picker across 13 bundled + custom fonts with `Size` (`85%–140%`) and `Serif | Sans | Mono`, and `Font Folder` SAF `.ttf`/`.otf` importer — Sync/App — `Auto-Download`, `Background Activity` — and `Account` / `Dev Settings`), `0 Hz` screen-off UI polling (`5s` E-Ink / `1s` Non E-Ink awake-only ticker while playing), `app/src/main/baseline-prof.txt`, and **Dev Settings** (`Small Screen Preview (480×800)` dropdown, `Storage`, `Performance`).
@@ -13,12 +13,12 @@ Minimal, high-contrast E-Ink Pocket Casts player built for **Mudita Kompakt** (`
 ## 2-Axis Navigation & Controls
 
 ```text
-                Up Next (QueueScreen)
-                         ↕
+        Feed | Up Next (QueueScreen)
+                      ↕
 Chapters (left) ↔ Now Playing (center) ↔ Description (right)
 ```
 
-- **Up Next**: Lists `queue.drop(1)` (excluding index `0` active episode) in uniform fixed-height paged cells with zero scroll blur (or a continuous scrollable list with pull-to-refresh and scroll-collapsing top bar when **Non E-Ink Mode** is enabled), horizontal page flips, `[x / y]` jump-to-page-1 pill (E-Ink mode), and a pinned swipe-up Now Playing bar (compact `46.dp` on Kompakt, expanding to `72.dp` with `50.dp` artwork, episode + show subtitle, top progress bar, and `44.dp` Play/Pause on phones/tablets).
+- **Feed & Up Next (`EInkBottomTabBar`)**: Switch between recent releases (`Feed`, showing `feed_episodes` with `Played`/`Queued`/`Playing` status) and `Up Next` (`queue.drop(1)`, excluding index `0` active episode) in uniform fixed-height paged cells with zero scroll blur (or continuous scrollable lists with pull-to-refresh and scroll-collapsing top bar when **Non E-Ink Mode** is enabled), horizontal page flips, `[x / y]` jump-to-page-1 pill (E-Ink mode), long-press `EInkInlineActionRow` strips (`Play Now`, `Play Next`, `Play Last`, and `Remove` on `Up Next`), and a pinned swipe-up Now Playing bar (compact `46.dp` on Kompakt, expanding to `72.dp` with `50.dp` artwork, episode + show subtitle, top progress bar, and `44.dp` Play/Pause on phones/tablets).
 - **Now Playing**: Full-bleed `1:1` cover art (`480×480 px` on Kompakt), inline `< chapter >` skip chevrons, tap/drag seek bar, `-15s` / `Play-Pause` / `+30s` transport, speed selector, and 2-step `Mark Played? [Yes] [No]`.
 - **Chapters & Description**: Swipe right from `Now Playing` for `Chapters`, or left for `Description` (height-packed paged show notes with `Prev`/`Next` controls); swipe down or tap the `∨` header to return to `Up Next`.
 
@@ -37,11 +37,12 @@ podcasts/
 │       ├── playback/          # PlaybackService, PlayerController (AudioPlayerController), BatteryOptimizationHelper
 │       └── ui/                # PodcastsViewModel,
 │                              # components/ (EInkFormatters),
-│                              # screens/ (LoginScreen, QueueScreen, NowPlayingScreen, ChaptersScreen,
-│                              #           DescriptionScreen, SettingsScreen)
+│                              # screens/ (LoginScreen, QueueScreen, PinnedNowPlayingBar,
+│                              #           QueueEpisodeRows, PagedEpisodeSlotList, NowPlayingScreen,
+│                              #           ChaptersScreen, DescriptionScreen, SettingsScreen)
 └── scripts/                   # adb-common.sh, adb-deploy.sh, perf-check.sh, publish-release.sh
 ```
-Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).
+Shared E-Ink UI (`EInkTheme`, `EInkPrimitives`, `EInkIcons`, `EInkBottomTabBar`, `EInkInlineActionRow`, `EInkCollapsibleChromeLayout`, `KompaktPreviewContainer`, `EInkSettingsScaffold`, `EInkDevSettingsScreen`), security, storage, monochrome luminance, and system utilities are imported from `:core-eink` (`../core-eink`).
 
 ## Build, Test & Sideload
 
