@@ -819,6 +819,7 @@ class AudioPlayerController internal constructor(
                 )
                 return@withContext
             }
+            if (!isLoggedInProvider()) return@withContext
             startEpisodePrepareOnMain(episode, autoPlay = autoPlay)
         }
     }
@@ -936,7 +937,7 @@ class AudioPlayerController internal constructor(
         }
 
         prepareJob = appScope.launch(mainDispatcher) {
-            if (token != prepareToken || loadedEpisodeUuid != episode.uuid) return@launch
+            if (!isLoggedInProvider() || token != prepareToken || loadedEpisodeUuid != episode.uuid) return@launch
             finishPrepareEpisodeOnMain(episode, token = token)
         }
     }
@@ -950,6 +951,10 @@ class AudioPlayerController internal constructor(
                 ?: episode.localAudioPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
         }
         if (token != prepareToken || loadedEpisodeUuid != episode.uuid) return
+        if (!isLoggedInProvider()) {
+            pendingAutoPlay = false
+            return
+        }
 
         val effectiveAutoPlay = pendingAutoPlay
         val fallbackDurationMs = _playbackStateFlow.value.durationMs

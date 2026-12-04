@@ -403,7 +403,7 @@ class SyncCoordinatorTest {
                 assertTrue(localStore.getOutboxEntries().isEmpty())
                 assertNull(localStore.getShowNotes("userA-ep"))
                 assertTrue(localStore.getChapters("userA-ep").isEmpty())
-                assertEquals(1, downloads.deleteAllCalls)
+                assertTrue(downloads.deleteAllCalls >= 1)
                 assertFalse(artFile.exists())
                 assertEquals(SyncStatus.Idle, coordinator.syncStatusFlow.value)
 
@@ -1016,8 +1016,9 @@ class SyncCoordinatorTest {
 
             // 3. Transient 500 on /user/new_releases does NOT fail Up Next sync and preserves cached feed
             api.onFetchNewReleases = { throw PocketCastsApiException(500, "Feed down") }
-            val res = coordinator.syncNow(silent = false)
+            val res = coordinator.syncNow(silent = false, forceFeed = true)
             assertTrue(res.isSuccess)
+            assertEquals(3, api.newReleasesCallCount)
             assertEquals(listOf("f-1", "f-2"), localStore.getFeed().map { it.uuid })
 
             // 4. 401 session revocation wipes feed_episodes
@@ -1369,5 +1370,468 @@ class SyncCoordinatorTest {
             assertFalse(coordinator.playLast(epRemoved))
             assertEquals(listOf("ep-head"), localStore.getQueue().map { it.uuid })
             assertTrue(localStore.getOutboxEntries().isEmpty())
+        }
+
+    @Test
+    fun `concurrent queue mutations racing with signOut or account switch never resurrect data or start playback`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok-a", "ref-a", "a@epod.dev", "user-A"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "user-A")
+            var deleteFilesGate: CompletableDeferred<Unit>? = null
+            val downloads = object : EpisodeDownloadController {
+                private val delegate = FakeEpisodeDownloadController()
+                override val storageStatsFlow = delegate.storageStatsFlow
+                val reconciledQueues get() = delegate.reconciledQueues
+                override suspend fun reconcileWithQueue(queue: List<QueuedEpisodeEntity>) {
+                    delegate.reconcileWithQueue(queue)
+                }
+                override suspend fun deleteEpisodeFiles(episodeUuid: String) {
+                    deleteFilesGate?.await()
+                    delegate.deleteEpisodeFiles(episodeUuid)
+                }
+                override suspend fun deleteAllDownloads() {
+                    delegate.deleteAllDownloads()
+                }
+                override fun getLocalAudioFileIfReady(episodeUuid: String) =
+                    delegate.getLocalAudioFileIfReady(episodeUuid)
+                override fun refreshStorageStats() = delegate.refreshStorageStats()
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var flushGate: CompletableDeferred<Unit>? = null
+            val activeChanges = mutableListOf<Pair<String?, Boolean>>()
+            val bridge = object : PlaybackSyncBridge {
+                override fun isActivelyPlaying(episodeUuid: String): Boolean = false
+                override suspend fun flushActiveEpisodeProgress(onlyIfLoadedUuid: String?) {
+                    flushGate?.await()
+                }
+                override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+                    activeChanges.add(episode?.uuid to autoPlay)
+                }
+                override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) {}
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            coordinator.playbackBridge = bridge
+
+            // 1. Pre-lock flush suspension racing with signOut()
+            val epA = makeQueuedEpisode("ep-A", 0, podcastUuid = "pod-A")
+            val feedA = makeFeedEpisode("feed-A", podcastUuid = "pod-A")
+            localStore.replaceQueue(listOf(epA))
+            localStore.replaceFeed(listOf(feedA))
+
+            val gate1 = CompletableDeferred<Unit>()
+            flushGate = gate1
+            val playFeedJob = launch(dispatcher) { coordinator.playFeedEpisode(feedA) }
+            val removeJob = launch(dispatcher) { coordinator.removeFromUpNext("ep-A") }
+            runCurrent()
+
+            coordinator.signOut()
+            gate1.complete(Unit)
+            playFeedJob.join()
+            removeJob.join()
+            drainTasks()
+
+            assertTrue(localStore.getQueue().isEmpty())
+            assertTrue(localStore.getFeed().isEmpty())
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+            assertTrue(activeChanges.none { it.first != null })
+            assertTrue(downloads.reconciledQueues.isEmpty())
+            assertNull(coordinator.markPlayedAndAdvance("ep-A", autoPlayNext = true))
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+
+            // 2. Pre-lock flush suspension racing with signIn() User A -> User B switch
+            authStore.saveSession(AuthSession("tok-a", "ref-a", "a@epod.dev", "user-A"))
+            prefs.setSessionOwnerUserUuid("user-A")
+            localStore.replaceQueue(listOf(epA))
+            localStore.replaceFeed(listOf(feedA))
+            drainTasks()
+            activeChanges.clear()
+
+            api.loginHandler = { email, _ ->
+                AuthSession("tok-b", "ref-b", email, "user-B").also(authStore::saveSession)
+            }
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 200L,
+                        episodes = listOf(UpNextEpisodeDto(uuid = "ep-B", podcast = "pod-B", title = "Ep B")),
+                    ),
+                )
+            }
+
+            val gate2 = CompletableDeferred<Unit>()
+            flushGate = gate2
+            val playFeedSwitchJob = launch(dispatcher) { coordinator.playFeedEpisode(feedA) }
+            val removeSwitchJob = launch(dispatcher) { coordinator.removeFromUpNext("ep-A") }
+            runCurrent()
+
+            coordinator.signIn("b@epod.dev", "pw").getOrThrow()
+            gate2.complete(Unit)
+            playFeedSwitchJob.join()
+            removeSwitchJob.join()
+            drainTasks()
+
+            assertEquals(listOf("ep-B"), localStore.getQueue().map { it.uuid })
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+            assertTrue(activeChanges.none { it.first == "feed-A" })
+
+            // 3. Post-lock markPlayedAndAdvance racing with signOut() before onActiveEpisodeChanged/triggerSyncAsync
+            flushGate = null
+            activeChanges.clear()
+            api.upNextRequests.clear()
+            val epB0 = makeQueuedEpisode("ep-B0", 0, podcastUuid = "pod-B")
+            val epB1 = makeQueuedEpisode("ep-B1", 1, podcastUuid = "pod-B")
+            localStore.replaceQueue(listOf(epB0, epB1))
+
+            val gate3 = CompletableDeferred<Unit>()
+            deleteFilesGate = gate3
+            var markReturn: QueuedEpisodeEntity? = epB1
+            val markJob = launch(dispatcher) {
+                markReturn = coordinator.markPlayedAndAdvance("ep-B0", autoPlayNext = true)
+            }
+            runCurrent()
+
+            coordinator.signOut()
+            deleteFilesGate = null
+            gate3.complete(Unit)
+            markJob.join()
+            drainTasks()
+
+            assertNull(markReturn)
+            assertTrue(localStore.getQueue().isEmpty())
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+            assertTrue(activeChanges.none { it.first == "ep-B1" })
+            assertEquals(null to false, activeChanges.last())
+            assertTrue(api.upNextRequests.isEmpty())
+        }
+
+    @Test
+    fun `markPlayedAndAdvance and removeFromUpNext preserve local feed status and progress across lagging new_releases`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 6_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 10L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            val epDone = makeQueuedEpisode("ep-done", 0, podcastUuid = "pod-1", durationSec = 1800L)
+            val epRem = makeQueuedEpisode("ep-rem", 1, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 300_000L)
+            val epKeep = makeQueuedEpisode("ep-keep", 2, podcastUuid = "pod-1", durationSec = 1200L)
+            localStore.replaceQueue(listOf(epDone, epRem, epKeep))
+            localStore.replaceFeed(
+                listOf(
+                    makeFeedEpisode("ep-done", podcastUuid = "pod-1", durationSec = 1800L),
+                    makeFeedEpisode("ep-rem", podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 300_000L, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                    makeFeedEpisode("ep-keep", podcastUuid = "pod-1", durationSec = 1200L),
+                ),
+            )
+            localStore.recordPlaybackProgressTransaction("ep-rem", 300_000L, 1_800_000L, nowMs)
+
+            // Server /user/new_releases lags and still returns NOT_PLAYED / 0.0 for both
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(
+                    uuid = "ep-done",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-04T10:00:00Z",
+                    duration = 1800.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "ep-rem",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-03T10:00:00Z",
+                    duration = 1800.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "ep-keep",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-02T10:00:00Z",
+                    duration = 1200.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+            )
+
+            coordinator.markPlayedAndAdvance("ep-done", autoPlayNext = false)
+            assertTrue(coordinator.removeFromUpNext("ep-rem"))
+            drainTasks()
+
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, localStore.getFeedEpisode("ep-done")!!.playingStatus)
+            assertEquals(1_800_000L, localStore.getFeedEpisode("ep-done")!!.playedUpToMs)
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, localStore.getFeedEpisode("ep-rem")!!.playingStatus)
+            assertEquals(300_000L, localStore.getFeedEpisode("ep-rem")!!.playedUpToMs)
+
+            // Subsequent forced PTR within REPLAY_RECONCILE_GRACE_MS (now with empty outbox) still preserves COMPLETED
+            nowMs += 30_000L
+            coordinator.syncNow(silent = false, forceFeed = true).getOrThrow()
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, localStore.getFeedEpisode("ep-done")!!.playingStatus)
+            assertEquals(1_800_000L, localStore.getFeedEpisode("ep-done")!!.playedUpToMs)
+        }
+
+    @Test
+    fun `feed TTL skips empty feed polls and queue mutations, avoids getFeed reads, and forceFeed bypasses TTL`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 7_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val backingStore = InMemoryPodcastLocalStore()
+            var getFeedCalls = 0
+            val countingStore = object : PodcastLocalStore by backingStore {
+                override suspend fun getFeed(): List<FeedEpisodeEntity> {
+                    getFeedCalls++
+                    return backingStore.getFeed()
+                }
+            }
+            val prefs = InMemoryAppPreferences(upNextServerModified = 10L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = countingStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.newReleases = emptyList()
+
+            // Cold empty [] feed fetches once and sets lastFeedSyncEpochMs
+            coordinator.syncNow(silent = true).getOrThrow()
+            assertEquals(1, api.newReleasesCallCount)
+
+            val feedSyncingEmissions = mutableListOf<Boolean>()
+            backgroundScope.launch(dispatcher) {
+                coordinator.isFeedSyncingFlow.collect { feedSyncingEmissions.add(it) }
+            }
+            runCurrent()
+            feedSyncingEmissions.clear()
+            getFeedCalls = 0
+
+            // 60s & 120s silent/non-forced polls on empty [] feed obey 5m TTL and avoid getFeed() reads
+            nowMs += 60_000L
+            coordinator.syncNow(silent = true).getOrThrow()
+            coordinator.refreshFeedIfStaleAsync().join()
+            coordinator.syncNow(silent = false, forceFeed = false).getOrThrow()
+            nowMs += 60_000L
+            coordinator.syncNow(silent = true).getOrThrow()
+            runCurrent()
+
+            assertEquals(1, api.newReleasesCallCount)
+            assertEquals(0, getFeedCalls)
+            assertTrue(feedSyncingEmissions.none { it })
+
+            // Queue mutations within TTL trigger syncNow(silent=false, forceFeed=false) and skip /user/new_releases
+            val ep1 = makeQueuedEpisode("ep-1", 0)
+            val ep2 = makeQueuedEpisode("ep-2", 1)
+            val feed3 = makeFeedEpisode("feed-3")
+            backingStore.replaceQueue(listOf(ep1, ep2))
+            backingStore.replaceFeed(listOf(feed3))
+
+            coordinator.playFeedEpisode(feed3)
+            assertTrue(coordinator.playNext(ep2))
+            assertTrue(coordinator.removeFromUpNext("ep-2"))
+            coordinator.markPlayedAndAdvance("feed-3", autoPlayNext = false)
+            drainTasks()
+
+            assertEquals(1, api.newReleasesCallCount)
+
+            // PTR (forceFeed = true) within TTL DOES fetch /user/new_releases
+            val getFeedCallsBeforePtr = getFeedCalls
+            coordinator.syncNow(silent = false, forceFeed = true).getOrThrow()
+            assertEquals(2, api.newReleasesCallCount)
+            assertTrue(getFeedCalls > getFeedCallsBeforePtr)
+
+            // Past TTL: refreshFeedIfStaleAsync fetches again
+            val getFeedCallsBeforeTtl = getFeedCalls
+            nowMs += SyncCoordinator.FEED_SYNC_TTL_MS
+            coordinator.refreshFeedIfStaleAsync().join()
+            assertEquals(3, api.newReleasesCallCount)
+            assertEquals(getFeedCallsBeforeTtl + 1, getFeedCalls)
+        }
+
+    @Test
+    fun `markPlayedAndAdvance and remote COMPLETED reconcile update feed, paused index-0 playLast sets autoPlay false, and refreshFeedIfStaleAsync honors pending outbox`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 8_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 10L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            val epA = makeQueuedEpisode("ep-a", 0, podcastUuid = "pod-1", durationSec = 1800L)
+            val epB = makeQueuedEpisode("ep-b", 1, podcastUuid = "pod-1", durationSec = 1200L)
+            localStore.replaceQueue(listOf(epA, epB))
+            localStore.replaceFeed(
+                listOf(
+                    makeFeedEpisode("ep-a", podcastUuid = "pod-1", durationSec = 1800L),
+                    makeFeedEpisode("ep-b", podcastUuid = "pod-1", durationSec = 1200L),
+                ),
+            )
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(
+                    uuid = "ep-a",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-04T10:00:00Z",
+                    duration = 1800.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "ep-b",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-03T10:00:00Z",
+                    duration = 1200.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+            )
+
+            // 1. Paused index-0 playLast emits autoPlay = false
+            bridge.activelyPlayingUuid = null
+            assertTrue(coordinator.playLast(epA))
+            assertEquals(listOf("ep-b", "ep-a"), localStore.getQueue().map { it.uuid })
+            assertEquals("ep-b" to false, bridge.activeChanges.last())
+
+            // 2. markPlayedAndAdvance updates feed_episodes immediately to COMPLETED
+            coordinator.markPlayedAndAdvance("ep-b", autoPlayNext = false)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, localStore.getFeedEpisode("ep-b")!!.playingStatus)
+            assertEquals(1_200_000L, localStore.getFeedEpisode("ep-b")!!.playedUpToMs)
+
+            // 3. Remote COMPLETED reconciliation updates feed_episodes to COMPLETED
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-a",
+                    playedUpTo = 1800L,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    duration = 1800L,
+                ),
+            )
+            coordinator.syncNow(silent = false).getOrThrow()
+            drainTasks()
+            assertTrue(localStore.getQueue().isEmpty())
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, localStore.getFeedEpisode("ep-a")!!.playingStatus)
+            assertEquals(1_800_000L, localStore.getFeedEpisode("ep-a")!!.playedUpToMs)
+
+            // 4. refreshFeedIfStaleAsync honors pending EPISODE_MARK_PLAYED & EPISODE_PROGRESS outbox entries
+            nowMs += SyncCoordinator.FEED_SYNC_TTL_MS + 1_000L
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_MARK_PLAYED,
+                    episodeUuid = "ep-done-pending",
+                    podcastUuid = "pod-1",
+                    positionSec = 1500L,
+                    durationSec = 1500L,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    clientModifiedMs = nowMs,
+                ),
+            )
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "ep-prog-pending",
+                    podcastUuid = "pod-1",
+                    positionSec = 420L,
+                    durationSec = 1000L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = nowMs,
+                ),
+            )
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(
+                    uuid = "ep-done-pending",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-04T12:00:00Z",
+                    duration = 0.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "ep-prog-pending",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "History Pod",
+                    published = "2026-12-04T11:00:00Z",
+                    duration = 0.0,
+                    playedUpTo = 0.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+            )
+
+            coordinator.refreshFeedIfStaleAsync().join()
+
+            val doneFeed = localStore.getFeedEpisode("ep-done-pending")!!
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, doneFeed.playingStatus)
+            assertEquals(1_500_000L, doneFeed.playedUpToMs)
+            assertEquals(1500L, doneFeed.durationSec)
+
+            val progFeed = localStore.getFeedEpisode("ep-prog-pending")!!
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, progFeed.playingStatus)
+            assertEquals(420_000L, progFeed.playedUpToMs)
+            assertEquals(1000L, progFeed.durationSec)
         }
 }

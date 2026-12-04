@@ -510,7 +510,7 @@ class PodcastsViewModel(
 
     fun syncNow() {
         if (authStore.isLoggedIn) {
-            syncCoordinator.triggerSyncAsync(silent = false)
+            syncCoordinator.triggerSyncAsync(silent = false, forceFeed = true)
         }
     }
 

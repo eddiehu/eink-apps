@@ -1066,4 +1066,178 @@ class AudioPlayerControllerTest {
             assertEquals(92_000L, h.localStore.getEpisode("ep-B")?.playedUpToMs)
             assertEquals("ep-A", h.controller.playbackStateFlow.value.episodeUuid)
         }
+
+    @Test
+    fun `onActiveEpisodeChanged ignores non-null episode when logged out while null teardown still runs`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val ep = makeQueuedEpisode("ep-auth", 0, durationSec = 1800L, playedUpToMs = 30_000L)
+        val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
+        val prefs = InMemoryAppPreferences()
+        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+        val api = FakePocketCastsApi(authStore)
+        val downloads = FakeEpisodeDownloadController()
+        val syncCoordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        val adapter = FakeMediaPlayerAdapter()
+        var isLoggedIn = false
+        var serviceStarts = 0
+        val controller = AudioPlayerController(
+            appContext = null,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            artworkRepository = MonochromeArtworkRepository(
+                artworkDir = File(tempDir, "art-logged-out"),
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+            ),
+            syncCoordinator = syncCoordinator,
+            appScope = backgroundScope,
+            mainDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            playerFactory = { adapter },
+            serviceStarter = { serviceStarts++ },
+            isLoggedInProvider = { isLoggedIn },
+        )
+        drainTasks()
+
+        // Logged out: onActiveEpisodeChanged(ep) must be a no-op
+        controller.onActiveEpisodeChanged(ep, autoPlay = true)
+        drainTasks()
+        assertNull(controller.playbackStateFlow.value.episodeUuid)
+        assertEquals(0, adapter.mediaItemCount)
+        assertEquals(0, adapter.prepareCallCount)
+        assertEquals(0, serviceStarts)
+        assertFalse(adapter.isPlaying)
+
+        // Log in and start playback, then log out and verify onActiveEpisodeChanged(null) still clears state
+        isLoggedIn = true
+        controller.onActiveEpisodeChanged(ep, autoPlay = true)
+        drainTasks()
+        assertEquals(ep.uuid, controller.playbackStateFlow.value.episodeUuid)
+        assertTrue(adapter.isPlaying)
+
+        isLoggedIn = false
+        controller.onActiveEpisodeChanged(null, autoPlay = false)
+        drainTasks()
+        assertNull(controller.playbackStateFlow.value.episodeUuid)
+        assertEquals(0, adapter.mediaItemCount)
+        assertFalse(adapter.isPlaying)
+    }
+
+    @Test
+    fun `flushActiveEpisodeProgress during active prepare persists pendingSeekPositionMs and deduplicates outgoing switch write`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val pendingIo = ArrayDeque<Runnable>()
+            var gateEnabled = false
+            val gatedIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (gateEnabled) {
+                        pendingIo.addLast(block)
+                    } else {
+                        dispatcher.dispatch(context, block)
+                    }
+                }
+            }
+            val backingStore = InMemoryPodcastLocalStore()
+            val progressWrites = mutableListOf<Triple<String, Long, Long>>()
+            val recordingStore = object : com.epod.podcasts.data.PodcastLocalStore by backingStore {
+                override suspend fun recordPlaybackProgressTransaction(
+                    uuid: String,
+                    positionMs: Long,
+                    durationMs: Long,
+                    modifiedAtMs: Long,
+                ) {
+                    progressWrites.add(Triple(uuid, positionMs, durationMs))
+                    backingStore.recordPlaybackProgressTransaction(uuid, positionMs, durationMs, modifiedAtMs)
+                }
+            }
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val api = FakePocketCastsApi(authStore)
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = recordingStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+            val adapter = FakeMediaPlayerAdapter()
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = recordingStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-flush-prep"),
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = gatedIo,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { true },
+            )
+            drainTasks()
+
+            val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 1800L, playedUpToMs = 10_000L)
+            val ep2 = makeQueuedEpisode("ep-2", 1, durationSec = 900L, playedUpToMs = 5_000L)
+            backingStore.replaceQueue(listOf(ep1, ep2))
+
+            // Start prepare while IO is gated so prepareJob stays active
+            gateEnabled = true
+            controller.onActiveEpisodeChanged(ep1, autoPlay = false)
+            runCurrent()
+            assertTrue(pendingIo.isNotEmpty())
+            assertEquals(0, adapter.mediaItemCount)
+
+            // seekTo sets pendingSeekPositionMs during active prepareJob
+            controller.seekTo(240_000L)
+            runCurrent()
+            assertEquals(1, progressWrites.size)
+
+            // flushActiveEpisodeProgress during active prepareJob persists pendingSeekPositionMs
+            controller.flushActiveEpisodeProgress()
+            runCurrent()
+            assertEquals(2, progressWrites.size)
+            assertEquals(Triple("ep-1", 240_000L, 1_800_000L), progressWrites.last())
+
+            // Unblock prepareJob so ep-1 finishes loading at 240_000L
+            gateEnabled = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            drainTasks()
+            assertEquals(1, adapter.mediaItemCount)
+            assertEquals(240_000L, adapter.currentPositionMs)
+
+            // Flush loaded snapshot, then immediately switch to ep-2 -> outgoing ep-1 write must NOT duplicate
+            controller.flushActiveEpisodeProgress()
+            runCurrent()
+            assertEquals(3, progressWrites.size)
+            assertEquals(Triple("ep-1", 240_000L, 1_800_000L), progressWrites.last())
+
+            controller.onActiveEpisodeChanged(ep2, autoPlay = true)
+            drainTasks()
+            assertEquals(3, progressWrites.count { it.first == "ep-1" })
+            assertEquals("ep-2", controller.playbackStateFlow.value.episodeUuid)
+        }
 }
