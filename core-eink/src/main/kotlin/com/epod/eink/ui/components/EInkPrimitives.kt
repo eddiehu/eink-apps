@@ -295,6 +295,7 @@ fun Modifier.eInkCombinedClickable(
     enabled: Boolean = true,
     role: Role? = Role.Button,
     contentDescription: String? = null,
+    onLongClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = eInkSemanticsAndIndication(contentDescription) { interactionSource, indication ->
@@ -303,6 +304,7 @@ fun Modifier.eInkCombinedClickable(
         indication = indication,
         enabled = enabled,
         role = role,
+        onLongClickLabel = onLongClickLabel,
         onLongClick = onLongClick,
         onClick = onClick,
     )

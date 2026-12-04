@@ -7,6 +7,7 @@ import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.podcasts.api.EpisodePlayingStatus
 import java.io.File
 import java.nio.file.Files
+import java.sql.DriverManager
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -140,6 +141,197 @@ class PodcastsDatabaseSqliteTest {
                 val converters = PodcastsTypeConverters()
                 assertEquals(DownloadStatus.PENDING, converters.toDownloadStatus("UNKNOWN"))
                 assertEquals(ChapterSource.PODCAST_INDEX_JSON, converters.toChapterSource("UNKNOWN"))
+            } finally {
+                db.close()
+                executor.shutdownNow()
+            }
+        }
+
+    @Test
+    fun `PodcastsDatabase MIGRATION_2_3 upgrades real v2 SQLite schema, supports feed CRUD, atomic progress, and logout wipe`() =
+        runBlocking {
+            val dbFile = File(tempDir, "podcasts_v2.db")
+            // 1. Create authentic v2 schema directly via JDBC DriverManager and populate v2 rows
+            DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute(
+                        """
+                        CREATE TABLE `queued_episodes` (
+                            `uuid` TEXT NOT NULL,
+                            `queuePosition` INTEGER NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `podcastTitle` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `enclosureUrl` TEXT NOT NULL,
+                            `publishedIso` TEXT NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playedUpToMs` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `localModifiedAtMs` INTEGER NOT NULL,
+                            `downloadStatus` TEXT NOT NULL,
+                            `downloadProgressPct` INTEGER NOT NULL,
+                            `localAudioPath` TEXT,
+                            `artworkUrl` TEXT,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_queued_episodes_queuePosition` ON `queued_episodes` (`queuePosition`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_show_notes` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `html` TEXT NOT NULL,
+                            `fetchedAtMs` INTEGER NOT NULL,
+                            PRIMARY KEY(`episodeUuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE `sync_outbox` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `type` TEXT NOT NULL,
+                            `episodeUuid` TEXT NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `title` TEXT,
+                            `enclosureUrl` TEXT,
+                            `publishedIso` TEXT,
+                            `positionSec` INTEGER NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `clientModifiedMs` INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_sync_outbox_episodeUuid` ON `sync_outbox` (`episodeUuid`)")
+                    st.execute("CREATE INDEX `index_sync_outbox_clientModifiedMs` ON `sync_outbox` (`clientModifiedMs`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_chapters` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `chapterIndex` INTEGER NOT NULL,
+                            `startTimeMs` INTEGER NOT NULL,
+                            `endTimeMs` INTEGER,
+                            `title` TEXT NOT NULL,
+                            `url` TEXT,
+                            `source` TEXT NOT NULL,
+                            PRIMARY KEY(`episodeUuid`, `chapterIndex`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `queued_episodes` VALUES (
+                            'ep-v2', 0, 'pod-v2', 'Legacy Show', 'Legacy Episode',
+                            'https://cdn.example.com/v2.mp3', '2026-12-01T10:00:00Z',
+                            1800, 90000, 2, 1000, 'DOWNLOADED', 100, '/tmp/v2.audio', NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `sync_outbox` (`type`, `episodeUuid`, `podcastUuid`, `title`, `enclosureUrl`, `publishedIso`, `positionSec`, `durationSec`, `playingStatus`, `clientModifiedMs`)
+                        VALUES ('UP_NEXT_PLAY_NOW', 'ep-v2', 'pod-v2', 'Legacy Episode', 'https://cdn.example.com/v2.mp3', '2026-12-01T10:00:00Z', 0, 1800, 2, 1000)
+                        """.trimIndent(),
+                    )
+                    st.execute("PRAGMA user_version = 2")
+                }
+            }
+
+            // 2. Open PodcastsDatabase v3 STRICTLY with MIGRATION_2_3 (no fallbackToDestructiveMigration!)
+            val executor = Executors.newSingleThreadExecutor()
+            val db = Room.databaseBuilder(
+                JdbcTestContext("com.epod.podcasts.test"),
+                PodcastsDatabase::class.java,
+                dbFile.absolutePath,
+            )
+                .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
+                .addMigrations(PodcastsDatabase.MIGRATION_2_3)
+                .setQueryExecutor(executor)
+                .setTransactionExecutor(executor)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                val store = RoomPodcastLocalStore(db)
+                // Existing v2 rows survive migration intact and Room schema validation passes
+                val migratedQueue = store.getQueue()
+                assertEquals(listOf("ep-v2"), migratedQueue.map { it.uuid })
+                assertEquals(DownloadStatus.DOWNLOADED, migratedQueue.single().downloadStatus)
+                assertEquals(1, store.getOutboxEntries().size)
+
+                // Feed CRUD, reverse-chronological sort, and chunked replaceFeedAtomically (>900 deletes)
+                val bulkFeed = (1..950).map { i ->
+                    FeedEpisodeEntity(
+                        uuid = "feed-$i",
+                        podcastUuid = "pod-$i",
+                        podcastTitle = "Show $i",
+                        title = "Feed Ep $i",
+                        publishedIso = "2026-12-01T00:00:00Z",
+                        publishedEpochMs = 1_700_000_000_000L + i * 1_000L,
+                        durationSec = 1200L,
+                    )
+                }
+                store.replaceFeed(bulkFeed)
+                val storedAll = store.getFeed()
+                assertEquals(950, storedAll.size)
+                assertEquals("feed-950", storedAll.first().uuid)
+                assertEquals("feed-1", storedAll.last().uuid)
+
+                // Replace with 2 episodes (deletes 948 in chunks > 900) plus matching ep-v2 row
+                val keptFeed = listOf(
+                    bulkFeed[9].copy(publishedEpochMs = 1_800_000_000_000L),
+                    FeedEpisodeEntity(
+                        uuid = "ep-v2",
+                        podcastUuid = "pod-v2",
+                        podcastTitle = "Legacy Show",
+                        title = "Legacy Episode",
+                        publishedEpochMs = 1_790_000_000_000L,
+                        durationSec = 1800L,
+                    ),
+                )
+                store.replaceFeed(keptFeed)
+                assertEquals(listOf("feed-10", "ep-v2"), store.getFeed().map { it.uuid })
+
+                // recordPlaybackProgressTransaction updates both queued_episodes and feed_episodes atomically
+                store.recordPlaybackProgressTransaction(
+                    uuid = "ep-v2",
+                    positionMs = 300_000L,
+                    durationMs = 1_800_000L,
+                    modifiedAtMs = 9_999L,
+                )
+                val updatedFeedEp = store.getFeedEpisode("ep-v2")!!
+                assertEquals(300_000L, updatedFeedEp.playedUpToMs)
+                assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, updatedFeedEp.playingStatus)
+
+                // No-op 0ms progress guard on NOT_PLAYED episode writes zero redundant outbox rows
+                store.replaceQueue(
+                    listOf(
+                        QueuedEpisodeEntity(
+                            uuid = "ep-fresh",
+                            queuePosition = 0,
+                            podcastUuid = "pod-fresh",
+                            durationSec = 1200L,
+                            playedUpToMs = 0L,
+                            playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                        ),
+                    ),
+                )
+                val outboxBeforeNoOp = store.getOutboxEntries().size
+                store.recordPlaybackProgressTransaction(
+                    uuid = "ep-fresh",
+                    positionMs = 0L,
+                    durationMs = 1_200_000L,
+                    modifiedAtMs = 10_000L,
+                )
+                assertEquals(outboxBeforeNoOp, store.getOutboxEntries().size)
+
+                // clearAllUserData wipes feed_episodes as well
+                store.clearAllUserData()
+                assertTrue(store.getFeed().isEmpty())
+                assertTrue(store.getQueue().isEmpty())
+                assertTrue(store.getOutboxEntries().isEmpty())
             } finally {
                 db.close()
                 executor.shutdownNow()

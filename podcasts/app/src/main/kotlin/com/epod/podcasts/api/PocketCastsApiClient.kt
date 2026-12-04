@@ -28,6 +28,8 @@ interface PocketCastsApi {
     suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult
     suspend fun updateEpisodeProgress(request: EpisodeSyncRequest)
     suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto>
+    suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto>
+    suspend fun fetchSubscribedPodcasts(): List<UserPodcastDto>
     suspend fun fetchPodcastMetadata(podcastUuid: String, episodeUuid: String? = null): PodcastCacheInfoDto?
     suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse?
     suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto>
@@ -177,6 +179,33 @@ class PocketCastsApiClient(
                 )?.episodes.orEmpty()
             }
         }
+
+    override suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto> = withContext(Dispatchers.IO) {
+        executeJsonPost(
+            client = authenticatedClient,
+            pathSegments = "user/new_releases",
+            jsonPayload = "{}",
+        ) { _, body ->
+            decodeBoundedJsonStreamOrNull<NewReleasesResponse>(
+                body = body,
+                maxBytes = maxApiJsonBytes,
+            )?.episodes.orEmpty().filter { it.uuid.isNotBlank() }
+        }
+    }
+
+    override suspend fun fetchSubscribedPodcasts(): List<UserPodcastDto> = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(PodcastListRequest(v = 1))
+        executeJsonPost(
+            client = authenticatedClient,
+            pathSegments = "user/podcast/list",
+            jsonPayload = payload,
+        ) { _, body ->
+            decodeBoundedJsonStreamOrNull<PodcastListResponse>(
+                body = body,
+                maxBytes = maxApiJsonBytes,
+            )?.podcasts.orEmpty().filter { it.uuid.isNotBlank() }
+        }
+    }
 
     override suspend fun fetchPodcastMetadata(
         podcastUuid: String,

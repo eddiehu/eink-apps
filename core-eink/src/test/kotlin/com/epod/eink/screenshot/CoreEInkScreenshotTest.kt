@@ -5,11 +5,15 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -30,16 +34,23 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.ui.components.EInkBottomTabBar
+import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkInlineAction
+import com.epod.eink.ui.components.EInkInlineActionRow
+import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.components.EInkToastBanner
+import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
@@ -287,6 +298,39 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
+    fun inlineActionRow_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                InlineActionRowShowcaseContent(slotHeightDp = 77)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun inlineActionRow_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                InlineActionRowShowcaseContent(slotHeightDp = 77)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun inlineActionRow_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                InlineActionRowShowcaseContent(slotHeightDp = 97)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun uiFontPickerScreen_sizeStepperButtonsStepAndClampAtBounds() {
         var scalePercent by mutableIntStateOf(EInkUiFontScale.DEFAULT_PERCENT)
         composeRule.setContent {
@@ -457,6 +501,99 @@ private fun PrimitivesShowcaseContent() {
         EInkToastBanner(
             text = "Saved to Later",
             modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun InlineActionRowShowcaseContent(slotHeightDp: Int) {
+    val colors = EInkTheme.colors
+    val threeActionState = androidx.compose.runtime.remember {
+        EInkInlineActionState().apply { open("three") }
+    }
+    val fourActionState = androidx.compose.runtime.remember {
+        EInkInlineActionState().apply { open("four") }
+    }
+    val closedState = androidx.compose.runtime.remember { EInkInlineActionState() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        EInkTopBar(
+            leftContent = {
+                BasicText(
+                    text = "Inline Actions",
+                    style = EInkTypography.headerTitle.copy(color = colors.ink),
+                )
+            },
+        )
+        Box(modifier = Modifier.fillMaxWidth().height(slotHeightDp.dp)) {
+            EInkInlineActionRow(
+                itemKey = "closed-top",
+                state = closedState,
+                actions = emptyList(),
+                onClick = {},
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    BasicText(
+                        text = "Closed Sample Row",
+                        style = EInkTypography.rowTitle.copy(color = colors.ink),
+                        maxLines = 1,
+                    )
+                    BasicText(
+                        text = "Today · 34m · Queued",
+                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        EInkDivider(thickness = 1.dp)
+        Box(modifier = Modifier.fillMaxWidth().height(slotHeightDp.dp)) {
+            EInkInlineActionRow(
+                itemKey = "three",
+                state = threeActionState,
+                actions = listOf(
+                    EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
+                    EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) {},
+                    EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
+                ),
+                onClick = {},
+                modifier = Modifier.fillMaxSize(),
+            ) {}
+        }
+        EInkDivider(thickness = 1.dp)
+        Box(modifier = Modifier.fillMaxWidth().height(slotHeightDp.dp)) {
+            EInkInlineActionRow(
+                itemKey = "four",
+                state = fourActionState,
+                actions = listOf(
+                    EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
+                    EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) {},
+                    EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
+                    EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) {},
+                ),
+                onClick = {},
+                modifier = Modifier.fillMaxSize(),
+            ) {}
+        }
+        EInkDivider(thickness = 1.dp)
+        Spacer(modifier = Modifier.weight(1f))
+        EInkBottomTabBar(
+            tabs = listOf(
+                EInkBottomTabItem("feed", "Feed"),
+                EInkBottomTabItem("up_next", "Up Next"),
+            ),
+            selectedKey = "feed",
+            onSelectTab = {},
         )
     }
 }

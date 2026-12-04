@@ -15,18 +15,22 @@ import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.EpisodeSyncRequest
+import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastCacheInfoDto
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResult
+import com.epod.podcasts.api.UserPodcastDto
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeShowNotesEntity
+import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.system.NetworkState
 import com.epod.podcasts.data.OutboxActionType
@@ -36,6 +40,7 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesParser
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SyncOutboxEntity
+import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.playback.MediaPlayerAdapter
 import com.epod.podcasts.playback.PlayerMediaRequest
 import java.io.File
@@ -65,6 +70,8 @@ open class FakePocketCastsApi(
     val episodeProgressRequests = mutableListOf<EpisodeSyncRequest>()
     val userEpisodesCalls = mutableListOf<String>()
     val metadataCalls = mutableListOf<Pair<String, String?>>()
+    var newReleasesCallCount = 0
+    var subscribedPodcastsCallCount = 0
     var showNotesCallCount = 0
     var chaptersJsonCallCount = 0
     var rawBytesCallCount = 0
@@ -83,6 +90,12 @@ open class FakePocketCastsApi(
 
     var userEpisodesByPodcast: MutableMap<String, List<UserPodcastEpisodeDto>> = mutableMapOf()
     var onFetchUserPodcastEpisodes: (suspend (String) -> List<UserPodcastEpisodeDto>)? = null
+
+    var newReleases: List<NewReleaseEpisodeDto> = emptyList()
+    var onFetchNewReleases: (suspend () -> List<NewReleaseEpisodeDto>)? = null
+
+    var subscribedPodcasts: List<UserPodcastDto> = emptyList()
+    var onFetchSubscribedPodcasts: (suspend () -> List<UserPodcastDto>)? = null
 
     var podcastMetadataByUuid: MutableMap<String, PodcastCacheInfoDto> = mutableMapOf()
     var onFetchPodcastMetadata: (suspend (podcastUuid: String, episodeUuid: String?) -> PodcastCacheInfoDto?)? = null
@@ -113,6 +126,18 @@ open class FakePocketCastsApi(
         userEpisodesCalls.add(podcastUuid)
         onFetchUserPodcastEpisodes?.let { return it(podcastUuid) }
         return userEpisodesByPodcast[podcastUuid].orEmpty()
+    }
+
+    override suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto> {
+        newReleasesCallCount++
+        onFetchNewReleases?.let { return it() }
+        return newReleases
+    }
+
+    override suspend fun fetchSubscribedPodcasts(): List<UserPodcastDto> {
+        subscribedPodcastsCallCount++
+        onFetchSubscribedPodcasts?.let { return it() }
+        return subscribedPodcasts
     }
 
     override suspend fun fetchPodcastMetadata(
@@ -183,9 +208,14 @@ class RecordingPlaybackBridge : PlaybackSyncBridge {
     var activelyPlayingUuid: String? = null
     val activeChanges = mutableListOf<Pair<String?, Boolean>>()
     val remoteSeeks = mutableListOf<Pair<String, Long>>()
+    val flushedForUuid = mutableListOf<String?>()
 
     override fun isActivelyPlaying(episodeUuid: String): Boolean =
         activelyPlayingUuid == episodeUuid
+
+    override suspend fun flushActiveEpisodeProgress(onlyIfLoadedUuid: String?) {
+        flushedForUuid.add(onlyIfLoadedUuid)
+    }
 
     override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
         activeChanges.add(episode?.uuid to autoPlay)
@@ -369,6 +399,35 @@ fun makeQueuedEpisode(
     downloadStatus = downloadStatus,
 )
 
+fun makeFeedEpisode(
+    uuid: String,
+    podcastUuid: String = "pod-1",
+    podcastTitle: String = "History Pod",
+    title: String = "Feed Episode $uuid",
+    enclosureUrl: String = "https://cdn.example.com/$uuid.mp3",
+    publishedIso: String = "2026-12-03T12:00:00Z",
+    publishedEpochMs: Long = parsePublishedEpochMs(publishedIso),
+    durationSec: Long = 1800L,
+    playedUpToMs: Long = 0L,
+    playingStatus: Int = EpisodePlayingStatus.NOT_PLAYED.code,
+    isArchived: Boolean = false,
+): FeedEpisodeEntity = FeedEpisodeEntity(
+    uuid = uuid,
+    podcastUuid = podcastUuid,
+    podcastTitle = podcastTitle,
+    title = title,
+    enclosureUrl = enclosureUrl,
+    publishedIso = publishedIso,
+    publishedEpochMs = publishedEpochMs,
+    durationSec = durationSec,
+    playedUpToMs = playedUpToMs,
+    playingStatus = playingStatus,
+    isArchived = isArchived,
+    artworkUrl = podcastUuid.takeIf { it.isNotBlank() }?.let {
+        "https://static.pocketcasts.com/discover/images/webp/480/$it.webp"
+    },
+)
+
 class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
     private val _sessionFlow = MutableStateFlow(initial)
     override val sessionFlow: StateFlow<AuthSession?> = _sessionFlow.asStateFlow()
@@ -519,6 +578,7 @@ class InMemoryAppPreferences(
 class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val mutex = Mutex()
     private val queueState = MutableStateFlow<List<QueuedEpisodeEntity>>(emptyList())
+    private val feedState = MutableStateFlow<List<FeedEpisodeEntity>>(emptyList())
     private val outboxState = MutableStateFlow<List<SyncOutboxEntity>>(emptyList())
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
     private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
@@ -566,6 +626,13 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         } else {
             existing.playingStatus
         }
+        val isNoOpProgress = clampedPosMs == 0L &&
+            existing.playedUpToMs == 0L &&
+            existing.playingStatus == EpisodePlayingStatus.NOT_PLAYED.code &&
+            durationSec == existing.durationSec
+        if (isNoOpProgress) {
+            return@withLock
+        }
         queueState.value = queueState.value.map { ep ->
             if (ep.uuid == uuid) {
                 ep.copy(
@@ -573,6 +640,17 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
                     durationSec = durationSec,
                     playingStatus = status,
                     localModifiedAtMs = modifiedAtMs,
+                )
+            } else {
+                ep
+            }
+        }
+        feedState.value = feedState.value.map { ep ->
+            if (ep.uuid == uuid) {
+                ep.copy(
+                    playedUpToMs = clampedPosMs,
+                    durationSec = if (durationSec > 0L) durationSec else ep.durationSec,
+                    playingStatus = status,
                 )
             } else {
                 ep
@@ -681,9 +759,48 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
 
     override suspend fun clearAllUserData() = mutex.withLock {
         queueState.value = emptyList()
+        feedState.value = emptyList()
         outboxState.value = emptyList()
         chaptersState.value = emptyMap()
         showNotesMap.clear()
+    }
+
+    override fun observeFeed(): Flow<List<FeedEpisodeEntity>> = feedState
+
+    override suspend fun getFeed(): List<FeedEpisodeEntity> = mutex.withLock {
+        feedState.value.sortedWith(FEED_REVERSE_CHRONO_COMPARATOR)
+    }
+
+    override suspend fun getFeedEpisode(uuid: String): FeedEpisodeEntity? = mutex.withLock {
+        feedState.value.firstOrNull { it.uuid == uuid }
+    }
+
+    override suspend fun replaceFeed(episodes: List<FeedEpisodeEntity>) = mutex.withLock {
+        val sorted = episodes
+            .distinctBy { it.uuid }
+            .sortedWith(FEED_REVERSE_CHRONO_COMPARATOR)
+        if (feedState.value != sorted) {
+            feedState.value = sorted
+        }
+    }
+
+    override suspend fun updateFeedPlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    ) = mutex.withLock {
+        feedState.value = feedState.value.map { ep ->
+            if (ep.uuid == uuid) {
+                ep.copy(
+                    playedUpToMs = playedUpToMs,
+                    durationSec = if (durationSec > 0L) durationSec else ep.durationSec,
+                    playingStatus = playingStatus,
+                )
+            } else {
+                ep
+            }
+        }
     }
 }
 

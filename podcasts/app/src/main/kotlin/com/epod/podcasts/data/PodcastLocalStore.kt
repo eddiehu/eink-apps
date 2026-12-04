@@ -41,6 +41,17 @@ interface PodcastLocalStore {
 
     suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>)
     suspend fun clearAllUserData()
+
+    fun observeFeed(): Flow<List<FeedEpisodeEntity>>
+    suspend fun getFeed(): List<FeedEpisodeEntity>
+    suspend fun getFeedEpisode(uuid: String): FeedEpisodeEntity?
+    suspend fun replaceFeed(episodes: List<FeedEpisodeEntity>)
+    suspend fun updateFeedPlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    )
 }
 
 class RoomPodcastLocalStore(
@@ -50,6 +61,7 @@ class RoomPodcastLocalStore(
     private val outboxDao = database.syncOutboxDao()
     private val chapterDao = database.chapterDao()
     private val showNotesDao = database.episodeShowNotesDao()
+    private val feedDao = database.feedEpisodeDao()
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueDao.observeQueue()
 
@@ -80,12 +92,25 @@ class RoomPodcastLocalStore(
             } else {
                 existing.playingStatus
             }
+            val isNoOpProgress = clampedPosMs == 0L &&
+                existing.playedUpToMs == 0L &&
+                existing.playingStatus == EpisodePlayingStatus.NOT_PLAYED.code &&
+                durationSec == existing.durationSec
+            if (isNoOpProgress) {
+                return@withTransaction
+            }
             queueDao.updatePlaybackProgress(
                 uuid = uuid,
                 playedUpToMs = clampedPosMs,
                 durationSec = durationSec,
                 playingStatus = status,
                 modifiedAtMs = modifiedAtMs,
+            )
+            feedDao.updatePlaybackState(
+                uuid = uuid,
+                playedUpToMs = clampedPosMs,
+                durationSec = durationSec,
+                playingStatus = status,
             )
             outboxDao.deleteByEpisodeAndTypes(uuid, listOf(OutboxActionType.EPISODE_PROGRESS))
             outboxDao.insert(
@@ -191,6 +216,31 @@ class RoomPodcastLocalStore(
             outboxDao.clearAll()
             chapterDao.clearAll()
             showNotesDao.clearAll()
+            feedDao.clearAll()
         }
+    }
+
+    override fun observeFeed(): Flow<List<FeedEpisodeEntity>> = feedDao.observeFeed()
+
+    override suspend fun getFeed(): List<FeedEpisodeEntity> = feedDao.getFeed()
+
+    override suspend fun getFeedEpisode(uuid: String): FeedEpisodeEntity? = feedDao.getByUuid(uuid)
+
+    override suspend fun replaceFeed(episodes: List<FeedEpisodeEntity>) {
+        feedDao.replaceFeedAtomically(episodes)
+    }
+
+    override suspend fun updateFeedPlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    ) {
+        feedDao.updatePlaybackState(
+            uuid = uuid,
+            playedUpToMs = playedUpToMs,
+            durationSec = durationSec,
+            playingStatus = playingStatus,
+        )
     }
 }

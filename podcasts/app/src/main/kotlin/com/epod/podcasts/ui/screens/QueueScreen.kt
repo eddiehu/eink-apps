@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,13 +32,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,10 +50,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.DownloadArrowGlyph
+import com.epod.eink.ui.components.EInkBottomTabBar
+import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
+import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkInlineAction
+import com.epod.eink.ui.components.EInkInlineActionRow
+import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
@@ -62,14 +73,20 @@ import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
+import com.epod.eink.ui.components.rememberEInkInlineActionState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.ui.PodcastsHomeTab
 import com.epod.podcasts.ui.components.EInkFormatters
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 
 internal fun shouldUseExpandedMiniPlayerBar(
     maxWidthDp: Float,
@@ -87,62 +104,128 @@ fun QueueScreen(
     queue: List<QueuedEpisodeEntity>,
     nowPlayingTitle: String,
     isPlaying: Boolean,
+    selectedTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
+    feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
+    isFeedLoading: Boolean = false,
     nonEInkMode: Boolean = false,
     isSyncing: Boolean = false,
     artworkBitmap: Bitmap? = null,
     nowPlayingPodcastTitle: String = "",
     playbackPositionMs: Long = 0L,
     playbackDurationMs: Long = 0L,
+    nowEpochMsOverride: Long? = null,
+    actionToastEvents: Flow<String> = emptyFlow(),
+    onSelectTab: (PodcastsHomeTab) -> Unit = {},
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onEpisodeClicked: (QueuedEpisodeEntity) -> Unit,
+    onFeedEpisodeClicked: (FeedEpisodeEntity) -> Unit = {},
+    onPlayFeedNext: (FeedEpisodeEntity) -> Unit = {},
+    onPlayFeedLast: (FeedEpisodeEntity) -> Unit = {},
+    onPlayUpNextNext: (QueuedEpisodeEntity) -> Unit = {},
+    onPlayUpNextLast: (QueuedEpisodeEntity) -> Unit = {},
+    onRemoveFromUpNext: (QueuedEpisodeEntity) -> Unit = {},
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
 ) {
     val colors = EInkTheme.colors
-    val density = LocalDensity.current
-    var currentPage by remember { mutableIntStateOf(0) }
-    var totalPages by remember { mutableIntStateOf(1) }
-    var refreshToastTrigger by remember { mutableIntStateOf(0) }
-    var showRefreshingToast by remember { mutableStateOf(false) }
+    var feedPage by remember { mutableIntStateOf(0) }
+    var queuePage by remember { mutableIntStateOf(0) }
+    var feedTotalPages by remember { mutableIntStateOf(1) }
+    var queueTotalPages by remember { mutableIntStateOf(1) }
+    var toastNonce by remember { mutableIntStateOf(0) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
 
     val nowPlaying = queue.firstOrNull()
     val upNextEpisodes = if (queue.size > 1) queue.drop(1) else emptyList()
+    val queuedByUuid = remember(queue) { queue.associateBy { it.uuid } }
 
     LaunchedEffect(upNextEpisodes.isEmpty()) {
         if (upNextEpisodes.isEmpty()) {
-            totalPages = 1
-            currentPage = 0
+            queueTotalPages = 1
+            queuePage = 0
+        }
+    }
+    LaunchedEffect(feedEpisodes.isEmpty()) {
+        if (feedEpisodes.isEmpty()) {
+            feedTotalPages = 1
+            feedPage = 0
         }
     }
 
-    LaunchedEffect(refreshToastTrigger) {
-        if (refreshToastTrigger == 0) return@LaunchedEffect
-        showRefreshingToast = true
-        delay(1_400L)
-        showRefreshingToast = false
+    LaunchedEffect(actionToastEvents) {
+        actionToastEvents.collect { msg ->
+            if (msg.isNotBlank()) {
+                toastMessage = msg
+                toastNonce++
+            }
+        }
     }
 
-    val useScrollableList = nonEInkMode && nowPlaying != null && upNextEpisodes.isNotEmpty()
+    LaunchedEffect(toastNonce) {
+        if (toastNonce == 0) return@LaunchedEffect
+        delay(1_400L)
+        toastMessage = null
+    }
+
+    val feedListState = rememberLazyListState()
     val queueListState = rememberLazyListState()
-    val canScroll = remember(queueListState, useScrollableList) {
+    val activeListNotEmpty = when (selectedTab) {
+        PodcastsHomeTab.FEED -> feedEpisodes.isNotEmpty()
+        PodcastsHomeTab.UP_NEXT -> nowPlaying != null && upNextEpisodes.isNotEmpty()
+    }
+    val useScrollableList = nonEInkMode && activeListNotEmpty
+    val activeListState = if (selectedTab == PodcastsHomeTab.FEED) feedListState else queueListState
+    val canScroll = remember(activeListState, useScrollableList) {
         derivedStateOf {
-            useScrollableList && (queueListState.canScrollForward || queueListState.canScrollBackward)
+            useScrollableList && (activeListState.canScrollForward || activeListState.canScrollBackward)
         }
     }.value
-    val queueIsNearTopState = remember(queueListState, useScrollableList) {
+    val activeIsNearTopState = remember(activeListState, useScrollableList) {
         derivedStateOf {
-            !useScrollableList || queueListState.isExposingTopContentPadding()
+            !useScrollableList || activeListState.isExposingTopContentPadding()
         }
     }
     val barCollapseState = rememberEInkScrollBarCollapseState(
         enabled = useScrollableList,
+        lockExpanded = inlineActionState.isAnyActive,
         canScroll = canScroll,
-        isNearTop = { queueIsNearTopState.value },
-        resetKey = upNextEpisodes.isEmpty(),
+        isNearTop = { activeIsNearTopState.value },
+        resetKey = selectedTab to !activeListNotEmpty,
     )
+
+    val activePage = if (selectedTab == PodcastsHomeTab.FEED) feedPage else queuePage
+    val activeTotalPages = if (selectedTab == PodcastsHomeTab.FEED) feedTotalPages else queueTotalPages
+    val activeSafePage = activePage.coerceIn(0, (activeTotalPages - 1).coerceAtLeast(0))
+
+    val feedUuids = remember(feedEpisodes) { feedEpisodes.mapTo(HashSet(feedEpisodes.size)) { it.uuid } }
+    val upNextUuids = remember(upNextEpisodes) { upNextEpisodes.mapTo(HashSet(upNextEpisodes.size)) { it.uuid } }
+    val activeTabItemKeys = if (selectedTab == PodcastsHomeTab.FEED) feedUuids else upNextUuids
+
+    LaunchedEffect(selectedTab) {
+        inlineActionState.dismiss()
+    }
+    LaunchedEffect(activeSafePage) {
+        inlineActionState.dismiss()
+    }
+    LaunchedEffect(activeListState) {
+        snapshotFlow { activeListState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (scrolling) {
+                    inlineActionState.dismiss()
+                }
+            }
+    }
+    LaunchedEffect(selectedTab, activeTabItemKeys) {
+        val activeKey = inlineActionState.activeKey
+        if (activeKey != null && activeKey !in activeTabItemKeys) {
+            inlineActionState.dismiss()
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -162,6 +245,58 @@ fun QueueScreen(
             isKompaktPreview = isKompaktPreview,
         )
 
+        val feedActionsFor: (FeedEpisodeEntity) -> List<EInkInlineAction> = { ep ->
+            listOf(
+                EInkInlineAction(
+                    id = "play_now",
+                    label = "Play Now",
+                    tone = EInkButtonTone.PRIMARY,
+                    onClick = { onFeedEpisodeClicked(ep) },
+                ),
+                EInkInlineAction(
+                    id = "play_next",
+                    label = "Play Next",
+                    tone = EInkButtonTone.NEUTRAL,
+                    onClick = { onPlayFeedNext(ep) },
+                ),
+                EInkInlineAction(
+                    id = "play_last",
+                    label = "Play Last",
+                    tone = EInkButtonTone.NEUTRAL,
+                    onClick = { onPlayFeedLast(ep) },
+                ),
+            )
+        }
+
+        val upNextActionsFor: (QueuedEpisodeEntity) -> List<EInkInlineAction> = { ep ->
+            listOf(
+                EInkInlineAction(
+                    id = "play_now",
+                    label = "Play Now",
+                    tone = EInkButtonTone.PRIMARY,
+                    onClick = { onEpisodeClicked(ep) },
+                ),
+                EInkInlineAction(
+                    id = "play_next",
+                    label = "Play Next",
+                    tone = EInkButtonTone.NEUTRAL,
+                    onClick = { onPlayUpNextNext(ep) },
+                ),
+                EInkInlineAction(
+                    id = "play_last",
+                    label = "Play Last",
+                    tone = EInkButtonTone.NEUTRAL,
+                    onClick = { onPlayUpNextLast(ep) },
+                ),
+                EInkInlineAction(
+                    id = "remove",
+                    label = "Remove",
+                    tone = EInkButtonTone.DESTRUCTIVE,
+                    onClick = { onRemoveFromUpNext(ep) },
+                ),
+            )
+        }
+
         Column(
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -173,11 +308,15 @@ fun QueueScreen(
                     .fillMaxWidth()
                     .nestedScroll(barCollapseState.nestedScrollConnection),
                 topBar = {
+                    val headerText = when (selectedTab) {
+                        PodcastsHomeTab.FEED -> "Feed (${feedEpisodes.size})"
+                        PodcastsHomeTab.UP_NEXT -> "Up Next (${upNextEpisodes.size})"
+                    }
                     EInkTopBar(
                         horizontalPadding = topBarHorizPadDp,
                         leftContent = {
                             BasicText(
-                                text = "Up Next (${upNextEpisodes.size})",
+                                text = headerText,
                                 style = EInkTypography.headerTitle.copy(
                                     color = colors.ink,
                                     fontFeatureSettings = "tnum",
@@ -188,17 +327,23 @@ fun QueueScreen(
                             )
                         },
                         rightContent = {
-                            if (!nonEInkMode && upNextEpisodes.isNotEmpty() && totalPages > 1) {
-                                val safePage = currentPage.coerceIn(0, totalPages - 1)
+                            if (!nonEInkMode && activeListNotEmpty && activeTotalPages > 1) {
                                 EInkButton(
-                                    text = "${safePage + 1} / $totalPages",
-                                    onClick = { if (currentPage > 0) currentPage = 0 },
+                                    text = "${activeSafePage + 1} / $activeTotalPages",
+                                    onClick = {
+                                        inlineActionState.dismiss()
+                                        if (selectedTab == PodcastsHomeTab.FEED) {
+                                            if (feedPage > 0) feedPage = 0
+                                        } else {
+                                            if (queuePage > 0) queuePage = 0
+                                        }
+                                    },
                                     minHeight = 32.dp,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    contentDescription = if (safePage > 0) {
-                                        "Page ${safePage + 1} of $totalPages, tap to return to page 1"
+                                    contentDescription = if (activeSafePage > 0) {
+                                        "Page ${activeSafePage + 1} of $activeTotalPages, tap to return to page 1"
                                     } else {
-                                        "Page 1 of $totalPages"
+                                        "Page 1 of $activeTotalPages"
                                     },
                                     textStyle = EInkTypography.caption.copy(
                                         fontWeight = FontWeight.Bold,
@@ -232,7 +377,8 @@ fun QueueScreen(
                                     onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
                                     onSwipeDown = {
                                         if (!nonEInkMode) {
-                                            refreshToastTrigger++
+                                            toastMessage = "Refreshing…"
+                                            toastNonce++
                                         }
                                         onSyncNow()
                                     },
@@ -240,145 +386,163 @@ fun QueueScreen(
                             },
                         ),
                 ) {
-                    if (nowPlaying == null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = "Your Up Next queue is empty.",
-                                style = EInkTypography.body.copy(
-                                    color = colors.inkSecondary,
-                                    textAlign = TextAlign.Center,
-                                ),
-                            )
-                        }
-                    } else if (upNextEpisodes.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = "No more episodes up next.",
-                                style = EInkTypography.body.copy(
-                                    color = colors.inkSecondary,
-                                    textAlign = TextAlign.Center,
-                                ),
-                            )
-                        }
-                    } else if (nonEInkMode) {
-                        EInkScrollableList(
-                            items = upNextEpisodes,
-                            state = queueListState,
-                            contentPadding = chromePadding,
-                            key = { _, ep -> ep.uuid },
-                            onPullToRefresh = onSyncNow,
-                            isRefreshing = isSyncing,
-                            refreshBarTopOffsetPx = visibleTopBarBottomPx,
-                            modifier = Modifier.fillMaxSize(),
-                        ) { index, episode ->
-                            val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
-                            QueueEpisodeRow(
-                                episode = episode,
-                                displayPosition = displayPosition,
-                                titleMaxLines = 2,
-                                verticalPadding = 10.dp,
-                                rowGap = 3.dp,
-                                horizontalPadding = rowHorizPadDp,
-                                onClick = { onEpisodeClicked(episode) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    } else {
-                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val minCellHeightDp = with(density) { 57.sp.toDp() } + 10.5.dp
-                            val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
-                            val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
-                            val rowsPerPage = EInkFormatters.computeQueueRowsPerPage(
-                                availableHeightPx = constraints.maxHeight,
-                                minCellHeightPx = minCellHeightPx,
-                                dividerPx = dividerPx,
-                            )
-                            val computedTotalPages = EInkFormatters.computeUniformPageCount(
-                                itemCount = upNextEpisodes.size,
-                                rowsPerPage = rowsPerPage,
-                            )
-
-                            LaunchedEffect(computedTotalPages) {
-                                totalPages = computedTotalPages
-                            }
-                            val clampedPage = currentPage.coerceIn(0, computedTotalPages - 1)
-                            LaunchedEffect(currentPage, computedTotalPages) {
-                                if (clampedPage != currentPage) {
-                                    currentPage = clampedPage
+                    val nowEpochMs = nowEpochMsOverride ?: System.currentTimeMillis()
+                    when (selectedTab) {
+                        PodcastsHomeTab.FEED -> {
+                            if (feedEpisodes.isEmpty()) {
+                                val emptyText = if (isFeedLoading || isSyncing) {
+                                    "Loading feed…"
+                                } else {
+                                    "No recent episodes.\nPull down to refresh."
+                                }
+                                CenteredBodyMessage(emptyText)
+                            } else if (nonEInkMode) {
+                                EInkScrollableList(
+                                    items = feedEpisodes,
+                                    state = feedListState,
+                                    contentPadding = chromePadding,
+                                    key = { _, ep -> ep.uuid },
+                                    onPullToRefresh = onSyncNow,
+                                    isRefreshing = isSyncing || isFeedLoading,
+                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) { _, episode ->
+                                    val isEpNowPlaying = nowPlaying?.uuid == episode.uuid
+                                    val queuedMatch = queuedByUuid[episode.uuid]?.takeIf { !isEpNowPlaying }
+                                    val isQueued = queuedMatch != null
+                                    val effectiveEp = if (queuedMatch != null) {
+                                        episode.copy(
+                                            playedUpToMs = queuedMatch.playedUpToMs,
+                                            durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: episode.durationSec,
+                                            playingStatus = queuedMatch.playingStatus,
+                                        )
+                                    } else {
+                                        episode
+                                    }
+                                    EInkInlineActionRow(
+                                        itemKey = episode.uuid,
+                                        state = inlineActionState,
+                                        actions = feedActionsFor(episode),
+                                        onClick = { onFeedEpisodeClicked(episode) },
+                                        stripPadding = PaddingValues(horizontal = rowHorizPadDp, vertical = 3.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        FeedEpisodeRow(
+                                            episode = effectiveEp,
+                                            nowEpochMs = nowEpochMs,
+                                            isNowPlaying = isEpNowPlaying,
+                                            isQueued = isQueued,
+                                            titleMaxLines = 2,
+                                            verticalPadding = 10.dp,
+                                            rowGap = 3.dp,
+                                            horizontalPadding = rowHorizPadDp,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            } else {
+                                PagedEpisodeSlotList(
+                                    items = feedEpisodes,
+                                    currentPage = feedPage,
+                                    onPageChange = { feedPage = it },
+                                    onTotalPagesChanged = { feedTotalPages = it },
+                                    inlineActionState = inlineActionState,
+                                    rowHorizPadDp = rowHorizPadDp,
+                                    itemKey = { it.uuid },
+                                    actionsFor = feedActionsFor,
+                                    onClickItem = onFeedEpisodeClicked,
+                                ) { episode, _, titleMaxLines, verticalPadding, rowGap ->
+                                    val isEpNowPlaying = nowPlaying?.uuid == episode.uuid
+                                    val queuedMatch = queuedByUuid[episode.uuid]?.takeIf { !isEpNowPlaying }
+                                    val isQueued = queuedMatch != null
+                                    val effectiveEp = if (queuedMatch != null) {
+                                        episode.copy(
+                                            playedUpToMs = queuedMatch.playedUpToMs,
+                                            durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: episode.durationSec,
+                                            playingStatus = queuedMatch.playingStatus,
+                                        )
+                                    } else {
+                                        episode
+                                    }
+                                    FeedEpisodeRow(
+                                        episode = effectiveEp,
+                                        nowEpochMs = nowEpochMs,
+                                        isNowPlaying = isEpNowPlaying,
+                                        isQueued = isQueued,
+                                        titleMaxLines = titleMaxLines,
+                                        verticalPadding = verticalPadding,
+                                        rowGap = rowGap,
+                                        horizontalPadding = rowHorizPadDp,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                 }
                             }
+                        }
 
-                            val slotHeight = (maxHeight - (rowsPerPage - 1).dp) / rowsPerPage
-                            val textBlockHeight = with(density) { 58.sp.toDp() }
-                            val spareHeight = slotHeight - textBlockHeight
-                            val titleMaxLines = if (rowsPerPage == 1 && spareHeight < 10.dp) 1 else 2
-                            val verticalPadding = when {
-                                spareHeight >= 15.dp -> 6.dp
-                                spareHeight >= 12.dp -> 5.dp
-                                else -> 4.dp
-                            }
-                            val rowGap = if (spareHeight >= 15.dp) 3.dp else 2.dp
-
-                            InstantPageFlipContainer(
-                                currentPage = clampedPage,
-                                totalPages = computedTotalPages,
-                                onPageChange = { currentPage = it },
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                val startIdx = clampedPage * rowsPerPage
-                                val pageItems = upNextEpisodes.subList(
-                                    startIdx,
-                                    minOf(startIdx + rowsPerPage, upNextEpisodes.size),
-                                )
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    for (slot in 0 until rowsPerPage) {
-                                        if (slot > 0) {
-                                            if (slot <= pageItems.size) {
-                                                EInkDivider(thickness = 1.dp)
-                                            } else {
-                                                Spacer(modifier = Modifier.height(1.dp))
-                                            }
-                                        }
-                                        val episode = pageItems.getOrNull(slot)
-                                        if (episode != null) {
-                                            val globalIdx = startIdx + slot
-                                            val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (globalIdx + 1)
-                                            QueueEpisodeRow(
-                                                episode = episode,
-                                                displayPosition = displayPosition,
-                                                titleMaxLines = titleMaxLines,
-                                                verticalPadding = verticalPadding,
-                                                rowGap = rowGap,
-                                                horizontalPadding = rowHorizPadDp,
-                                                onClick = { onEpisodeClicked(episode) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth(),
-                                            )
-                                        } else {
-                                            Spacer(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth(),
-                                            )
-                                        }
+                        PodcastsHomeTab.UP_NEXT -> {
+                            if (nowPlaying == null) {
+                                CenteredBodyMessage("Your Up Next queue is empty.")
+                            } else if (upNextEpisodes.isEmpty()) {
+                                CenteredBodyMessage("No more episodes up next.")
+                            } else if (nonEInkMode) {
+                                EInkScrollableList(
+                                    items = upNextEpisodes,
+                                    state = queueListState,
+                                    contentPadding = chromePadding,
+                                    key = { _, ep -> ep.uuid },
+                                    onPullToRefresh = onSyncNow,
+                                    isRefreshing = isSyncing,
+                                    refreshBarTopOffsetPx = visibleTopBarBottomPx,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) { index, episode ->
+                                    val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (index + 1)
+                                    EInkInlineActionRow(
+                                        itemKey = episode.uuid,
+                                        state = inlineActionState,
+                                        actions = upNextActionsFor(episode),
+                                        onClick = { onEpisodeClicked(episode) },
+                                        stripPadding = PaddingValues(horizontal = rowHorizPadDp, vertical = 3.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        QueueEpisodeRow(
+                                            episode = episode,
+                                            displayPosition = displayPosition,
+                                            titleMaxLines = 2,
+                                            verticalPadding = 10.dp,
+                                            rowGap = 3.dp,
+                                            horizontalPadding = rowHorizPadDp,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                     }
+                                }
+                            } else {
+                                PagedEpisodeSlotList(
+                                    items = upNextEpisodes,
+                                    currentPage = queuePage,
+                                    onPageChange = { queuePage = it },
+                                    onTotalPagesChanged = { queueTotalPages = it },
+                                    inlineActionState = inlineActionState,
+                                    rowHorizPadDp = rowHorizPadDp,
+                                    itemKey = { it.uuid },
+                                    actionsFor = upNextActionsFor,
+                                    onClickItem = onEpisodeClicked,
+                                ) { episode, globalIdx, titleMaxLines, verticalPadding, rowGap ->
+                                    val displayPosition = episode.queuePosition.takeIf { it > 0 } ?: (globalIdx + 1)
+                                    QueueEpisodeRow(
+                                        episode = episode,
+                                        displayPosition = displayPosition,
+                                        titleMaxLines = titleMaxLines,
+                                        verticalPadding = verticalPadding,
+                                        rowGap = rowGap,
+                                        horizontalPadding = rowHorizPadDp,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                 }
                             }
                         }
                     }
 
-                    if (nonEInkMode && !useScrollableList && isSyncing) {
+                    if (nonEInkMode && !useScrollableList && (isSyncing || (selectedTab == PodcastsHomeTab.FEED && isFeedLoading))) {
                         EInkTopRefreshBar(
                             pullProgress = 0f,
                             isRefreshing = true,
@@ -386,9 +550,10 @@ fun QueueScreen(
                         )
                     }
 
-                    if (!nonEInkMode && showRefreshingToast) {
+                    val activeToast = toastMessage
+                    if (activeToast != null) {
                         EInkToastBanner(
-                            text = "Refreshing…",
+                            text = activeToast,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = 12.dp),
@@ -411,6 +576,151 @@ fun QueueScreen(
                     onTogglePlayPause = onTogglePlayPause,
                 )
             }
+
+            EInkBottomTabBar(
+                tabs = listOf(
+                    EInkBottomTabItem(PodcastsHomeTab.FEED, PodcastsHomeTab.FEED.label),
+                    EInkBottomTabItem(PodcastsHomeTab.UP_NEXT, PodcastsHomeTab.UP_NEXT.label),
+                ),
+                selectedKey = selectedTab,
+                onSelectTab = { tab ->
+                    inlineActionState.dismiss()
+                    onSelectTab(tab)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CenteredBodyMessage(text: String) {
+    val colors = EInkTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = text,
+            style = EInkTypography.body.copy(
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun <T> PagedEpisodeSlotList(
+    items: List<T>,
+    currentPage: Int,
+    onPageChange: (Int) -> Unit,
+    onTotalPagesChanged: (Int) -> Unit,
+    inlineActionState: EInkInlineActionState,
+    rowHorizPadDp: Dp,
+    itemKey: (T) -> Any,
+    actionsFor: (T) -> List<EInkInlineAction>,
+    onClickItem: (T) -> Unit,
+    rowContent: @Composable (
+        item: T,
+        globalIdx: Int,
+        titleMaxLines: Int,
+        verticalPadding: Dp,
+        rowGap: Dp,
+    ) -> Unit,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val safeCellScale = density.fontScale.coerceAtLeast(1.0f)
+        val minCellHeightDp = (57f * safeCellScale + 10.5f).dp
+        val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
+        val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
+        val rowsPerPage = EInkFormatters.computeQueueRowsPerPage(
+            availableHeightPx = constraints.maxHeight,
+            minCellHeightPx = minCellHeightPx,
+            dividerPx = dividerPx,
+        )
+        val computedTotalPages = EInkFormatters.computeUniformPageCount(
+            itemCount = items.size,
+            rowsPerPage = rowsPerPage,
+        )
+
+        LaunchedEffect(computedTotalPages) {
+            onTotalPagesChanged(computedTotalPages)
+        }
+        val clampedPage = currentPage.coerceIn(0, computedTotalPages - 1)
+        LaunchedEffect(currentPage, computedTotalPages) {
+            if (clampedPage != currentPage) {
+                onPageChange(clampedPage)
+            }
+        }
+
+        val slotHeight = (maxHeight - (rowsPerPage - 1).dp) / rowsPerPage
+        val textBlockHeight = with(density) { 58.sp.toDp() }
+        val spareHeight = slotHeight - textBlockHeight
+        val titleMaxLines = if (rowsPerPage == 1 && spareHeight < 10.dp) 1 else 2
+        val verticalPadding = when {
+            spareHeight >= 15.dp -> 6.dp
+            spareHeight >= 12.dp -> 5.dp
+            else -> 4.dp
+        }
+        val rowGap = if (spareHeight >= 15.dp) 3.dp else 2.dp
+
+        InstantPageFlipContainer(
+            currentPage = clampedPage,
+            totalPages = computedTotalPages,
+            onPageChange = onPageChange,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            val startIdx = clampedPage * rowsPerPage
+            val pageItems = items.subList(
+                startIdx,
+                minOf(startIdx + rowsPerPage, items.size),
+            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                for (slot in 0 until rowsPerPage) {
+                    if (slot > 0) {
+                        if (slot <= pageItems.size) {
+                            EInkDivider(thickness = 1.dp)
+                        } else {
+                            Spacer(modifier = Modifier.height(1.dp))
+                        }
+                    }
+                    val item = pageItems.getOrNull(slot)
+                    if (item != null) {
+                        val globalIdx = startIdx + slot
+                        EInkInlineActionRow(
+                            itemKey = itemKey(item),
+                            state = inlineActionState,
+                            actions = actionsFor(item),
+                            onClick = { onClickItem(item) },
+                            stripPadding = PaddingValues(horizontal = rowHorizPadDp, vertical = 3.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            rowContent(item, globalIdx, titleMaxLines, verticalPadding, rowGap)
+                        }
+                    } else {
+                        val emptyModifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(
+                                if (inlineActionState.isAnyActive) {
+                                    val interactionSource = remember { MutableInteractionSource() }
+                                    Modifier.clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                    ) { inlineActionState.dismiss() }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        Spacer(modifier = emptyModifier)
+                    }
+                }
+            }
         }
     }
 }
@@ -422,7 +732,6 @@ private fun QueueEpisodeRow(
     titleMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
 ) {
@@ -432,7 +741,6 @@ private fun QueueEpisodeRow(
 
     Box(
         modifier = modifier
-            .eInkClickable(onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
@@ -492,6 +800,126 @@ private fun QueueEpisodeRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FeedEpisodeRow(
+    episode: FeedEpisodeEntity,
+    nowEpochMs: Long,
+    isNowPlaying: Boolean,
+    isQueued: Boolean,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
+) {
+    val colors = EInkTheme.colors
+    val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
+    val metaText = EInkFormatters.formatFeedEpisodeMeta(
+        episode = episode,
+        nowEpochMs = nowEpochMs,
+        isNowPlaying = isNowPlaying,
+        isQueued = isQueued,
+    )
+    val metaStyle = EInkTypography.caption.copy(
+        color = colors.inkSecondary,
+        fontFeatureSettings = "tnum",
+    )
+
+    Box(
+        modifier = modifier
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+        ) {
+            BasicText(
+                text = episode.title.ifBlank { "Untitled Episode" },
+                style = EInkTypography.rowTitle.copy(color = colors.ink),
+                maxLines = titleMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+            SourceAndMetaRow(
+                source = podcastLabel,
+                meta = metaText,
+                style = metaStyle,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SourceAndMetaRow(
+    source: String,
+    meta: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val gapPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    Layout(
+        modifier = modifier,
+        content = {
+            BasicText(
+                text = source,
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                text = meta,
+                style = style,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val sourceMeasurable = measurables[0]
+        val detailMeasurable = measurables[1]
+        val detailMaxWidth = if (maxWidth == Int.MAX_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            val desiredSource = sourceMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+            val desiredDetail = detailMeasurable.maxIntrinsicWidth(constraints.maxHeight)
+            if (desiredSource.toLong() + gapPx.toLong() + desiredDetail.toLong() <= maxWidth.toLong()) {
+                (maxWidth - gapPx).coerceAtLeast(0)
+            } else {
+                val minSourceShare = minOf(desiredSource, (maxWidth * 0.42f).toInt())
+                (maxWidth - minSourceShare - gapPx).coerceAtLeast(0)
+            }
+        }
+        val detailPlaceable = detailMeasurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = detailMaxWidth),
+        )
+        val sourceMaxWidth = if (maxWidth == Int.MAX_VALUE) {
+            Int.MAX_VALUE
+        } else {
+            (maxWidth - detailPlaceable.width - gapPx).coerceAtLeast(0)
+        }
+        val sourcePlaceable = sourceMeasurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = sourceMaxWidth),
+        )
+        val width = if (maxWidth == Int.MAX_VALUE) {
+            (sourcePlaceable.width + gapPx + detailPlaceable.width).coerceAtLeast(constraints.minWidth)
+        } else {
+            maxWidth.coerceIn(constraints.minWidth, maxWidth)
+        }
+        val height = maxOf(sourcePlaceable.height, detailPlaceable.height).coerceIn(
+            constraints.minHeight,
+            constraints.maxHeight,
+        )
+        layout(width, height) {
+            sourcePlaceable.placeRelative(0, (height - sourcePlaceable.height) / 2)
+            val detailX = (width - detailPlaceable.width).coerceAtLeast(sourcePlaceable.width + gapPx)
+            detailPlaceable.placeRelative(detailX, (height - detailPlaceable.height) / 2)
         }
     }
 }

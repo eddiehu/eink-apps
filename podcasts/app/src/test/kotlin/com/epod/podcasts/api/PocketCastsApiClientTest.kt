@@ -786,4 +786,158 @@ class PocketCastsApiClientTest {
         assertFalse(protocolRelMsg.contains("bob:"))
         assertTrue(protocolRelMsg.contains("//bad host/art.webp"))
     }
+
+    @Test
+    fun `fetchNewReleases and fetchSubscribedPodcasts send authenticated requests, handle 401 refresh, and enforce bounds`() =
+        runTest {
+            val authStore = InMemoryAuthStore(
+                AuthSession(
+                    accessToken = "expired-tok",
+                    refreshToken = "valid-refresh",
+                    email = "listener@epod.dev",
+                    uuid = "user-1",
+                ),
+            )
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = baseHttpClient,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+                maxApiJsonBytes = 2048L,
+            )
+
+            // 1. POST /user/new_releases hits 401 -> refreshes token -> retries -> parses fields & filters blank uuid
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "email": "listener@epod.dev",
+                          "uuid": "user-1",
+                          "accessToken": "fresh-tok",
+                          "refreshToken": "fresh-ref"
+                        }
+                        """.trimIndent(),
+                    ),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "total": 4,
+                          "episodes": [
+                            {
+                              "uuid": "ep-1",
+                              "podcastUuid": "pod-1",
+                              "podcastTitle": "History Pod",
+                              "title": "Episode 1",
+                              "url": "https://cdn.example.com/1.mp3",
+                              "published": "2026-12-03T10:00:00Z",
+                              "duration": 1800.5,
+                              "playedUpTo": 120.25,
+                              "playingStatus": 2,
+                              "isDeleted": false,
+                              "archived": true
+                            },
+                            {
+                              "uuid": "ep-2",
+                              "podcast": "pod-2",
+                              "title": "Fallback Podcast Field",
+                              "playingStatus": 0
+                            },
+                            {
+                              "uuid": "ep-deleted",
+                              "podcastUuid": "pod-3",
+                              "playingStatus": 3,
+                              "isDeleted": true
+                            },
+                            {
+                              "uuid": "   ",
+                              "podcastUuid": "pod-blank"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    ),
+            )
+
+            val releases = client.fetchNewReleases()
+            assertEquals(3, releases.size)
+            assertEquals("ep-1", releases[0].uuid)
+            assertEquals("pod-1", releases[0].resolvedPodcastUuid)
+            assertEquals("History Pod", releases[0].podcastTitle)
+            assertEquals(true, releases[0].archived)
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS, EpisodePlayingStatus.fromCode(releases[0].playingStatus))
+
+            assertEquals("ep-2", releases[1].uuid)
+            assertEquals("pod-2", releases[1].resolvedPodcastUuid)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED, EpisodePlayingStatus.fromCode(releases[1].playingStatus))
+
+            assertEquals("ep-deleted", releases[2].uuid)
+            assertEquals(true, releases[2].isDeleted)
+            assertEquals(EpisodePlayingStatus.COMPLETED, EpisodePlayingStatus.fromCode(releases[2].playingStatus))
+
+            val req1 = server.takeRequest()
+            assertEquals("/user/new_releases", req1.path)
+            assertEquals("POST", req1.method)
+            assertEquals("{}", req1.body.readUtf8())
+            assertEquals("Bearer expired-tok", req1.getHeader("Authorization"))
+
+            val reqRefresh = server.takeRequest()
+            assertEquals("/user/token", reqRefresh.path)
+
+            val reqRetry = server.takeRequest()
+            assertEquals("/user/new_releases", reqRetry.path)
+            assertEquals("Bearer fresh-tok", reqRetry.getHeader("Authorization"))
+
+            // 2. POST /user/podcast/list sends {"v":1} and filters blank uuid
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "podcasts": [
+                            {
+                              "uuid": "pod-2",
+                              "title": "Science Weekly",
+                              "author": "Science Team",
+                              "thumbnailUrl": "https://cdn.example.com/pod2.jpg"
+                            },
+                            {
+                              "uuid": "",
+                              "title": "Ignored"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    ),
+            )
+            val podcasts = client.fetchSubscribedPodcasts()
+            assertEquals(1, podcasts.size)
+            assertEquals("pod-2", podcasts[0].uuid)
+            assertEquals("Science Weekly", podcasts[0].title)
+            assertEquals("Science Team", podcasts[0].author)
+
+            val listReq = server.takeRequest()
+            assertEquals("/user/podcast/list", listReq.path)
+            assertEquals("POST", listReq.method)
+            assertEquals("""{"v":1}""", listReq.body.readUtf8())
+            assertEquals("Bearer fresh-tok", listReq.getHeader("Authorization"))
+
+            // 3. Oversized /user/new_releases body rejects cleanly via IOException
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"episodes":[{"uuid":"x","title":"${"A".repeat(3000)}"}]}"""),
+            )
+            val oversizedErr = runCatching { client.fetchNewReleases() }.exceptionOrNull()
+            assertTrue(oversizedErr is IOException)
+        }
 }

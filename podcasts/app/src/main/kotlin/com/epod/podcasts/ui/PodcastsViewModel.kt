@@ -19,11 +19,13 @@ import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
+import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
@@ -35,9 +37,12 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -47,6 +52,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+
+enum class PodcastsHomeTab(val label: String) {
+    FEED("Feed"),
+    UP_NEXT("Up Next"),
+}
 
 enum class NowPlayingTopBarMode {
     Default,
@@ -110,6 +120,9 @@ data class PodcastsUiState(
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     val queue: List<QueuedEpisodeEntity> = emptyList(),
+    val feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
+    val selectedHomeTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
+    val isFeedLoading: Boolean = false,
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
     val playbackState: PlaybackState = PlaybackState(),
     val topBarMode: NowPlayingTopBarMode = NowPlayingTopBarMode.Default,
@@ -142,6 +155,10 @@ class PodcastsViewModel(
         },
     )
     private var hasUserNavigated = false
+
+    private val _selectedHomeTab = MutableStateFlow(PodcastsHomeTab.UP_NEXT)
+    private val _actionToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val actionToastEvents: SharedFlow<String> = _actionToastEvents.asSharedFlow()
 
     private val _topBarMode = MutableStateFlow(NowPlayingTopBarMode.Default)
     private var lastObservedEpisodeUuid: String? =
@@ -191,6 +208,7 @@ class PodcastsViewModel(
 
     private data class MediaSnapshot(
         val queue: List<QueuedEpisodeEntity>,
+        val feedEpisodes: List<FeedEpisodeEntity>,
         val nowPlaying: QueuedEpisodeEntity?,
         val playbackState: PlaybackState,
         val storageStats: StorageStats,
@@ -198,6 +216,7 @@ class PodcastsViewModel(
 
     private data class LocalUiSnapshot(
         val route: AppRoute,
+        val selectedHomeTab: PodcastsHomeTab,
         val topBarMode: NowPlayingTopBarMode,
         val loginState: LoginUiState,
         val notesState: NotesChaptersUiState,
@@ -237,13 +256,15 @@ class PodcastsViewModel(
     private val mediaFlow = combine(
         syncCoordinator.queueFlow,
         syncCoordinator.nowPlayingFlow,
+        syncCoordinator.feedFlow,
         playerController.playbackStateFlow,
         downloadController.storageStatsFlow,
-    ) { queue, nowPlaying, playbackState, storageStats ->
+    ) { queue, nowPlaying, feedEpisodes, playbackState, storageStats ->
         // Strip transient download/checkpoint fields from nowPlayingEpisode and index-0 checkpoint
-        // timestamps from queue so 15s SQLite progress ticks and index-0 downloads never cause spurious recompositions.
+        // timestamps from queue/feedEpisodes so 15s SQLite progress ticks and index-0 downloads never cause spurious recompositions.
         MediaSnapshot(
             queue = normalizeQueueForUi(queue),
+            feedEpisodes = normalizeFeedForUi(feedEpisodes, nowPlaying?.uuid),
             nowPlaying = normalizeNowPlayingForUi(nowPlaying),
             playbackState = playbackState,
             storageStats = storageStats,
@@ -252,15 +273,23 @@ class PodcastsViewModel(
 
     private val localUiFlow = combine(
         _route,
+        _selectedHomeTab,
         _topBarMode,
         _loginState,
         _notesState,
-    ) { route, topBarMode, loginState, notesState ->
-        LocalUiSnapshot(route, topBarMode, loginState, notesState)
+    ) { route, selectedHomeTab, topBarMode, loginState, notesState ->
+        LocalUiSnapshot(route, selectedHomeTab, topBarMode, loginState, notesState)
     }.distinctUntilChanged()
 
     private val customFontStateFlow: StateFlow<CustomFontState> =
         customFontStore?.state ?: MutableStateFlow(CustomFontState())
+
+    private val syncingFlagsFlow = combine(
+        syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
+        syncCoordinator.isFeedSyncingFlow,
+    ) { isSyncing, isFeedSyncing -> isSyncing to isFeedSyncing }.distinctUntilChanged()
+
+    private val initialNowPlaying = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value)
 
     val uiState: StateFlow<PodcastsUiState> = combine(
         combine(
@@ -287,6 +316,8 @@ class PodcastsViewModel(
                 kompaktPreviewMode = kompaktPreviewMode,
                 muditaDisplayMode = muditaDisplayMode,
                 queue = media.queue,
+                feedEpisodes = media.feedEpisodes,
+                selectedHomeTab = local.selectedHomeTab,
                 nowPlayingEpisode = media.nowPlaying,
                 playbackState = media.playbackState,
                 topBarMode = local.topBarMode,
@@ -298,8 +329,8 @@ class PodcastsViewModel(
         appPreferences.uiFontSelectionFlow,
         appPreferences.uiFontScalePercentFlow,
         customFontStateFlow,
-        syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
-    ) { base, uiFontSelection, uiFontScalePercent, customFontState, isSyncing ->
+        syncingFlagsFlow,
+    ) { base, uiFontSelection, uiFontScalePercent, customFontState, (isSyncing, isFeedLoading) ->
         base.copy(
             uiFontSelection = uiFontSelection,
             uiFontScalePercent = uiFontScalePercent,
@@ -308,6 +339,7 @@ class PodcastsViewModel(
             customFontFolderName = customFontState.folderName,
             isScanningCustomFonts = customFontState.isScanning,
             isSyncing = isSyncing,
+            isFeedLoading = isFeedLoading,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -333,7 +365,10 @@ class PodcastsViewModel(
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
             muditaDisplayMode = appPreferences.muditaDisplayModeFlow.value,
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
-            nowPlayingEpisode = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value),
+            feedEpisodes = normalizeFeedForUi(syncCoordinator.feedFlow.value, initialNowPlaying?.uuid),
+            selectedHomeTab = _selectedHomeTab.value,
+            isFeedLoading = syncCoordinator.isFeedSyncingFlow.value,
+            nowPlayingEpisode = initialNowPlaying,
             playbackState = playerController.playbackStateFlow.value,
             isSyncing = syncCoordinator.syncStatusFlow.value is SyncStatus.Syncing,
             storageStats = downloadController.storageStatsFlow.value,
@@ -373,6 +408,7 @@ class PodcastsViewModel(
                     lastObservedEpisodeUuid = null
                     hasUserNavigated = false
                     _route.value = AppRoute.Login
+                    _selectedHomeTab.value = PodcastsHomeTab.UP_NEXT
                     _topBarMode.value = NowPlayingTopBarMode.Default
                     notesLoadJob?.cancel()
                     notesLoadJob = null
@@ -631,6 +667,7 @@ class PodcastsViewModel(
     fun signOut() {
         viewModelScope.launch {
             hasUserNavigated = false
+            _selectedHomeTab.value = PodcastsHomeTab.UP_NEXT
             _topBarMode.value = NowPlayingTopBarMode.Default
             notesLoadJob?.cancel()
             notesLoadJob = null
@@ -703,6 +740,15 @@ class PodcastsViewModel(
         }
     }
 
+    fun selectHomeTab(tab: PodcastsHomeTab) {
+        hasUserNavigated = true
+        if (_selectedHomeTab.value == tab) return
+        _selectedHomeTab.value = tab
+        if (tab == PodcastsHomeTab.FEED && authStore.isLoggedIn) {
+            syncCoordinator.refreshFeedIfStaleAsync()
+        }
+    }
+
     fun onQueueEpisodeClicked(episode: QueuedEpisodeEntity) {
         hasUserNavigated = true
         val currentIndexZeroUuid = syncCoordinator.queueFlow.value.firstOrNull()?.uuid
@@ -717,6 +763,67 @@ class PodcastsViewModel(
                 playerController.playEpisode(episode.uuid)
             }
             _route.value = AppRoute.NowPlaying
+        }
+    }
+
+    fun onFeedEpisodeClicked(episode: FeedEpisodeEntity) {
+        hasUserNavigated = true
+        val head = syncCoordinator.queueFlow.value.firstOrNull()
+        val storedFeed = syncCoordinator.feedFlow.value.firstOrNull { it.uuid == episode.uuid }
+        val isCompleted = (head?.takeIf { it.uuid == episode.uuid }?.playingStatus
+            ?: storedFeed?.playingStatus
+            ?: episode.playingStatus) == EpisodePlayingStatus.COMPLETED.code
+        if (head?.uuid == episode.uuid && !isCompleted) {
+            val pb = playerController.playbackStateFlow.value
+            if (!pb.isPlaying && !pb.isBuffering) {
+                playerController.play()
+            }
+            _route.value = AppRoute.NowPlaying
+        } else {
+            viewModelScope.launch {
+                playerController.playFeedEpisode(episode)
+            }
+            _route.value = AppRoute.NowPlaying
+        }
+    }
+
+    fun onPlayFeedNext(episode: FeedEpisodeEntity) {
+        viewModelScope.launch {
+            if (playerController.playFeedEpisodeNext(episode)) {
+                _actionToastEvents.tryEmit("Added to Play Next")
+            }
+        }
+    }
+
+    fun onPlayFeedLast(episode: FeedEpisodeEntity) {
+        viewModelScope.launch {
+            if (playerController.playFeedEpisodeLast(episode)) {
+                _actionToastEvents.tryEmit("Added to Play Last")
+            }
+        }
+    }
+
+    fun onPlayUpNextNext(episode: QueuedEpisodeEntity) {
+        viewModelScope.launch {
+            if (playerController.playNext(episode)) {
+                _actionToastEvents.tryEmit("Moved to Play Next")
+            }
+        }
+    }
+
+    fun onPlayUpNextLast(episode: QueuedEpisodeEntity) {
+        viewModelScope.launch {
+            if (playerController.playLast(episode)) {
+                _actionToastEvents.tryEmit("Moved to Play Last")
+            }
+        }
+    }
+
+    fun onRemoveFromUpNext(episode: QueuedEpisodeEntity) {
+        viewModelScope.launch {
+            if (playerController.removeFromUpNext(episode.uuid)) {
+                _actionToastEvents.tryEmit("Removed from Up Next")
+            }
         }
     }
 
@@ -932,6 +1039,23 @@ class PodcastsViewModel(
         } else {
             queue
         }
+    }
+
+    private fun normalizeFeedForUi(
+        feed: List<FeedEpisodeEntity>,
+        activeNowPlayingUuid: String?,
+    ): List<FeedEpisodeEntity> {
+        if (activeNowPlayingUuid == null || feed.isEmpty()) return feed
+        var changed = false
+        val mapped = feed.map { ep ->
+            if (ep.uuid == activeNowPlayingUuid && (ep.playedUpToMs != 0L || ep.playingStatus != 0)) {
+                changed = true
+                ep.copy(playedUpToMs = 0L, playingStatus = 0)
+            } else {
+                ep
+            }
+        }
+        return if (changed) mapped else feed
     }
 
     class Factory(

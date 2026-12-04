@@ -3,13 +3,16 @@ package com.epod.podcasts.data
 import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
+import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PocketCastsApiException
 import com.epod.podcasts.api.PocketCastsConstants
 import com.epod.podcasts.api.PodcastCacheEpisodeDto
 import com.epod.podcasts.api.PodcastCacheInfoDto
+import com.epod.podcasts.api.UpNextChangeDto
 import com.epod.podcasts.api.UpNextEpisodeDto
 import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
+import com.epod.podcasts.api.UserPodcastDto
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakeNetworkMonitor
@@ -19,6 +22,7 @@ import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.RecordingPlaybackBridge
 import com.epod.podcasts.testutil.drainTasks
+import com.epod.podcasts.testutil.makeFeedEpisode
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -929,5 +933,286 @@ class SyncCoordinatorTest {
             assertEquals("user-B", prefs.getSessionOwnerUserUuid())
             assertEquals(listOf("userB-ep"), localStore.getQueue().map { it.uuid })
             assertTrue(downloads.deleteAllCalls >= 1)
+        }
+
+    @Test
+    fun `feed sync resolves titles lazily, obeys TTL, tolerates transient 500s, and wipes on 401 or logout`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 2_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(
+                    uuid = "f-1",
+                    podcastUuid = "pod-1",
+                    podcastTitle = "Direct Title Show",
+                    title = "Newest Release",
+                    published = "2026-12-03T12:00:00Z",
+                    duration = 1800.0,
+                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "f-2",
+                    podcast = "pod-2",
+                    title = "Archived Completed",
+                    published = "2026-12-02T12:00:00Z",
+                    duration = 900.0,
+                    playedUpTo = 900.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    archived = true,
+                ),
+                NewReleaseEpisodeDto(
+                    uuid = "f-deleted",
+                    podcastUuid = "pod-3",
+                    title = "Deleted Should Filter",
+                    published = "2026-12-04T00:00:00Z",
+                    isDeleted = true,
+                ),
+            )
+            api.subscribedPodcasts = listOf(
+                UserPodcastDto(uuid = "pod-2", title = "Subscribed Lookup Show"),
+            )
+
+            // 1. Cold empty feed populates even on silent 304 Up Next sync and fetches podcast list once
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            coordinator.syncNow(silent = true).getOrThrow()
+
+            val feed = localStore.getFeed()
+            assertEquals(listOf("f-1", "f-2"), feed.map { it.uuid })
+            assertEquals("Direct Title Show", feed[0].podcastTitle)
+            assertEquals("Subscribed Lookup Show", feed[1].podcastTitle)
+            assertTrue(feed[1].isArchived)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, feed[1].playingStatus)
+            assertEquals(1, api.newReleasesCallCount)
+            assertEquals(1, api.subscribedPodcastsCallCount)
+            assertTrue(downloads.reconciledQueues.last().isEmpty())
+
+            // 2. Subsequent refreshFeedIfStaleAsync within TTL skips network; past TTL uses cached podcast titles
+            nowMs += 60_000L
+            coordinator.refreshFeedIfStaleAsync().join()
+            assertEquals(1, api.newReleasesCallCount)
+
+            nowMs += SyncCoordinator.FEED_SYNC_TTL_MS + 1_000L
+            coordinator.refreshFeedIfStaleAsync().join()
+            assertEquals(2, api.newReleasesCallCount)
+            assertEquals(1, api.subscribedPodcastsCallCount)
+
+            // 3. Transient 500 on /user/new_releases does NOT fail Up Next sync and preserves cached feed
+            api.onFetchNewReleases = { throw PocketCastsApiException(500, "Feed down") }
+            val res = coordinator.syncNow(silent = false)
+            assertTrue(res.isSuccess)
+            assertEquals(listOf("f-1", "f-2"), localStore.getFeed().map { it.uuid })
+
+            // 4. 401 session revocation wipes feed_episodes
+            api.onSyncUpNext = {
+                authStore.clear()
+                throw PocketCastsApiException(401, "Revoked")
+            }
+            coordinator.syncNow(silent = false)
+            drainTasks()
+            assertTrue(localStore.getFeed().isEmpty())
+        }
+
+    @Test
+    fun `playFeedEpisode, playNext, playLast, removeFromUpNext, completed replay, and outbox replay invariants`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 3_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 50L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bridge = RecordingPlaybackBridge()
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs++ },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Start with [A, B, C] where A is playing
+            val epA = makeQueuedEpisode("A", 0, podcastUuid = "pod-A")
+            val epB = makeQueuedEpisode("B", 1, podcastUuid = "pod-B")
+            val epC = makeQueuedEpisode("C", 2, podcastUuid = "pod-C")
+            localStore.replaceQueue(listOf(epA, epB, epC))
+            bridge.activelyPlayingUuid = "A"
+
+            // 1. playNext(A) is a no-op (never demotes Now Playing); playNext(B) is a no-op (already index 1)
+            assertFalse(coordinator.playNext(epA))
+            assertFalse(coordinator.playNext(epB))
+
+            // 2. playNext(C) -> [A, C, B] without interrupting A
+            assertTrue(coordinator.playNext(epC))
+            assertEquals(listOf("A", "C", "B"), localStore.getQueue().map { it.uuid })
+            assertTrue(bridge.activeChanges.isEmpty())
+
+            // 3. playLast(A) while A is at index 0 -> flushes A progress, moves A to tail, promotes C with autoPlay=true
+            assertTrue(coordinator.playLast(epA))
+            assertEquals(listOf("C", "B", "A"), localStore.getQueue().map { it.uuid })
+            assertEquals(listOf("A"), bridge.flushedForUuid)
+            assertEquals(listOf("C" to true), bridge.activeChanges)
+
+            // 4. playLast(A) again is a no-op (already last)
+            assertFalse(coordinator.playLast(epA))
+
+            // 5. removeFromUpNext(B) deletes download files, enqueues UP_NEXT_REMOVE without EPISODE_MARK_PLAYED
+            assertTrue(coordinator.removeFromUpNext("B"))
+            assertFalse(coordinator.removeFromUpNext("B"))
+            assertEquals(listOf("C", "A"), localStore.getQueue().map { it.uuid })
+            assertTrue("B" in downloads.deletedEpisodeUuids)
+            assertFalse(
+                localStore.getOutboxEntries().any {
+                    it.episodeUuid == "B" && it.type == OutboxActionType.EPISODE_MARK_PLAYED
+                },
+            )
+            assertTrue(
+                localStore.getOutboxEntries().any {
+                    it.episodeUuid == "B" && it.type == OutboxActionType.UP_NEXT_REMOVE
+                },
+            )
+
+            // 6. Remove index 0 (C) stops/advances playback to A with autoPlay = false
+            assertTrue(coordinator.removeFromUpNext("C"))
+            assertEquals(listOf("A"), localStore.getQueue().map { it.uuid })
+            assertEquals("A" to false, bridge.activeChanges.last())
+            assertFalse(coordinator.playLast(epA)) // size == 1 -> no-op
+
+            // 7. Replaying COMPLETED Feed episode via Play Now resets playedUpToMs=0, NOT_PLAYED, and survives remote COMPLETED reconcile
+            val completedFeed = makeFeedEpisode(
+                uuid = "feed-done",
+                podcastUuid = "pod-feed",
+                durationSec = 1200L,
+                playedUpToMs = 1_200_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.replaceFeed(listOf(completedFeed))
+            coordinator.playFeedEpisode(completedFeed)
+            assertEquals(listOf("feed-done", "A"), localStore.getQueue().map { it.uuid })
+            val queuedReset = localStore.getEpisode("feed-done")!!
+            assertEquals(0L, queuedReset.playedUpToMs)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, queuedReset.playingStatus)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getFeedEpisode("feed-done")!!.playingStatus)
+
+            // Reconcile online when server still reports feed-done as COMPLETED and /up_next/sync returns stale [A]
+            val feedNext = makeFeedEpisode(uuid = "feed-next", podcastUuid = "pod-feed2")
+            val feedLast = makeFeedEpisode(uuid = "feed-last", podcastUuid = "pod-feed3")
+            localStore.replaceFeed(listOf(completedFeed, feedNext, feedLast))
+            assertTrue(coordinator.playFeedEpisodeNext(feedNext))
+            assertTrue(coordinator.playFeedEpisodeLast(feedLast))
+            assertEquals(listOf("feed-done", "feed-next", "A", "feed-last"), localStore.getQueue().map { it.uuid })
+
+            // Verify online sync sends PLAY_NOW, PLAY_NEXT (2), PLAY_LAST (3) and keeps replayed completed episode!
+            val sentUpNextChanges = mutableListOf<UpNextChangeDto>()
+            api.onSyncUpNext = { req ->
+                sentUpNextChanges.addAll(req.upNext.changes)
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 200L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "feed-done", podcast = "pod-feed"),
+                            UpNextEpisodeDto(uuid = "feed-next", podcast = "pod-feed2"),
+                            UpNextEpisodeDto(uuid = "A", podcast = "pod-A"),
+                            UpNextEpisodeDto(uuid = "feed-last", podcast = "pod-feed3"),
+                        ),
+                    ),
+                )
+            }
+            api.userEpisodesByPodcast["pod-feed"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "feed-done",
+                    duration = 1200L,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    playedUpTo = 1200L,
+                ),
+            )
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            coordinator.syncNow(silent = false).getOrThrow()
+            drainTasks()
+            assertTrue(sentUpNextChanges.any { it.uuid == "feed-done" && it.action == PocketCastsConstants.UP_NEXT_ACTION_PLAY_NOW })
+            assertTrue(sentUpNextChanges.any { it.uuid == "feed-next" && it.action == PocketCastsConstants.UP_NEXT_ACTION_PLAY_NEXT })
+            assertTrue(sentUpNextChanges.any { it.uuid == "feed-last" && it.action == PocketCastsConstants.UP_NEXT_ACTION_PLAY_LAST })
+            assertEquals(listOf("feed-done", "feed-next", "A", "feed-last"), localStore.getQueue().map { it.uuid })
+        }
+
+    @Test
+    fun `active-head pinning does not revert demoted head during in-flight up_next sync`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 4_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 10L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            val epA = makeQueuedEpisode("A", 0, podcastUuid = "pod-A")
+            val epB = makeQueuedEpisode("B", 1, podcastUuid = "pod-B")
+            localStore.replaceQueue(listOf(epA, epB))
+            bridge.activelyPlayingUuid = "A"
+
+            val syncGate = CompletableDeferred<Unit>()
+            api.onSyncUpNext = {
+                syncGate.await()
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 20L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "B", podcast = "pod-B"),
+                            UpNextEpisodeDto(uuid = "A", podcast = "pod-A"),
+                        ),
+                    ),
+                )
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs++ },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Start in-flight sync while A is playing, then demote A -> [B, A] and simulate bridge still briefly reporting A playing
+            val syncJob = launch { coordinator.syncNow() }
+            runCurrent()
+            localStore.replaceQueue(listOf(epB.copy(queuePosition = 0), epA.copy(queuePosition = 1)))
+            syncGate.complete(Unit)
+            syncJob.join()
+
+            // A must NOT be yanked back to index 0 since localStore head is already B
+            assertEquals(listOf("B", "A"), localStore.getQueue().map { it.uuid })
         }
 }

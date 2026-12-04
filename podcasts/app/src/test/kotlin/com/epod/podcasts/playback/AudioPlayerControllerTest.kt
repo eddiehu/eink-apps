@@ -1032,4 +1032,38 @@ class AudioPlayerControllerTest {
             assertEquals(12_000L, controller.playbackStateFlow.value.positionMs)
             assertEquals(12_000L, backingStore.getEpisode("ep-bad")?.playedUpToMs)
         }
+
+    @Test
+    fun `flushActiveEpisodeProgress persists live position before index-0 bump and rapid switches preserve outgoing progress`() =
+        runTest {
+            val epA = makeQueuedEpisode("ep-A", 0, durationSec = 1800L)
+            val epB = makeQueuedEpisode("ep-B", 1, durationSec = 1800L)
+            val epC = makeQueuedEpisode("ep-C", 2, durationSec = 1800L)
+            val h = createPlayerHarness(initialQueue = listOf(epA, epB, epC))
+            drainTasks()
+
+            h.controller.play()
+            drainTasks()
+            h.adapter.currentPositionMs = 45_000L
+            h.adapter.durationMs = 1_800_000L
+
+            // 1. Mismatched onlyIfLoadedUuid is ignored
+            h.controller.flushActiveEpisodeProgress(onlyIfLoadedUuid = "ep-B")
+            assertEquals(0L, h.localStore.getEpisode("ep-A")?.playedUpToMs)
+
+            // 2. playEpisode(ep-B) flushes ep-A live position (45s) before moving ep-B to index 0
+            h.controller.playEpisode("ep-B")
+            drainTasks()
+            assertEquals(45_000L, h.localStore.getEpisode("ep-A")?.playedUpToMs)
+            assertEquals("ep-B", h.controller.playbackStateFlow.value.episodeUuid)
+
+            // 3. Rapid back-to-back switches (ep-B -> ep-C -> ep-A) never cancel persisting ep-B's outgoing progress
+            h.adapter.currentPositionMs = 92_000L
+            h.adapter.durationMs = 1_800_000L
+            h.controller.onActiveEpisodeChanged(epC, autoPlay = true)
+            h.controller.onActiveEpisodeChanged(epA, autoPlay = true)
+            drainTasks()
+            assertEquals(92_000L, h.localStore.getEpisode("ep-B")?.playedUpToMs)
+            assertEquals("ep-A", h.controller.playbackStateFlow.value.episodeUuid)
+        }
 }

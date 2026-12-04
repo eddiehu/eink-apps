@@ -1,7 +1,13 @@
 package com.epod.podcasts.ui.components
 
+import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -87,6 +93,57 @@ object EInkFormatters {
             DownloadStatus.PENDING -> timeText
             DownloadStatus.FAILED -> "$timeText · !"
         }
+    }
+
+    private val FEED_DATE_SAME_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val FEED_DATE_OTHER_YEAR_FORMATTER = DateTimeFormatter.ofPattern("MMM d ''yy", Locale.US)
+
+    fun formatFeedPublishedDate(
+        publishedEpochMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String? {
+        if (publishedEpochMs <= 0L) return null
+        val safeNowMs = nowEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val pubDate = Instant.ofEpochMilli(publishedEpochMs).atZone(zoneId).toLocalDate()
+        val nowDate = Instant.ofEpochMilli(safeNowMs).atZone(zoneId).toLocalDate()
+        val daysBetween = ChronoUnit.DAYS.between(pubDate, nowDate)
+        return when {
+            daysBetween in -1L..0L -> "Today"
+            daysBetween == 1L -> "Yesterday"
+            pubDate.year == nowDate.year -> FEED_DATE_SAME_YEAR_FORMATTER.format(pubDate)
+            else -> FEED_DATE_OTHER_YEAR_FORMATTER.format(pubDate)
+        }
+    }
+
+    fun formatFeedEpisodeMeta(
+        episode: FeedEpisodeEntity,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        isNowPlaying: Boolean = false,
+        isQueued: Boolean = false,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val dateText = formatFeedPublishedDate(episode.publishedEpochMs, nowEpochMs, zoneId)
+        val isPlayed = !isNowPlaying && !isQueued &&
+            episode.playingStatus == EpisodePlayingStatus.COMPLETED.code
+        val durationText = when {
+            episode.durationSec <= 0L -> null
+            isNowPlaying || isPlayed || episode.playedUpToMs <= 0L ->
+                formatShortDuration(episode.durationSec)
+            else -> {
+                val remSec = (episode.durationSec - (episode.playedUpToMs / 1000L)).coerceAtLeast(0L)
+                "${formatShortDuration(remSec)} left"
+            }
+        }
+        val statusText = when {
+            isNowPlaying -> "Playing"
+            isQueued -> "Queued"
+            isPlayed -> "Played"
+            else -> null
+        }
+        return listOfNotNull(dateText, durationText, statusText)
+            .joinToString(" · ")
+            .ifEmpty { "Unknown" }
     }
 
     fun formatStorageSummary(episodeCount: Int, totalMegabytes: Float): String {

@@ -10,6 +10,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -157,6 +159,62 @@ interface EpisodeShowNotesDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface FeedEpisodeDao {
+    @Query("SELECT * FROM feed_episodes ORDER BY publishedEpochMs DESC, uuid ASC")
+    fun observeFeed(): Flow<List<FeedEpisodeEntity>>
+
+    @Query("SELECT * FROM feed_episodes ORDER BY publishedEpochMs DESC, uuid ASC")
+    suspend fun getFeed(): List<FeedEpisodeEntity>
+
+    @Query("SELECT * FROM feed_episodes WHERE uuid = :uuid LIMIT 1")
+    suspend fun getByUuid(uuid: String): FeedEpisodeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(episodes: List<FeedEpisodeEntity>)
+
+    @Query("DELETE FROM feed_episodes WHERE uuid IN (:uuids)")
+    suspend fun deleteByUuids(uuids: List<String>)
+
+    @Query("DELETE FROM feed_episodes")
+    suspend fun clearAll()
+
+    @Query(
+        """
+        UPDATE feed_episodes
+        SET playedUpToMs = :playedUpToMs,
+            durationSec = CASE WHEN :durationSec > 0 THEN :durationSec ELSE durationSec END,
+            playingStatus = :playingStatus
+        WHERE uuid = :uuid
+        """,
+    )
+    suspend fun updatePlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    )
+
+    @Transaction
+    suspend fun replaceFeedAtomically(episodes: List<FeedEpisodeEntity>) {
+        val sorted = episodes
+            .distinctBy { it.uuid }
+            .sortedWith(FEED_REVERSE_CHRONO_COMPARATOR)
+        val existing = getFeed()
+        if (existing == sorted) return
+        if (sorted.isEmpty()) {
+            clearAll()
+        } else {
+            val keepSet = sorted.mapTo(HashSet(sorted.size)) { it.uuid }
+            val removed = existing.map { it.uuid }.filter { it !in keepSet }
+            for (chunk in removed.chunked(SQLITE_MAX_BIND_PARAMS)) {
+                deleteByUuids(chunk)
+            }
+            upsertAll(sorted)
+        }
+    }
+}
+
 internal const val SQLITE_MAX_BIND_PARAMS = 900
 
 @Database(
@@ -165,8 +223,9 @@ internal const val SQLITE_MAX_BIND_PARAMS = 900
         EpisodeShowNotesEntity::class,
         SyncOutboxEntity::class,
         ChapterEntity::class,
+        FeedEpisodeEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(PodcastsTypeConverters::class)
@@ -175,14 +234,43 @@ abstract class PodcastsDatabase : RoomDatabase() {
     abstract fun syncOutboxDao(): SyncOutboxDao
     abstract fun chapterDao(): ChapterDao
     abstract fun episodeShowNotesDao(): EpisodeShowNotesDao
+    abstract fun feedEpisodeDao(): FeedEpisodeDao
 
     companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `feed_episodes` (
+                        `uuid` TEXT NOT NULL,
+                        `podcastUuid` TEXT NOT NULL,
+                        `podcastTitle` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `enclosureUrl` TEXT NOT NULL,
+                        `publishedIso` TEXT NOT NULL,
+                        `publishedEpochMs` INTEGER NOT NULL,
+                        `durationSec` INTEGER NOT NULL,
+                        `playedUpToMs` INTEGER NOT NULL,
+                        `playingStatus` INTEGER NOT NULL,
+                        `isArchived` INTEGER NOT NULL,
+                        `artworkUrl` TEXT,
+                        PRIMARY KEY(`uuid`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_feed_episodes_publishedEpochMs_uuid` ON `feed_episodes` (`publishedEpochMs`, `uuid`)",
+                )
+            }
+        }
+
         fun build(context: Context): PodcastsDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PodcastsDatabase::class.java,
                 "epod_podcasts.db",
             )
+                .addMigrations(MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
         }

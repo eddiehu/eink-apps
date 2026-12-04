@@ -15,10 +15,12 @@ object PocketCastsConstants {
      * Exact action codes from upstream `au.com.shiftyjelly.pocketcasts.models.entity.UpNextChange`.
      * - ACTION_PLAY_NOW (1): Moves/inserts episode at index 0, bumping previous index 0 down to index 1.
      * - ACTION_PLAY_NEXT (2): Moves/inserts episode at index 1 (immediately after Now Playing).
+     * - ACTION_PLAY_LAST (3): Appends/moves episode to the end of Up Next.
      * - ACTION_REMOVE (4): Removes episode from Up Next.
      */
     const val UP_NEXT_ACTION_PLAY_NOW = 1
     const val UP_NEXT_ACTION_PLAY_NEXT = 2
+    const val UP_NEXT_ACTION_PLAY_LAST = 3
     const val UP_NEXT_ACTION_REMOVE = 4
 }
 
@@ -139,6 +141,51 @@ data class EpisodeSyncRequest(
 @Serializable
 data class PodcastEpisodesRequest(
     @SerialName("uuid") val podcastUuid: String,
+)
+
+@Serializable
+data class NewReleasesResponse(
+    val total: Int? = null,
+    val episodes: List<NewReleaseEpisodeDto>? = null,
+)
+
+@Serializable
+data class NewReleaseEpisodeDto(
+    val uuid: String = "",
+    val podcastUuid: String? = null,
+    @SerialName("podcast") val podcast: String? = null,
+    val podcastTitle: String? = null,
+    val title: String? = null,
+    val url: String? = null,
+    val published: String? = null,
+    val duration: Double? = null,
+    val playedUpTo: Double? = null,
+    val playingStatus: Int? = null,
+    val isDeleted: Boolean? = null,
+    val archived: Boolean? = null,
+) {
+    val resolvedPodcastUuid: String
+        get() = podcastUuid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: podcast?.trim()?.takeIf { it.isNotEmpty() }
+            .orEmpty()
+}
+
+@Serializable
+data class PodcastListRequest(
+    val v: Int = 1,
+)
+
+@Serializable
+data class PodcastListResponse(
+    val podcasts: List<UserPodcastDto>? = null,
+)
+
+@Serializable
+data class UserPodcastDto(
+    val uuid: String = "",
+    val title: String? = null,
+    val author: String? = null,
+    val thumbnailUrl: String? = null,
 )
 
 @Serializable

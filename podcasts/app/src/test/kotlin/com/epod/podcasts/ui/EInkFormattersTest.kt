@@ -1,8 +1,14 @@
 package com.epod.podcasts.ui.components
 
+import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.ui.screens.shouldUseExpandedMiniPlayerBar
+import java.time.Instant
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -168,5 +174,102 @@ class EInkFormattersTest {
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = Float.POSITIVE_INFINITY, maxHeightDp = 500f, isKompaktPreview = false))
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = 320f, maxHeightDp = Float.NEGATIVE_INFINITY, isKompaktPreview = false))
         assertFalse(shouldUseExpandedMiniPlayerBar(maxWidthDp = -450f, maxHeightDp = 0f, isKompaktPreview = false))
+    }
+
+    @Test
+    fun `EpisodePlayingStatus fromCode handles 0, null, 1, 2, 3 cleanly`() {
+        assertEquals(EpisodePlayingStatus.NOT_PLAYED, EpisodePlayingStatus.fromCode(null))
+        assertEquals(EpisodePlayingStatus.NOT_PLAYED, EpisodePlayingStatus.fromCode(0))
+        assertEquals(EpisodePlayingStatus.NOT_PLAYED, EpisodePlayingStatus.fromCode(1))
+        assertEquals(EpisodePlayingStatus.IN_PROGRESS, EpisodePlayingStatus.fromCode(2))
+        assertEquals(EpisodePlayingStatus.COMPLETED, EpisodePlayingStatus.fromCode(3))
+        assertEquals(EpisodePlayingStatus.NOT_PLAYED, EpisodePlayingStatus.fromCode(99))
+    }
+
+    @Test
+    fun `parsePublishedEpochMs parses ISO variants and FEED_REVERSE_CHRONO_COMPARATOR sorts newest first`() {
+        val zMs = parsePublishedEpochMs("2026-12-03T14:30:00Z")
+        assertEquals(Instant.parse("2026-12-03T14:30:00Z").toEpochMilli(), zMs)
+        assertEquals(zMs, parsePublishedEpochMs("2026-12-03T16:30:00+02:00"))
+        assertEquals(zMs, parsePublishedEpochMs("2026-12-03 16:30:00+0200"))
+        assertEquals(zMs, parsePublishedEpochMs("2026-12-03T14:30:00Z[UTC]"))
+        assertEquals(zMs, parsePublishedEpochMs("2026-12-03T14:30:00"))
+        assertEquals(
+            Instant.parse("2026-12-03T00:00:00Z").toEpochMilli(),
+            parsePublishedEpochMs("2026-12-03"),
+        )
+        assertEquals(0L, parsePublishedEpochMs(null))
+        assertEquals(0L, parsePublishedEpochMs("  "))
+        assertEquals(0L, parsePublishedEpochMs("not-a-date"))
+
+        val sorted = listOf(
+            FeedEpisodeEntity(uuid = "ep-b", podcastUuid = "p", publishedEpochMs = 2_000L),
+            FeedEpisodeEntity(uuid = "ep-a", podcastUuid = "p", publishedEpochMs = 2_000L),
+            FeedEpisodeEntity(uuid = "ep-new", podcastUuid = "p", publishedEpochMs = 5_000L),
+            FeedEpisodeEntity(uuid = "ep-old", podcastUuid = "p", publishedEpochMs = 1_000L),
+        ).sortedWith(FEED_REVERSE_CHRONO_COMPARATOR)
+        assertEquals(listOf("ep-new", "ep-a", "ep-b", "ep-old"), sorted.map { it.uuid })
+    }
+
+    @Test
+    fun `formatFeedPublishedDate and formatFeedEpisodeMeta render deterministic dates, durations, and status badges`() {
+        val nowMs = Instant.parse("2026-12-04T18:00:00Z").toEpochMilli()
+        val zone = ZoneOffset.UTC
+
+        assertEquals("Today", EInkFormatters.formatFeedPublishedDate(Instant.parse("2026-12-04T06:00:00Z").toEpochMilli(), nowMs, zone))
+        assertEquals("Yesterday", EInkFormatters.formatFeedPublishedDate(Instant.parse("2026-12-03T23:00:00Z").toEpochMilli(), nowMs, zone))
+        assertEquals("Dec 2", EInkFormatters.formatFeedPublishedDate(Instant.parse("2026-12-02T12:00:00Z").toEpochMilli(), nowMs, zone))
+        assertEquals("Nov 18 '25", EInkFormatters.formatFeedPublishedDate(Instant.parse("2025-11-18T12:00:00Z").toEpochMilli(), nowMs, zone))
+        assertEquals(null, EInkFormatters.formatFeedPublishedDate(0L, nowMs, zone))
+
+        val unplayedToday = FeedEpisodeEntity(
+            uuid = "1",
+            podcastUuid = "p",
+            publishedEpochMs = Instant.parse("2026-12-04T09:00:00Z").toEpochMilli(),
+            durationSec = 42 * 60L,
+        )
+        assertEquals("Today · 42m", EInkFormatters.formatFeedEpisodeMeta(unplayedToday, nowMs, zoneId = zone))
+
+        val partialQueuedYesterday = FeedEpisodeEntity(
+            uuid = "2",
+            podcastUuid = "p",
+            publishedEpochMs = Instant.parse("2026-12-03T09:00:00Z").toEpochMilli(),
+            durationSec = 40 * 60L,
+            playedUpToMs = 22 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+        )
+        assertEquals(
+            "Yesterday · 18m left · Queued",
+            EInkFormatters.formatFeedEpisodeMeta(partialQueuedYesterday, nowMs, isQueued = true, zoneId = zone),
+        )
+
+        val playingDec2 = FeedEpisodeEntity(
+            uuid = "3",
+            podcastUuid = "p",
+            publishedEpochMs = Instant.parse("2026-12-02T09:00:00Z").toEpochMilli(),
+            durationSec = 47 * 60L,
+            playedUpToMs = 10 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+        )
+        assertEquals(
+            "Dec 2 · 47m · Playing",
+            EInkFormatters.formatFeedEpisodeMeta(playingDec2, nowMs, isNowPlaying = true, isQueued = true, zoneId = zone),
+        )
+
+        val completedDec2 = FeedEpisodeEntity(
+            uuid = "4",
+            podcastUuid = "p",
+            publishedEpochMs = Instant.parse("2026-12-02T09:00:00Z").toEpochMilli(),
+            durationSec = 47 * 60L,
+            playedUpToMs = 47 * 60_000L,
+            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+        )
+        assertEquals(
+            "Dec 2 · 47m · Played",
+            EInkFormatters.formatFeedEpisodeMeta(completedDec2, nowMs, zoneId = zone),
+        )
+
+        val unknownAll = FeedEpisodeEntity(uuid = "5", podcastUuid = "p")
+        assertEquals("Unknown", EInkFormatters.formatFeedEpisodeMeta(unknownAll, nowMs, zoneId = zone))
     }
 }

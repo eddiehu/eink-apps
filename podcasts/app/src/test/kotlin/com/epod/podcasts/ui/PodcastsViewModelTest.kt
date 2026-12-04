@@ -20,6 +20,8 @@ import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
 import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.EpisodePlayingStatus
+import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
@@ -30,6 +32,7 @@ import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
@@ -43,6 +46,7 @@ import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.allocateTestBitmap
+import com.epod.podcasts.testutil.makeFeedEpisode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -128,6 +132,25 @@ class PodcastsViewModelTest {
         override suspend fun playEpisode(episodeUuid: String) {
             syncCoordinator.playEpisode(episodeUuid)
         }
+
+        override suspend fun playFeedEpisode(episode: FeedEpisodeEntity) {
+            syncCoordinator.playFeedEpisode(episode)
+        }
+
+        override suspend fun playNext(episode: QueuedEpisodeEntity): Boolean =
+            syncCoordinator.playNext(episode)
+
+        override suspend fun playFeedEpisodeNext(episode: FeedEpisodeEntity): Boolean =
+            syncCoordinator.playFeedEpisodeNext(episode)
+
+        override suspend fun playLast(episode: QueuedEpisodeEntity): Boolean =
+            syncCoordinator.playLast(episode)
+
+        override suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean =
+            syncCoordinator.playFeedEpisodeLast(episode)
+
+        override suspend fun removeFromUpNext(episodeUuid: String): Boolean =
+            syncCoordinator.removeFromUpNext(episodeUuid)
 
         override suspend fun markCurrentPlayed(autoPlayNext: Boolean) {
             val uuid = _state.value.episodeUuid
@@ -1467,4 +1490,111 @@ class PodcastsViewModelTest {
             ),
         )
     }
+
+    @Test
+    fun `home tab lifecycle, feed and queue action mutations, actionToastEvents, and feed+queue 15s emission guard`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0)
+            val ep1 = sampleEpisode("ep-1", 1)
+            val feed0 = makeFeedEpisode(uuid = "ep-0", podcastUuid = "pod-1", durationSec = 2400L)
+            val feedNew = makeFeedEpisode(uuid = "feed-new", podcastUuid = "pod-2", durationSec = 1500L)
+
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceFeed(listOf(feedNew, feed0))
+            }
+            val (vm, api, player) = createHarness(
+                scope = this,
+                initialQueue = listOf(ep0, ep1),
+                localStore = localStore,
+            )
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(uuid = "feed-new", podcastUuid = "pod-2", podcastTitle = "Pod Two", title = "Feed New"),
+                NewReleaseEpisodeDto(uuid = "ep-0", podcastUuid = "pod-1", podcastTitle = "Pod One", title = "Ep 0"),
+            )
+            advanceUntilIdle()
+
+            // 1. Default tab is UP_NEXT; switching to FEED persists across NowPlaying/Settings round-trips
+            assertEquals(PodcastsHomeTab.UP_NEXT, vm.uiState.value.selectedHomeTab)
+            vm.selectHomeTab(PodcastsHomeTab.FEED)
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.FEED, vm.uiState.value.selectedHomeTab)
+            assertEquals(1, api.newReleasesCallCount)
+
+            vm.openNowPlaying()
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.FEED, vm.uiState.value.selectedHomeTab)
+            vm.openSettings()
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.FEED, vm.uiState.value.selectedHomeTab)
+            vm.navigateBack()
+            vm.navigateBack()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+            assertEquals(PodcastsHomeTab.FEED, vm.uiState.value.selectedHomeTab)
+
+            // 2. Recomposition guard: 15s checkpoint on active ep-0 present in BOTH queue and feed emits 0 extra uiState updates
+            var emissions = 0
+            val countJob = backgroundScope.launch {
+                vm.uiState.collect { emissions++ }
+            }
+            testScheduler.runCurrent()
+            val baseline = emissions
+            localStore.recordPlaybackProgressTransaction("ep-0", positionMs = 45_000L, durationMs = 2_400_000L, modifiedAtMs = 5000L)
+            advanceUntilIdle()
+            assertEquals("15s checkpoint on active ep in queue + feed must emit 0 extra uiState updates", baseline, emissions)
+            countJob.cancel()
+
+            // 3. Action mutations + actionToastEvents (emits only when queue mutates)
+            val toasts = mutableListOf<String>()
+            val toastJob = backgroundScope.launch {
+                vm.actionToastEvents.collect { toasts += it }
+            }
+            testScheduler.runCurrent()
+
+            vm.onPlayUpNextNext(ep1) // already index 1 -> no-op, no toast
+            advanceUntilIdle()
+            assertTrue(toasts.isEmpty())
+
+            vm.onPlayFeedNext(feedNew)
+            advanceUntilIdle()
+            assertEquals(listOf("ep-0", "feed-new", "ep-1"), vm.uiState.value.queue.map { it.uuid })
+            assertEquals(listOf("Added to Play Next"), toasts)
+
+            vm.onPlayUpNextLast(ep1) // already last -> no-op
+            advanceUntilIdle()
+            assertEquals(1, toasts.size)
+
+            vm.onPlayFeedLast(feedNew)
+            advanceUntilIdle()
+            assertEquals(listOf("ep-0", "ep-1", "feed-new"), vm.uiState.value.queue.map { it.uuid })
+            assertEquals(listOf("Added to Play Next", "Added to Play Last"), toasts)
+
+            vm.onPlayUpNextNext(feedNew.let {
+                vm.uiState.value.queue.first { q -> q.uuid == "feed-new" }
+            })
+            advanceUntilIdle()
+            assertEquals(listOf("ep-0", "feed-new", "ep-1"), vm.uiState.value.queue.map { it.uuid })
+            assertEquals("Moved to Play Next", toasts.last())
+
+            vm.onRemoveFromUpNext(vm.uiState.value.queue.first { it.uuid == "feed-new" })
+            advanceUntilIdle()
+            assertEquals(listOf("ep-0", "ep-1"), vm.uiState.value.queue.map { it.uuid })
+            assertEquals("Removed from Up Next", toasts.last())
+
+            // onFeedEpisodeClicked navigates to NowPlaying and starts playback
+            vm.onFeedEpisodeClicked(feedNew)
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+            assertEquals("feed-new", vm.uiState.value.queue.first().uuid)
+            assertTrue(player.playbackStateFlow.value.isPlaying)
+            toastJob.cancel()
+
+            // 4. Sign out resets selectedHomeTab back to UP_NEXT
+            vm.selectHomeTab(PodcastsHomeTab.FEED)
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.FEED, vm.uiState.value.selectedHomeTab)
+            vm.signOut()
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.UP_NEXT, vm.uiState.value.selectedHomeTab)
+        }
 }

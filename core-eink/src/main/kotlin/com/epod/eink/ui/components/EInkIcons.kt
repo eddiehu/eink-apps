@@ -253,3 +253,31 @@ fun PendingCircleGlyph(
         )
     }
 }
+
+@Composable
+fun CloseCrossGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val strokeWidth = 2.dp.toPx()
+        val insetX = size.width * 0.22f
+        val insetY = size.height * 0.22f
+        val endX = size.width * 0.78f
+        val endY = size.height * 0.78f
+        drawLine(
+            color = color,
+            start = Offset(insetX, insetY),
+            end = Offset(endX, endY),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(endX, insetY),
+            end = Offset(insetX, endY),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round,
+        )
+    }
+}

@@ -1,0 +1,376 @@
+package com.epod.eink.ui.components
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.ui.theme.EInkTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi")
+class EInkInlineActionRowTest {
+
+    private val composeRule = createComposeRule()
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain
+        .outerRule(
+            object : TestWatcher() {
+                override fun starting(description: Description) {
+                    val context = ApplicationProvider.getApplicationContext<Context>()
+                    val componentName = ComponentName(context, ComponentActivity::class.java)
+                    val activityInfo = context.packageManager.getActivityInfo(componentName, 0)
+                    activityInfo.theme = android.R.style.Theme_DeviceDefault_NoActionBar
+                    Shadows.shadowOf(context.packageManager).addOrUpdateActivity(activityInfo)
+                }
+            },
+        )
+        .around(composeRule)
+
+    @Test
+    fun `computeInlineActionGridSpec chooses single row or 2x2 across Kompakt font scales and wide tablets`() {
+        // Kompakt 320dp: 3 short-word actions stay 3x1 across 85%, 100%, and 140%
+        for (scale in listOf(0.85f, 1.0f, 1.4f)) {
+            assertEquals(
+                InlineActionGridSpec(columns = 3, rows = 1),
+                computeInlineActionGridSpec(
+                    actionCount = 3,
+                    availableWidthDp = 320f,
+                    fontScale = scale,
+                    longestWordChars = 4,
+                ),
+            )
+        }
+
+        // Kompakt 320dp: 4 actions switch to 2x2 across all font scales
+        for (scale in listOf(0.85f, 1.0f, 1.4f)) {
+            assertEquals(
+                InlineActionGridSpec(columns = 2, rows = 2),
+                computeInlineActionGridSpec(
+                    actionCount = 4,
+                    availableWidthDp = 320f,
+                    fontScale = scale,
+                    longestWordChars = 6,
+                ),
+            )
+        }
+
+        // Kompakt 320dp: 3 actions with a long word ("Download", 8 chars) at 140% switch to 2x2
+        assertEquals(
+            InlineActionGridSpec(columns = 2, rows = 2),
+            computeInlineActionGridSpec(
+                actionCount = 3,
+                availableWidthDp = 320f,
+                fontScale = 1.4f,
+                longestWordChars = 8,
+            ),
+        )
+
+        // Wide tablet (>= 600dp, 96dp horizontal padding -> 463dp usable >= 380dp): 4 actions stay 4x1
+        assertEquals(
+            InlineActionGridSpec(columns = 4, rows = 1),
+            computeInlineActionGridSpec(
+                actionCount = 4,
+                availableWidthDp = 600f,
+                fontScale = 1.0f,
+                longestWordChars = 6,
+                stripHorizontalPaddingDp = 96f,
+            ),
+        )
+
+        // Non-finite and boundary inputs fail safely
+        assertEquals(
+            InlineActionGridSpec(columns = 1, rows = 1),
+            computeInlineActionGridSpec(
+                actionCount = 0,
+                availableWidthDp = Float.NaN,
+                fontScale = Float.POSITIVE_INFINITY,
+                longestWordChars = 0,
+            ),
+        )
+        assertEquals(
+            InlineActionGridSpec(columns = 3, rows = 1),
+            computeInlineActionGridSpec(
+                actionCount = 3,
+                availableWidthDp = Float.NaN,
+                fontScale = Float.NaN,
+                longestWordChars = -3,
+                stripHorizontalPaddingDp = Float.NEGATIVE_INFINITY,
+                frameOverheadDp = Float.NaN,
+            ),
+        )
+    }
+
+    @Test
+    fun `long press opens strip with haptic feedback, executes action, and dismisses`() {
+        val haptics = mutableListOf<HapticFeedbackType>()
+        val recordingHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                haptics += hapticFeedbackType
+            }
+        }
+        var menuOpenedCount = 0
+        var playNextCount = 0
+        var rowClickCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                CompositionLocalProvider(LocalHapticFeedback provides recordingHaptic) {
+                    val state = rememberEInkInlineActionState()
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "ep-1",
+                            state = state,
+                            actions = listOf(
+                                EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
+                                EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) { playNextCount++ },
+                                EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
+                            ),
+                            onClick = { rowClickCount++ },
+                            onMenuOpened = { menuOpenedCount++ },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BasicText("Episode One", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Episode One").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(HapticFeedbackType.LongPress), haptics)
+        assertEquals(1, menuOpenedCount)
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Next").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Last").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Play Next").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, playNextCount)
+        assertEquals(0, rowClickCount)
+        composeRule.onNodeWithText("Play Next").assertDoesNotExist()
+        composeRule.onNodeWithText("Episode One").assertIsDisplayed()
+    }
+
+    @Test
+    fun `close button and tapping second row dismiss active menu without triggering callbacks`() {
+        var row1Clicks = 0
+        var row2Clicks = 0
+        var actionClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                val state = rememberEInkInlineActionState()
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "ep-1",
+                            state = state,
+                            actions = listOf(
+                                EInkInlineAction("now", "Play Now") { actionClicks++ },
+                                EInkInlineAction("next", "Play Next") { actionClicks++ },
+                                EInkInlineAction("last", "Play Last") { actionClicks++ },
+                                EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) { actionClicks++ },
+                            ),
+                            onClick = { row1Clicks++ },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BasicText("Episode One", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "ep-2",
+                            state = state,
+                            actions = listOf(
+                                EInkInlineAction("now", "Play Now") { actionClicks++ },
+                            ),
+                            onClick = { row2Clicks++ },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            BasicText("Episode Two", modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Open row 1 and close via CloseCrossGlyph button
+        composeRule.onNodeWithText("Episode One").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Close actions").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Episode One").assertIsDisplayed()
+        assertEquals(0, actionClicks)
+
+        // Open row 1 again, then tap row 2 -> consumes tap to dismiss row 1 without firing row 2 click
+        composeRule.onNodeWithText("Episode One").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Episode Two").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, row2Clicks)
+        assertEquals(0, row1Clicks)
+        composeRule.onNodeWithText("Remove").assertDoesNotExist()
+        composeRule.onNodeWithText("Episode One").assertIsDisplayed()
+
+        // Now tapping row 2 fires its onClick normally
+        composeRule.onNodeWithText("Episode Two").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, row2Clicks)
+    }
+
+    @Test
+    fun `system back press dismisses open inline action strip`() {
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EInkTheme(nightMode = false) {
+                val state = rememberEInkInlineActionState()
+                Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                    EInkInlineActionRow(
+                        itemKey = "ep-back",
+                        state = state,
+                        actions = listOf(
+                            EInkInlineAction("now", "Play Now") {},
+                            EInkInlineAction("next", "Play Next") {},
+                            EInkInlineAction("last", "Play Last") {},
+                        ),
+                        onClick = {},
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        BasicText("Back Row", modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Back Row").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+
+        composeRule.runOnUiThread {
+            backDispatcher!!.onBackPressed()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+        composeRule.onNodeWithText("Back Row").assertIsDisplayed()
+    }
+
+    @Test
+    fun `unbounded LazyColumn mode expands and invokes actions without clipping or crashing`() {
+        var removedCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                val state = rememberEInkInlineActionState()
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    item(key = "lazy-1") {
+                        EInkInlineActionRow(
+                            itemKey = "lazy-1",
+                            state = state,
+                            actions = listOf(
+                                EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
+                                EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) {},
+                                EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
+                                EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) { removedCount++ },
+                            ),
+                            onClick = {},
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            BasicText(
+                                text = "Unbounded Lazy Row",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Unbounded Lazy Row").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, removedCount)
+        composeRule.onNodeWithText("Unbounded Lazy Row").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkBottomTabBar exposes Role Tab, selected semantics, and selection callback`() {
+        val selectedTabs = mutableListOf<String>()
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkBottomTabBar(
+                    tabs = listOf(
+                        EInkBottomTabItem("feed", "Feed"),
+                        EInkBottomTabItem("up_next", "Up Next"),
+                    ),
+                    selectedKey = "up_next",
+                    onSelectTab = { selectedTabs += it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Feed")
+            .assert(isTabRole)
+            .assertIsNotSelected()
+        composeRule.onNodeWithText("Up Next")
+            .assert(isTabRole)
+            .assertIsSelected()
+
+        composeRule.onNodeWithText("Feed").performClick()
+        composeRule.waitForIdle()
+        assertTrue(selectedTabs == listOf("feed"))
+    }
+}

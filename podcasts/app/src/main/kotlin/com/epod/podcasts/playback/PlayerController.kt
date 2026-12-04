@@ -20,6 +20,7 @@ import com.epod.podcasts.api.isLocalOrPrivateHost
 import com.epod.podcasts.api.isLoopbackHost
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.EpisodeDownloadController
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastLocalStore
@@ -69,6 +70,12 @@ interface PlayerController {
 
     suspend fun readCurrentPositionMs(): Long
     suspend fun playEpisode(episodeUuid: String)
+    suspend fun playFeedEpisode(episode: FeedEpisodeEntity)
+    suspend fun playNext(episode: QueuedEpisodeEntity): Boolean
+    suspend fun playFeedEpisodeNext(episode: FeedEpisodeEntity): Boolean
+    suspend fun playLast(episode: QueuedEpisodeEntity): Boolean
+    suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean
+    suspend fun removeFromUpNext(episodeUuid: String): Boolean
     suspend fun markCurrentPlayed(autoPlayNext: Boolean = true)
     fun onEpisodeDownloaded(episodeUuid: String) {}
 }
@@ -302,6 +309,7 @@ class AudioPlayerController internal constructor(
     private var pendingAutoPlay: Boolean = false
     private var pendingSeekPositionMs: Long? = null
     private var suppressPausePersistence: Boolean = false
+    private var lastFlushedOutgoingSnapshot: Triple<String, Long, Long>? = null
 
     private val _playbackStateFlow = MutableStateFlow(
         PlaybackState(playbackSpeed = appPreferences.playbackSpeedFlow.value),
@@ -712,6 +720,25 @@ class AudioPlayerController internal constructor(
         syncCoordinator.playEpisode(episodeUuid)
     }
 
+    override suspend fun playFeedEpisode(episode: FeedEpisodeEntity) {
+        syncCoordinator.playFeedEpisode(episode)
+    }
+
+    override suspend fun playNext(episode: QueuedEpisodeEntity): Boolean =
+        syncCoordinator.playNext(episode)
+
+    override suspend fun playFeedEpisodeNext(episode: FeedEpisodeEntity): Boolean =
+        syncCoordinator.playFeedEpisodeNext(episode)
+
+    override suspend fun playLast(episode: QueuedEpisodeEntity): Boolean =
+        syncCoordinator.playLast(episode)
+
+    override suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean =
+        syncCoordinator.playFeedEpisodeLast(episode)
+
+    override suspend fun removeFromUpNext(episodeUuid: String): Boolean =
+        syncCoordinator.removeFromUpNext(episodeUuid)
+
     override suspend fun markCurrentPlayed(autoPlayNext: Boolean) {
         val currentUuid = _playbackStateFlow.value.episodeUuid
             ?: syncCoordinator.queueFlow.value.firstOrNull()?.uuid
@@ -741,6 +768,31 @@ class AudioPlayerController internal constructor(
         return (state.isPlaying || state.isBuffering) && state.episodeUuid == episodeUuid
     }
 
+    override suspend fun flushActiveEpisodeProgress(onlyIfLoadedUuid: String?) {
+        withContext(mainDispatcher) {
+            val uuid = loadedEpisodeUuid ?: return@withContext
+            if (onlyIfLoadedUuid != null && uuid != onlyIfLoadedUuid) return@withContext
+            val player = mediaPlayer
+            val (posMs, durMs) = when {
+                prepareJob?.isActive == true -> {
+                    val pendingPos = pendingSeekPositionMs ?: _playbackStateFlow.value.positionMs
+                    pendingPos.coerceAtLeast(0L) to _playbackStateFlow.value.durationMs
+                }
+                player != null && player.mediaItemCount > 0 -> {
+                    player.currentPositionMs.coerceAtLeast(0L) to effectiveDurationMs(player)
+                }
+                else -> return@withContext
+            }
+            lastFlushedOutgoingSnapshot = Triple(uuid, posMs, durMs)
+            persistProgressForUuid(
+                uuid = uuid,
+                posMs = posMs,
+                durMs = durMs,
+                flushRemote = false,
+            )
+        }
+    }
+
     override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
         withContext(mainDispatcher) {
             playActionGeneration++
@@ -750,6 +802,7 @@ class AudioPlayerController internal constructor(
                 prepareJob = null
                 pendingAutoPlay = false
                 pendingSeekPositionMs = null
+                lastFlushedOutgoingSnapshot = null
                 artworkUpdateJob?.cancel()
                 artworkUpdateJob = null
                 stopCheckpointLoop()
@@ -792,6 +845,7 @@ class AudioPlayerController internal constructor(
         prepareJob = null
         pendingAutoPlay = false
         pendingSeekPositionMs = null
+        lastFlushedOutgoingSnapshot = null
         artworkUpdateJob?.cancel()
         artworkUpdateJob = null
         stopCheckpointLoop()
@@ -867,8 +921,11 @@ class AudioPlayerController internal constructor(
             errorMessage = null,
         )
 
-        prepareJob = appScope.launch(mainDispatcher) {
-            if (outgoingSnapshot != null) {
+        val alreadyFlushedOutgoing = outgoingSnapshot != null && (lastFlushedOutgoingSnapshot == outgoingSnapshot)
+        lastFlushedOutgoingSnapshot = null
+
+        if (outgoingSnapshot != null && !alreadyFlushedOutgoing) {
+            appScope.launch(mainDispatcher) {
                 persistProgressForUuid(
                     uuid = outgoingSnapshot.first,
                     posMs = outgoingSnapshot.second,
@@ -876,6 +933,9 @@ class AudioPlayerController internal constructor(
                     flushRemote = true,
                 )
             }
+        }
+
+        prepareJob = appScope.launch(mainDispatcher) {
             if (token != prepareToken || loadedEpisodeUuid != episode.uuid) return@launch
             finishPrepareEpisodeOnMain(episode, token = token)
         }

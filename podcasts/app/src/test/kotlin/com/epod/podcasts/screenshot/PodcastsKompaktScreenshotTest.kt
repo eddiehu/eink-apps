@@ -5,8 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -14,9 +17,11 @@ import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.prewarmComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterSource
 import com.epod.podcasts.data.DownloadStatus
+import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesBlock
@@ -25,6 +30,7 @@ import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.LoginUiState
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NowPlayingTopBarMode
+import com.epod.podcasts.ui.PodcastsHomeTab
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.LoginScreen
@@ -32,6 +38,7 @@ import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
 import com.github.takahirom.roborazzi.captureRoboImage
+import java.time.Instant
 import java.util.Locale
 import java.util.TimeZone
 import org.junit.After
@@ -369,6 +376,128 @@ class PodcastsKompaktScreenshotTest {
         composeRule.onRoot().captureRoboImage()
     }
 
+    @Test
+    fun feedScreen_einkDay() {
+        val queue = sampleQueue()
+        val feed = sampleFeedEpisodes()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun feedScreen_einkNight() {
+        val queue = sampleQueue()
+        val feed = sampleFeedEpisodes()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun feedScreen_longPressMenu_einkDay() {
+        val queue = sampleQueue()
+        val feed = sampleFeedEpisodes()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun queueScreen_longPressMenu_einkDay() {
+        val queue = sampleQueue()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = false,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
     private fun sampleQueue(): List<QueuedEpisodeEntity> = listOf(
         QueuedEpisodeEntity(
             uuid = "ep-1",
@@ -421,7 +550,79 @@ class PodcastsKompaktScreenshotTest {
             playedUpToMs = 0L,
             downloadStatus = DownloadStatus.FAILED,
         ),
+        QueuedEpisodeEntity(
+            uuid = "ep-6",
+            queuePosition = 5,
+            podcastUuid = "pod-6",
+            podcastTitle = "Compiler Craft",
+            title = "Zero-Allocation Parsers for Embedded Audio",
+            durationSec = 41 * 60L,
+            playedUpToMs = 0L,
+            downloadStatus = DownloadStatus.PENDING,
+        ),
     )
+
+    private fun sampleFeedEpisodes(): List<FeedEpisodeEntity> = listOf(
+        FeedEpisodeEntity(
+            uuid = "ep-new-today",
+            podcastUuid = "pod-7",
+            podcastTitle = "Embedded Daily",
+            title = "Low-Power Audio Decoding on Cortex-A53",
+            publishedIso = "2026-12-04T12:00:00Z",
+            publishedEpochMs = Instant.parse("2026-12-04T12:00:00Z").toEpochMilli(),
+            durationSec = 42 * 60L,
+            playedUpToMs = 0L,
+            playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+        ),
+        FeedEpisodeEntity(
+            uuid = "ep-2",
+            podcastUuid = "pod-2",
+            podcastTitle = "Systems & Silicon",
+            title = "Why Deterministic State Machines Age Well",
+            publishedIso = "2026-12-03T15:00:00Z",
+            publishedEpochMs = Instant.parse("2026-12-03T15:00:00Z").toEpochMilli(),
+            durationSec = 38 * 60L,
+            playedUpToMs = 0L,
+            playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+        ),
+        FeedEpisodeEntity(
+            uuid = "ep-1",
+            podcastUuid = "pod-1",
+            podcastTitle = "The E-Ink Dispatch",
+            title = "Designing Calm Pocket Software",
+            publishedIso = "2026-12-02T09:00:00Z",
+            publishedEpochMs = Instant.parse("2026-12-02T09:00:00Z").toEpochMilli(),
+            durationSec = 47 * 60L,
+            playedUpToMs = 18 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+        ),
+        FeedEpisodeEntity(
+            uuid = "ep-played",
+            podcastUuid = "pod-8",
+            podcastTitle = "Typography Journal",
+            title = "Hinting Sans and Serif Faces for 217 PPI",
+            publishedIso = "2026-11-28T10:00:00Z",
+            publishedEpochMs = Instant.parse("2026-11-28T10:00:00Z").toEpochMilli(),
+            durationSec = 31 * 60L,
+            playedUpToMs = 31 * 60_000L,
+            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+        ),
+        FeedEpisodeEntity(
+            uuid = "ep-partial",
+            podcastUuid = "pod-9",
+            podcastTitle = "Field Notes",
+            title = "Offline Queue Synchronization Patterns",
+            publishedIso = "2026-11-24T08:00:00Z",
+            publishedEpochMs = Instant.parse("2026-11-24T08:00:00Z").toEpochMilli(),
+            durationSec = 50 * 60L,
+            playedUpToMs = 15 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+        ),
+    )
+
+    private companion object {
+        val SAMPLE_NOW_EPOCH_MS: Long = Instant.parse("2026-12-04T18:00:00Z").toEpochMilli()
+    }
 
     private fun sampleChapters(): List<ChapterEntity> = listOf(
         ChapterEntity(
