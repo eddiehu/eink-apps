@@ -47,8 +47,7 @@ import com.epod.eink.ui.components.rememberDisplayCutoutState
 import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.formatFontSelectionSummary
+import com.epod.eink.ui.font.formatUiFontSelectionSummary
 import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.ChapterExtractor
@@ -238,6 +237,7 @@ private fun PodcastsAppShell(
         uiFontSelection = state.uiFontSelection,
         userFonts = state.userFonts,
         customFontGeneration = state.customFontGeneration,
+        uiFontScalePercent = state.uiFontScalePercent,
     ) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
@@ -383,8 +383,9 @@ private fun PodcastsAppShell(
                             nonEInkMode = state.nonEInkMode,
                             lightColorTheme = state.lightColorTheme,
                             darkColorTheme = state.darkColorTheme,
-                            uiFontSummary = formatFontSelectionSummary(
-                                selection = state.uiFontSelection.copy(weight = EInkFontWeight.REGULAR),
+                            uiFontSummary = formatUiFontSelectionSummary(
+                                selection = state.uiFontSelection,
+                                uiFontScalePercent = state.uiFontScalePercent,
                                 userFonts = state.userFonts,
                                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                             ),
@@ -419,6 +420,8 @@ private fun PodcastsAppShell(
                             userFonts = state.userFonts,
                             fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                             nonEInkMode = state.nonEInkMode,
+                            uiFontScalePercent = state.uiFontScalePercent,
+                            onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
                             onSelect = viewModel::setUiFontSelection,
                             onBack = { viewModel.navigateBack() },
                         )

@@ -1,12 +1,17 @@
 package com.epod.eink.ui.components
 
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.formatFontSelectionSummary
+import com.epod.eink.ui.font.formatUiFontSelectionSummary
+import com.epod.eink.ui.font.readUiFontScalePercentFromPrefs
+import com.epod.eink.ui.font.writeUiFontScalePercentToPrefs
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -344,5 +349,84 @@ class EInkFontPickerTest {
             )
             assertTrue(h >= 0f)
         }
+    }
+
+    @Test
+    fun `EInkUiFontScale normalizes, steps, formats, and persists safely`() {
+        assertEquals(85, EInkUiFontScale.normalizePercent(50))
+        assertEquals(85, EInkUiFontScale.normalizePercent(85))
+        assertEquals(85, EInkUiFontScale.normalizePercent(87))
+        assertEquals(90, EInkUiFontScale.normalizePercent(88))
+        assertEquals(100, EInkUiFontScale.normalizePercent(100))
+        assertEquals(120, EInkUiFontScale.normalizePercent(118))
+        assertEquals(140, EInkUiFontScale.normalizePercent(140))
+        assertEquals(140, EInkUiFontScale.normalizePercent(220))
+
+        assertEquals(85, EInkUiFontScale.stepPercent(85, -1))
+        assertEquals(90, EInkUiFontScale.stepPercent(85, 1))
+        assertEquals(105, EInkUiFontScale.stepPercent(100, 1))
+        assertEquals(95, EInkUiFontScale.stepPercent(100, -1))
+        assertEquals(140, EInkUiFontScale.stepPercent(140, 1))
+        assertEquals(135, EInkUiFontScale.stepPercent(140, -1))
+
+        assertEquals(0.85f, EInkUiFontScale.percentToScale(85), 0.0001f)
+        assertEquals(1.0f, EInkUiFontScale.percentToScale(100), 0.0001f)
+        assertEquals(1.4f, EInkUiFontScale.percentToScale(140), 0.0001f)
+        assertEquals("100%", EInkUiFontScale.formatPercent(100))
+        assertEquals("120%", EInkUiFontScale.formatPercent(122))
+
+        val prefs = EphemeralMemorySharedPreferences()
+        assertEquals(EInkUiFontScale.DEFAULT_PERCENT, readUiFontScalePercentFromPrefs(prefs))
+
+        writeUiFontScalePercentToPrefs(prefs, 123)
+        assertEquals(125, prefs.getInt(EInkUiFontScale.KEY_UI_FONT_SCALE_PERCENT, -1))
+        assertEquals(125, readUiFontScalePercentFromPrefs(prefs))
+
+        prefs.edit().putInt(EInkUiFontScale.KEY_UI_FONT_SCALE_PERCENT, 999).apply()
+        assertEquals(140, readUiFontScalePercentFromPrefs(prefs))
+
+        prefs.edit().putString(EInkUiFontScale.KEY_UI_FONT_SCALE_PERCENT, "invalid").apply()
+        assertEquals(EInkUiFontScale.DEFAULT_PERCENT, readUiFontScalePercentFromPrefs(prefs))
+    }
+
+    @Test
+    fun `formatUiFontSelectionSummary omits default 100pct and strips medium UI weight`() {
+        assertEquals(
+            "Lato",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("lato", EInkFontWeight.REGULAR),
+                uiFontScalePercent = 100,
+            ),
+        )
+        assertEquals(
+            "Fira Sans",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM),
+                uiFontScalePercent = 100,
+            ),
+        )
+        assertEquals(
+            "Fira Sans · 120%",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM),
+                uiFontScalePercent = 120,
+            ),
+        )
+        assertEquals(
+            "Lato · 85%",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("missing_font", EInkFontWeight.REGULAR),
+                uiFontScalePercent = 85,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeUiFontSizeStepperWidthDp grows cleanly for larger font scales`() {
+        assertEquals(136f, computeUiFontSizeStepperWidthDp(1.0f), 0.001f)
+        assertEquals(139f, computeUiFontSizeStepperWidthDp(1.2f), 0.001f)
+        assertEquals(149f, computeUiFontSizeStepperWidthDp(1.4f), 0.001f)
+        assertEquals(180f, computeUiFontSizeStepperWidthDp(2.0f), 0.001f)
+        assertEquals(136f, computeUiFontSizeStepperWidthDp(Float.NaN), 0.001f)
     }
 }

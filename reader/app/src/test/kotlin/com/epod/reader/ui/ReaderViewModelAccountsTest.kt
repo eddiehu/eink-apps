@@ -9,6 +9,7 @@ import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.api.AuthSubmission
@@ -795,11 +796,19 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
 
         // Changing UI font leaves active book reading formatting intact
+        val originalBookFontSizeSp = harness.viewModel.uiState.value.formatting.fontSizeSp
         harness.viewModel.setUiFontSelection(EInkFontSelection("hack", EInkFontWeight.REGULAR))
+        harness.viewModel.setUiFontScalePercent(125)
         advanceUntilIdle()
         assertEquals(EInkFontSelection("hack", EInkFontWeight.REGULAR), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals(125, harness.viewModel.uiState.value.uiFontScalePercent)
         assertEquals("literata", harness.viewModel.uiState.value.formatting.fontId)
         assertEquals(EInkFontWeight.MEDIUM, harness.viewModel.uiState.value.formatting.fontWeight)
+        assertEquals(originalBookFontSizeSp, harness.viewModel.uiState.value.formatting.fontSizeSp)
+
+        harness.viewModel.setUiFontScalePercent(40)
+        advanceUntilIdle()
+        assertEquals(EInkUiFontScale.MIN_PERCENT, harness.viewModel.uiState.value.uiFontScalePercent)
     }
 
     @Test

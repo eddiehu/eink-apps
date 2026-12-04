@@ -7,7 +7,10 @@ import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.readUiFontFromPrefs
+import com.epod.eink.ui.font.readUiFontScalePercentFromPrefs
+import com.epod.eink.ui.font.writeUiFontScalePercentToPrefs
 import com.epod.eink.ui.font.writeUiFontToPrefs
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
@@ -24,6 +27,7 @@ interface AppPreferences {
     val lightColorThemeFlow: StateFlow<LightColorTheme>
     val darkColorThemeFlow: StateFlow<DarkColorTheme>
     val uiFontSelectionFlow: StateFlow<EInkFontSelection>
+    val uiFontScalePercentFlow: StateFlow<Int>
     val wifiOnlyDownloadsFlow: StateFlow<Boolean>
     val playbackSpeedFlow: StateFlow<Float>
     val lastSyncEpochMsFlow: StateFlow<Long?>
@@ -40,6 +44,7 @@ interface AppPreferences {
     fun setLightColorTheme(theme: LightColorTheme)
     fun setDarkColorTheme(theme: DarkColorTheme)
     fun setUiFontSelection(selection: EInkFontSelection)
+    fun setUiFontScalePercent(percent: Int)
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPlaybackSpeed(speed: Float)
     fun setLastSyncEpochMs(epochMs: Long?)
@@ -70,6 +75,7 @@ class SharedPrefsAppPreferences internal constructor(
     private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.readFromPrefs(prefs))
     private val _darkColorThemeFlow = MutableStateFlow(DarkColorTheme.readFromPrefs(prefs))
     private val _uiFontSelectionFlow = MutableStateFlow(readUiFontFromPrefs(prefs))
+    private val _uiFontScalePercentFlow = MutableStateFlow(readUiFontScalePercentFromPrefs(prefs))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _playbackSpeedFlow = MutableStateFlow(
         prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f),
@@ -88,6 +94,7 @@ class SharedPrefsAppPreferences internal constructor(
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
+    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -147,6 +154,12 @@ class SharedPrefsAppPreferences internal constructor(
         val normalized = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
         writeUiFontToPrefs(prefs, normalized)
         _uiFontSelectionFlow.value = normalized
+    }
+
+    override fun setUiFontScalePercent(percent: Int) {
+        val normalized = EInkUiFontScale.normalizePercent(percent)
+        writeUiFontScalePercentToPrefs(prefs, normalized)
+        _uiFontScalePercentFlow.value = normalized
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {

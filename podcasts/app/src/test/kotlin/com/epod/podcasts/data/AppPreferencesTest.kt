@@ -5,6 +5,7 @@ import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -132,6 +133,29 @@ class AppPreferencesTest {
         // Blank fontId normalizes to default lato while preserving weight
         reloaded.setUiFontSelection(EInkFontSelection("   ", EInkFontWeight.MEDIUM))
         assertEquals(EInkFontSelection("lato", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+    }
+
+    @Test
+    fun `uiFontScalePercent defaults to 100, normalizes, persists across reload, and survives resetSyncState`() {
+        val raw = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(raw)
+
+        assertEquals(EInkUiFontScale.DEFAULT_PERCENT, prefs.uiFontScalePercentFlow.value)
+
+        prefs.setUiFontScalePercent(118)
+        assertEquals(120, prefs.uiFontScalePercentFlow.value)
+
+        val reloaded = SharedPrefsAppPreferences(raw)
+        assertEquals(120, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(120, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.setUiFontScalePercent(50)
+        assertEquals(EInkUiFontScale.MIN_PERCENT, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.setUiFontScalePercent(200)
+        assertEquals(EInkUiFontScale.MAX_PERCENT, reloaded.uiFontScalePercentFlow.value)
     }
 
     @Test

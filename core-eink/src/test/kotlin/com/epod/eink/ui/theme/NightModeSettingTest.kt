@@ -434,6 +434,18 @@ class NightModeSettingTest {
         )
     }
 
+    @Test
+    fun `computeEffectiveUiFontScale multiplies system and ui scale and clamps safely`() {
+        assertEquals(1.0f, computeEffectiveUiFontScale(1.0f, 1.0f), 0.0001f)
+        assertEquals(1.2f, computeEffectiveUiFontScale(1.0f, 1.2f), 0.0001f)
+        assertEquals(1.38f, computeEffectiveUiFontScale(1.15f, 1.2f), 0.0001f)
+        assertEquals(MIN_EFFECTIVE_FONT_SCALE, computeEffectiveUiFontScale(0.75f, 0.85f), 0.0001f)
+        assertEquals(MAX_EFFECTIVE_FONT_SCALE, computeEffectiveUiFontScale(1.8f, 1.4f), 0.0001f)
+        assertEquals(1.2f, computeEffectiveUiFontScale(Float.NaN, 1.2f), 0.0001f)
+        assertEquals(1.15f, computeEffectiveUiFontScale(1.15f, 0f), 0.0001f)
+        assertEquals(1.0f, computeEffectiveUiFontScale(-1f, Float.POSITIVE_INFINITY), 0.0001f)
+    }
+
     private fun wcagContrast(foreground: Color, background: Color): Double {
         val l1 = relativeLuminance(foreground)
         val l2 = relativeLuminance(background)

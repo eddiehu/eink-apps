@@ -7,6 +7,7 @@ import com.epod.eink.system.NetworkState
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -132,6 +133,7 @@ class InMemoryAppPreferences(
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     readingFontSelections: Map<HomeTabKey, EInkFontSelection> = emptyMap(),
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
@@ -174,6 +176,7 @@ class InMemoryAppPreferences(
     private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
     private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
     private val _uiFontSelectionFlow = MutableStateFlow(uiFontSelection)
+    private val _uiFontScalePercentFlow = MutableStateFlow(EInkUiFontScale.normalizePercent(uiFontScalePercent))
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
     private val _readingFontSelectionsFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab ->
@@ -256,6 +259,7 @@ class InMemoryAppPreferences(
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
+    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
     override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> =
         _readingFontSelectionsFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
@@ -343,6 +347,10 @@ class InMemoryAppPreferences(
 
     override fun setUiFontSelection(selection: EInkFontSelection) {
         _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+    }
+
+    override fun setUiFontScalePercent(percent: Int) {
+        _uiFontScalePercentFlow.value = EInkUiFontScale.normalizePercent(percent)
     }
 
     override fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {

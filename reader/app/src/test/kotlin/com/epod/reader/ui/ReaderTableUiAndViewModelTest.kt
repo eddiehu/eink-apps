@@ -26,6 +26,7 @@ import com.epod.reader.ui.components.findPageLinkOrEmbedUrl
 import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
+import com.epod.reader.ui.screens.computeTableViewerBannerReserveDp
 import com.epod.reader.ui.screens.formatViewerColumnLabel
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
@@ -395,5 +396,19 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         )
         assertTrue(controller.isReaderPageActivelyVisible(baseReaderState))
         assertFalse(controller.isReaderPageActivelyVisible(baseReaderState.copy(activeTableBlockIndex = tableIdx)))
+    }
+
+    @Test
+    fun computeTableViewerBannerReserveDp_preservesBaseAndScalesWithUiFontScale() {
+        assertEquals(0f, computeTableViewerBannerReserveDp(hasCaption = false, isTruncated = false, fontScale = 1.4f), 0.001f)
+        assertEquals(34f, computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = false, fontScale = 1.0f), 0.001f)
+        assertEquals(24f, computeTableViewerBannerReserveDp(hasCaption = false, isTruncated = true, fontScale = 1.0f), 0.001f)
+        assertEquals(58f, computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = true, fontScale = 1.0f), 0.001f)
+        assertEquals(58f, computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = true, fontScale = Float.NaN), 0.001f)
+
+        val scaled140 = computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = true, fontScale = 1.4f)
+        assertEquals(82.8f, scaled140, 0.01f)
+        val scaled200 = computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = true, fontScale = 2.0f)
+        assertEquals(120f, scaled200, 0.01f)
     }
 }

@@ -6,6 +6,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -407,6 +408,7 @@ class InMemoryAppPreferences(
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     wifiOnlyDownloads: Boolean = true,
     playbackSpeed: Float = 1.0f,
     override var upNextServerModified: Long = 0L,
@@ -424,6 +426,7 @@ class InMemoryAppPreferences(
     private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
     private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
     private val _uiFontSelectionFlow = MutableStateFlow(uiFontSelection)
+    private val _uiFontScalePercentFlow = MutableStateFlow(EInkUiFontScale.normalizePercent(uiFontScalePercent))
     private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
@@ -436,6 +439,7 @@ class InMemoryAppPreferences(
     override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
     override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
     override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
+    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -475,6 +479,10 @@ class InMemoryAppPreferences(
 
     override fun setUiFontSelection(selection: EInkFontSelection) {
         _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+    }
+
+    override fun setUiFontScalePercent(percent: Int) {
+        _uiFontScalePercentFlow.value = EInkUiFontScale.normalizePercent(percent)
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {

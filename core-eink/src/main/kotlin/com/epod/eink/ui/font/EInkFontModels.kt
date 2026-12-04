@@ -94,6 +94,57 @@ fun writeUiFontToPrefs(prefs: SharedPreferences, selection: EInkFontSelection) {
     EInkFontSelection.writeToPrefs(prefs, selection)
 }
 
+object EInkUiFontScale {
+    const val KEY_UI_FONT_SCALE_PERCENT = "ui_font_scale_percent"
+    const val MIN_PERCENT = 85
+    const val MAX_PERCENT = 140
+    const val DEFAULT_PERCENT = 100
+    const val STEP_PERCENT = 5
+
+    fun normalizePercent(percent: Int): Int {
+        val clamped = percent.coerceIn(MIN_PERCENT, MAX_PERCENT)
+        val offset = clamped - MIN_PERCENT
+        val snapped = ((offset + STEP_PERCENT / 2) / STEP_PERCENT) * STEP_PERCENT + MIN_PERCENT
+        return snapped.coerceIn(MIN_PERCENT, MAX_PERCENT)
+    }
+
+    fun stepPercent(currentPercent: Int, deltaSteps: Int): Int {
+        val normalized = normalizePercent(currentPercent)
+        val target = (normalized.toLong() + deltaSteps.toLong() * STEP_PERCENT)
+            .coerceIn(MIN_PERCENT.toLong(), MAX_PERCENT.toLong())
+            .toInt()
+        return normalizePercent(target)
+    }
+
+    fun percentToScale(percent: Int): Float = normalizePercent(percent) / 100f
+
+    fun formatPercent(percent: Int): String = "${normalizePercent(percent)}%"
+
+    fun readFromPrefs(
+        prefs: SharedPreferences,
+        key: String = KEY_UI_FONT_SCALE_PERCENT,
+    ): Int {
+        if (!prefs.contains(key)) return DEFAULT_PERCENT
+        val raw = runCatching { prefs.getInt(key, DEFAULT_PERCENT) }.getOrElse { return DEFAULT_PERCENT }
+        return normalizePercent(raw)
+    }
+
+    fun writeToPrefs(
+        prefs: SharedPreferences,
+        percent: Int,
+        key: String = KEY_UI_FONT_SCALE_PERCENT,
+    ) {
+        prefs.edit().putInt(key, normalizePercent(percent)).apply()
+    }
+}
+
+fun readUiFontScalePercentFromPrefs(prefs: SharedPreferences): Int =
+    EInkUiFontScale.readFromPrefs(prefs)
+
+fun writeUiFontScalePercentToPrefs(prefs: SharedPreferences, percent: Int) {
+    EInkUiFontScale.writeToPrefs(prefs, percent)
+}
+
 @Immutable
 sealed interface EInkFontSource {
     data class StaticResources(
@@ -185,5 +236,24 @@ fun formatFontSelectionSummary(
         "${resolved.displayName} · ${effectiveWeight.shortLabel}"
     } else {
         resolved.displayName
+    }
+}
+
+fun formatUiFontSelectionSummary(
+    selection: EInkFontSelection,
+    uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
+    userFonts: List<EInkFontFamily> = emptyList(),
+    fallbackId: String = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+): String {
+    val base = formatFontSelectionSummary(
+        selection = selection.copy(weight = EInkFontWeight.REGULAR),
+        userFonts = userFonts,
+        fallbackId = fallbackId,
+    )
+    val normalizedScale = EInkUiFontScale.normalizePercent(uiFontScalePercent)
+    return if (normalizedScale == EInkUiFontScale.DEFAULT_PERCENT) {
+        base
+    } else {
+        "$base \u00B7 ${EInkUiFontScale.formatPercent(normalizedScale)}"
     }
 }

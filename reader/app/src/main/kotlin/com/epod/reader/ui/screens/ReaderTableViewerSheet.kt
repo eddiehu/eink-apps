@@ -340,6 +340,19 @@ private fun TableViewerOptionalBanners(
     }
 }
 
+internal fun computeTableViewerBannerReserveDp(
+    hasCaption: Boolean,
+    isTruncated: Boolean,
+    fontScale: Float = 1f,
+): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val extraScale = (safeScale - 1f).coerceAtLeast(0f)
+    var reserve = 0f
+    if (hasCaption) reserve += 34f + 44f * extraScale
+    if (isTruncated) reserve += 24f + 18f * extraScale
+    return reserve
+}
+
 @Composable
 private fun EInkTableViewerBody(
     table: DocBlock.TableBlock,
@@ -362,6 +375,7 @@ private fun EInkTableViewerBody(
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val readingFontScale = EInkTheme.systemFontScale
     val colors = EInkTheme.colors
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -373,12 +387,13 @@ private fun EInkTableViewerBody(
             val outerHPadPx = with(density) { 8.dp.roundToPx() }
             val outerVPadPx = with(density) { 6.dp.roundToPx() }
             val headerReservePx = with(density) { 52.dp.roundToPx() }
+            val hasCaption = !table.caption?.plainText?.trim()?.takeIf { it.isNotEmpty() && it != title }.isNullOrEmpty()
             val bannerReservePx = with(density) {
-                var extra = 0
-                val capText = table.caption?.plainText?.trim()?.takeIf { it.isNotEmpty() && it != title }
-                if (capText != null) extra += 34
-                if (table.truncatedByCap) extra += 24
-                extra.dp.roundToPx()
+                computeTableViewerBannerReserveDp(
+                    hasCaption = hasCaption,
+                    isTruncated = table.truncatedByCap,
+                    fontScale = density.fontScale,
+                ).dp.roundToPx()
             }
             val pagerReservePx = with(density) { 74.dp.roundToPx() }
 
@@ -392,7 +407,7 @@ private fun EInkTableViewerBody(
                 pinFirstColumn,
                 formatting,
                 density.density,
-                density.fontScale,
+                readingFontScale,
                 userFonts,
             ) {
                 TableLayoutEngine.buildViewerLayout(
@@ -401,7 +416,7 @@ private fun EInkTableViewerBody(
                     formatting = formatting,
                     bodyAreaWidthPx = bodyWidthPx,
                     density = density.density,
-                    scaledDensity = density.fontScale * density.density,
+                    scaledDensity = readingFontScale * density.density,
                     pinFirstColumn = pinFirstColumn,
                 )
             }
@@ -416,7 +431,7 @@ private fun EInkTableViewerBody(
                 bodyHeightPx,
                 formatting,
                 density.density,
-                density.fontScale,
+                readingFontScale,
                 userFonts,
             ) {
                 TableLayoutEngine.buildViewerRowPagesForColPage(
@@ -428,7 +443,7 @@ private fun EInkTableViewerBody(
                     bodyAreaWidthPx = bodyWidthPx,
                     bodyAreaHeightPx = bodyHeightPx,
                     density = density.density,
-                    scaledDensity = density.fontScale * density.density,
+                    scaledDensity = readingFontScale * density.density,
                 )
             }
 
@@ -683,6 +698,7 @@ private fun NonEInkTableViewerBody(
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val readingFontScale = EInkTheme.systemFontScale
     val colors = EInkTheme.colors
     val horizState = rememberScrollState()
     val vertState = rememberScrollState()
@@ -700,7 +716,7 @@ private fun NonEInkTableViewerBody(
             viewportWidthPx,
             formatting,
             density.density,
-            density.fontScale,
+            readingFontScale,
             userFonts,
         ) {
             TableLayoutEngine.buildViewerGrid(
@@ -709,7 +725,7 @@ private fun NonEInkTableViewerBody(
                 formatting = formatting,
                 viewportWidthPx = viewportWidthPx,
                 density = density.density,
-                scaledDensity = density.fontScale * density.density,
+                scaledDensity = readingFontScale * density.density,
             )
         }
 

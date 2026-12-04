@@ -17,7 +17,7 @@
 
 ## Engine
 - **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),`resolveExternalHttpUrl`,`HtmlFootnoteExtractor`(art/aside/`linear=no`/backlinks/512c/hdrShift),`HtmlTableParser`(`TableBlock`<=200r/24c,col/rowspan,sec,align,flat,cell fn/backlink),`ImageBlock.linkUrl`(incl `<a href="...gif">` in tables/Substack WebP fallback/`.animfail2` perm-only),`ZipIndex`(25k/1024c),Calibre/Range OPF,SVG,>=720w,GIF0(16MB),`EmbedBlock`(lite-yt/vimeo/wp),CSS(512KB/8k,7 opts).
-- **Layout**:Off-main,2/600k LRU(`contentStamp`),fonts(`kern/liga/tnum`,HINTING_OFF,opsz15,MONO),LinkAccent/FootnotePillSpan,Text/Image/EmbedSlice,`TableSlice`(`GRID/WIDE_SCROLL/STACKED_CARDS`,repHdr<=35%,split,expand),`findPageTapHit`,0.85em/CSS,`DisplayConfigBucket`.
+- **Layout**:Off-main,2/600k LRU(`contentStamp`),fonts(`kern/liga/tnum`,HINTING_OFF,opsz15,MONO),LinkAccent/FootnotePillSpan,Text/Image/EmbedSlice,`TableSlice`(`GRID/WIDE_SCROLL/STACKED_CARDS`,repHdr<=35%,split,expand),`findPageTapHit`,0.85em/CSS,`DisplayConfigBucket`,reading `systemFontScale` isolated from `uiFontScalePercent`.
 
 ## UI
 - **Pace/Sessions**:Later/Books EWMA(400..4k,2.5..180s,120ch;Feed=Later).JSON(3m/10m/<60s);`anchoredProgress`(`footnoteReturnAnchor` locks),15s SQLite,defer Home.

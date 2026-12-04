@@ -9,6 +9,7 @@ import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -161,24 +162,26 @@ internal class ReaderAppearanceCoordinator(
         scope.launch {
             combine(
                 preferences.uiFontSelectionFlow,
+                preferences.uiFontScalePercentFlow,
                 preferences.readingFontSelectionsFlow,
                 fontStateFlow,
-            ) { uiFont, readingFonts, customFontState ->
-                Triple(uiFont, readingFonts, customFontState)
-            }.collect { (uiFont, readingFonts, customFontState) ->
+            ) { uiFont, uiFontScalePercent, readingFonts, customFontState ->
+                FontPrefSnapshot(uiFont, uiFontScalePercent, readingFonts, customFontState)
+            }.collect { snap ->
                 var formattingChanged = false
                 updateState { cur ->
                     val resolved = applyResolvedReaderModes(
                         state = cur.copy(
-                            uiFontSelection = uiFont,
-                            userFonts = customFontState.userFonts,
-                            customFontGeneration = customFontState.generation,
-                            customFontFolderName = customFontState.folderName,
-                            isScanningCustomFonts = customFontState.isScanning,
+                            uiFontSelection = snap.uiFont,
+                            uiFontScalePercent = snap.uiFontScalePercent,
+                            userFonts = snap.customFontState.userFonts,
+                            customFontGeneration = snap.customFontState.generation,
+                            customFontFolderName = snap.customFontState.folderName,
+                            isScanningCustomFonts = snap.customFontState.isScanning,
                         ),
-                        readingFonts = readingFonts,
-                        customFontGeneration = customFontState.generation,
-                        userFonts = customFontState.userFonts,
+                        readingFonts = snap.readingFonts,
+                        customFontGeneration = snap.customFontState.generation,
+                        userFonts = snap.customFontState.userFonts,
                     )
                     formattingChanged = resolved.formatting != cur.formatting
                     resolved
@@ -371,5 +374,12 @@ internal class ReaderAppearanceCoordinator(
         val darkTheme: DarkColorTheme,
         val iconStyle: LauncherIconStyle,
         val cutoutOverlayMode: CutoutOverlayMode,
+    )
+
+    private data class FontPrefSnapshot(
+        val uiFont: EInkFontSelection,
+        val uiFontScalePercent: Int,
+        val readingFonts: Map<HomeTabKey, EInkFontSelection>,
+        val customFontState: CustomFontState,
     )
 }

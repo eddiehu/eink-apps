@@ -11,6 +11,7 @@ import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -98,6 +99,7 @@ data class PodcastsUiState(
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     val userFonts: List<EInkFontFamily> = emptyList(),
     val customFontGeneration: Long = 0L,
     val customFontFolderName: String? = null,
@@ -290,11 +292,13 @@ class PodcastsViewModel(
             )
         },
         appPreferences.uiFontSelectionFlow,
+        appPreferences.uiFontScalePercentFlow,
         customFontStateFlow,
         syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
-    ) { base, uiFontSelection, customFontState, isSyncing ->
+    ) { base, uiFontSelection, uiFontScalePercent, customFontState, isSyncing ->
         base.copy(
             uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
             userFonts = customFontState.userFonts,
             customFontGeneration = customFontState.generation,
             customFontFolderName = customFontState.folderName,
@@ -315,6 +319,7 @@ class PodcastsViewModel(
             lightColorTheme = appPreferences.lightColorThemeFlow.value,
             darkColorTheme = appPreferences.darkColorThemeFlow.value,
             uiFontSelection = appPreferences.uiFontSelectionFlow.value,
+            uiFontScalePercent = appPreferences.uiFontScalePercentFlow.value,
             userFonts = customFontStateFlow.value.userFonts,
             customFontGeneration = customFontStateFlow.value.generation,
             customFontFolderName = customFontStateFlow.value.folderName,
@@ -840,6 +845,10 @@ class PodcastsViewModel(
 
     fun setUiFontSelection(selection: EInkFontSelection) {
         appPreferences.setUiFontSelection(selection)
+    }
+
+    fun setUiFontScalePercent(percent: Int) {
+        appPreferences.setUiFontScalePercent(percent)
     }
 
     fun selectCustomFontFolder(treeUri: Uri) {

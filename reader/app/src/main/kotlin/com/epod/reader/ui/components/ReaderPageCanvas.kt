@@ -114,21 +114,22 @@ internal fun rememberReaderDrawPaints(
             strokeWidthPx = with(density) { (if (style.isTonal) 1.dp else 1.25.dp).toPx() },
         )
     }
-    val badgeTextPaint = remember(secondaryInkArgb, density.density) {
+    val badgeTextPaint = remember(secondaryInkArgb, density.density, density.fontScale) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryInkArgb
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = with(density) { 10.sp.toPx() }
         }
     }
-    val fallbackTextPaint = remember(secondaryInkArgb, density.density) {
+    val fallbackTextPaint = remember(secondaryInkArgb, density.density, density.fontScale) {
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = secondaryInkArgb
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textSize = with(density) { 12.sp.toPx() }
         }
     }
-    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
+    val readingFontScale = EInkTheme.systemFontScale
+    val bodyTextSizePx = (formatting.fontSizeSp * readingFontScale * density.density)
         .coerceAtLeast(10f)
     val embedMetrics = remember(bodyTextSizePx, density.density) {
         EmbedCardMetrics.from(bodyTextSizePx, density.density)

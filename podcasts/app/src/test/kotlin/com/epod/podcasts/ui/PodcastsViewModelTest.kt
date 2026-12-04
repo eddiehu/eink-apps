@@ -11,6 +11,7 @@ import com.epod.eink.ui.components.computeSettingsVerticalRhythm
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.OpenTypeTableSniffer
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.shouldCommitAutofillOnRouteChange
@@ -417,13 +418,20 @@ class PodcastsViewModelTest {
         vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.NAVY)
         val customUiFont = EInkFontSelection("fira_sans", EInkFontWeight.REGULAR)
         vm.setUiFontSelection(customUiFont)
+        vm.setUiFontScalePercent(125)
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
         assertEquals(customUiFont, vm.uiState.value.uiFontSelection)
+        assertEquals(125, vm.uiState.value.uiFontScalePercent)
         vm.signOut()
         advanceUntilIdle()
         assertEquals(com.epod.eink.system.LauncherIconStyle.NAVY, vm.uiState.value.launcherIconStyle)
         assertEquals(customUiFont, vm.uiState.value.uiFontSelection)
+        assertEquals(125, vm.uiState.value.uiFontScalePercent)
+
+        vm.setUiFontScalePercent(300)
+        advanceUntilIdle()
+        assertEquals(EInkUiFontScale.MAX_PERCENT, vm.uiState.value.uiFontScalePercent)
     }
 
     @Test

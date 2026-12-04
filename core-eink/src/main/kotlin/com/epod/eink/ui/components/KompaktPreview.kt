@@ -29,6 +29,9 @@ import com.epod.eink.preview.KompaktViewportSpec
 import com.epod.eink.preview.computeKompaktViewport
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalSystemFontScale
+import com.epod.eink.ui.theme.LocalUiFontScale
+import com.epod.eink.ui.theme.computeEffectiveUiFontScale
 
 val LocalKompaktViewportSpec = compositionLocalOf<KompaktViewportSpec?> { null }
 
@@ -118,11 +121,17 @@ fun KompaktPreviewContainer(
                     .clip(innerShape)
                     .background(colors.background),
             ) {
-                val simulatedDensity = remember(spec.simulatedDensity) {
-                    Density(density = spec.simulatedDensity, fontScale = 1f)
+                val uiFontScale = LocalUiFontScale.current
+                val simulatedFontScale = computeEffectiveUiFontScale(
+                    systemFontScale = 1f,
+                    uiFontScale = uiFontScale,
+                )
+                val simulatedDensity = remember(spec.simulatedDensity, simulatedFontScale) {
+                    Density(density = spec.simulatedDensity, fontScale = simulatedFontScale)
                 }
                 CompositionLocalProvider(
                     LocalDensity provides simulatedDensity,
+                    LocalSystemFontScale provides 1f,
                     LocalKompaktViewportSpec provides spec,
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {

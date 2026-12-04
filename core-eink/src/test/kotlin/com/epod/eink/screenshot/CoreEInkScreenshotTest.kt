@@ -11,12 +11,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonTone
@@ -27,9 +39,11 @@ import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
+import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.prewarmComposeFontFamily
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -37,6 +51,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import java.util.Locale
 import java.util.TimeZone
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -207,6 +222,8 @@ class CoreEInkScreenshotTest {
                         weight = EInkFontWeight.REGULAR,
                     ),
                     userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = {},
                     onSelect = {},
                     onBack = {},
                 )
@@ -214,6 +231,153 @@ class CoreEInkScreenshotTest {
         }
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun uiFontPickerScreen_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 120) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(
+                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                        weight = EInkFontWeight.REGULAR,
+                    ),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = 120,
+                    onSelectUiFontScalePercent = {},
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScaffold_largeUiFont_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 120) {
+                EInkSettingsScaffold(
+                    nightModeSetting = NightModeSetting.OFF,
+                    darkAppIcon = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.WHITE,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = false,
+                    onSetNonEInkMode = {},
+                    uiFontSummary = "Lato \u00B7 120%",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    wifiOnlyDownloads = true,
+                    onSetWifiOnlyDownloads = {},
+                    accountSubtitle = "reader@example.com",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun uiFontPickerScreen_sizeStepperButtonsStepAndClampAtBounds() {
+        var scalePercent by mutableIntStateOf(EInkUiFontScale.DEFAULT_PERCENT)
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = scalePercent) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(
+                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                        weight = EInkFontWeight.REGULAR,
+                    ),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = scalePercent,
+                    onSelectUiFontScalePercent = { scalePercent = it },
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("100%").assertExists()
+        composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Increase UI font size").assertIsEnabled()
+
+        composeRule.onNodeWithContentDescription("Increase UI font size").performClick()
+        composeRule.waitForIdle()
+        assertEquals(105, scalePercent)
+        composeRule.onNodeWithText("105%").assertExists()
+
+        composeRule.onNodeWithContentDescription("Decrease UI font size").performClick()
+        composeRule.onNodeWithContentDescription("Decrease UI font size").performClick()
+        composeRule.waitForIdle()
+        assertEquals(95, scalePercent)
+        composeRule.onNodeWithText("95%").assertExists()
+
+        scalePercent = EInkUiFontScale.MIN_PERCENT
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("85%").assertExists()
+        composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Increase UI font size").assertIsEnabled()
+
+        scalePercent = EInkUiFontScale.MAX_PERCENT
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("140%").assertExists()
+        composeRule.onNodeWithContentDescription("Increase UI font size").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Decrease UI font size").assertIsEnabled()
+    }
+
+    @Test
+    fun eInkTheme_propagatesUiFontScaleWhilePreservingSystemFontScale() {
+        var observedEffective = 0f
+        var observedUiScale = 0f
+        var observedSystemScale = 0f
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.25f)) {
+                EInkTheme(nightMode = false, uiFontScalePercent = 120) {
+                    observedEffective = LocalDensity.current.fontScale
+                    observedUiScale = EInkTheme.uiFontScale
+                    observedSystemScale = EInkTheme.systemFontScale
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(1.5f, observedEffective, 0.0001f)
+        assertEquals(1.2f, observedUiScale, 0.0001f)
+        assertEquals(1.25f, observedSystemScale, 0.0001f)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-xxhdpi")
+    fun kompaktPreviewContainer_preservesUiFontScaleAndPinsSystemFontScaleToOne() {
+        var observedEffective = 0f
+        var observedUiScale = 0f
+        var observedSystemScale = 0f
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1.25f)) {
+                EInkTheme(nightMode = false, uiFontScalePercent = 120) {
+                    KompaktPreviewContainer(
+                        mode = KompaktPreviewMode.PHYSICAL_4_3,
+                        onExitPreview = {},
+                    ) {
+                        observedEffective = LocalDensity.current.fontScale
+                        observedUiScale = EInkTheme.uiFontScale
+                        observedSystemScale = EInkTheme.systemFontScale
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(1.2f, observedEffective, 0.0001f)
+        assertEquals(1.2f, observedUiScale, 0.0001f)
+        assertEquals(1.0f, observedSystemScale, 0.0001f)
     }
 }
 

@@ -169,6 +169,7 @@ class ReaderViewModel(
             lightColorTheme = preferences.lightColorThemeFlow.value,
             darkColorTheme = preferences.darkColorThemeFlow.value,
             uiFontSelection = preferences.uiFontSelectionFlow.value,
+            uiFontScalePercent = preferences.uiFontScalePercentFlow.value,
             userFonts = initialCustomFontState.userFonts,
             customFontGeneration = initialCustomFontState.generation,
             customFontFolderName = initialCustomFontState.folderName,
@@ -1604,6 +1605,7 @@ class ReaderViewModel(
     fun setLightColorTheme(theme: LightColorTheme) = preferences.setLightColorTheme(theme)
     fun setDarkColorTheme(theme: DarkColorTheme) = preferences.setDarkColorTheme(theme)
     fun setUiFontSelection(selection: EInkFontSelection) = preferences.setUiFontSelection(selection)
+    fun setUiFontScalePercent(percent: Int) = preferences.setUiFontScalePercent(percent)
     fun setReadingFontSelection(selection: EInkFontSelection) =
         appearanceCoordinator.setReadingFontSelection(_uiState.value, selection)
     fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) =

@@ -6,6 +6,7 @@ import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -169,6 +170,7 @@ data class ReaderUiState(
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     val userFonts: List<EInkFontFamily> = emptyList(),
     val customFontGeneration: Long = 0L,
     val customFontFolderName: String? = null,

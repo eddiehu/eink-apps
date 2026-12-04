@@ -194,6 +194,7 @@ fun ReaderScreen(
     val colors = EInkTheme.colors
     val context = LocalContext.current
     val density = LocalDensity.current
+    val readingFontScale = EInkTheme.systemFontScale
     val isLifecycleResumed = rememberIsLifecycleResumed()
     val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
     val statusClockBatteryLabel = rememberReaderStatusClockBatteryLabel(
@@ -257,7 +258,7 @@ fun ReaderScreen(
     } else {
         null
     }
-    val bodyTextSizePx = (formatting.fontSizeSp * density.fontScale * density.density)
+    val bodyTextSizePx = (formatting.fontSizeSp * readingFontScale * density.density)
         .coerceAtLeast(10f)
     val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
     val userVerticalMarginPx = with(density) { formatting.verticalMarginDp.dp.roundToPx() }
@@ -563,14 +564,14 @@ fun ReaderScreen(
                     isPaginated,
                     isDualPane,
                     density.density,
-                    density.fontScale,
+                    readingFontScale,
                 ) {
                     if (parsedDocument != null && viewportWidthPx > 0 && viewportHeightPx > 0) {
                         onViewportMeasured(
                             viewportWidthPx,
                             viewportHeightPx,
                             density.density,
-                            density.fontScale * density.density,
+                            readingFontScale * density.density,
                             footerReservePx,
                             effectiveCutoutInsets,
                         )
@@ -1145,7 +1146,7 @@ fun ReaderScreen(
                                 fontSizeSp = formatting.fontSizeSp,
                                 lineHeightMultiplier = formatting.lineHeightMultiplier,
                                 verticalMarginDp = formatting.verticalMarginDp,
-                                fontScale = density.fontScale,
+                                fontScale = readingFontScale,
                             )
                             val maxSheetHeight = (maxHeight - minExposedHeightDp.dp).coerceAtLeast(140.dp)
 

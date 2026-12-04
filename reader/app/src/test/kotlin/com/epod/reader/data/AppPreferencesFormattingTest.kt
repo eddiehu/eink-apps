@@ -8,6 +8,7 @@ import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.reader.engine.DisplayConfigBucket
@@ -439,6 +440,29 @@ class AppPreferencesFormattingTest {
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.FEED))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.LATER))
         assertEquals(EInkFontSelection("noto_sans", EInkFontWeight.REGULAR), migrated.readingFontSelectionFor(HomeTabKey.BOOKS))
+    }
+
+    @Test
+    fun uiFontScalePercent_defaultsNormalizesPersistsAndSurvivesResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(rawPrefs)
+
+        assertEquals(EInkUiFontScale.DEFAULT_PERCENT, prefs.uiFontScalePercentFlow.value)
+
+        prefs.setUiFontScalePercent(122)
+        assertEquals(120, prefs.uiFontScalePercentFlow.value)
+
+        val reloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(120, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.resetSyncState()
+        assertEquals(120, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.setUiFontScalePercent(40)
+        assertEquals(EInkUiFontScale.MIN_PERCENT, reloaded.uiFontScalePercentFlow.value)
+
+        reloaded.setUiFontScalePercent(250)
+        assertEquals(EInkUiFontScale.MAX_PERCENT, reloaded.uiFontScalePercentFlow.value)
     }
 
     @Test

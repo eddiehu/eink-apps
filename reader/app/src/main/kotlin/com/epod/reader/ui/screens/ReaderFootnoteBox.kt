@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -48,12 +51,12 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -313,6 +316,14 @@ internal fun ReaderFootnoteBox(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val density = LocalDensity.current
+    val readingFontScale = EInkTheme.systemFontScale
+    val readingDensity = remember(density, readingFontScale) {
+        if (readingFontScale == density.fontScale) {
+            density
+        } else {
+            Density(density = density.density, fontScale = readingFontScale)
+        }
+    }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnPageChange by rememberUpdatedState(onPageChange)
     val latestOnTotalPagesChanged by rememberUpdatedState(onTotalPagesChanged)
@@ -382,7 +393,16 @@ internal fun ReaderFootnoteBox(
         val clean = footnote.label.trim()
         if (clean.isNotEmpty()) "Footnote $clean" else "Footnote"
     }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val fontFamilyResolver = LocalFontFamilyResolver.current
+    val layoutDirection = LocalLayoutDirection.current
+    val textMeasurer = remember(fontFamilyResolver, readingDensity, layoutDirection) {
+        TextMeasurer(
+            defaultFontFamilyResolver = fontFamilyResolver,
+            defaultDensity = readingDensity,
+            defaultLayoutDirection = layoutDirection,
+            cacheSize = 64,
+        )
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -412,6 +432,7 @@ internal fun ReaderFootnoteBox(
             nonEInkMode,
             annotatedParagraphs,
             bodyTextStyle,
+            readingDensity,
             bodyWidthPx,
             maxBodyHeightPx,
             pagerBarHeightPx,
@@ -521,12 +542,14 @@ internal fun ReaderFootnoteBox(
                         .padding(horizontal = hPadDp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (para in annotatedParagraphs) {
-                        FootnoteParagraphText(
-                            annotated = para,
-                            textStyle = bodyTextStyle,
-                            onClickUrl = latestOnClickExternalUrl,
-                        )
+                    CompositionLocalProvider(LocalDensity provides readingDensity) {
+                        for (para in annotatedParagraphs) {
+                            FootnoteParagraphText(
+                                annotated = para,
+                                textStyle = bodyTextStyle,
+                                onClickUrl = latestOnClickExternalUrl,
+                            )
+                        }
                     }
                 }
             } else {
@@ -551,12 +574,14 @@ internal fun ReaderFootnoteBox(
                         .padding(horizontal = hPadDp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for (para in visibleParagraphs) {
-                        FootnoteParagraphText(
-                            annotated = para,
-                            textStyle = bodyTextStyle,
-                            onClickUrl = latestOnClickExternalUrl,
-                        )
+                    CompositionLocalProvider(LocalDensity provides readingDensity) {
+                        for (para in visibleParagraphs) {
+                            FootnoteParagraphText(
+                                annotated = para,
+                                textStyle = bodyTextStyle,
+                                onClickUrl = latestOnClickExternalUrl,
+                            )
+                        }
                     }
                 }
                 if (totalPages > 1) {

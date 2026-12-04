@@ -20,10 +20,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,6 +33,7 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import java.util.Locale
 
@@ -524,6 +527,21 @@ object EInkTypography {
         @Composable get() = LocalEInkTypography.current.heroTitle
 }
 
+const val MIN_EFFECTIVE_FONT_SCALE = 0.75f
+const val MAX_EFFECTIVE_FONT_SCALE = 2.0f
+
+fun computeEffectiveUiFontScale(
+    systemFontScale: Float,
+    uiFontScale: Float,
+): Float {
+    val safeSystem = systemFontScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeUi = uiFontScale.takeIf { it.isFinite() && it > 0f } ?: 1f
+    return (safeSystem * safeUi).coerceIn(MIN_EFFECTIVE_FONT_SCALE, MAX_EFFECTIVE_FONT_SCALE)
+}
+
+val LocalUiFontScale = staticCompositionLocalOf { 1f }
+val LocalSystemFontScale = staticCompositionLocalOf<Float?> { null }
+
 object EInkTheme {
     val colors: EInkColors
         @Composable get() = LocalEInkColors.current
@@ -533,6 +551,12 @@ object EInkTheme {
 
     val typography: EInkTypographySpec
         @Composable get() = LocalEInkTypography.current
+
+    val uiFontScale: Float
+        @Composable get() = LocalUiFontScale.current
+
+    val systemFontScale: Float
+        @Composable get() = LocalSystemFontScale.current ?: LocalDensity.current.fontScale
 }
 
 @Composable
@@ -578,6 +602,7 @@ fun EInkTheme(
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
     customFontGeneration: Long = 0L,
+    uiFontScalePercent: Int? = null,
     content: @Composable () -> Unit,
 ) {
     EInkTheme(
@@ -588,6 +613,7 @@ fun EInkTheme(
         uiFontSelection = uiFontSelection,
         userFonts = userFonts,
         customFontGeneration = customFontGeneration,
+        uiFontScalePercent = uiFontScalePercent,
         content = content,
     )
 }
@@ -602,6 +628,7 @@ fun EInkTheme(
     uiFontSelection: EInkFontSelection = EInkFontSelection(),
     userFonts: List<EInkFontFamily> = emptyList(),
     customFontGeneration: Long = 0L,
+    uiFontScalePercent: Int? = null,
     content: @Composable () -> Unit,
 ) {
     val style = resolveEInkStyle(nonEInkMode)
@@ -639,12 +666,29 @@ fun EInkTheme(
             null
         }
     }
+    val currentDensity = LocalDensity.current
+    val hostSystemFontScale = LocalSystemFontScale.current ?: currentDensity.fontScale
+    val uiFontScale = uiFontScalePercent?.let(EInkUiFontScale::percentToScale) ?: LocalUiFontScale.current
+    val effectiveFontScale = computeEffectiveUiFontScale(
+        systemFontScale = hostSystemFontScale,
+        uiFontScale = uiFontScale,
+    )
+    val scaledDensity = remember(currentDensity, effectiveFontScale) {
+        if (effectiveFontScale == currentDensity.fontScale) {
+            currentDensity
+        } else {
+            Density(density = currentDensity.density, fontScale = effectiveFontScale)
+        }
+    }
     CompositionLocalProvider(
         LocalEInkColors provides palette,
         LocalEInkStyle provides style,
         LocalEInkTypography provides typographySpec,
         LocalTextSelectionColors provides selectionColors,
         LocalOverscrollConfiguration provides overscrollConfig,
+        LocalDensity provides scaledDensity,
+        LocalSystemFontScale provides hostSystemFontScale,
+        LocalUiFontScale provides uiFontScale,
     ) {
         content()
     }
