@@ -5,6 +5,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -200,8 +201,8 @@ internal class FeedSeenController(
         _pendingUnseenIds.update { it + docId }
 
         val previousJob = pendingFeedSeenWriteJob
-        lateinit var nextJob: Job
-        nextJob = scope.launch {
+        val nextJob = scope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             try {
                 previousJob?.join()
                 syncCoordinator.markArticleUnseen(docId, flushImmediately = false)
@@ -211,15 +212,16 @@ internal class FeedSeenController(
                 _pendingUnseenIds.update { it - docId }
             } finally {
                 decrementInFlightUnseen(docId)
-                if (pendingFeedSeenWriteJob === nextJob) {
+                if (pendingFeedSeenWriteJob === currentJob) {
                     pendingFeedSeenWriteJob = null
                 }
             }
         }
         pendingFeedSeenWriteJob = nextJob
+        nextJob.start()
         if (flushImmediately) {
             feedSeenFlushJob?.cancel()
-            val flushJob = scope.launch {
+            val flushJob = scope.launch(start = CoroutineStart.LAZY) {
                 val currentJob = coroutineContext[Job]
                 try {
                     nextJob.join()
@@ -233,9 +235,7 @@ internal class FeedSeenController(
                 }
             }
             feedSeenFlushJob = flushJob
-            if (flushJob.isCompleted && feedSeenFlushJob === flushJob) {
-                feedSeenFlushJob = null
-            }
+            flushJob.start()
         } else {
             scheduleFeedSeenFlush()
         }

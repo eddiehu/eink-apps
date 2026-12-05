@@ -7,6 +7,7 @@ import com.epod.reader.data.SyncCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
@@ -72,9 +73,11 @@ internal class FavoriteMutationQueue(
                 onDrainedMatch = onDrainedMatch,
             )
             if (favoritePersistJob?.isActive != true) {
-                favoritePersistJob = scope.launch {
+                val job = scope.launch(start = CoroutineStart.LAZY) {
                     drainPendingWrites()
                 }
+                favoritePersistJob = job
+                job.start()
             }
             nextFavorite
         }
@@ -127,9 +130,11 @@ internal class FavoriteMutationQueue(
                 inFlightTabSlot = null
                 inFlightDocId = null
                 if (pendingFavoriteWrites.isNotEmpty()) {
-                    favoritePersistJob = scope.launch {
+                    val job = scope.launch(start = CoroutineStart.LAZY) {
                         drainPendingWrites()
                     }
+                    favoritePersistJob = job
+                    job.start()
                 }
             }
         }

@@ -66,6 +66,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1743,8 +1744,7 @@ class ReaderViewModel(
         val docId = currentDoc.id
         synchronized(laterArchiveJobLock) {
             val previousJob = pendingLaterArchiveJobs[docId]
-            lateinit var nextJob: Job
-            nextJob = (appScope ?: viewModelScope).launch {
+            val nextJob = (appScope ?: viewModelScope).launch(start = CoroutineStart.LAZY) {
                 previousJob?.join()
                 if (archive) {
                     syncCoordinator.archiveArticle(docId)
@@ -1754,6 +1754,7 @@ class ReaderViewModel(
                 refreshStorageStatsIfSettingsOpen()
             }
             pendingLaterArchiveJobs[docId] = nextJob
+            nextJob.start()
             nextJob.invokeOnCompletion {
                 synchronized(laterArchiveJobLock) {
                     if (pendingLaterArchiveJobs[docId] === nextJob) {

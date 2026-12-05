@@ -3500,4 +3500,90 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         runCurrent()
         assertNull(harness.viewModel.uiState.value.homeToastMessage)
     }
+
+    @Test
+    fun favoriteMutationQueue_and_feedSeenController_handleImmediateDispatchSafely() = runTest(testDispatcher) {
+        val unconfined = UnconfinedTestDispatcher(testScheduler)
+        val queueScope = kotlinx.coroutines.CoroutineScope(unconfined + kotlinx.coroutines.SupervisorJob())
+        try {
+            val laterDoc = ReaderDocumentEntity(
+                id = "imm_later_1",
+                tabSlot = TabSlot.LATER.name,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Immediate Later Article",
+                isFavorite = false,
+            )
+            val bookDoc = ReaderDocumentEntity(
+                id = "imm_book_1",
+                tabSlot = TabSlot.BOOKS.name,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Immediate Book",
+                isFavorite = false,
+            )
+            val laterBackend = FakeLaterBackend()
+            val bookGate = CompletableDeferred<Unit>()
+            val booksBackend = object : FakeBooksBackend() {
+                override suspend fun setFavorite(
+                    account: AccountRecord,
+                    remoteDocId: String,
+                    isFavorite: Boolean,
+                    knownOpaqueTagsJson: String,
+                ): String? {
+                    if (remoteDocId == bookDoc.id) {
+                        bookGate.await()
+                    }
+                    return super.setFavorite(account, remoteDocId, isFavorite, knownOpaqueTagsJson)
+                }
+            }
+            val syncHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = unconfined,
+                accountStore = InMemoryAccountStore.readwiseLegacy("tok"),
+                documentDao = InMemoryReaderDocumentDao(listOf(laterDoc, bookDoc)),
+                laterBackend = laterBackend,
+                booksBackend = booksBackend,
+            )
+            val queue = FavoriteMutationQueue(
+                scope = queueScope,
+                syncCoordinator = syncHarness.syncCoordinator,
+                documentDao = syncHarness.documentDao,
+                ioDispatcher = unconfined,
+            )
+            val drainedIds = mutableListOf<String>()
+
+            // Immediate enqueueToggle must persist to Room & remote (previously dropped when favoritePersistJob === myJob failed)
+            val nextFav = queue.enqueueToggle(laterDoc) { id, _ -> drainedIds += id }
+            assertTrue(nextFav)
+            assertTrue(syncHarness.documentDao.getById(laterDoc.id)!!.isFavorite)
+            assertEquals(listOf(Triple(laterDoc.id, true, "[]")), laterBackend.favoriteCalls)
+            assertEquals(listOf(laterDoc.id), drainedIds)
+
+            // cancelForTab restarting a remaining queued tab on an immediate dispatcher must also drain
+            queue.enqueueToggle(bookDoc) { _, _ -> }
+            queue.enqueueToggle(laterDoc.copy(isFavorite = true)) { id, _ -> drainedIds += id }
+            queue.cancelForTab(TabSlot.BOOKS)
+            bookGate.complete(Unit)
+            assertFalse(syncHarness.documentDao.getById(laterDoc.id)!!.isFavorite)
+            assertEquals(listOf(laterDoc.id, laterDoc.id), drainedIds)
+
+            // FeedSeenController.markSingleArticleUnseen on immediate dispatcher when sync returns synchronously
+            val unboundFeedAccountStore = InMemoryAccountStore()
+            val unboundHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = unconfined,
+                accountStore = unboundFeedAccountStore,
+            )
+            val feedController = FeedSeenController(
+                scope = queueScope,
+                syncCoordinator = unboundHarness.syncCoordinator,
+            )
+            // Must not throw UninitializedPropertyAccessException on immediate completion (no binding / flushImmediately = true)
+            feedController.markSingleArticleUnseen(docId = "feed_missing", flushImmediately = true)
+            assertTrue("feed_missing" in feedController.pendingUnseenIdsFlow.value)
+        } finally {
+            queueScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
 }
