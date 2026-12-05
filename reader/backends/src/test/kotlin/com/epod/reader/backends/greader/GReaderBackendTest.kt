@@ -543,6 +543,7 @@ class GReaderBackendTest {
             ),
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf("tag:google.com,2005:reader/item/000000000000000a"),
         )
         assertTrue(deltaCompact.items.isEmpty()) // Did not re-fetch already known compact IDs!
 
@@ -561,6 +562,7 @@ class GReaderBackendTest {
             ),
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf("tag:google.com,2005:reader/item/000000000000000a"),
         )
         assertTrue(deltaLegacy.items.isEmpty())
 
@@ -716,6 +718,10 @@ class GReaderBackendTest {
             syncState = prevState,
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf(
+                "tag:google.com,2005:reader/item/0000000000000001",
+                "tag:google.com,2005:reader/item/0000000000000002",
+            ),
         )
         assertTrue(res.authoritativeLocations.isEmpty())
         assertEquals(
@@ -1021,8 +1027,109 @@ class GReaderBackendTest {
         )
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
         // Notice no contents response queued; if decoded wrong as decimal it would issue a 10th request and fail!
-        val delta = backend.syncFeed(account, syncState = incState, forceFullSync = false, feedWindowCutoffMs = 0L)
+        val delta = backend.syncFeed(
+            account = account,
+            syncState = incState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf(fullDigitHex1),
+        )
         assertTrue(delta.items.isEmpty())
         assertEquals(9, serverRequestCount())
+    }
+
+    @Test
+    fun `syncFeed fetches unread oldest-first with r=o across 20 pages, sorts timestampUsec asc, streams 100-item chunks, recovers missing knownLocal unread, and fetchArticlesHtmlByIds works`() = runTest {
+        val backend = GReaderBackend(
+            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            nowMs = { 1_704_067_200_000L },
+        )
+        val account = testAccount(token = "tok_stream")
+
+        // 1. Bootstrap with 20 unread pages -> NOT truncated on exact page 20 completion; verify r=o and ordering unread before read
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        for (page in 1..20) {
+            val hexId = "%016x".format(page)
+            val contJson = if (page < 20) ""","continuation":"u_cont_$page"""" else ""
+            val usec = (1_704_000_000L + (21 - page) * 100L) * 1_000_000L // intentionally reverse order in page stream to verify fallback sort!
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"itemRefs":[{"id":"$hexId","timestampUsec":"$usec"}]$contJson}""",
+                ),
+            )
+        }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}""")) // starred
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[{"id":"00000000000000ff"}]}""")) // read
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[
+                    {"id":"tag:google.com,2005:reader/item/0000000000000014","title":"Oldest","summary":{"content":"<p>Oldest</p>"}},
+                    {"id":"tag:google.com,2005:reader/item/00000000000000ff","title":"Read","summary":{"content":"<p>Read</p>"},"categories":["user/-/state/com.google/read"]}
+                ]}""",
+            ),
+        )
+
+        val streamedChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
+        val bootRes = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+            onHtmlChunk = { chunk -> streamedChunks.add(chunk) },
+        )
+        assertTrue(bootRes.truncatedLocations.isEmpty())
+        assertTrue(streamedChunks.single().all { !it.htmlContent.isNullOrBlank() })
+        assertTrue(bootRes.items.all { it.htmlContent == null })
+
+        // Verify r=o on unread stream calls and unread-oldest-first before readIds in contents POST body
+        val reqs = List(serverRequestCount()) { server.takeRequest() }
+        val unreadReqs = reqs.filter { it.path!!.contains("stream/items/ids") && it.path!!.contains("xt=") }
+        assertEquals(20, unreadReqs.size)
+        assertTrue(unreadReqs.all { it.path!!.contains("r=o") })
+        val contentsBody = reqs.last { it.path!!.contains("stream/items/contents") }.body.readUtf8()
+        val oldestPos = contentsBody.indexOf("0000000000000014")
+        val newestUnreadPos = contentsBody.indexOf("0000000000000001")
+        val readPos = contentsBody.indexOf("00000000000000ff")
+        assertTrue(oldestPos in 0 until newestUnreadPos && newestUnreadPos < readPos)
+
+        // 2. Incremental recovers unread item present in prevExtras.lastUnreadIds when absent from knownLocalFeedRemoteIds, and fetchArticlesHtmlByIds batches contents
+        val deltaState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = bootRes.syncWatermarkIsoOrMs,
+            backfillCompleted = true,
+            providerExtrasJson = """{"initialized":true,"lastUnreadIds":["0000000000000001","0000000000000002"],"lastStarredIds":[]}""",
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"itemRefs":[{"id":"0000000000000001","timestampUsec":"1000"},{"id":"0000000000000002","timestampUsec":"2000"}]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[{"id":"tag:google.com,2005:reader/item/0000000000000002","title":"Recovered","content":{"content":"<p>Recovered</p>"}}]}""",
+            ),
+        )
+        val recoveredRes = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = deltaState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf("tag:google.com,2005:reader/item/0000000000000001"),
+        )
+        assertEquals(listOf("tag:google.com,2005:reader/item/0000000000000002"), recoveredRes.items.map { it.remoteId })
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[{"id":"tag:google.com,2005:reader/item/0000000000000001","title":"Bulk","content":{"content":"<p>TopUp</p>"}}]}""",
+            ),
+        )
+        val topUp = backend.asFeedBackend().fetchArticlesHtmlByIds(
+            account,
+            listOf("tag:google.com,2005:reader/item/0000000000000001"),
+        )
+        assertEquals(listOf("<p>TopUp</p>"), topUp.map { it.htmlContent })
     }
 }

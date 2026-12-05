@@ -445,4 +445,225 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun feedImageCachePolicy_computesKompaktAndPhoneBoundsAndUpgradeFlags() {
+        val kompakt = DeviceScreenMetricsPx(480, 800)
+        assertEquals(480, kompakt.fullResInlineWidthPx)
+        assertEquals(720, kompakt.fullResInlineHeightPx)
+        assertEquals(480, kompakt.feedPreviewMaxWidthPx(colorMode = false))
+        assertEquals(720, kompakt.feedPreviewMaxHeightPx(colorMode = false))
+        assertEquals(480, kompakt.feedPreviewMaxWidthPx(colorMode = true))
+        assertEquals(720, kompakt.feedPreviewMaxHeightPx(colorMode = true))
+        assertFalse(kompakt.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
+        assertFalse(kompakt.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
+
+        val phone1080 = DeviceScreenMetricsPx(1080, 2400)
+        assertEquals(1080, phone1080.fullResInlineWidthPx)
+        assertEquals(1620, phone1080.fullResInlineHeightPx)
+        assertEquals(480, phone1080.feedPreviewMaxWidthPx(colorMode = false))
+        assertEquals(720, phone1080.feedPreviewMaxHeightPx(colorMode = false))
+        assertEquals(640, phone1080.feedPreviewMaxWidthPx(colorMode = true))
+        assertEquals(960, phone1080.feedPreviewMaxHeightPx(colorMode = true))
+        assertTrue(phone1080.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
+        assertTrue(phone1080.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
+    }
+
+    @Test
+    fun resolveCachedInlineImageFile_prefersActiveFullThenActivePreviewThenOppositeFullThenOppositePreview() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_resolve_hierarchy").toFile()
+        try {
+            var colorMode = false
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = FakeAssetDownloader(),
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = MonochromeArtworkRepository(
+                    coversDir = File(filesDir, "covers").apply { mkdirs() },
+                    assetDownloader = FakeAssetDownloader(),
+                    ioDispatcher = ioDispatcher,
+                    colorModeProvider = { colorMode },
+                ),
+                ioDispatcher = ioDispatcher,
+            )
+
+            val docId = "fb_1:img_order"
+            val url = "https://cdn.test/photo.png"
+            dm.articleImagesDir(docId).mkdirs()
+            val monoFull = dm.articleInlineImageFile(docId, url, colorMode = false).apply { writeBytes(byteArrayOf(1)) }
+            val monoPrev = dm.articleInlinePreviewImageFile(docId, url, colorMode = false).apply { writeBytes(byteArrayOf(2)) }
+            val colorFull = dm.articleInlineImageFile(docId, url, colorMode = true).apply { writeBytes(byteArrayOf(3)) }
+            val colorPrev = dm.articleInlinePreviewImageFile(docId, url, colorMode = true).apply { writeBytes(byteArrayOf(4)) }
+
+            assertEquals(monoFull, dm.resolveCachedInlineImageFile(docId, url))
+            monoFull.delete()
+            assertEquals(monoPrev, dm.resolveCachedInlineImageFile(docId, url))
+            monoPrev.delete()
+            assertEquals(colorFull, dm.resolveCachedInlineImageFile(docId, url))
+            colorFull.delete()
+            assertEquals(colorPrev, dm.resolveCachedInlineImageFile(docId, url))
+            colorPrev.delete()
+            assertNull(dm.resolveCachedInlineImageFile(docId, url))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prefetchFeedArticleImages_writesModeMatchedPreviewsOrFinalDeletesOppositeSiblingsAndEnforcesCaps() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_prefetch_images").toFile()
+        try {
+            var colorMode = false
+            var metrics = DeviceScreenMetricsPx(1080, 2400)
+            var wifiUpgrade = true
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val bigPng = ReaderTestFixtures.makeValidPngHeader(1200, 900)
+            val smallPng = ReaderTestFixtures.makeValidPngHeader(320, 200)
+            val bigUrl = "https://cdn.test/big.png"
+            val smallUrl = "https://cdn.test/small.png"
+            val trackerUrl = "https://cdn.test/pixel.gif"
+
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(
+                    bigUrl to bigPng,
+                    smallUrl to smallPng,
+                    trackerUrl to smallPng,
+                ),
+            )
+            val recordedCompressedSizes = ArrayList<Triple<Int, Int, Int>>()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { colorMode },
+                imageTranscoder = { raw, w, h -> recordedCompressedSizes.add(Triple(w, h, 100)); raw },
+                colorImageTranscoder = { raw, w, h -> recordedCompressedSizes.add(Triple(w, h, 100)); raw },
+                compressedMonoTranscoder = { raw, w, h, q -> recordedCompressedSizes.add(Triple(w, h, q)); raw },
+                compressedColorTranscoder = { raw, w, h, q -> recordedCompressedSizes.add(Triple(w, h, q)); raw },
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { metrics },
+                canUpgradeFeedImagesOnWifi = { wifiUpgrade },
+            )
+
+            val docId = "fb_1:art_1"
+            val htmlFile = dm.articleHtmlFile(docId).apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    <img src="$bigUrl" width="1200" height="900">
+                    <img src="$smallUrl" width="320" height="200">
+                    <img src="$trackerUrl" width="1" height="1">
+                    """.trimIndent(),
+                )
+            }
+            val doc = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "art_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Images",
+                charCount = 77,
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+            docDao.upsert(doc)
+
+            // prepareRawInlineHtmlFile preserves charCount and writes atomically without HtmlBlockParser
+            val rawPrep = dm.prepareRawInlineHtmlFile(doc, htmlFile.readText(), isFullText = false)
+            assertNotNull(rawPrep)
+            assertEquals(77, rawPrep!!.charCount)
+
+            // Seed an opposite-mode file to verify deletion on write
+            val staleColor = dm.articleInlineImageFile(docId, bigUrl, colorMode = true).apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(9, 9))
+            }
+
+            // 1. 1080p phone mono prefetch: big -> .sm.v2.png (480x720 Q80), small -> .v2.png (1080x1620 Q80), tracker skipped
+            assertTrue(dm.prefetchFeedArticleImages(doc, colorMode = false))
+            assertTrue(dm.hasFeedImagePrefetchMarker(docId, colorMode = false))
+            assertFalse(staleColor.exists())
+            assertTrue(dm.articleInlinePreviewImageFile(docId, bigUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlineImageFile(docId, bigUrl, colorMode = false).exists())
+            assertTrue(dm.articleInlineImageFile(docId, smallUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlinePreviewImageFile(docId, trackerUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlineImageFile(docId, trackerUrl, colorMode = false).exists())
+            assertTrue(recordedCompressedSizes.any { it == Triple(480, 720, 80) })
+            assertTrue(recordedCompressedSizes.any { it == Triple(1080, 1620, 80) })
+
+            // 2. Cellular (wifiUpgrade=false) backfill must NOT delete/upgrade existing .sm.v2.png preview
+            wifiUpgrade = false
+            assertFalse(dm.backfillMissingInlineImages(doc))
+            assertTrue(dm.articleInlinePreviewImageFile(docId, bigUrl, colorMode = false).exists())
+
+            // 3. Failed Wi-Fi upgrade preserves .sm.v2.png preview; succeeding Wi-Fi upgrade writes .v2.png then deletes .sm.v2.png
+            wifiUpgrade = true
+            assetDownloader.binaryAssets.remove(bigUrl)
+            assetDownloader.binaryAssets[bigUrl] = byteArrayOf(0) // invalid bytes -> transcoder returns null
+            val failingArtworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers2").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                imageTranscoder = { raw, _, _ -> if (raw.size <= 1) null else raw },
+            )
+            val dmFailUpgrade = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = failingArtworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { metrics },
+                canUpgradeFeedImagesOnWifi = { true },
+            )
+            assertFalse(dmFailUpgrade.backfillMissingInlineImages(doc))
+            assertTrue(dm.articleInlinePreviewImageFile(docId, bigUrl, colorMode = false).exists())
+            assertTrue(dm.articleInlineFailMarkerFile(docId, bigUrl).exists())
+
+            dm.articleInlineFailMarkerFile(docId, bigUrl).delete()
+            assetDownloader.binaryAssets[bigUrl] = bigPng
+            assertTrue(dm.backfillMissingInlineImages(doc))
+            assertTrue(dm.articleInlineImageFile(docId, bigUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlinePreviewImageFile(docId, bigUrl, colorMode = false).exists())
+
+            // 4. Readwise Feed excluded from prefetchFeedArticleImages; Kompakt writes final directly without .sm.*; deleteArticleImagesOnly keeps HTML
+            val rwDoc = doc.copy(id = "rw_1:r1", providerId = ProviderType.READWISE.id)
+            assertFalse(dm.prefetchFeedArticleImages(rwDoc, colorMode = false))
+
+            metrics = DeviceScreenMetricsPx.KOMPAKT_DEFAULT
+            val kId = "fb_1:kompakt_doc"
+            val kHtml = dm.articleHtmlFile(kId).apply { writeText("""<img src="$bigUrl" width="1200" height="900">""") }
+            val kDoc = doc.copy(id = kId, remoteId = "kompakt_doc", localContentPath = kHtml.absolutePath)
+            assertTrue(dm.prefetchFeedArticleImages(kDoc, colorMode = false))
+            assertTrue(dm.articleInlineImageFile(kId, bigUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlinePreviewImageFile(kId, bigUrl, colorMode = false).exists())
+
+            dm.deleteArticleImagesOnly(kId)
+            assertFalse(dm.articleImagesDir(kId).exists())
+            assertTrue(kHtml.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

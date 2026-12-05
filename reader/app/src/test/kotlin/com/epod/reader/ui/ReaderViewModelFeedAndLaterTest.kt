@@ -1936,7 +1936,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertTrue(harness.documentDao.getById("f_rev_2")!!.isSeen)
 
         // Simulate a remote sync or unmark reverting f_rev_1 back to isSeen = false
-        harness.documentDao.updateSeenStateBatch(listOf("f_rev_1"), isSeen = false)
+        harness.documentDao.updateSeenStateBatch(listOf("f_rev_1"), isSeen = false, seenAtMs = 0L)
         advanceUntilIdle()
         assertEquals(
             listOf("f_rev_1"),
@@ -1958,11 +1958,11 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         }
         var shouldFailSeenWrite = true
         val failingDao = object : InMemoryReaderDocumentDao(feedDocs.map { it.copy(tabSlot = TabSlot.FEED.name) }) {
-            override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
+            override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean, seenAtMs: Long) {
                 if (shouldFailSeenWrite && isSeen) {
                     throw IllegalStateException("Simulated DB failure")
                 }
-                super.updateSeenStateBatch(ids, isSeen)
+                super.updateSeenStateBatch(ids, isSeen, seenAtMs)
             }
         }
         val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
@@ -3587,6 +3587,108 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             assertTrue("feed_missing" in feedController.pendingUnseenIdsFlow.value)
         } finally {
             queueScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun readerViewModel_wifiReconnectFalseToTrueAndSetNonEInkMode_triggerRssFeedImageBackfill() = runTest(testDispatcher) {
+        val bgScope = kotlinx.coroutines.CoroutineScope(testDispatcher + kotlinx.coroutines.SupervisorJob())
+        val acc = AccountRecord(
+            id = AccountId("fb_vm_trigger"),
+            provider = ProviderType.FEEDBIN,
+            displayLabel = "Feedbin",
+            serverHost = "api.feedbin.com",
+            credentials = AuthCredentials.FeedbinBasic("u@e.com", "pw"),
+        )
+        val imgUrl = "https://cdn.test/vm_hero.png"
+        val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
+        val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
+        val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+        val prefs = InMemoryAppPreferences(nonEInkMode = false, wifiOnlyDownloads = false)
+        val feedBackend = FakeFeedBackend()
+        val provider = FakeBackendProvider(
+            descriptor = BackendDescriptor(
+                provider = ProviderType.FEEDBIN,
+                displayName = "Feedbin",
+                supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
+                capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
+            ),
+            feed = feedBackend,
+        )
+        val docId = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_1")
+        val htmlFile = File(tempDir, "vm_1.html").apply {
+            writeText("""<p>Hero</p><img src="$imgUrl" width="1080" height="720">""")
+        }
+        val docDao = InMemoryReaderDocumentDao(
+            listOf(
+                ReaderDocumentEntity(
+                    id = docId,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "vm_1",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "VM Trigger",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = htmlFile.absolutePath,
+                ),
+            ),
+        )
+        val accountStore = InMemoryAccountStore(
+            com.epod.reader.backends.auth.AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(acc),
+                tabBindings = mapOf(TabSlot.FEED to acc.id),
+            ),
+        )
+        val registry = FakeBackendRegistry(listOf(provider))
+        val syncHarness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = testDispatcher,
+            accountStore = accountStore,
+            documentDao = docDao,
+            preferences = prefs,
+            networkMonitor = netMonitor,
+            assetDownloader = assetDownloader,
+            feedBackend = feedBackend,
+            backendRegistry = registry,
+            prefetchScope = bgScope,
+            screenMetricsProvider = { com.epod.reader.data.DeviceScreenMetricsPx(1080, 2400) },
+        )
+        val vm = ReaderViewModel(
+            accountStore = accountStore,
+            backendRegistry = registry,
+            outboxDao = syncHarness.outboxDao,
+            preferences = prefs,
+            documentDao = docDao,
+            syncCoordinator = syncHarness.syncCoordinator,
+            downloadManager = syncHarness.downloadManager,
+            artworkRepository = syncHarness.artworkRepository,
+            sessionTracker = syncHarness.sessionTracker,
+            pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+            ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
+            nowMs = { DEFAULT_TEST_NOW_MS },
+            networkMonitor = netMonitor,
+        )
+        try {
+            advanceUntilIdle()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
+
+            // 1. Unmetered Wi-Fi transitions false -> true -> triggers WIFI_RECONNECT mono image prefetch
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            advanceUntilIdle()
+            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
+
+            // 2. setNonEInkMode(true) -> triggers MODE_SWITCH color image prefetch
+            vm.setNonEInkMode(true)
+            advanceUntilIdle()
+            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = true))
+        } finally {
+            bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
 }

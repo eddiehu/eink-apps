@@ -27,6 +27,7 @@ internal class CatalogReconciler(
 
     fun isExpiredFeedArticle(entity: ReaderDocumentEntity, cutoffMs: Long): Boolean {
         if (!entity.isArticle || entity.location != DocumentLocations.FEED) return false
+        if (!entity.isSeen) return false
         if (cutoffMs <= 0L) return false
         return entity.feedPublishedAtMs < cutoffMs && entity.addedAtMs < cutoffMs
     }
@@ -144,6 +145,9 @@ internal class CatalogReconciler(
             if (id in remoteIdsSeen) {
                 return@mapNotNull null
             }
+            if (tabSlot == TabSlot.FEED && authUnread != null && local.remoteId in authUnread) {
+                return@mapNotNull null
+            }
             if (tabSlot == TabSlot.FEED &&
                 fullSyncFeedQueryCutoffMs != null &&
                 localLocation == NormalizedArticleLocation.FEED
@@ -205,10 +209,17 @@ internal class CatalogReconciler(
                     authStarred != null -> local.remoteId in authStarred
                     else -> local.isFavorite
                 }
+                val resolvedSeenAtMs = when {
+                    !resolvedSeen -> 0L
+                    local.isSeen && local.seenAtMs > 0L -> local.seenAtMs
+                    !local.isSeen -> nowMs()
+                    else -> maxOf(local.feedPublishedAtMs, local.addedAtMs)
+                }
                 if (transitionedToArchive) {
                     prunedContentDocIds.add(id)
                 }
                 if (resolvedSeen != local.isSeen ||
+                    resolvedSeenAtMs != local.seenAtMs ||
                     resolvedFavorite != local.isFavorite ||
                     resolvedLocation != local.location
                 ) {
@@ -216,6 +227,7 @@ internal class CatalogReconciler(
                         local.copy(
                             location = resolvedLocation,
                             isSeen = resolvedSeen,
+                            seenAtMs = resolvedSeenAtMs,
                             isFavorite = resolvedFavorite,
                             isDownloaded = if (transitionedToArchive) false else local.isDownloaded,
                             localContentPath = if (transitionedToArchive) null else local.localContentPath,
@@ -375,6 +387,14 @@ internal class CatalogReconciler(
             ?: local?.feedPublishedAtMs?.takeIf { it > 0L }
             ?: addedMs
 
+        val resolvedSeenAtMs = when {
+            !resolvedSeen -> 0L
+            local != null && local.isSeen && local.seenAtMs > 0L -> local.seenAtMs
+            remote.seenAtMs > 0L -> remote.seenAtMs
+            local != null && !local.isSeen -> nowMs()
+            else -> maxOf(feedPublishedMs, addedMs)
+        }
+
         val resolvedSummary = PlainTextSanitizer.sanitizeSummary(remote.summary)
             .ifEmpty { PlainTextSanitizer.sanitizeSummary(local?.summary) }
 
@@ -462,6 +482,7 @@ internal class CatalogReconciler(
             localContentPath = if (keepLocalContent) local?.localContentPath else null,
             isDownloaded = keepLocalContent,
             isSeen = resolvedSeen,
+            seenAtMs = resolvedSeenAtMs,
             readingProgress = resolvedProgress,
             lastReadAtMs = lastReadMs,
             remoteUpdatedAtMs = maxOf(remoteUpdatedMs, local?.remoteUpdatedAtMs ?: 0L),

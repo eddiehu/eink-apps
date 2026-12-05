@@ -58,6 +58,8 @@ internal class SyncMutationDelegate(
     private val onAllTabsDisconnected: (() -> Unit)?,
     private val faviconCacheRepository: FaviconCacheRepository? = null,
     private val activeFaviconPrefetchJobs: ConcurrentHashMap<TabSlot, Job> = ConcurrentHashMap(),
+    private val onFeedUnseenConsumed: (() -> Unit)? = null,
+    private val onFeedBackfillInvalidate: (() -> Unit)? = null,
 ) {
     suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
         val callerEpoch = tabEpochs.getValue(tab).get()
@@ -175,6 +177,7 @@ internal class SyncMutationDelegate(
         if (candidateIds.isEmpty() && !flushImmediately) return
 
         withContext(ioDispatcher) {
+            var idsMarkedCount = 0
             val shouldFlush = outboxDbMutex.withLock {
                 if (!isTabBoundToAccount(TabSlot.FEED, callerEpoch, accountId)) return@withLock false
                 var flushNeeded = false
@@ -200,7 +203,7 @@ internal class SyncMutationDelegate(
                     }
                     if (idsToMark.isNotEmpty()) {
                         val now = nowMs()
-                        documentDao.updateSeenState(idsToMark, isSeen = true)
+                        documentDao.updateSeenState(idsToMark, isSeen = true, seenAtMs = now)
                         outboxDao.deleteByDocsAndTypesForTab(
                             tabSlot = TabSlot.FEED.name,
                             docIds = idsToMark,
@@ -218,12 +221,16 @@ internal class SyncMutationDelegate(
                                 )
                             },
                         )
+                        idsMarkedCount = idsToMark.size
                         flushNeeded = true
                     } else {
                         flushNeeded = tabOutbox.isNotEmpty()
                     }
                 }
                 flushNeeded
+            }
+            if (idsMarkedCount > 0) {
+                onFeedUnseenConsumed?.invoke()
             }
             if (flushImmediately && shouldFlush) {
                 flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
@@ -248,6 +255,7 @@ internal class SyncMutationDelegate(
                 documentDao.upsert(
                     existing.copy(
                         isSeen = false,
+                        seenAtMs = 0L,
                         readingProgress = 0f,
                     ),
                 )
@@ -289,6 +297,7 @@ internal class SyncMutationDelegate(
                         location = DocumentLocations.ARCHIVE,
                         readingProgress = 1f,
                         isSeen = true,
+                        seenAtMs = if (existing.isSeen && existing.seenAtMs > 0L) existing.seenAtMs else now,
                         isDownloaded = false,
                         localContentPath = null,
                         lastReadAtMs = now,
@@ -324,18 +333,27 @@ internal class SyncMutationDelegate(
         val laterEpoch = tabEpochs.getValue(TabSlot.LATER).get()
 
         withContext(ioDispatcher) {
+            var consumedFeedUnseen = false
             val updated = outboxDbMutex.withLock {
                 if (!isTabBoundToAccount(TabSlot.LATER, laterEpoch, laterAccountId)) return@withLock null
                 val existing = documentDao.getById(cleanId) ?: return@withLock null
                 val now = nowMs()
                 val hasValidLocal = downloadManager.hasValidLocalContent(existing)
                 val wasFeed = existing.location == DocumentLocations.FEED
+                consumedFeedUnseen = wasFeed && !existing.isSeen
+                val nextSeen = if (wasFeed) true else existing.isSeen
+                val nextSeenAtMs = when {
+                    !nextSeen -> 0L
+                    existing.isSeen && existing.seenAtMs > 0L -> existing.seenAtMs
+                    else -> now
+                }
                 val next = existing.copy(
                     tabSlot = TabSlot.LATER.name,
                     providerId = laterAccount.provider.id,
                     accountId = laterAccount.id.value,
                     location = DocumentLocations.LATER,
-                    isSeen = if (wasFeed) true else existing.isSeen,
+                    isSeen = nextSeen,
+                    seenAtMs = nextSeenAtMs,
                     isDownloaded = hasValidLocal,
                     localContentPath = if (hasValidLocal) existing.localContentPath else null,
                     addedAtMs = existing.addedAtMs.takeIf { it > 0L } ?: now,
@@ -374,6 +392,9 @@ internal class SyncMutationDelegate(
                 next
             } ?: return@withContext
 
+            if (consumedFeedUnseen) {
+                onFeedUnseenConsumed?.invoke()
+            }
             if (isTabValid(TabSlot.LATER, laterEpoch, laterAccountId) &&
                 !downloadManager.hasValidLocalContent(updated) &&
                 networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
@@ -818,6 +839,9 @@ internal class SyncMutationDelegate(
     ) {
         val prevAccountId = accountStore.bindingFor(tab)
         tabEpochs.getValue(tab).incrementAndGet()
+        if (tab == TabSlot.FEED) {
+            onFeedBackfillInvalidate?.invoke()
+        }
         downloadManager.invalidateTabDownloads(tab)
         activeTabJobs.remove(tab)?.cancel()
         activeFaviconPrefetchJobs.remove(tab)?.cancel()

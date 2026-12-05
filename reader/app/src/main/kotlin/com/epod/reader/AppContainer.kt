@@ -40,6 +40,7 @@ import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.readDeviceScreenMetricsPx
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.PageLayoutEngine
 import java.io.File
@@ -175,7 +176,16 @@ class AppContainer(context: Context) {
                 net.isConnected && (!appPreferences.wifiOnlyDownloadsFlow.value || net.isUnmeteredWifi)
             },
             faviconCacheRepository = faviconCacheRepository,
+            screenMetricsProvider = { deviceScreenMetrics },
+            canUpgradeFeedImagesOnWifi = {
+                val net = networkMonitor.networkStateFlow.value
+                net.isConnected && net.isUnmeteredWifi
+            },
         )
+    }
+
+    private val deviceScreenMetrics by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        readDeviceScreenMetricsPx(appContext)
     }
 
     val layoutMeasurer: AndroidStaticLayoutMeasurer by lazy {

@@ -51,6 +51,7 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_5_6,
                 ReaderDatabase.MIGRATION_6_7,
                 ReaderDatabase.MIGRATION_7_8,
+                ReaderDatabase.MIGRATION_8_9,
             )
             .build()
         return db to executor
@@ -896,6 +897,126 @@ class ReaderDatabaseSqliteTest {
                 listOf("arch_older_saved_recent", "arch_newer_saved_older_activity"),
                 archiveIds,
             )
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun migration_v8ToV9_backfillsSeenAtMsAndRssFeedUnseenOrderedAndUpdateSeenStateRespectSeenAtMs() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v8_v9.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        providerId TEXT NOT NULL DEFAULT 'readwise',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        remoteId TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        summary TEXT NOT NULL DEFAULT '',
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        charCount INTEGER NOT NULL DEFAULT 0,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        isSeen INTEGER NOT NULL DEFAULT 0,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        feedPublishedAtMs INTEGER NOT NULL DEFAULT 0,
+                        sortTimestampMs INTEGER NOT NULL,
+                        sourceUrl TEXT,
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        tagsJson TEXT NOT NULL DEFAULT '[]',
+                        seriesName TEXT NOT NULL DEFAULT '',
+                        seriesIndex REAL,
+                        seriesMetadataScanned INTEGER NOT NULL DEFAULT 0,
+                        isFullTextFetched INTEGER NOT NULL DEFAULT 1,
+                        extractedContentUrl TEXT,
+                        feedId TEXT,
+                        feedHomeUrl TEXT,
+                        sourceIconUrl TEXT
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_sortTimestampMs` ON `reader_documents` (`tabSlot`, `kind`, `location`, `sortTimestampMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_feedPublishedAtMs_id` ON `reader_documents` (`tabSlot`, `kind`, `location`, `feedPublishedAtMs`, `id`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_accountId` ON `reader_documents` (`tabSlot`, `accountId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_readwiseBookId` ON `reader_documents` (`readwiseBookId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_accountId_remoteId` ON `reader_documents` (`accountId`, `remoteId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_tabSlot_createdAtMs` ON `sync_outbox` (`tabSlot`, `createdAtMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_docId` ON `sync_outbox` (`docId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_createdAtMs` ON `sync_outbox` (`createdAtMs`)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, tabSlot, providerId, accountId, remoteId, kind, location, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, isDownloaded, isSeen, readingProgress,
+                        lastReadAtMs, remoteUpdatedAtMs, addedAtMs, feedPublishedAtMs, sortTimestampMs, isFullTextFetched
+                    ) VALUES
+                        ('v8_seen_old', 'FEED', 'feedbin', 'fb_1', '1', 'ARTICLE', 'feed', 'Seen Old', '', 'Feed', 100, 1, 0, 0, 1, 0.0, 5000, 3000, 3000, 7000, 5000, 1),
+                        ('v8_unseen_new', 'FEED', 'feedbin', 'fb_1', '2', 'ARTICLE', 'feed', 'Unseen New', '', 'Feed', 100, 1, 0, 0, 0, 0.0, 0, 9000, 9000, 8000, 9000, 0),
+                        ('v8_unseen_old_ft', 'FEED', 'greader', 'gr_1', '3', 'ARTICLE', 'feed', 'Unseen Old FT', '', 'Feed', 100, 1, 0, 0, 0, 0.0, 0, 2000, 2000, 1000, 2000, 1),
+                        ('v8_unseen_rw', 'FEED', 'readwise', 'rw_1', '4', 'ARTICLE', 'feed', 'Readwise Unseen', '', 'RW', 100, 1, 0, 0, 0, 0.0, 0, 1000, 1000, 500, 1000, 1)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 8")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            assertEquals(7_000L, docDao.getById("v8_seen_old")!!.seenAtMs)
+            assertEquals(0L, docDao.getById("v8_unseen_new")!!.seenAtMs)
+
+            // getRssFeedUnseenOrdered excludes readwise and orders isFullTextFetched DESC, feedPublishedAtMs ASC, id ASC
+            assertEquals(
+                listOf("v8_unseen_old_ft", "v8_unseen_new"),
+                docDao.getRssFeedUnseenOrdered().map { it.id },
+            )
+            assertEquals(
+                listOf("1", "2"),
+                docDao.getRemoteIdsForTabAndAccount("FEED", "fb_1").sorted(),
+            )
+
+            // updateSeenState preserves existing seenAtMs > 0 when marking seen, and resets to 0 when marking unseen
+            docDao.updateSeenState(listOf("v8_seen_old", "v8_unseen_new"), isSeen = true, seenAtMs = 99_000L)
+            assertEquals(7_000L, docDao.getById("v8_seen_old")!!.seenAtMs)
+            assertEquals(99_000L, docDao.getById("v8_unseen_new")!!.seenAtMs)
+
+            docDao.updateSeenState(listOf("v8_unseen_new"), isSeen = false, seenAtMs = 123L)
+            val reverted = docDao.getById("v8_unseen_new")!!
+            assertFalse(reverted.isSeen)
+            assertEquals(0L, reverted.seenAtMs)
         } finally {
             db.close()
             executor.shutdownNow()

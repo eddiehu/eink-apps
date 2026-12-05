@@ -417,6 +417,7 @@ fun testNormalizedDocument(
     isFullTextContent: Boolean = true,
     extractedContentUrl: String? = null,
     isSeen: Boolean = false,
+    seenAtMs: Long = 0L,
     readingProgress: Float = 0f,
     isFavorite: Boolean = false,
     remoteUpdatedAtMs: Long = 0L,
@@ -443,6 +444,7 @@ fun testNormalizedDocument(
     isFullTextContent = isFullTextContent,
     extractedContentUrl = extractedContentUrl,
     isSeen = isSeen,
+    seenAtMs = seenAtMs,
     readingProgress = readingProgress,
     isFavorite = isFavorite,
     remoteUpdatedAtMs = remoteUpdatedAtMs,
@@ -498,12 +500,13 @@ fun testNormalizedBook(
     opaqueTagsJson = opaqueTagsJson,
 )
 
-class FakeAssetDownloader(
+open class FakeAssetDownloader(
     val binaryAssets: MutableMap<String, ByteArray> = mutableMapOf(),
     val streamProviders: MutableMap<String, () -> InputStream> = mutableMapOf(),
     val failDownloadStatusByUrl: MutableMap<String, Int> = mutableMapOf(),
     var fetchRangeHandler: (suspend (url: String, rangeHeader: String, maxBytes: Int, account: AccountRecord?, includeAuth: Boolean) -> RangeBytesResult?)? = null,
     var serveRangeFromBinaryAssets: Boolean = false,
+    var onStreamHook: (suspend (String) -> Unit)? = null,
 ) : AssetDownloader {
     val lastFetchIncludeAuthByUrl = HashMap<String, Boolean>()
     val lastFetchAccountByUrl = HashMap<String, AccountRecord?>()
@@ -572,6 +575,7 @@ class FakeAssetDownloader(
         lastFetchIncludeAuthByUrl[url] = includeAccountAuthIfSameOrigin
         lastFetchAccountByUrl[url] = account
         lastFetchAcceptHeaderByUrl[url] = acceptHeader
+        onStreamHook?.invoke(url)
         val rawStream = streamProviders[url]?.invoke()
             ?: binaryAssets[url]?.inputStream()
             ?: throw BackendException.PermanentProtocol(404, "Not found: $url")
@@ -738,6 +742,7 @@ open class FakeFeedBackend(
         val feedWindowCutoffMs: Long,
         val syncCycleId: String?,
         val sharedMinWatermark: String?,
+        val knownLocalFeedRemoteIds: Set<String> = emptySet(),
     )
 
     val syncCalls = ArrayList<FeedSyncCall>()
@@ -745,6 +750,9 @@ open class FakeFeedBackend(
     val favoriteCalls = ArrayList<Triple<String, Boolean, String>>()
     val progressUpdates = ArrayList<Pair<String, Float>>()
     val fetchFullArticleCalls = ArrayList<Pair<String, String?>>()
+    val fetchArticlesByIdsCalls = ArrayList<List<String>>()
+    var chunkSizeForOnHtmlChunk: Int = 100
+    var filterKnownLocalUnread: Boolean = false
 
     override suspend fun syncFeed(
         account: AccountRecord,
@@ -755,6 +763,8 @@ open class FakeFeedBackend(
         sharedMinWatermark: String?,
         includeRawBookUrlsInDelta: Boolean,
         onProgress: ((loaded: Int, total: Int) -> Unit)?,
+        knownLocalFeedRemoteIds: Set<String>,
+        onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
     ): BackendSyncResult<NormalizedDocument> {
         syncCalls.add(
             FeedSyncCall(
@@ -764,6 +774,7 @@ open class FakeFeedBackend(
                 feedWindowCutoffMs = feedWindowCutoffMs,
                 syncCycleId = syncCycleId,
                 sharedMinWatermark = sharedMinWatermark,
+                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
             ),
         )
         onSyncFeedHook?.invoke(account, syncState, forceFullSync, feedWindowCutoffMs)
@@ -772,20 +783,33 @@ open class FakeFeedBackend(
         val updatedAfterMs = syncState?.lastSyncWatermark
             ?.takeIf { !forceFullSync }
             ?.let(IsoTimestamps::parseEpochMs) ?: 0L
-        val filtered = if (updatedAfterMs <= 0L) {
+        val baseFiltered = if (updatedAfterMs <= 0L) {
             feedDocs
         } else {
             feedDocs.filter { it.remoteUpdatedAtMs <= 0L || it.remoteUpdatedAtMs >= updatedAfterMs }
+        }
+        val filtered = if (filterKnownLocalUnread && knownLocalFeedRemoteIds.isNotEmpty()) {
+            baseFiltered.filterNot { !it.isSeen && it.remoteId in knownLocalFeedRemoteIds }
+        } else {
+            baseFiltered
         }
         val batch = if (updatedAfterMs <= 0L) {
             paginateFakeNormalized(filtered, feedPageSize, cursor = null, invalidCursors = invalidCursors)
         } else {
             RemotePageBatch(items = filtered, nextCursor = null, reportedTotal = filtered.size)
         }
+        val returnedItems = if (onHtmlChunk != null) {
+            for (chunk in batch.items.chunked(chunkSizeForOnHtmlChunk.coerceAtLeast(1))) {
+                onHtmlChunk(chunk)
+            }
+            batch.items.map { if (it.htmlContent != null) it.copy(htmlContent = null) else it }
+        } else {
+            batch.items
+        }
         onProgress?.invoke(batch.items.size, batch.reportedTotal)
         val isAuthoritative = authoritativeFeedInResult ?: forceFullSync
         return BackendSyncResult(
-            items = batch.items,
+            items = returnedItems,
             deletedOrMovedOutRemoteIds = deletedOrMovedOutIds,
             authoritativeLocations = if (isAuthoritative) setOf(NormalizedArticleLocation.FEED) else emptySet(),
             nextHistoryCursor = batch.nextCursor,
@@ -856,6 +880,20 @@ open class FakeFeedBackend(
             throw BackendException.TransientServer(503, "Offline")
         }
         return docById[remoteId] ?: feedDocs.firstOrNull { it.remoteId == remoteId }
+    }
+
+    override suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> {
+        fetchArticlesByIdsCalls.add(remoteIds.toList())
+        return remoteIds.mapNotNull { remoteId ->
+            if (remoteId in deletedRemoteIds || remoteId in failFetchIds) {
+                null
+            } else {
+                docById[remoteId] ?: feedDocs.firstOrNull { it.remoteId == remoteId }
+            }
+        }
     }
 
     override suspend fun fetchFullArticleHtml(

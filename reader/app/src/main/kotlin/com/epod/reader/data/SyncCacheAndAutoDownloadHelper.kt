@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.api.capabilitiesFor
@@ -56,6 +57,53 @@ internal class SyncCacheAndAutoDownloadHelper(
         doc.tabSlot == TabSlot.FEED.name &&
             doc.providerId != ProviderType.READWISE.id
 
+    fun effectiveRssSeenBaselineMs(doc: ReaderDocumentEntity): Long =
+        doc.seenAtMs.takeIf { it > 0L }
+            ?: maxOf(doc.lastReadAtMs, doc.addedAtMs, doc.feedPublishedAtMs)
+
+    fun computeAllowedRssFeedHtmlIds(
+        upserts: List<ReaderDocumentEntity>,
+        existingById: Map<String, ReaderDocumentEntity>,
+        removedIds: Collection<String>,
+        preloadedIds: Set<String>,
+        syncStartedMs: Long,
+    ): Set<String> {
+        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+        val removedSet = removedIds.toHashSet()
+        val upsertIds = upserts.mapTo(HashSet(upserts.size)) { it.id }
+        val unseenCandidates = ArrayList<ReaderDocumentEntity>()
+        val allowedSeenIds = HashSet<String>()
+
+        fun considerDoc(doc: ReaderDocumentEntity, hasCandidateContent: Boolean) {
+            if (!isRssFeedHtmlBudgetDoc(doc) || isPinnedDocument(doc) || !hasCandidateContent) return
+            if (doc.isSeen) {
+                if (effectiveRssSeenBaselineMs(doc) >= rssTtlCutoffMs) {
+                    allowedSeenIds.add(doc.id)
+                }
+            } else {
+                unseenCandidates.add(doc)
+            }
+        }
+
+        for (doc in existingById.values) {
+            if (doc.id !in removedSet && doc.id !in upsertIds) {
+                considerDoc(doc, hasCandidateContent = doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
+            }
+        }
+        for (doc in upserts) {
+            considerDoc(
+                doc,
+                hasCandidateContent = doc.id in preloadedIds || doc.isDownloaded || !doc.localContentPath.isNullOrBlank(),
+            )
+        }
+
+        val allowedUnseenIds = unseenCandidates
+            .sortedWith(RSS_UNSEEN_ORDER_COMPARATOR)
+            .take(MAX_CACHED_RSS_FEED_HTML_DOCS)
+            .mapTo(HashSet()) { it.id }
+        return allowedUnseenIds + allowedSeenIds
+    }
+
     suspend fun persistPreloadedInlineHtmlBatch(
         tab: TabSlot,
         callerEpoch: Long,
@@ -73,33 +121,13 @@ internal class SyncCacheAndAutoDownloadHelper(
 
         val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
         val allowedRssFeedIds: Set<String>? = if (tab == TabSlot.FEED && applyRssFeedBudgetSlice) {
-            val removedSet = removedIds.toHashSet()
-            val entityIds = entities.mapTo(HashSet(entities.size)) { it.id }
-            val candidates = ArrayList<ReaderDocumentEntity>()
-            for (doc in existingById.values) {
-                if (doc.id !in removedSet &&
-                    doc.id !in entityIds &&
-                    isRssFeedHtmlBudgetDoc(doc) &&
-                    !isPinnedDocument(doc) &&
-                    (doc.isDownloaded || !doc.localContentPath.isNullOrBlank()) &&
-                    maxOf(doc.lastReadAtMs, doc.addedAtMs) >= rssTtlCutoffMs
-                ) {
-                    candidates.add(doc)
-                }
-            }
-            for (doc in entities) {
-                if (isRssFeedHtmlBudgetDoc(doc) &&
-                    !isPinnedDocument(doc) &&
-                    maxOf(doc.lastReadAtMs, doc.addedAtMs) >= rssTtlCutoffMs &&
-                    (preloadedHtmlById.containsKey(doc.id) || doc.isDownloaded || !doc.localContentPath.isNullOrBlank())
-                ) {
-                    candidates.add(doc)
-                }
-            }
-            candidates
-                .sortedWith(RSS_EVICTION_PRIORITY_COMPARATOR)
-                .take(MAX_CACHED_RSS_FEED_HTML_DOCS)
-                .mapTo(HashSet()) { it.id }
+            computeAllowedRssFeedHtmlIds(
+                upserts = entities,
+                existingById = existingById,
+                removedIds = removedIds,
+                preloadedIds = preloadedHtmlById.keys,
+                syncStartedMs = syncStartedMs,
+            )
         } else {
             null
         }
@@ -113,8 +141,9 @@ internal class SyncCacheAndAutoDownloadHelper(
             if (existingLocal?.isFullTextFetched == true && !isFullText) {
                 continue
             }
-            if (isRssFeedHtmlBudgetDoc(entity) && !isPinnedDocument(entity)) {
-                if (maxOf(entity.lastReadAtMs, entity.addedAtMs) < rssTtlCutoffMs) {
+            val isRssDoc = isRssFeedHtmlBudgetDoc(entity)
+            if (isRssDoc && !isPinnedDocument(entity)) {
+                if (entity.isSeen && effectiveRssSeenBaselineMs(entity) < rssTtlCutoffMs) {
                     continue
                 }
                 if (allowedRssFeedIds != null && entity.id !in allowedRssFeedIds) {
@@ -125,7 +154,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                 existingLocal.isDownloaded &&
                 downloadManager.hasValidLocalContent(existingLocal) &&
                 !(isFullText && !existingLocal.isFullTextFetched) &&
-                (entity.location == DocumentLocations.LATER || existingLocal.remoteUpdatedAtMs >= entity.remoteUpdatedAtMs)
+                (isRssDoc || entity.location == DocumentLocations.LATER || existingLocal.remoteUpdatedAtMs >= entity.remoteUpdatedAtMs)
             ) {
                 continue
             }
@@ -166,12 +195,20 @@ internal class SyncCacheAndAutoDownloadHelper(
                     continue
                 }
                 val files = runCatching {
-                    downloadManager.prepareInlineArticleFiles(
-                        doc = item.entity,
-                        rawHtmlContent = item.rawHtml,
-                        isFullText = item.isFullText,
-                        downloadInlineImages = item.downloadInlineImages,
-                    )
+                    if (tab == TabSlot.FEED && isRssFeedHtmlBudgetDoc(item.entity)) {
+                        downloadManager.prepareRawInlineHtmlFile(
+                            doc = item.entity,
+                            rawHtmlContent = item.rawHtml,
+                            isFullText = item.isFullText,
+                        )
+                    } else {
+                        downloadManager.prepareInlineArticleFiles(
+                            doc = item.entity,
+                            rawHtmlContent = item.rawHtml,
+                            isFullText = item.isFullText,
+                            downloadInlineImages = item.downloadInlineImages,
+                        )
+                    }
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 if (files != null) {
                     prepared.add(files)
@@ -236,13 +273,21 @@ internal class SyncCacheAndAutoDownloadHelper(
 
             val candidatesToPrune = ArrayList<String>()
 
-            // Partition 1: RSS-inline FEED articles (Feedbin / GReader) -> 500 docs / 14d TTL
+            // Partition 1: RSS-inline FEED articles (Feedbin / GReader):
+            //  - Unseen docs: indefinite TTL, ordered oldest-first (isFullTextFetched DESC, feedPublishedAtMs ASC, id ASC), capped at 1,000 HTML (+ ~300 images)
+            //  - Seen docs: 3d TTL from seenAtMs independently of the 1,000 unseen slots
             val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
             val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
-                .sortedWith(RSS_EVICTION_PRIORITY_COMPARATOR)
-            for ((index, doc) in rssDocs.withIndex()) {
-                val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
-                if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS || activityMs < rssTtlCutoffMs) {
+            val rssUnseenDocs = rssDocs
+                .filter { !it.isSeen }
+                .sortedWith(RSS_UNSEEN_ORDER_COMPARATOR)
+            for ((index, doc) in rssUnseenDocs.withIndex()) {
+                if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS) {
+                    candidatesToPrune.add(doc.id)
+                }
+            }
+            for (doc in rssDocs) {
+                if (doc.isSeen && effectiveRssSeenBaselineMs(doc) < rssTtlCutoffMs) {
                     candidatesToPrune.add(doc.id)
                 }
             }
@@ -258,6 +303,21 @@ internal class SyncCacheAndAutoDownloadHelper(
                 val activityMs = maxOf(doc.lastReadAtMs, doc.addedAtMs)
                 if (index >= MAX_UNPINNED_CACHED_DOCS || activityMs < standardTtlCutoffMs) {
                     candidatesToPrune.add(doc.id)
+                }
+            }
+
+            val prunedSet = candidatesToPrune.toHashSet()
+            val survivingUnseenRss = rssUnseenDocs.filter { it.id !in prunedSet }
+            val imageOnlyToPrune = ArrayList<String>()
+            val existingImageStems = downloadManager.existingArticleImageDirStems()
+            if (existingImageStems.isNotEmpty() && survivingUnseenRss.size > MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS) {
+                for ((index, doc) in survivingUnseenRss.withIndex()) {
+                    if (index >= MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS &&
+                        doc.lastReadAtMs == 0L &&
+                        SafeKey.toSafeFileStem(doc.id) in existingImageStems
+                    ) {
+                        imageOnlyToPrune.add(doc.id)
+                    }
                 }
             }
 
@@ -277,6 +337,19 @@ internal class SyncCacheAndAutoDownloadHelper(
                         .map { it.id }
                     if (recheckedIds.isNotEmpty()) {
                         documentDao.resetUnpinnedDownloadStateByIds(recheckedIds)
+                    }
+                }
+            }
+
+            if (imageOnlyToPrune.isNotEmpty()) {
+                for (chunk in imageOnlyToPrune.distinct().chunked(EVICTION_BATCH_SIZE)) {
+                    val safeDocIds = outboxDbMutex.withLock {
+                        documentDao.getByIds(chunk)
+                            .filter { !isPinnedDocument(it) && !it.isSeen && it.lastReadAtMs == 0L }
+                            .map { it.id }
+                    }
+                    for (docId in safeDocIds) {
+                        downloadManager.deleteArticleImagesOnly(docId)
                     }
                 }
             }
@@ -645,16 +718,18 @@ internal class SyncCacheAndAutoDownloadHelper(
         const val FEED_SYNC_WINDOW_MS = 30L * 24L * 3_600_000L
         const val UNPINNED_CACHE_TTL_MS = 7L * 24L * 3_600_000L
         const val MAX_UNPINNED_CACHED_DOCS = 25
-        const val RSS_FEED_CACHE_TTL_MS = 14L * 24L * 3_600_000L
-        const val MAX_CACHED_RSS_FEED_HTML_DOCS = 500
+        const val RSS_FEED_CACHE_TTL_MS = 3L * 24L * 3_600_000L
+        const val MAX_CACHED_RSS_FEED_HTML_DOCS = 1_000
+        const val RSS_FEED_UNSEEN_HTML_LOW_WATER = 800
+        const val MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS = 300
+        const val RSS_FEED_UNSEEN_IMAGE_LOW_WATER = 200
         private const val INLINE_HTML_BATCH_SIZE = 32
         private const val METADATA_BATCH_SIZE = 25
         private const val EVICTION_BATCH_SIZE = 500
 
-        private val RSS_EVICTION_PRIORITY_COMPARATOR =
+        internal val RSS_UNSEEN_ORDER_COMPARATOR =
             compareByDescending<ReaderDocumentEntity> { it.isFullTextFetched }
-                .thenBy { it.isSeen }
-                .thenByDescending { maxOf(it.lastReadAtMs, it.addedAtMs) }
+                .thenBy { it.feedPublishedAtMs }
                 .thenBy { it.id }
     }
 }

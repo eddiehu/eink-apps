@@ -42,6 +42,7 @@ data class NormalizedDocument(
     val isFullTextContent: Boolean = false,
     val extractedContentUrl: String? = null,
     val isSeen: Boolean = false,
+    val seenAtMs: Long = 0L,
     val readingProgress: Float = 0f,
     val isFavorite: Boolean = false,
     val remoteUpdatedAtMs: Long = 0L,

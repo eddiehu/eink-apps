@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -145,5 +147,48 @@ class MonochromeArtworkAndHeaderSnifferTest {
         vp8x[24] = 0xFF.toByte(); vp8x[25] = 0x03; vp8x[26] = 0x00
         vp8x[27] = 0xFF.toByte(); vp8x[28] = 0x02; vp8x[29] = 0x00
         assertEquals(1024 to 768, ImageHeaderSniffer.sniffBytes(vp8x))
+    }
+
+    @Test
+    fun `MonochromeArtworkCache strips preview suffixes before full-res suffixes`() {
+        assertEquals(".sm.v2.png", MonochromeArtworkCache.PREVIEW_PNG_SUFFIX)
+        assertEquals(".sm.color.png", MonochromeArtworkCache.COLOR_PREVIEW_PNG_SUFFIX)
+        assertEquals(".v2.png", MonochromeArtworkCache.PNG_SUFFIX)
+        assertEquals(".color.png", MonochromeArtworkCache.COLOR_PNG_SUFFIX)
+
+        val dir = Files.createTempDirectory("artwork_cache_suffix_test").toFile()
+        try {
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                bitmapDecoder = { null },
+            )
+            assertEquals(".sm.v2.png", cache.previewSuffixFor(colorMode = false))
+            assertEquals(".sm.color.png", cache.previewSuffixFor(colorMode = true))
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.sm.v2.png"))
+        assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.sm.color.png"))
+        assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.v2.png"))
+        assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.color.png"))
+        assertFalse(MonochromeArtworkCache.isTranscodedPngName("hero.png"))
+
+        assertEquals("hero", MonochromeArtworkCache.stripTranscodedPngSuffix("hero.sm.v2.png"))
+        assertEquals("hero", MonochromeArtworkCache.stripTranscodedPngSuffix("hero.sm.color.png"))
+        assertEquals("hero", MonochromeArtworkCache.stripTranscodedPngSuffix("hero.v2.png"))
+        assertEquals("hero", MonochromeArtworkCache.stripTranscodedPngSuffix("hero.color.png"))
+        assertNull(MonochromeArtworkCache.stripTranscodedPngSuffix("hero.png"))
+    }
+
+    @Test
+    fun `compressed monochrome and color helpers validate headers and reject corrupt bytes`() {
+        assertEquals(80, MonochromeLuminanceConverter.PREVIEW_IMAGE_JPEG_QUALITY)
+        val gif = "GIF89a".toByteArray(StandardCharsets.US_ASCII) +
+            byteArrayOf(0x80.toByte(), 0x02, 0xE0.toByte(), 0x01)
+        assertNotNull(MonochromeLuminanceConverter.transcodeToCompressedMonochrome(gif, 480, 720))
+        assertNotNull(MonochromeLuminanceConverter.transcodeToCompressedColor(gif, 640, 960, quality = 75))
+        assertNull(MonochromeLuminanceConverter.transcodeToCompressedMonochrome(byteArrayOf(1, 2, 3), 480, 720))
+        assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(byteArrayOf(1, 2, 3), 640, 960))
     }
 }

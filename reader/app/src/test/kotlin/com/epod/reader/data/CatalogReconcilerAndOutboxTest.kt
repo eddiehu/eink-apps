@@ -2474,4 +2474,159 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun reconciler_unseenFeedArticlesHaveIndefiniteTtl_resolvesSeenAtMsAndPreservesAuthUnreadOnFullSync() = runTest {
+        val now = 2_000_000_000_000L
+        val tempReconcileDir = Files.createTempDirectory("reconcile_seen_ttl").toFile()
+        try {
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempReconcileDir, "files").apply { mkdirs() },
+                cacheRootDir = File(tempReconcileDir, "cache").apply { mkdirs() },
+                assetDownloader = com.epod.reader.testutil.FakeAssetDownloader(),
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = MonochromeArtworkRepository(
+                    coversDir = File(tempReconcileDir, "covers").apply { mkdirs() },
+                    assetDownloader = com.epod.reader.testutil.FakeAssetDownloader(),
+                ),
+            )
+            val reconciler = CatalogReconciler(downloadManager = dm, nowMs = { now })
+            val account = AccountRecord(
+                id = AccountId("fb_seen_ttl"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "Feedbin",
+                credentials = AuthCredentials.FeedbinBasic("u@e.com", "pw"),
+            )
+            val existingUnseenOldId = buildLocalDocId(account, "unseen_old")
+            val existingUnseenReadRemoteId = buildLocalDocId(account, "unseen_now_read")
+            val existingSeenWithTsId = buildLocalDocId(account, "already_seen")
+
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = existingUnseenOldId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = account.id.value,
+                        remoteId = "unseen_old",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Old Unseen Kept",
+                        isSeen = false,
+                        seenAtMs = 0L,
+                        addedAtMs = 1_000L,
+                        feedPublishedAtMs = 1_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = existingUnseenReadRemoteId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = account.id.value,
+                        remoteId = "unseen_now_read",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Marked Seen Post-Pass",
+                        isSeen = false,
+                        seenAtMs = 0L,
+                        addedAtMs = 10_000L,
+                        feedPublishedAtMs = 10_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = existingSeenWithTsId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = account.id.value,
+                        remoteId = "already_seen",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Already Seen Preserved",
+                        isSeen = true,
+                        seenAtMs = 777_000L,
+                        addedAtMs = now - 100_000L,
+                        feedPublishedAtMs = now - 100_000L,
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+
+            // 1. isExpiredFeedArticle never expires unseen FEED items regardless of cutoff
+            val unseenOld = docDao.getById(existingUnseenOldId)!!
+            assertFalse(reconciler.isExpiredFeedArticle(unseenOld, cutoffMs = now))
+            assertTrue(reconciler.isExpiredFeedArticle(unseenOld.copy(isSeen = true), cutoffMs = now))
+
+            // 2. Authoritative FEED full sync omitting `unseen_old` (because backend skipped knownLocal) keeps it when remoteId in authUnread!
+            val syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                items = listOf(
+                    testNormalizedDocument(
+                        remoteId = "already_seen",
+                        tabSlot = TabSlot.FEED,
+                        isSeen = true,
+                        seenAtMs = 999_000L, // should NOT overwrite local existing seenAtMs = 777_000L
+                        addedAtMs = now - 100_000L,
+                        publishedAtMs = now - 100_000L,
+                    ),
+                    testNormalizedDocument(
+                        remoteId = "bootstrap_seen",
+                        tabSlot = TabSlot.FEED,
+                        isSeen = true,
+                        seenAtMs = 0L,
+                        addedAtMs = now - 80_000L,
+                        publishedAtMs = now - 50_000L,
+                    ),
+                    testNormalizedDocument(
+                        remoteId = "rw_seen_with_ts",
+                        tabSlot = TabSlot.FEED,
+                        isSeen = true,
+                        seenAtMs = 888_000L,
+                        addedAtMs = now - 90_000L,
+                        publishedAtMs = now - 90_000L,
+                    ),
+                ),
+                authoritativeLocations = setOf(NormalizedArticleLocation.FEED),
+                authoritativeUnreadRemoteIds = setOf("unseen_old", "unseen_now_read"),
+            )
+            reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                tabSlot = TabSlot.FEED,
+                account = account,
+                syncResult = syncResult,
+                feedCutoffMs = now - 30L * 24L * 3_600_000L,
+            )
+
+            // Old unseen item preserved with seenAtMs=0 despite omission from syncResult.items + ancient timestamp
+            val keptUnseen = docDao.getById(existingUnseenOldId)!!
+            assertFalse(keptUnseen.isSeen)
+            assertEquals(0L, keptUnseen.seenAtMs)
+
+            // 3. Incremental sync with authUnread omitting unseen_now_read flips it to isSeen=true with seenAtMs = now
+            reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                tabSlot = TabSlot.FEED,
+                account = account,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = emptyList(),
+                    authoritativeLocations = emptySet(),
+                    authoritativeUnreadRemoteIds = setOf("unseen_old"),
+                ),
+                feedCutoffMs = now - 30L * 24L * 3_600_000L,
+            )
+            val postPassSeen = docDao.getById(existingUnseenReadRemoteId)!!
+            assertTrue(postPassSeen.isSeen)
+            assertEquals(now, postPassSeen.seenAtMs)
+
+            // Already-seen local seenAtMs > 0 preserved
+            assertEquals(777_000L, docDao.getById(existingSeenWithTsId)!!.seenAtMs)
+
+            // Already-seen bootstrap without remote.seenAtMs falls back to max(feedPublishedMs, addedMs)
+            assertEquals(now - 50_000L, docDao.getById(buildLocalDocId(account, "bootstrap_seen"))!!.seenAtMs)
+
+            // remote.seenAtMs > 0 used when available
+            assertEquals(888_000L, docDao.getById(buildLocalDocId(account, "rw_seen_with_ts"))!!.seenAtMs)
+        } finally {
+            tempReconcileDir.deleteRecursively()
+        }
+    }
 }

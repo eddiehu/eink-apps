@@ -180,7 +180,7 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, cap and chunk missing unread IDs, and exclude Pages feed`() = runTest {
+    fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, sort missing unread ascending up to 10k, and exclude Pages feed`() = runTest {
         val account = testAccount()
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":999,"is_authoritative":true}""")
         var fakeNow = 1_704_067_200_000L
@@ -192,7 +192,7 @@ class FeedbinBackendTest {
 
         // 510 unread IDs (1000..1509), plus entry 101 in page 1, entry 102 in page 2, entry 9990 in Pages feed
         val manyUnreadIds = (1000L..1509L).toList() + listOf(101L)
-        val expectedFetchedMissing = (1000L..1509L).sortedDescending().take(500) // 1509 down to 1010
+        val expectedFetchedMissing = (1000L..1509L).sorted() // all 510 ascending (1000..1509)
 
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -222,7 +222,7 @@ class FeedbinBackendTest {
                 """[{"id":102,"feed_id":10,"title":"Read Starred","content":"<p>Body</p>","url":"https://www.example.com/p2","published":"2024-01-01T01:00:00Z"}]""",
             ),
         )
-        // 500 missing unread IDs -> 5 chunks of 100
+        // All 510 missing unread IDs -> 6 chunks (100,100,100,100,100,10)
         for (chunk in expectedFetchedMissing.chunked(100)) {
             val entriesJson = chunk.joinToString(",", "[", "]") { id ->
                 """{"id":$id,"feed_id":10,"title":"Old Unread $id","summary":"Excerpt $id","published":"2023-12-01T00:00:00Z"}"""
@@ -237,16 +237,16 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 1_703_900_000_000L,
         )
 
-        // Check requests: missing chunks were capped at 500 descending & chunked <= 100
-        assertEquals(11, serverRequestCount())
-        val chunkPaths = List(11) { server.takeRequest().path!! }.filter { it.contains("ids=") }
-        assertEquals(5, chunkPaths.size)
-        assertTrue(chunkPaths.first().contains("ids=1509"))
-        assertFalse(chunkPaths.last().contains("1009"))
+        // Check requests: missing chunks fetched ascending & chunked <= 100
+        assertEquals(12, serverRequestCount())
+        val chunkPaths = List(12) { server.takeRequest().path!! }.filter { it.contains("ids=") }
+        assertEquals(6, chunkPaths.size)
+        assertTrue(chunkPaths.first().contains("ids=1000"))
+        assertTrue(chunkPaths.last().contains("ids=1500") && chunkPaths.last().contains("1509"))
 
         // Pages feed (9990) excluded; www.example.com normalized to bare icon host example.com
         assertNull(initial.items.firstOrNull { it.remoteId == "9990" })
-        assertEquals(502, initial.items.size)
+        assertEquals(512, initial.items.size)
         val p1 = initial.items.first { it.remoteId == "101" }
         assertEquals("https://cdn.example.com/favicon.png", p1.sourceIconUrl)
         assertFalse(p1.isSeen)
@@ -258,7 +258,7 @@ class FeedbinBackendTest {
         assertTrue(p2.isFavorite)
         assertTrue(initial.authoritativeUnreadRemoteIds!!.contains("101"))
         assertEquals(setOf("102"), initial.authoritativeStarredRemoteIds)
-        assertEquals(setOf(NormalizedArticleLocation.FEED), initial.truncatedLocations)
+        assertTrue(initial.truncatedLocations.isEmpty())
 
         // Incremental sync uses lastWatermark - 2m and fetches newly unread/starred IDs even if missed by since=
         fakeNow += 300_000L // +5 minutes
@@ -287,9 +287,10 @@ class FeedbinBackendTest {
             syncState = prevState,
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = initial.items.mapTo(HashSet()) { it.remoteId },
         )
-        // Drain exact 6 delta requests (11 initial + 6 delta = 17)
-        assertEquals(17, serverRequestCount())
+        // Drain exact 6 delta requests (12 initial + 6 delta = 18)
+        assertEquals(18, serverRequestCount())
         val deltaPaths = List(6) { server.takeRequest().path!! }
         assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
         assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
@@ -754,6 +755,7 @@ class FeedbinBackendTest {
             ),
             forceFullSync = false,
             feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = unreadIds.mapTo(HashSet()) { it.toString() },
         )
         assertEquals(setOf("6000", "16000"), delta.items.map { it.remoteId }.toSet())
         val deltaReqCount = serverRequestCount() - 5
@@ -1034,5 +1036,118 @@ class FeedbinBackendTest {
         } finally {
             smallServer.shutdown()
         }
+    }
+
+    @Test
+    fun `syncFeed streams 100-item chunks via onHtmlChunk stripping returned htmlContent, respects knownLocalFeedRemoteIds, and fetchArticlesHtmlByIds batches by 100`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_200_000L },
+        )
+
+        val unreadIds = (101L..350L).toList() // 250 unread; 101..200 are already known locally -> 150 missing (2 chunks: 100 + 50)
+        val knownLocal = (101L..200L).map { it.toString() }.toSet()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(unreadIds.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (201L..300L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
+                },
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (301L..350L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
+                },
+            ),
+        )
+
+        val streamedChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
+        val result = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = "2024-01-01T00:00:00Z",
+                backfillCompleted = true,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = knownLocal,
+            onHtmlChunk = { chunk -> streamedChunks.add(chunk) },
+        )
+
+        assertEquals(listOf(100, 50), streamedChunks.map { it.size })
+        assertTrue(streamedChunks.flatten().all { !it.htmlContent.isNullOrBlank() })
+        assertEquals(150, result.items.size)
+        assertTrue(result.items.all { it.htmlContent == null })
+        assertEquals("201", result.items.first().remoteId)
+        assertEquals("350", result.items.last().remoteId)
+
+        // fetchArticlesHtmlByIds fetches >=100 IDs in 100-item chunks
+        val reqCountBefore = serverRequestCount()
+        repeat(reqCountBefore) { server.takeRequest() }
+        val fetchIds = (1L..105L).map { it.toString() }
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (1L..100L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
+                },
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (101L..105L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
+                },
+            ),
+        )
+        val fetched = backend.asFeedBackend().fetchArticlesHtmlByIds(account, fetchIds)
+        assertEquals(105, fetched.size)
+        assertTrue(fetched.all { !it.htmlContent.isNullOrBlank() })
+        assertEquals(reqCountBefore + 2, serverRequestCount())
+
+        // Unread >10_000 caps at 10_000 ascending and flags truncatedLocations = {FEED} on bootstrap
+        val overCapUnreadJson = (1L..10_005L).joinToString(",", "[", "]")
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.startsWith("/v2/subscriptions.json") ->
+                        MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]""")
+                    p.startsWith("/v2/icons.json") -> MockResponse().setResponseCode(200).setBody("[]")
+                    p.startsWith("/v2/unread_entries.json") -> MockResponse().setResponseCode(200).setBody(overCapUnreadJson)
+                    p.startsWith("/v2/starred_entries.json") -> MockResponse().setResponseCode(200).setBody("[]")
+                    p.contains("ids=") -> {
+                        val ids = request.requestUrl!!.queryParameter("ids")!!.split(",")
+                        MockResponse().setResponseCode(200).setBody(
+                            ids.joinToString(",", "[", "]") { id ->
+                                """{"id":$id,"feed_id":10,"title":"E $id"}"""
+                            },
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("[]")
+                }
+            }
+        }
+        val capChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
+        val capRes = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+            onHtmlChunk = { capChunks.add(it) },
+        )
+        assertEquals(setOf(NormalizedArticleLocation.FEED), capRes.truncatedLocations)
+        assertEquals(10_000, capRes.items.size)
+        assertEquals("1", capRes.items.first().remoteId)
+        assertEquals("10000", capRes.items.last().remoteId)
     }
 }

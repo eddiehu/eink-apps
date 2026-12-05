@@ -16,6 +16,7 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -28,9 +29,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,6 +93,10 @@ class SyncCoordinator(
     private val outboxDbMutex = Mutex()
     private val cacheEvictionMutex = Mutex()
     private val integrityMutex = Mutex()
+    private val feedPrefetchMutex = Mutex()
+    private val feedBackfillGeneration = AtomicLong(0L)
+    private val activeFeedBackfillLock = Any()
+    private var activeFeedBackfillJob: Job? = null
     private val tabStatusLock = Any()
     private val tabEpochs = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val activeTabJobs = ConcurrentHashMap<TabSlot, Job>()
@@ -204,7 +211,16 @@ class SyncCoordinator(
             onAllTabsDisconnected = onAllTabsDisconnected,
             faviconCacheRepository = faviconCacheRepository,
             activeFaviconPrefetchJobs = activeFaviconPrefetchJobs,
+            onFeedUnseenConsumed = ::onFeedUnseenConsumed,
+            onFeedBackfillInvalidate = ::invalidateFeedBackfill,
         )
+    }
+
+    enum class FeedBackfillTrigger {
+        SYNC,
+        THRESHOLD,
+        MODE_SWITCH,
+        WIFI_RECONNECT,
     }
 
     private val _tabStatusFlow = MutableStateFlow(
@@ -424,6 +440,7 @@ class SyncCoordinator(
     suspend fun syncAll(
         forceFullSync: Boolean = false,
         reconcileBooksCatalog: Boolean = false,
+        awaitFeedPrefetch: Boolean = false,
     ): Boolean = withContext(ioDispatcher) {
         if (!accountStore.hasAnyConfiguredTab()) {
             ensureIntegrity()
@@ -460,6 +477,14 @@ class SyncCoordinator(
             }.map { it.await() }
         }
         cacheHelper.evictStaleOrExcessUnpinnedCache(syncStartedMs = nowMs())
+        val feedIdx = boundTabs.indexOf(TabSlot.FEED)
+        if (feedIdx >= 0 && results.getOrNull(feedIdx) == true && isRssFeedBound()) {
+            if (awaitFeedPrefetch) {
+                runRssFeedOfflineBackfill(FeedBackfillTrigger.SYNC)
+            } else {
+                launchRssFeedBackfill(FeedBackfillTrigger.SYNC)
+            }
+        }
         results.all { it }
     }
 
@@ -532,6 +557,8 @@ class SyncCoordinator(
                     )
                 }
 
+                val streamedWrittenFiles = HashMap<String, PreparedInlineArticleFiles>()
+                val streamedRollbackDeleteIds = HashSet<String>()
                 try {
                     // 1. Flush pending local outbox mutations for this tab first
                     val preSyncOutbox = outboxProcessor.flushPendingOutboxForTab(tab)
@@ -583,6 +610,84 @@ class SyncCoordinator(
                     when (tab) {
                         TabSlot.FEED -> {
                             val feedBackend = provider.feedBackend() ?: return@withLock false
+                            val isRssAccount = account.provider != ProviderType.READWISE
+                            val knownLocalFeedRemoteIds = if (isRssAccount) {
+                                outboxDbMutex.withLock {
+                                    documentDao.getRemoteIdsForTabAndAccount(TabSlot.FEED.name, account.id.value)
+                                        .toHashSet()
+                                }
+                            } else {
+                                emptySet()
+                            }
+                            val deferredFullTextUpgradeHtml = HashMap<String, String>()
+                            val deferredFullTextFlags = HashMap<String, Boolean>()
+                            val rssSeenTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+                            val onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)? = if (isRssAccount) {
+                                { chunk ->
+                                    if (!isTabValid(tab, startEpoch, account.id)) {
+                                        throw CancellationException("Feed tab invalidated mid-stream")
+                                    }
+                                    val chunkIds = chunk.map { buildLocalDocId(account, it.remoteId) }
+                                    val existingById = outboxDbMutex.withLock {
+                                        documentDao.getByIds(chunkIds).associateBy { it.id }
+                                    }
+                                    for (doc in chunk) {
+                                        if (!isTabValid(tab, startEpoch, account.id)) {
+                                            throw CancellationException("Feed tab invalidated mid-stream")
+                                        }
+                                        val rawHtml = doc.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                                        val localId = buildLocalDocId(account, doc.remoteId)
+                                        val existing = existingById[localId]
+                                        if (existing?.tabSlot == TabSlot.LATER.name ||
+                                            existing?.location == DocumentLocations.ARCHIVE
+                                        ) {
+                                            continue
+                                        }
+                                        if (existing?.isFullTextFetched == true && !doc.isFullTextContent) {
+                                            continue
+                                        }
+                                        if (existing != null &&
+                                            existing.isDownloaded &&
+                                            downloadManager.hasValidLocalContent(existing)
+                                        ) {
+                                            if (doc.isFullTextContent && !existing.isFullTextFetched) {
+                                                deferredFullTextUpgradeHtml[localId] = rawHtml
+                                                deferredFullTextFlags[localId] = true
+                                            }
+                                            continue
+                                        }
+                                        if (doc.isSeen) {
+                                            val seenBaseline = doc.seenAtMs.takeIf { it > 0L }
+                                                ?: maxOf(doc.publishedAtMs, doc.addedAtMs)
+                                            if (seenBaseline > 0L && seenBaseline < rssSeenTtlCutoffMs) {
+                                                continue
+                                            }
+                                        }
+                                        val tempEntity = ReaderDocumentEntity(
+                                            id = localId,
+                                            tabSlot = TabSlot.FEED.name,
+                                            providerId = account.provider.id,
+                                            accountId = account.id.value,
+                                            remoteId = doc.remoteId,
+                                            kind = DocumentKinds.ARTICLE,
+                                            location = DocumentLocations.FEED,
+                                            title = doc.title,
+                                            charCount = existing?.charCount ?: 0,
+                                        )
+                                        val prepared = downloadManager.prepareRawInlineHtmlFile(
+                                            doc = tempEntity,
+                                            rawHtmlContent = rawHtml,
+                                            isFullText = doc.isFullTextContent,
+                                        )
+                                        if (prepared != null) {
+                                            streamedWrittenFiles[localId] = prepared
+                                            streamedRollbackDeleteIds.add(localId)
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            }
                             val result = feedBackend.syncFeed(
                                 account = account,
                                 syncState = previousSyncState,
@@ -592,14 +697,17 @@ class SyncCoordinator(
                                 sharedMinWatermark = sharedMinWatermark,
                                 includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
                                 onProgress = onProgress,
+                                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
+                                onHtmlChunk = onHtmlChunk,
                             )
                             if (!isTabValid(tab, startEpoch, account.id)) return@withLock false
 
-                            val htmlMap = HashMap<String, String>()
-                            val fullTextMap = HashMap<String, Boolean>()
+                            val htmlMap = HashMap<String, String>(deferredFullTextUpgradeHtml)
+                            val fullTextMap = HashMap<String, Boolean>(deferredFullTextFlags)
                             for (item in result.items) {
                                 val html = item.htmlContent?.takeIf { it.isNotBlank() } ?: continue
-                                val localId = com.epod.reader.backends.model.buildLocalDocId(account, item.remoteId)
+                                val localId = buildLocalDocId(account, item.remoteId)
+                                if (localId in streamedWrittenFiles) continue
                                 htmlMap[localId] = html
                                 fullTextMap[localId] = item.isFullTextContent
                             }
@@ -637,6 +745,46 @@ class SyncCoordinator(
                                     supportsRemoteProgressSync = supportsRemoteProgressSync,
                                     supportsManualFullTextFetch = supportsManualFullTextFetch,
                                 )
+                                if (streamedWrittenFiles.isNotEmpty() && isRssAccount) {
+                                    val allowedStreamedIds = cacheHelper.computeAllowedRssFeedHtmlIds(
+                                        upserts = reconciled.upserts,
+                                        existingById = reconciled.existingById,
+                                        removedIds = reconciled.removedIds,
+                                        preloadedIds = streamedWrittenFiles.keys + preloadedHtmlById.keys,
+                                        syncStartedMs = syncStartedMs,
+                                    )
+                                    val upsertsById = reconciled.upserts.associateBy { it.id }
+                                    val streamUpdates = ArrayList<InlineHtmlUpdate>(streamedWrittenFiles.size)
+                                    for ((localId, prepared) in streamedWrittenFiles) {
+                                        if (localId !in allowedStreamedIds) continue
+                                        val existing = reconciled.existingById[localId]
+                                        val live = upsertsById[localId]
+                                            ?: existing
+                                            ?: continue
+                                        if (live.location == DocumentLocations.ARCHIVE ||
+                                            live.tabSlot == TabSlot.LATER.name ||
+                                            (existing?.isFullTextFetched == true && !prepared.isFullText)
+                                        ) {
+                                            continue
+                                        }
+                                        streamUpdates.add(
+                                            InlineHtmlUpdate(
+                                                id = localId,
+                                                isFullText = (existing?.isFullTextFetched == true) ||
+                                                    live.isFullTextFetched ||
+                                                    prepared.isFullText,
+                                                localContentPath = prepared.htmlFile.absolutePath,
+                                                charCount = maxOf(prepared.charCount, live.charCount),
+                                            ),
+                                        )
+                                    }
+                                    if (streamUpdates.isNotEmpty()) {
+                                        documentDao.updateFullTextBatch(streamUpdates)
+                                        for (u in streamUpdates) {
+                                            streamedRollbackDeleteIds.remove(u.id)
+                                        }
+                                    }
+                                }
                                 val wasFullSweep = NormalizedArticleLocation.FEED in result.authoritativeLocations
                                 val mergedState = (latestSyncState ?: TabSyncState(accountId = account.id.value)).copy(
                                     accountId = account.id.value,
@@ -948,7 +1096,26 @@ class SyncCoordinator(
                         }
                     }
                     false
+                } finally {
+                    if (streamedRollbackDeleteIds.isNotEmpty()) {
+                        withContext(NonCancellable) {
+                            for (uncommittedId in streamedRollbackDeleteIds) {
+                                val live = outboxDbMutex.withLock { documentDao.getById(uncommittedId) }
+                                if (live == null || !live.isDownloaded) {
+                                    downloadManager.deleteDocumentLocalFiles(uncommittedId)
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if (syncedOk &&
+                tab == TabSlot.FEED &&
+                runCacheEviction &&
+                isRssFeedBound() &&
+                networkMonitor.isOnline
+            ) {
+                launchRssFeedBackfill(FeedBackfillTrigger.SYNC)
             }
             if (syncedOk &&
                 (tab == TabSlot.FEED || tab == TabSlot.LATER) &&
@@ -1357,6 +1524,222 @@ class SyncCoordinator(
     suspend fun signOutAccount(accountId: AccountId) =
         mutationDelegate.signOutAccount(accountId)
 
+    fun onFeedUnseenConsumed() = launchRssFeedBackfill(FeedBackfillTrigger.THRESHOLD)
+
+    fun onColorModeChanged() = launchRssFeedBackfill(FeedBackfillTrigger.MODE_SWITCH)
+
+    fun onWifiReconnected() = launchRssFeedBackfill(FeedBackfillTrigger.WIFI_RECONNECT)
+
+    private fun isRssFeedBound(): Boolean {
+        val accId = accountStore.bindingFor(TabSlot.FEED) ?: return false
+        val acc = accountStore.accountFor(accId) ?: return false
+        return acc.provider != ProviderType.READWISE && !acc.needsReauth
+    }
+
+    private fun invalidateFeedBackfill() {
+        feedBackfillGeneration.incrementAndGet()
+        val existingJob = synchronized(activeFeedBackfillLock) {
+            activeFeedBackfillJob.also { activeFeedBackfillJob = null }
+        }
+        existingJob?.cancel()
+    }
+
+    private fun launchRssFeedBackfill(trigger: FeedBackfillTrigger) {
+        val scope = prefetchScope ?: return
+        if (!isRssFeedBound()) return
+        if (trigger == FeedBackfillTrigger.WIFI_RECONNECT || trigger == FeedBackfillTrigger.MODE_SWITCH) {
+            val net = networkMonitor.networkStateFlow.value
+            if (!net.isConnected || !net.isUnmeteredWifi) return
+        }
+        val launchContext = if (scope.coroutineContext[ContinuationInterceptor] != null) {
+            EmptyCoroutineContext
+        } else {
+            ioDispatcher
+        }
+        val job = scope.launch(launchContext, start = CoroutineStart.LAZY) {
+            runRssFeedOfflineBackfill(trigger)
+        }
+        synchronized(activeFeedBackfillLock) {
+            activeFeedBackfillJob = job
+        }
+        job.invokeOnCompletion {
+            synchronized(activeFeedBackfillLock) {
+                if (activeFeedBackfillJob === job) {
+                    activeFeedBackfillJob = null
+                }
+            }
+        }
+        if (!isRssFeedBound()) {
+            job.cancel()
+            return
+        }
+        job.start()
+    }
+
+    suspend fun runRssFeedOfflineBackfill(trigger: FeedBackfillTrigger) = withContext(ioDispatcher) {
+        feedPrefetchMutex.withLock {
+            val startEpoch = tabEpochs.getValue(TabSlot.FEED).get()
+            val startGen = feedBackfillGeneration.get()
+            val accountId = accountStore.bindingFor(TabSlot.FEED) ?: return@withLock
+            val account = accountStore.accountFor(accountId) ?: return@withLock
+            if (account.provider == ProviderType.READWISE || account.needsReauth) return@withLock
+            val feedBackend = runCatching {
+                backendRegistry.providerFor(account.provider).feedBackend()
+            }.getOrNull() ?: return@withLock
+
+            fun isBackfillValid(): Boolean =
+                feedBackfillGeneration.get() == startGen &&
+                    isTabValid(TabSlot.FEED, startEpoch, accountId)
+
+            // Stage A: Unseen HTML top-up (up to 1,000 oldest-first; respects wifiOnlyDownloadsFlow)
+            if (trigger != FeedBackfillTrigger.MODE_SWITCH &&
+                isBackfillValid() &&
+                networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+            ) {
+                val unseenOrdered = outboxDbMutex.withLock {
+                    documentDao.getRssFeedUnseenOrdered(TabSlot.FEED.name)
+                }.filter { it.accountId == accountId.value }
+
+                val targetHtmlWindow = unseenOrdered.take(MAX_CACHED_RSS_FEED_HTML_DOCS)
+                val cachedHtmlCount = unseenOrdered.count {
+                    it.isDownloaded && downloadManager.hasValidLocalContent(it)
+                }
+                val shouldRunStageA = trigger != FeedBackfillTrigger.THRESHOLD ||
+                    cachedHtmlCount < RSS_FEED_UNSEEN_HTML_LOW_WATER
+                if (shouldRunStageA) {
+                    val missingHtmlDocs = targetHtmlWindow.filter {
+                        !(it.isDownloaded && downloadManager.hasValidLocalContent(it))
+                    }
+                    for (chunk in missingHtmlDocs.chunked(FEED_HTML_BACKFILL_CHUNK_SIZE)) {
+                        currentCoroutineContext().ensureActive()
+                        if (!isBackfillValid() ||
+                            !networkMonitor.canDownload(wifiOnly = preferences.wifiOnlyDownloadsFlow.value)
+                        ) {
+                            break
+                        }
+                        val remoteByLocalEntity = chunk.associateBy { it.remoteId }
+                        val fetchedDocs = try {
+                            feedBackend.fetchArticlesHtmlByIds(account, chunk.map { it.remoteId })
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: BackendException.Unauthorized) {
+                            accountStore.markNeedsReauth(account.id, true)
+                            break
+                        } catch (_: Throwable) {
+                            break
+                        }
+                        if (!isBackfillValid()) break
+
+                        val prepared = ArrayList<PreparedInlineArticleFiles>(fetchedDocs.size)
+                        for (remoteDoc in fetchedDocs) {
+                            val rawHtml = remoteDoc.htmlContent?.takeIf { it.isNotBlank() } ?: continue
+                            val localEntity = remoteByLocalEntity[remoteDoc.remoteId] ?: continue
+                            val files = runCatching {
+                                downloadManager.prepareRawInlineHtmlFile(
+                                    doc = localEntity,
+                                    rawHtmlContent = rawHtml,
+                                    isFullText = localEntity.isFullTextFetched || remoteDoc.isFullTextContent,
+                                )
+                            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                            if (files != null) {
+                                prepared.add(files)
+                            }
+                        }
+                        if (prepared.isEmpty()) continue
+
+                        val rejectedToDelete = ArrayList<String>()
+                        outboxDbMutex.withLock {
+                            runInTransaction {
+                                if (!isBackfillValid()) {
+                                    rejectedToDelete.addAll(prepared.map { it.docId })
+                                    return@runInTransaction
+                                }
+                                val liveById = documentDao.getByIds(prepared.map { it.docId }).associateBy { it.id }
+                                val updates = ArrayList<InlineHtmlUpdate>(prepared.size)
+                                for (item in prepared) {
+                                    val live = liveById[item.docId]
+                                    if (live != null &&
+                                        live.tabSlot == TabSlot.FEED.name &&
+                                        live.location == DocumentLocations.FEED &&
+                                        !(live.isFullTextFetched && !item.isFullText)
+                                    ) {
+                                        updates.add(
+                                            InlineHtmlUpdate(
+                                                id = item.docId,
+                                                isFullText = item.isFullText,
+                                                localContentPath = item.htmlFile.absolutePath,
+                                                charCount = maxOf(item.charCount, live.charCount),
+                                            ),
+                                        )
+                                    } else if (live == null || live.location == DocumentLocations.ARCHIVE || !live.isDownloaded) {
+                                        rejectedToDelete.add(item.docId)
+                                    }
+                                }
+                                if (updates.isNotEmpty()) {
+                                    documentDao.updateFullTextBatch(updates)
+                                }
+                            }
+                        }
+                        for (rejectedId in rejectedToDelete) {
+                            val live = outboxDbMutex.withLock { documentDao.getById(rejectedId) }
+                            if (live == null || !live.isDownloaded) {
+                                downloadManager.deleteDocumentLocalFiles(rejectedId)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Stage B: 300-doc mode-matched image prefetch (strictly unmetered Wi-Fi)
+            fun isUnmeteredWifiOnline(): Boolean {
+                val net = networkMonitor.networkStateFlow.value
+                return net.isConnected && net.isUnmeteredWifi
+            }
+            if (!isBackfillValid() || !isUnmeteredWifiOnline()) return@withLock
+
+            val colorMode = artworkRepository.isColorMode
+            val unseenForImages = outboxDbMutex.withLock {
+                documentDao.getRssFeedUnseenOrdered(TabSlot.FEED.name)
+            }
+                .filter { it.accountId == accountId.value && it.isDownloaded && downloadManager.hasValidLocalContent(it) }
+                .take(MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS)
+
+            val prefetchedCount = unseenForImages.count {
+                downloadManager.hasFeedImagePrefetchMarker(it.id, colorMode)
+            }
+            if (trigger == FeedBackfillTrigger.THRESHOLD &&
+                prefetchedCount >= RSS_FEED_UNSEEN_IMAGE_LOW_WATER
+            ) {
+                return@withLock
+            }
+
+            for (doc in unseenForImages) {
+                currentCoroutineContext().ensureActive()
+                if (!isBackfillValid() ||
+                    !isUnmeteredWifiOnline() ||
+                    artworkRepository.isColorMode != colorMode
+                ) {
+                    break
+                }
+                if (downloadManager.hasFeedImagePrefetchMarker(doc.id, colorMode)) continue
+                try {
+                    downloadManager.prefetchFeedArticleImages(
+                        doc = doc,
+                        colorMode = colorMode,
+                    ) {
+                        isBackfillValid() &&
+                            isUnmeteredWifiOnline() &&
+                            artworkRepository.isColorMode == colorMode
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort per-article prefetch
+                }
+            }
+        }
+    }
+
     companion object {
         const val LEGACY_READWISE_ACCOUNT_ID = com.epod.reader.backends.model.LEGACY_READWISE_ACCOUNT_ID
         const val FEED_SYNC_WINDOW_MS = SyncCacheAndAutoDownloadHelper.FEED_SYNC_WINDOW_MS
@@ -1364,6 +1747,10 @@ class SyncCoordinator(
         const val MAX_UNPINNED_CACHED_DOCS = SyncCacheAndAutoDownloadHelper.MAX_UNPINNED_CACHED_DOCS
         const val RSS_FEED_CACHE_TTL_MS = SyncCacheAndAutoDownloadHelper.RSS_FEED_CACHE_TTL_MS
         const val MAX_CACHED_RSS_FEED_HTML_DOCS = SyncCacheAndAutoDownloadHelper.MAX_CACHED_RSS_FEED_HTML_DOCS
+        const val RSS_FEED_UNSEEN_HTML_LOW_WATER = SyncCacheAndAutoDownloadHelper.RSS_FEED_UNSEEN_HTML_LOW_WATER
+        const val MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS = SyncCacheAndAutoDownloadHelper.MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS
+        const val RSS_FEED_UNSEEN_IMAGE_LOW_WATER = SyncCacheAndAutoDownloadHelper.RSS_FEED_UNSEEN_IMAGE_LOW_WATER
+        private const val FEED_HTML_BACKFILL_CHUNK_SIZE = 100
     }
 }
 

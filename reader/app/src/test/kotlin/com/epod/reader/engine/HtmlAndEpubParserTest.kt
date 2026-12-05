@@ -3258,6 +3258,34 @@ class HtmlAndEpubParserTest {
         assertEquals("Article Title", quotedHeadings[1].text.plainText)
     }
 
+    @Test
+    fun htmlBlockParser_skipsTrackingPixelsAndHiddenImagesWhilePreservingRegularAndGlyphImages() {
+        val html = """
+            <p>Trackers follow</p>
+            <img src="https://tracker.test/1x1.gif" width="1" height="1">
+            <img src="https://tracker.test/2x2.png" width="2" height="2" alt="spacer">
+            <img src="https://tracker.test/width1_noalt.png" width="1">
+            <img src="https://tracker.test/height1_blankalt.png" height="1" alt="   ">
+            <img src="https://tracker.test/hidden1.png" width="300" height="200" style="display: none; border:0">
+            <img src="https://tracker.test/hidden2.png" style="visibility:hidden">
+            <img src="https://cdn.test/keep_width1_with_alt.png" width="1" height="24" alt="Vertical bar">
+            <img src="https://cdn.test/real.jpg" width="640" height="480" alt="Hero photo">
+            <p>Inline glyph <img src="https://cdn.test/emoji.png" width="16" height="16" alt="🙂"> end</p>
+        """.trimIndent()
+
+        val blocks = HtmlBlockParser.parseBlocks(html).blocks
+        val images = blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(
+            listOf(
+                "https://cdn.test/keep_width1_with_alt.png",
+                "https://cdn.test/real.jpg",
+            ),
+            images.map { it.src },
+        )
+        val paragraphs = blocks.filterIsInstance<DocBlock.Paragraph>()
+        assertEquals(listOf("Trackers follow", "Inline glyph 🙂 end"), paragraphs.map { it.text.plainText })
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

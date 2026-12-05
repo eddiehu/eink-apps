@@ -1071,4 +1071,60 @@ class ReadwiseBackendTest {
         }.exceptionOrNull()
         assertTrue(err401 is BackendException.Unauthorized)
     }
+
+    @Test
+    fun `toNormalizedArticle maps firstOpenedAt to seenAtMs and FeedBackend fetchArticlesHtmlByIds is a zero-HTTP empty list`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "count": 2,
+                  "nextPageCursor": null,
+                  "results": [
+                    {
+                      "id": "feed_seen",
+                      "url": "https://read.io/s1",
+                      "category": "rss",
+                      "location": "feed",
+                      "title": "Seen",
+                      "first_opened_at": "2024-06-15T12:30:00Z"
+                    },
+                    {
+                      "id": "feed_unseen",
+                      "url": "https://read.io/s2",
+                      "category": "rss",
+                      "location": "feed",
+                      "title": "Unseen"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val res = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+            knownLocalFeedRemoteIds = setOf("feed_unseen"),
+            onHtmlChunk = { error("Readwise must not stream HTML chunks") },
+        )
+        val seenDoc = res.items.single { it.remoteId == "feed_seen" }
+        val unseenDoc = res.items.single { it.remoteId == "feed_unseen" }
+        assertTrue(seenDoc.isSeen)
+        assertEquals(com.epod.reader.backends.common.IsoTimestamps.parseEpochMs("2024-06-15T12:30:00Z"), seenDoc.seenAtMs)
+        assertFalse(unseenDoc.isSeen)
+        assertEquals(0L, unseenDoc.seenAtMs)
+
+        val beforeReqs = server.requestCount
+        assertTrue(backend.asFeedBackend().fetchArticlesHtmlByIds(account, listOf("feed_unseen")).isEmpty())
+        assertEquals(beforeReqs, server.requestCount)
+    }
 }

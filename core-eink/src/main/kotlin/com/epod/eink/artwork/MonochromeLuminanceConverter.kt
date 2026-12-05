@@ -17,7 +17,10 @@ object MonochromeLuminanceConverter {
 
     const val MONOCHROME_PNG_SUFFIX = ".v2.png"
     const val COLOR_PNG_SUFFIX = ".color.png"
+    const val MONOCHROME_PREVIEW_SUFFIX = ".sm.v2.png"
+    const val COLOR_PREVIEW_SUFFIX = ".sm.color.png"
     internal const val COLOR_ARTWORK_JPEG_QUALITY = 88
+    const val PREVIEW_IMAGE_JPEG_QUALITY = 80
 
     private val sCurveLut: IntArray = IntArray(256) { v ->
         val x = v / 255.0
@@ -123,6 +126,34 @@ object MonochromeLuminanceConverter {
         convertRow = ::convertPixelsToOpaqueColorInPlace,
         compressFormat = Bitmap.CompressFormat.JPEG,
         compressQuality = COLOR_ARTWORK_JPEG_QUALITY,
+    )
+
+    fun transcodeToCompressedMonochrome(
+        encodedImage: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+    ): ByteArray? = transcodeToEncodedImage(
+        encodedImage = encodedImage,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        convertRow = ::convertPixelsInPlace,
+        compressFormat = Bitmap.CompressFormat.JPEG,
+        compressQuality = quality.coerceIn(1, 100),
+    )
+
+    fun transcodeToCompressedColor(
+        encodedImage: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+    ): ByteArray? = transcodeToEncodedImage(
+        encodedImage = encodedImage,
+        maxWidthPx = maxWidthPx,
+        maxHeightPx = maxHeightPx,
+        convertRow = ::convertPixelsToOpaqueColorInPlace,
+        compressFormat = Bitmap.CompressFormat.JPEG,
+        compressQuality = quality.coerceIn(1, 100),
     )
 
     private fun transcodeToEncodedImage(

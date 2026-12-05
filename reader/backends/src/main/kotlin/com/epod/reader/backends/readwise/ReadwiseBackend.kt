@@ -51,6 +51,8 @@ internal class ReadwiseBackend(
             sharedMinWatermark: String?,
             includeRawBookUrlsInDelta: Boolean,
             onProgress: ((loaded: Int, total: Int) -> Unit)?,
+            knownLocalFeedRemoteIds: Set<String>,
+            onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
         ) = this@ReadwiseBackend.syncFeed(
             account = account,
             syncState = syncState,
@@ -1157,6 +1159,7 @@ internal class ReadwiseBackend(
             htmlContent = inlineHtml,
             isFullTextContent = inlineHtml != null,
             isSeen = !firstOpenedAt.isNullOrBlank(),
+            seenAtMs = IsoTimestamps.parseEpochMs(firstOpenedAt),
             readingProgress = readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
             isFavorite = ReadwiseTags.hasFavoriteTag(tagsList),
             remoteUpdatedAtMs = updatedMs,

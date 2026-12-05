@@ -65,6 +65,8 @@ internal class FeedbinBackend(
             sharedMinWatermark: String?,
             includeRawBookUrlsInDelta: Boolean,
             onProgress: ((loaded: Int, total: Int) -> Unit)?,
+            knownLocalFeedRemoteIds: Set<String>,
+            onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
         ): BackendSyncResult<NormalizedDocument> =
             this@FeedbinBackend.syncFeed(
                 account = account,
@@ -73,6 +75,8 @@ internal class FeedbinBackend(
                 feedWindowCutoffMs = feedWindowCutoffMs,
                 syncCycleId = syncCycleId,
                 onProgress = onProgress,
+                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
+                onHtmlChunk = onHtmlChunk,
             )
 
         override suspend fun loadMoreFeedHistory(
@@ -111,6 +115,15 @@ internal class FeedbinBackend(
                 account = account,
                 remoteId = remoteId,
                 tabSlot = TabSlot.FEED,
+            )
+
+        override suspend fun fetchArticlesHtmlByIds(
+            account: AccountRecord,
+            remoteIds: List<String>,
+        ): List<NormalizedDocument> =
+            this@FeedbinBackend.fetchArticlesHtmlByIds(
+                account = account,
+                remoteIds = remoteIds,
             )
 
         override suspend fun fetchFullArticleHtml(
@@ -221,6 +234,8 @@ internal class FeedbinBackend(
         feedWindowCutoffMs: Long,
         syncCycleId: String? = null,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+        knownLocalFeedRemoteIds: Set<String> = emptySet(),
+        onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
@@ -231,15 +246,47 @@ internal class FeedbinBackend(
         val iconIndex = shared.iconIndex
         val unreadIds = shared.unreadIds
         val starredIds = shared.starredIds
+        val knownLocalIdsLong = knownLocalFeedRemoteIds.mapNotNullTo(HashSet(knownLocalFeedRemoteIds.size)) {
+            it.trim().toLongOrNull()
+        }
 
         val isBootstrapOrFull = forceFullSync ||
             syncState == null ||
             !syncState.backfillCompleted ||
             syncState.lastSyncWatermark.isNullOrBlank()
 
-        val entriesById = LinkedHashMap<Long, FeedbinEntryDto>()
+        val fetchedEntryIds = HashSet<Long>()
+        val normalized = ArrayList<NormalizedDocument>()
+        suspend fun mapAndEmitEntries(entries: List<FeedbinEntryDto>) {
+            if (entries.isEmpty()) return
+            val mapped = ArrayList<NormalizedDocument>(entries.size)
+            for (entry in entries) {
+                if (!fetchedEntryIds.add(entry.id)) continue
+                if (entry.feedId !in subscribedByFeedId || entry.feedId == knownPagesFeedId) continue
+                mapped.add(
+                    mapFeedEntry(
+                        entry = entry,
+                        subscription = subscribedByFeedId[entry.feedId],
+                        iconIndex = iconIndex,
+                        unreadIds = unreadIds,
+                        starredIds = starredIds,
+                    ),
+                )
+            }
+            if (mapped.isEmpty()) return
+            if (onHtmlChunk != null) {
+                for (chunk in mapped.chunked(FeedbinApiClient.ENTRIES_BY_IDS_CHUNK_SIZE)) {
+                    onHtmlChunk(chunk)
+                    for (doc in chunk) {
+                        normalized.add(if (doc.htmlContent != null) doc.copy(htmlContent = null) else doc)
+                    }
+                }
+            } else {
+                normalized.addAll(mapped)
+            }
+        }
+
         var feedBatchNextPageUrl: String? = null
-        var missingUnreadTruncated = false
         if (isBootstrapOrFull) {
             val cutoffMs = feedWindowCutoffMs.takeIf { it > 0L }
                 ?: (syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L)
@@ -250,19 +297,7 @@ internal class FeedbinBackend(
                 onProgress = onProgress,
             )
             feedBatchNextPageUrl = batch.nextPageUrl
-            for (entry in batch.entries) {
-                entriesById[entry.id] = entry
-            }
-            val allMissingUnread = unreadIds.filter { it !in entriesById }
-            missingUnreadTruncated = allMissingUnread.size > MAX_MISSING_UNREAD_IDS
-            val missingUnread = allMissingUnread
-                .sortedDescending()
-                .take(MAX_MISSING_UNREAD_IDS)
-            if (missingUnread.isNotEmpty()) {
-                for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
-                    entriesById[entry.id] = entry
-                }
-            }
+            mapAndEmitEntries(batch.entries)
         } else {
             val prevWatermarkMs = IsoTimestamps.parseEpochMs(syncState.lastSyncWatermark)
             val sinceMs = if (prevWatermarkMs > 0L) {
@@ -276,40 +311,51 @@ internal class FeedbinBackend(
                 maxPages = MAX_FEED_ENTRY_PAGES,
                 onProgress = onProgress,
             )
-            for (entry in batch.entries) {
-                entriesById[entry.id] = entry
-            }
-            val prevExtras = decodeTabSyncExtras(syncState.providerExtrasJson)
-            val missingCandidates = computeMissingIncrementalIds(
-                unreadIds = unreadIds,
-                starredIds = starredIds,
-                prevExtras = prevExtras,
-                alreadyFetchedIds = entriesById.keys,
-                includeStarredWhenUninitialized = true,
-            )
-            if (missingCandidates.isNotEmpty()) {
-                for (entry in apiClient.fetchEntriesByIds(account, missingCandidates)) {
-                    entriesById[entry.id] = entry
-                }
-            }
+            mapAndEmitEntries(batch.entries)
         }
 
-        val normalized = entriesById.values
-            .asSequence()
-            .filter { entry ->
-                entry.feedId in subscribedByFeedId && entry.feedId != knownPagesFeedId
+        val allMissingUnread = unreadIds.filter { it !in fetchedEntryIds && it !in knownLocalIdsLong }
+        val missingUnreadTruncated = isBootstrapOrFull && allMissingUnread.size > MAX_FEED_UNREAD_IDS
+        val missingUnread = allMissingUnread
+            .sorted()
+            .take(MAX_FEED_UNREAD_IDS)
+
+        val missingStarred = if (!isBootstrapOrFull) {
+            val prevExtras = decodeTabSyncExtras(syncState.providerExtrasJson)
+            if (!prevExtras.initialized) {
+                starredIds.asSequence()
+                    .filter { it !in fetchedEntryIds && it !in unreadIds && it !in knownLocalIdsLong }
+                    .sortedDescending()
+                    .take(MAX_MISSING_UNREAD_IDS)
+                    .toList()
+            } else {
+                starredIds.asSequence()
+                    .filter {
+                        it !in fetchedEntryIds &&
+                            it !in unreadIds &&
+                            it !in knownLocalIdsLong &&
+                            it !in prevExtras.lastStarredIds &&
+                            (prevExtras.starredFloorId == null || it >= prevExtras.starredFloorId)
+                    }
+                    .sortedDescending()
+                    .take(MAX_MISSING_UNREAD_IDS)
+                    .toList()
             }
-            .map { entry ->
-                val sub = subscribedByFeedId[entry.feedId]
-                mapFeedEntry(
-                    entry = entry,
-                    subscription = sub,
-                    iconIndex = iconIndex,
-                    unreadIds = unreadIds,
-                    starredIds = starredIds,
-                )
+        } else {
+            emptyList()
+        }
+
+        val idsToFetchById = missingUnread + missingStarred
+        if (idsToFetchById.isNotEmpty()) {
+            val totalMissing = idsToFetchById.size
+            var fetchedMissing = 0
+            for (chunkIds in idsToFetchById.chunked(FeedbinApiClient.ENTRIES_BY_IDS_CHUNK_SIZE)) {
+                val chunkEntries = apiClient.fetchEntriesByIds(account, chunkIds)
+                mapAndEmitEntries(chunkEntries)
+                fetchedMissing += chunkIds.size
+                onProgress?.invoke(fetchedMissing, totalMissing)
             }
-            .toList()
+        }
 
         val feedTruncated = isBootstrapOrFull && (feedBatchNextPageUrl != null || missingUnreadTruncated)
         return BackendSyncResult(
@@ -714,6 +760,37 @@ internal class FeedbinBackend(
         )
     }
 
+    suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> {
+        val numericIds = remoteIds.asSequence()
+            .mapNotNull { it.trim().toLongOrNull() }
+            .distinct()
+            .toList()
+        if (numericIds.isEmpty()) return emptyList()
+        return apiClient.fetchEntriesByIds(account, numericIds).mapNotNull { entry ->
+            val html = buildEntryHtml(entry) ?: return@mapNotNull null
+            val host = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
+                ?.toHttpUrlOrNull()
+                ?.host
+                ?.removePrefix("www.")
+                ?.let(PlainTextSanitizer::sanitizeSourceName)
+                ?.takeIf { it.isNotEmpty() }
+            mapEntryToNormalized(
+                entry = entry,
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                sourceName = host ?: "Feedbin",
+                feedHomeUrl = null,
+                sourceIconUrl = null,
+                htmlContent = html,
+                isSeen = false,
+                isFavorite = false,
+            )
+        }
+    }
+
     suspend fun fetchFullArticleHtml(
         account: AccountRecord,
         remoteId: String,
@@ -1062,6 +1139,7 @@ internal class FeedbinBackend(
         private const val MAX_PAGES_DISCOVERY_PAGES = 5
         private const val MAX_PAGES_DISCOVERY_FEED_PROBES = 5
         private const val MAX_MISSING_UNREAD_IDS = 500
+        private const val MAX_FEED_UNREAD_IDS = 10_000
         private const val MAX_STORED_EXTRA_IDS = 5_000
         private const val MAX_CYCLE_CACHE_ENTRIES = 8
 

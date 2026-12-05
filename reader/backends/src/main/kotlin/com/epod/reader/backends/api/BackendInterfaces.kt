@@ -36,6 +36,8 @@ interface FeedBackend {
         sharedMinWatermark: String? = null,
         includeRawBookUrlsInDelta: Boolean = false,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+        knownLocalFeedRemoteIds: Set<String> = emptySet(),
+        onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument>
 
     suspend fun loadMoreFeedHistory(
@@ -68,6 +70,11 @@ interface FeedBackend {
         account: AccountRecord,
         remoteId: String,
     ): NormalizedDocument?
+
+    suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> = emptyList()
 
     suspend fun fetchFullArticleHtml(
         account: AccountRecord,
@@ -135,6 +142,11 @@ interface LaterBackend {
         account: AccountRecord,
         remoteId: String,
     ): NormalizedDocument?
+
+    suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> = emptyList()
 
     suspend fun fetchFullArticleHtml(
         account: AccountRecord,

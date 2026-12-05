@@ -31,6 +31,7 @@ import com.epod.reader.backends.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.readwise.maskReadwiseToken
+import com.epod.reader.data.DeviceScreenMetricsPx
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -642,6 +643,26 @@ open class InMemoryReaderDocumentDao(
     override suspend fun getByTabAndAccount(tabSlot: String, accountId: String): List<ReaderDocumentEntity> =
         state.value.values.filter { it.tabSlot == tabSlot && it.accountId == accountId }
 
+    override suspend fun getRemoteIdsForTabAndAccount(tabSlot: String, accountId: String): List<String> =
+        state.value.values
+            .filter { it.tabSlot == tabSlot && it.accountId == accountId }
+            .map { it.remoteId }
+
+    override suspend fun getRssFeedUnseenOrdered(tabSlot: String): List<ReaderDocumentEntity> =
+        state.value.values
+            .filter {
+                it.tabSlot == tabSlot &&
+                    it.kind == DocumentKinds.ARTICLE &&
+                    it.location == DocumentLocations.FEED &&
+                    it.providerId != ProviderType.READWISE.id &&
+                    !it.isSeen
+            }
+            .sortedWith(
+                compareByDescending<ReaderDocumentEntity> { it.isFullTextFetched }
+                    .thenBy { it.feedPublishedAtMs }
+                    .thenBy { it.id },
+            )
+
     override suspend fun getIdsByTab(tabSlot: String): List<String> =
         state.value.values.filter { it.tabSlot == tabSlot }.map { it.id }
 
@@ -843,7 +864,7 @@ open class InMemoryReaderDocumentDao(
         }
     }
 
-    open override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean) {
+    open override suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean, seenAtMs: Long) {
         require(ids.size <= 999) { "SQLite bind variable limit exceeded (${ids.size} > 999)" }
         if (ids.isEmpty()) return
         val idSet = ids.toHashSet()
@@ -851,7 +872,12 @@ open class InMemoryReaderDocumentDao(
             val next = LinkedHashMap(current)
             for (id in idSet) {
                 val cur = next[id] ?: continue
-                next[id] = cur.copy(isSeen = isSeen)
+                val nextSeenAtMs = if (isSeen) {
+                    if (cur.seenAtMs > 0L) cur.seenAtMs else seenAtMs
+                } else {
+                    0L
+                }
+                next[id] = cur.copy(isSeen = isSeen, seenAtMs = nextSeenAtMs)
             }
             next
         }
@@ -1589,6 +1615,10 @@ class TestSyncHarness(
     orphanCleanupScope: CoroutineScope? = null,
     val faviconCacheRepository: FaviconCacheRepository? = null,
     prefetchScope: CoroutineScope? = null,
+    screenMetricsProvider: () -> DeviceScreenMetricsPx = { DeviceScreenMetricsPx.KOMPAKT_DEFAULT },
+    canUpgradeFeedImagesOnWifi: () -> Boolean = {
+        networkMonitor.networkStateFlow.value.let { it.isConnected && it.isUnmeteredWifi }
+    },
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -1620,6 +1650,8 @@ class TestSyncHarness(
         ioDispatcher = ioDispatcher,
         nowMs = nowMs,
         faviconCacheRepository = faviconCacheRepository,
+        screenMetricsProvider = screenMetricsProvider,
+        canUpgradeFeedImagesOnWifi = canUpgradeFeedImagesOnWifi,
     )
     val syncCoordinator = SyncCoordinator(
         accountStore = accountStore,

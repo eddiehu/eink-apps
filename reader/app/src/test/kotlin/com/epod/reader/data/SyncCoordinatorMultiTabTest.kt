@@ -757,6 +757,8 @@ class SyncCoordinatorMultiTabTest {
                     sharedMinWatermark: String?,
                     includeRawBookUrlsInDelta: Boolean,
                     onProgress: ((loaded: Int, total: Int) -> Unit)?,
+                    knownLocalFeedRemoteIds: Set<String>,
+                    onHtmlChunk: (suspend (List<com.epod.reader.backends.model.NormalizedDocument>) -> Unit)?,
                 ): com.epod.reader.backends.model.BackendSyncResult<com.epod.reader.backends.model.NormalizedDocument> {
                     val base = super.syncFeed(
                         account,
@@ -767,6 +769,8 @@ class SyncCoordinatorMultiTabTest {
                         sharedMinWatermark,
                         includeRawBookUrlsInDelta,
                         onProgress,
+                        knownLocalFeedRemoteIds,
+                        onHtmlChunk,
                     )
                     // Authoritative FEED full sweep returns only recent items within 30d without resetting pagination
                     return base.copy(
@@ -1206,8 +1210,8 @@ class SyncCoordinatorMultiTabTest {
                 nowMs = { now },
             )
 
-            // Seed 502 Feedbin FEED docs: 1 old full-text doc + 501 seen excerpts (limit = 500)
-            val seeded = ArrayList<ReaderDocumentEntity>(502)
+            // Seed 1,002 RSS docs: 1 old unseen full-text doc + 1,001 unseen excerpts (limit = 1,000 oldest-first; full-text + oldest kept, newest evicted)
+            val seeded = ArrayList<ReaderDocumentEntity>(1_002)
             val oldFullFile = harness.downloadManager.articleHtmlFile("fb_full_old").apply {
                 parentFile?.mkdirs()
                 writeText("<p>Full old</p>")
@@ -1222,15 +1226,16 @@ class SyncCoordinatorMultiTabTest {
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
                     title = "Old Full Text",
-                    isSeen = true,
+                    isSeen = false,
                     isFullTextFetched = true,
                     isDownloaded = true,
                     localContentPath = oldFullFile.absolutePath,
-                    addedAtMs = now - 10 * 24 * 3_600_000L, // within 14d RSS TTL, older than all excerpts
-                    lastReadAtMs = now - 10 * 24 * 3_600_000L,
+                    feedPublishedAtMs = now - 10 * 24 * 3_600_000L,
+                    addedAtMs = now - 10 * 24 * 3_600_000L,
+                    lastReadAtMs = 0L,
                 ),
             )
-            for (i in 1..501) {
+            for (i in 1..1_001) {
                 val id = "fb_ex_$i"
                 val f = harness.downloadManager.articleHtmlFile(id).apply {
                     parentFile?.mkdirs()
@@ -1246,12 +1251,13 @@ class SyncCoordinatorMultiTabTest {
                         kind = DocumentKinds.ARTICLE,
                         location = DocumentLocations.FEED,
                         title = "Excerpt $i",
-                        isSeen = true,
+                        isSeen = false,
                         isFullTextFetched = false,
                         isDownloaded = true,
                         localContentPath = f.absolutePath,
-                        addedAtMs = now - (600 - i) * 1_000L,
-                        lastReadAtMs = now - (600 - i) * 1_000L,
+                        feedPublishedAtMs = now - (2_000 - i) * 1_000L,
+                        addedAtMs = now - (2_000 - i) * 1_000L,
+                        lastReadAtMs = 0L,
                     ),
                 )
             }
@@ -1259,11 +1265,12 @@ class SyncCoordinatorMultiTabTest {
 
             assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
 
-            // 500 RSS docs kept (full-text doc kept despite older timestamp; oldest 2 excerpts evicted!)
+            // 1,000 unseen RSS docs kept (full-text doc + oldest 999 excerpts kept; newest 2 excerpts evicted!)
             assertTrue(harness.downloadManager.articleHtmlFile("fb_full_old").exists())
-            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_1").exists())
-            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_2").exists())
-            assertTrue(harness.downloadManager.articleHtmlFile("fb_ex_3").exists())
+            assertTrue(harness.downloadManager.articleHtmlFile("fb_ex_1").exists())
+            assertTrue(harness.downloadManager.articleHtmlFile("fb_ex_999").exists())
+            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_1000").exists())
+            assertFalse(harness.downloadManager.articleHtmlFile("fb_ex_1001").exists())
 
             // Unauthorized on fetchAndStoreFullArticle marks needsReauth
             assertNull(harness.syncCoordinator.fetchAndStoreFullArticle("fb_ex_3"))
@@ -1371,6 +1378,8 @@ class SyncCoordinatorMultiTabTest {
                     sharedMinWatermark: String?,
                     includeRawBookUrlsInDelta: Boolean,
                     onProgress: ((loaded: Int, total: Int) -> Unit)?,
+                    knownLocalFeedRemoteIds: Set<String>,
+                    onHtmlChunk: (suspend (List<com.epod.reader.backends.model.NormalizedDocument>) -> Unit)?,
                 ): com.epod.reader.backends.model.BackendSyncResult<com.epod.reader.backends.model.NormalizedDocument> {
                     val base = super.syncFeed(
                         account,
@@ -1381,6 +1390,8 @@ class SyncCoordinatorMultiTabTest {
                         sharedMinWatermark,
                         includeRawBookUrlsInDelta,
                         onProgress,
+                        knownLocalFeedRemoteIds,
+                        onHtmlChunk,
                     )
                     return base.copy(
                         authoritativeUnreadRemoteIds = authUnread,
@@ -1413,14 +1424,19 @@ class SyncCoordinatorMultiTabTest {
                 nowMs = { now },
             )
 
-            // Seed 503 RSS docs (502 seen + 1 8-day-old unseen survivor) + 1 15-day-old seen RSS TTL victim
-            // + 20 ARCHIVE docs (including 1 8-day-old standard TTL victim) + 5 unpinned WTR BOOKS
-            val seeded = ArrayList<ReaderDocumentEntity>(530)
-            for (i in 1..502) {
+            // Seed 1,001 unseen RSS docs (incl. 1 8-day-old unseen survivor; 998 older than live_rss_1, 2 newer overflow)
+            // + 1 2d-old seen doc + 1 4d-old seen RSS TTL victim + 20 ARCHIVE docs + 5 unpinned WTR BOOKS
+            val seeded = ArrayList<ReaderDocumentEntity>(1_030)
+            for (i in 1..1_000) {
                 val id = buildLocalDocId(fbAcc, "rss_$i")
                 val f = harness.downloadManager.articleHtmlFile(id).apply {
                     parentFile?.mkdirs()
                     writeText("<p>RSS $i</p>")
+                }
+                val ts = if (i <= 998) {
+                    now - (2_000 - i) * 1_000L
+                } else {
+                    now - (1_001 - i) * 1_000L // newer than live_rss_1 (now - 30s) -> trimmed by oldest-first 1,000 budget
                 }
                 seeded.add(
                     ReaderDocumentEntity(
@@ -1432,15 +1448,40 @@ class SyncCoordinatorMultiTabTest {
                         kind = DocumentKinds.ARTICLE,
                         location = DocumentLocations.FEED,
                         title = "RSS $i",
-                        isSeen = true,
+                        isSeen = false,
                         isFullTextFetched = false,
                         isDownloaded = true,
                         localContentPath = f.absolutePath,
-                        addedAtMs = now - (600 - i) * 1_000L,
-                        lastReadAtMs = now - (600 - i) * 1_000L,
+                        feedPublishedAtMs = ts,
+                        addedAtMs = ts,
+                        lastReadAtMs = 0L,
                     ),
                 )
             }
+            val rssSeen2dId = buildLocalDocId(fbAcc, "rss_seen_2d")
+            val rssSeen2dFile = harness.downloadManager.articleHtmlFile(rssSeen2dId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>2d seen RSS kept</p>")
+            }
+            seeded.add(
+                ReaderDocumentEntity(
+                    id = rssSeen2dId,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = "rss_seen_2d",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "2d Seen RSS",
+                    isSeen = true,
+                    seenAtMs = now - 2 * dayMs,
+                    isFullTextFetched = false,
+                    isDownloaded = true,
+                    localContentPath = rssSeen2dFile.absolutePath,
+                    addedAtMs = now - 5 * dayMs,
+                    lastReadAtMs = now - 2 * dayMs,
+                ),
+            )
             val rss8dId = buildLocalDocId(fbAcc, "rss_8d")
             val rss8dFile = harness.downloadManager.articleHtmlFile(rss8dId).apply {
                 parentFile?.mkdirs()
@@ -1456,35 +1497,37 @@ class SyncCoordinatorMultiTabTest {
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
                     title = "8d RSS",
-                    isSeen = false, // unseen > seen in RSS eviction order so index < 500
+                    isSeen = false, // unseen -> indefinite TTL, oldest-first keeps it at index 0
                     isFullTextFetched = false,
                     isDownloaded = true,
                     localContentPath = rss8dFile.absolutePath,
+                    feedPublishedAtMs = now - 8 * dayMs,
                     addedAtMs = now - 8 * dayMs,
-                    lastReadAtMs = now - 8 * dayMs,
+                    lastReadAtMs = 0L,
                 ),
             )
-            val rss15dId = buildLocalDocId(fbAcc, "rss_15d")
-            val rss15dFile = harness.downloadManager.articleHtmlFile(rss15dId).apply {
+            val rss4dSeenId = buildLocalDocId(fbAcc, "rss_15d")
+            val rss15dFile = harness.downloadManager.articleHtmlFile(rss4dSeenId).apply {
                 parentFile?.mkdirs()
-                writeText("<p>15d RSS expired</p>")
+                writeText("<p>4d seen RSS expired</p>")
             }
             seeded.add(
                 ReaderDocumentEntity(
-                    id = rss15dId,
+                    id = rss4dSeenId,
                     tabSlot = TabSlot.FEED.name,
                     providerId = ProviderType.FEEDBIN.id,
                     accountId = fbAcc.id.value,
                     remoteId = "rss_15d",
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
-                    title = "15d RSS",
+                    title = "4d Seen RSS",
                     isSeen = true,
+                    seenAtMs = now - 4 * dayMs,
                     isFullTextFetched = false,
                     isDownloaded = true,
                     localContentPath = rss15dFile.absolutePath,
                     addedAtMs = now - 15 * dayMs,
-                    lastReadAtMs = now - 15 * dayMs,
+                    lastReadAtMs = now - 4 * dayMs,
                 ),
             )
 
@@ -1533,8 +1576,8 @@ class SyncCoordinatorMultiTabTest {
             }
             docDao.upsertAll(seeded + archiveDocs + bookDocs)
 
-            // 1. First syncAll: caches live_rss_1 inline without image downloads, trims RSS to 500 + 14d TTL,
-            //    and leaves the 19 fresh ARCHIVE + 5 WTR BOOKS (<= 25) completely untouched while evicting 8d ARCHIVE (> 7d)
+            // 1. First syncAll: caches live_rss_1 inline without image downloads, trims unseen RSS to 1,000 + 3d seen TTL,
+            //    keeps 2d seen independently, and leaves 19 fresh ARCHIVE + 5 WTR BOOKS (<= 25) untouched while evicting 8d ARCHIVE (> 7d)
             assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
 
             val liveEntity = docDao.getById(liveFeedLocalId)!!
@@ -1545,16 +1588,17 @@ class SyncCoordinatorMultiTabTest {
                 "FEED inline RSS sync must not eagerly fetch inline images",
                 assetDownloader.streamedBytesReadByUrl.isEmpty(),
             )
-            assertTrue("8d RSS must survive 14d RSS TTL", rss8dFile.exists())
-            assertFalse("15d RSS must be evicted past 14d RSS TTL", rss15dFile.exists())
+            assertTrue("8d unseen RSS must survive indefinitely", rss8dFile.exists())
+            assertTrue("2d seen RSS must survive 3d seen TTL independently of 1,000 unseen slots", rssSeen2dFile.exists())
+            assertFalse("4d seen RSS must be evicted past 3d RSS seen TTL", rss15dFile.exists())
             assertFalse("8d ARCHIVE must be evicted past 7d standard TTL", harness.downloadManager.articleHtmlFile("arch_1").exists())
-            assertTrue("Fresh ARCHIVE docs must NOT be evicted by RSS 500-doc budget", harness.downloadManager.articleHtmlFile("arch_2").exists())
-            assertTrue("Cached WTR BOOKS must NOT be evicted by RSS 500-doc budget", harness.downloadManager.bookEpubFile("wtr_book_1").exists())
+            assertTrue("Fresh ARCHIVE docs must NOT be evicted by RSS 1000-doc budget", harness.downloadManager.articleHtmlFile("arch_2").exists())
+            assertTrue("Cached WTR BOOKS must NOT be evicted by RSS 1000-doc budget", harness.downloadManager.bookEpubFile("wtr_book_1").exists())
 
-            val survivingRssCount = docDao.getByTab(TabSlot.FEED.name).count {
-                harness.downloadManager.articleHtmlFile(it.id).exists()
+            val survivingUnseenRssCount = docDao.getByTab(TabSlot.FEED.name).count {
+                !it.isSeen && harness.downloadManager.articleHtmlFile(it.id).exists()
             }
-            assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, survivingRssCount)
+            assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, survivingUnseenRssCount)
 
             // 2. Upgrade live_rss_1 to full text and save local readingProgress = 0.45f
             val upgraded = harness.syncCoordinator.fetchAndStoreFullArticle(liveFeedLocalId)!!
@@ -1631,17 +1675,17 @@ class SyncCoordinatorMultiTabTest {
                 ),
             )
 
-            // 1. FEED: 520 unseen RSS items within 14d + 10 RSS items older than 14d -> pre-filter writes strictly 500!
-            val feedDocs = (1..520).map { i ->
+            // 1. FEED: 1,020 unseen RSS items + 10 RSS seen items >3d -> keeps oldest 1,000 unseen and skips >3d seen
+            val feedDocs = (1..1_020).map { i ->
                 testNormalizedDocument(
                     remoteId = "rss_fresh_$i",
                     tabSlot = TabSlot.FEED,
                     location = NormalizedArticleLocation.FEED,
                     title = "Fresh $i",
                     htmlContent = "<p>Fresh body $i</p>",
-                    publishedAtMs = now - (600 - i) * 1_000L,
-                    addedAtMs = now - (600 - i) * 1_000L,
-                    remoteUpdatedAtMs = now - (600 - i) * 1_000L,
+                    publishedAtMs = now - (1_100 - i) * 1_000L,
+                    addedAtMs = now - (1_100 - i) * 1_000L,
+                    remoteUpdatedAtMs = now - (1_100 - i) * 1_000L,
                 )
             } + (1..10).map { i ->
                 testNormalizedDocument(
@@ -1650,6 +1694,8 @@ class SyncCoordinatorMultiTabTest {
                     location = NormalizedArticleLocation.FEED,
                     title = "Stale $i",
                     htmlContent = "<p>Stale body $i</p>",
+                    isSeen = true,
+                    seenAtMs = now - 4 * dayMs,
                     publishedAtMs = now - 16 * dayMs,
                     addedAtMs = now - 16 * dayMs,
                     remoteUpdatedAtMs = now - 16 * dayMs,
@@ -1694,7 +1740,7 @@ class SyncCoordinatorMultiTabTest {
                     supportsLoadMoreHistory = true,
                 ),
                 feedDocs = feedDocs,
-                feedPageSize = 600,
+                feedPageSize = 1_100,
             )
             val laterBackend = object : FakeLaterBackend(
                 capabilities = TEST_READWISE_FEED_CAPS.copy(
@@ -1757,14 +1803,14 @@ class SyncCoordinatorMultiTabTest {
 
             assertTrue(harness.syncCoordinator.syncAll(forceFullSync = true))
 
-            // Strictly <= 500 RSS docs written on disk; stale >14d and lowest-priority excess remain !isDownloaded
+            // Strictly <= 1,000 oldest-first unseen RSS docs written on disk; expired seen >3d and newest excess remain !isDownloaded
             val cachedFeedFiles = docDao.getByTab(TabSlot.FEED.name).count {
                 it.isDownloaded && harness.downloadManager.articleHtmlFile(it.id).exists()
             }
             assertEquals(SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS, cachedFeedFiles)
             assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_stale_1")).exists())
-            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_1")).exists())
-            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_520")).exists())
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_1")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "rss_fresh_1020")).exists())
 
             // LATER persisted + downloaded inline image; ARCHIVE skipped disk write and image fetch
             val laterLocalId = buildLocalDocId(fbAcc, "later_1")
@@ -1844,6 +1890,7 @@ class SyncCoordinatorMultiTabTest {
                         title = "Old Paged 20d",
                         htmlContent = "<p>Old paged body</p>",
                         isSeen = true,
+                        seenAtMs = now - 20 * dayMs,
                         publishedAtMs = now - 20 * dayMs,
                         addedAtMs = now - 20 * dayMs,
                         remoteUpdatedAtMs = now - 20 * dayMs,
@@ -1878,8 +1925,8 @@ class SyncCoordinatorMultiTabTest {
                 nowMs = { now },
             )
 
-            // Seed 500 seen RSS cached docs
-            val seeded = (1..500).map { i ->
+            // Seed 1,000 unseen RSS cached docs (seed_1 oldest .. seed_1000 newest)
+            val seeded = (1..1_000).map { i ->
                 val id = buildLocalDocId(fbAcc, "seed_$i")
                 val f = harness.downloadManager.articleHtmlFile(id).apply {
                     parentFile?.mkdirs()
@@ -1894,20 +1941,21 @@ class SyncCoordinatorMultiTabTest {
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.FEED,
                     title = "Seed $i",
-                    isSeen = true,
+                    isSeen = false,
                     isDownloaded = true,
                     localContentPath = f.absolutePath,
-                    addedAtMs = now - (600 - i) * 1_000L,
-                    lastReadAtMs = now - (600 - i) * 1_000L,
+                    feedPublishedAtMs = now - (1_100 - i) * 1_000L,
+                    addedAtMs = now - (1_100 - i) * 1_000L,
+                    lastReadAtMs = 0L,
                 )
             }
             docDao.upsertAll(seeded)
 
             assertEquals(2, harness.syncCoordinator.loadMoreFeedPage())
-            // Recent unseen 10d item persisted (evicting seed_1 to stay <= 500); old 20d item skipped!
+            // Recent unseen 10d item is older than seed_1000 -> persisted (evicting newest seed_1000 to stay <= 1,000); seen 20d item (>3d) skipped!
             assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "lm_recent_10d")).exists())
             assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "lm_old_20d")).exists())
-            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "seed_1")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(fbAcc, "seed_1000")).exists())
             val totalCached = docDao.getByTab(TabSlot.FEED.name).count {
                 harness.downloadManager.articleHtmlFile(it.id).exists()
             }

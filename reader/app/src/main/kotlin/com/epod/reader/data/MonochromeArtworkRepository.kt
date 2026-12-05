@@ -21,6 +21,10 @@ class MonochromeArtworkRepository(
     private val colorModeProvider: () -> Boolean = { false },
     private val imageTranscoder: (ByteArray, Int, Int) -> ByteArray? = ::decodeAndConvertToMonochromePng,
     private val colorImageTranscoder: (ByteArray, Int, Int) -> ByteArray? = ::decodeAndConvertToColorPng,
+    private val compressedMonoTranscoder: (ByteArray, Int, Int, Int) -> ByteArray? =
+        ::decodeAndConvertToCompressedMonochrome,
+    private val compressedColorTranscoder: (ByteArray, Int, Int, Int) -> ByteArray? =
+        ::decodeAndConvertToCompressedColor,
     private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
         decodeSampledRgb565(bytes, MAX_INLINE_WIDTH_PX, MAX_INLINE_HEIGHT_PX)
     },
@@ -39,6 +43,10 @@ class MonochromeArtworkRepository(
     fun activePngSuffix(): String = pngSuffixFor(isColorMode)
 
     fun pngSuffixFor(colorMode: Boolean): String = cache.suffixFor(colorMode)
+
+    fun activePreviewSuffix(): String = previewSuffixFor(isColorMode)
+
+    fun previewSuffixFor(colorMode: Boolean): String = cache.previewSuffixFor(colorMode)
 
     private fun fileMemoryKey(filePath: String, colorMode: Boolean = isColorMode): String =
         if (colorMode) "file:color:$filePath" else "file:mono:$filePath"
@@ -74,25 +82,38 @@ class MonochromeArtworkRepository(
             cache.memoryBitmapCache.get(key)?.let { return@withContext it }
 
             val requestedFile = File(filePath)
-            val activeSuffix = pngSuffixFor(colorMode)
-            val otherSuffix = pngSuffixFor(!colorMode)
+            val activeFullSuffix = pngSuffixFor(colorMode)
+            val activePreviewSuffix = previewSuffixFor(colorMode)
+            val otherFullSuffix = pngSuffixFor(!colorMode)
+            val otherPreviewSuffix = previewSuffixFor(!colorMode)
             val strippedStem = stripTranscodedPngSuffix(requestedFile.name)
             val resolvedFile = if (strippedStem != null) {
-                if (requestedFile.name.endsWith(activeSuffix)) {
-                    requestedFile.takeIf { cache.isValidDiskFile(it) }
-                } else {
-                    val activeSibling = File(requestedFile.parentFile, "$strippedStem$activeSuffix")
-                    when {
-                        cache.isValidDiskFile(activeSibling) -> activeSibling
-                        cache.isValidDiskFile(requestedFile) -> requestedFile
-                        else -> null
-                    }
+                val parent = requestedFile.parentFile
+                val activeFullSibling = File(parent, "$strippedStem$activeFullSuffix")
+                val activePreviewSibling = File(parent, "$strippedStem$activePreviewSuffix")
+                val otherFullSibling = File(parent, "$strippedStem$otherFullSuffix")
+                val otherPreviewSibling = File(parent, "$strippedStem$otherPreviewSuffix")
+                when {
+                    requestedFile.name.endsWith(activeFullSuffix) && cache.isValidDiskFile(requestedFile) -> requestedFile
+                    cache.isValidDiskFile(activeFullSibling) -> activeFullSibling
+                    requestedFile.name.endsWith(activePreviewSuffix) && cache.isValidDiskFile(requestedFile) ->
+                        requestedFile
+                    cache.isValidDiskFile(activePreviewSibling) -> activePreviewSibling
+                    cache.isValidDiskFile(requestedFile) -> requestedFile
+                    cache.isValidDiskFile(otherFullSibling) -> otherFullSibling
+                    cache.isValidDiskFile(otherPreviewSibling) -> otherPreviewSibling
+                    else -> null
                 }
             } else {
-                val sibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$activeSuffix")
-                val fallbackSibling = File(requestedFile.parentFile, "${requestedFile.nameWithoutExtension}$otherSuffix")
+                val parent = requestedFile.parentFile
+                val base = requestedFile.nameWithoutExtension
+                val sibling = File(parent, "$base$activeFullSuffix")
+                val previewSibling = File(parent, "$base$activePreviewSuffix")
+                val fallbackSibling = File(parent, "$base$otherFullSuffix")
+                val fallbackPreviewSibling = File(parent, "$base$otherPreviewSuffix")
                 when {
                     cache.isValidDiskFile(sibling) -> sibling
+                    cache.isValidDiskFile(previewSibling) -> previewSibling
                     cache.isValidDiskFile(requestedFile, maxBytes = MAX_LOCAL_SOURCE_IMAGE_BYTES) -> {
                         cache.fetchMutex.withLock {
                             currentCoroutineContext().ensureActive()
@@ -111,6 +132,7 @@ class MonochromeArtworkRepository(
                         }
                     }
                     cache.isValidDiskFile(fallbackSibling) -> fallbackSibling
+                    cache.isValidDiskFile(fallbackPreviewSibling) -> fallbackPreviewSibling
                     else -> null
                 }
             } ?: return@withContext null
@@ -118,7 +140,9 @@ class MonochromeArtworkRepository(
             currentCoroutineContext().ensureActive()
             if (!cache.isGenerationCurrent(expectedGen)) return@withContext null
             val bytes = cache.readBoundedFileBytes(resolvedFile) ?: return@withContext null
-            val isExactModeMatch = resolvedFile.name.endsWith(activeSuffix) || !isTranscodedPngName(resolvedFile.name)
+            val isExactModeMatch = resolvedFile.name.endsWith(activeFullSuffix) ||
+                resolvedFile.name.endsWith(activePreviewSuffix) ||
+                !isTranscodedPngName(resolvedFile.name)
             cache.decodeAndCacheBitmap(
                 memKey = key,
                 expectedGeneration = expectedGen,
@@ -204,6 +228,25 @@ class MonochromeArtworkRepository(
         return destFile
     }
 
+    fun transcodeCompressedBytesToCachedFile(
+        rawBytes: ByteArray,
+        destFile: File,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        colorMode: Boolean = isColorMode,
+        quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+    ): File? {
+        if (rawBytes.isEmpty()) return null
+        val transcoded = if (colorMode) {
+            compressedColorTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
+        } else {
+            compressedMonoTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
+        } ?: return null
+        if (transcoded.isEmpty()) return null
+        SafeKey.writeBytesAtomically(destFile, transcoded)
+        return destFile
+    }
+
     fun transcodeLocalImageInPlaceOrSibling(
         sourceFile: File,
         maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
@@ -261,6 +304,9 @@ class MonochromeArtworkRepository(
         private const val MAX_LOCAL_SOURCE_IMAGE_BYTES = 16L * 1024L * 1024L
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+        const val MONOCHROME_PREVIEW_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PREVIEW_SUFFIX
+        const val COLOR_PREVIEW_SUFFIX = MonochromeLuminanceConverter.COLOR_PREVIEW_SUFFIX
+        const val PREVIEW_IMAGE_JPEG_QUALITY = MonochromeLuminanceConverter.PREVIEW_IMAGE_JPEG_QUALITY
 
         fun isTranscodedPngName(name: String): Boolean =
             MonochromeArtworkCache.isTranscodedPngName(name)
@@ -286,6 +332,30 @@ class MonochromeArtworkRepository(
             encodedImage = encodedImage,
             maxWidthPx = maxWidthPx,
             maxHeightPx = maxHeightPx,
+        )
+
+        fun decodeAndConvertToCompressedMonochrome(
+            encodedImage: ByteArray,
+            maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+            maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+            quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+        ): ByteArray? = MonochromeLuminanceConverter.transcodeToCompressedMonochrome(
+            encodedImage = encodedImage,
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx,
+            quality = quality,
+        )
+
+        fun decodeAndConvertToCompressedColor(
+            encodedImage: ByteArray,
+            maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+            maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+            quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+        ): ByteArray? = MonochromeLuminanceConverter.transcodeToCompressedColor(
+            encodedImage = encodedImage,
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx,
+            quality = quality,
         )
 
         fun decodeSampledRgb565(

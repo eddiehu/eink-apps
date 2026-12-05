@@ -361,11 +361,20 @@ class ReaderViewModel(
     private fun observeNetworkReconnect() {
         val monitor = networkMonitor ?: return
         var wasOnline = monitor.isOnline
+        var wasUnmeteredWifi = monitor.networkStateFlow.value.isConnected &&
+            monitor.networkStateFlow.value.isUnmeteredWifi
         viewModelScope.launch {
             monitor.networkStateFlow
-                .map { it.isConnected }
-                .distinctUntilChanged()
-                .collect { connected ->
+                .collect { netState ->
+                    val wifiNow = netState.isConnected && netState.isUnmeteredWifi
+                    if (wifiNow && !wasUnmeteredWifi) {
+                        wasUnmeteredWifi = true
+                        syncCoordinator.onWifiReconnected()
+                    } else if (!wifiNow) {
+                        wasUnmeteredWifi = false
+                    }
+
+                    val connected = netState.isConnected
                     if (!connected) {
                         wasOnline = false
                         reconnectSyncJob?.cancel()
@@ -2084,6 +2093,7 @@ class ReaderViewModel(
             sessionController.notifyReaderVisibilityChanged(_uiState.value)
             documentOpenHelper.repaginateLastViewportIfOpen()
             documentOpenHelper.reloadActiveDocumentImagesIfOpen()
+            syncCoordinator.onColorModeChanged()
         }
     }
 

@@ -170,6 +170,7 @@ internal class GReaderApiClient(
         startContinuation: String? = null,
         countPerPage: Int = DEFAULT_IDS_PAGE_SIZE,
         maxPages: Int = 10,
+        oldestFirst: Boolean = false,
     ): GReaderItemIdStreamResult = withContext(ioDispatcher) {
         val baseHttpUrl = requireBaseHttpUrl(account)
         val cleanBase = baseHttpUrl.toString().trimEnd('/')
@@ -191,6 +192,9 @@ internal class GReaderApiClient(
             }
             if (oldestTimeSec != null && oldestTimeSec > 0L) {
                 urlBuilder.addQueryParameter("ot", oldestTimeSec.toString())
+            }
+            if (oldestFirst) {
+                urlBuilder.addQueryParameter("r", "o")
             }
             if (!continuation.isNullOrBlank()) {
                 urlBuilder.addQueryParameter("c", continuation)

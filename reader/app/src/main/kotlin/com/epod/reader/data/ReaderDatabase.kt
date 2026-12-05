@@ -108,6 +108,7 @@ data class ReaderDocumentEntity(
     val localContentPath: String? = null,
     val isDownloaded: Boolean = false,
     val isSeen: Boolean = false,
+    val seenAtMs: Long = 0L,
     val readingProgress: Float = 0f,
     val lastReadAtMs: Long = 0L,
     val remoteUpdatedAtMs: Long = 0L,
@@ -266,6 +267,22 @@ interface ReaderDocumentDao {
 
     @Query("SELECT * FROM reader_documents WHERE tabSlot = :tabSlot AND accountId = :accountId")
     suspend fun getByTabAndAccount(tabSlot: String, accountId: String): List<ReaderDocumentEntity>
+
+    @Query("SELECT remoteId FROM reader_documents WHERE tabSlot = :tabSlot AND accountId = :accountId")
+    suspend fun getRemoteIdsForTabAndAccount(tabSlot: String, accountId: String): List<String>
+
+    @Query(
+        """
+        SELECT * FROM reader_documents
+        WHERE tabSlot = :tabSlot
+          AND kind = 'ARTICLE'
+          AND location = 'feed'
+          AND providerId != 'readwise'
+          AND isSeen = 0
+        ORDER BY isFullTextFetched DESC, feedPublishedAtMs ASC, id ASC
+        """,
+    )
+    suspend fun getRssFeedUnseenOrdered(tabSlot: String = "FEED"): List<ReaderDocumentEntity>
 
     @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot")
     suspend fun getIdsByTab(tabSlot: String): List<String>
@@ -442,13 +459,23 @@ interface ReaderDocumentDao {
         lastReadAtMs: Long,
     )
 
-    @Query("UPDATE reader_documents SET isSeen = :isSeen WHERE id IN (:ids)")
-    suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean)
+    @Query(
+        """
+        UPDATE reader_documents
+        SET isSeen = :isSeen,
+            seenAtMs = CASE
+                WHEN :isSeen = 1 THEN CASE WHEN seenAtMs > 0 THEN seenAtMs ELSE :seenAtMs END
+                ELSE 0
+            END
+        WHERE id IN (:ids)
+        """,
+    )
+    suspend fun updateSeenStateBatch(ids: List<String>, isSeen: Boolean, seenAtMs: Long)
 
     @Transaction
-    suspend fun updateSeenState(ids: List<String>, isSeen: Boolean) {
+    suspend fun updateSeenState(ids: List<String>, isSeen: Boolean, seenAtMs: Long = 0L) {
         if (ids.isEmpty()) return
-        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { updateSeenStateBatch(it, isSeen) }
+        ids.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { updateSeenStateBatch(it, isSeen, seenAtMs) }
     }
 
     @Query("UPDATE reader_documents SET isFavorite = :isFavorite, tagsJson = :tagsJson WHERE id = :id")
@@ -661,7 +688,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -790,6 +817,21 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN seenAtMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    UPDATE reader_documents
+                    SET seenAtMs = CASE
+                        WHEN isSeen = 1 THEN MAX(lastReadAtMs, addedAtMs, feedPublishedAtMs)
+                        ELSE 0
+                    END
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -804,6 +846,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

@@ -38,6 +38,8 @@ internal class GReaderBackend(
             sharedMinWatermark: String?,
             includeRawBookUrlsInDelta: Boolean,
             onProgress: ((loaded: Int, total: Int) -> Unit)?,
+            knownLocalFeedRemoteIds: Set<String>,
+            onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
         ): BackendSyncResult<NormalizedDocument> =
             this@GReaderBackend.syncFeed(
                 account = account,
@@ -45,6 +47,8 @@ internal class GReaderBackend(
                 forceFullSync = forceFullSync,
                 feedWindowCutoffMs = feedWindowCutoffMs,
                 onProgress = onProgress,
+                knownLocalFeedRemoteIds = knownLocalFeedRemoteIds,
+                onHtmlChunk = onHtmlChunk,
             )
 
         override suspend fun loadMoreFeedHistory(
@@ -84,6 +88,12 @@ internal class GReaderBackend(
             remoteId: String,
         ): NormalizedDocument? =
             this@GReaderBackend.fetchArticleHtml(account = account, remoteId = remoteId)
+
+        override suspend fun fetchArticlesHtmlByIds(
+            account: AccountRecord,
+            remoteIds: List<String>,
+        ): List<NormalizedDocument> =
+            this@GReaderBackend.fetchArticlesHtmlByIds(account = account, remoteIds = remoteIds)
     }
 
     suspend fun syncFeed(
@@ -92,6 +102,8 @@ internal class GReaderBackend(
         forceFullSync: Boolean,
         feedWindowCutoffMs: Long,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
+        knownLocalFeedRemoteIds: Set<String> = emptySet(),
+        onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
@@ -104,10 +116,19 @@ internal class GReaderBackend(
             streamId = STREAM_READING_LIST,
             excludeStreamId = STATE_READ,
             maxPages = MAX_UNREAD_ID_PAGES,
+            oldestFirst = true,
         )
-        val unreadIds = LinkedHashSet<String>(unreadStream.ids.size)
-        for (ref in unreadStream.ids) {
+        val unreadOrderedRefs = unreadStream.ids.sortedWith(
+            compareBy<GReaderItemRefDto> {
+                it.timestampUsec?.trim()?.toLongOrNull() ?: Long.MAX_VALUE
+            },
+        )
+        val unreadIds = LinkedHashSet<String>(unreadOrderedRefs.size)
+        for (ref in unreadOrderedRefs) {
             GReaderIdCodec.tryCanonicalizeItemId(ref.id)?.let(unreadIds::add)
+        }
+        val knownLocalCanonical = knownLocalFeedRemoteIds.mapNotNullTo(HashSet(knownLocalFeedRemoteIds.size)) {
+            GReaderIdCodec.tryCanonicalizeItemId(it)
         }
 
         val starredStream = apiClient.fetchItemIds(
@@ -148,10 +169,13 @@ internal class GReaderBackend(
 
         val idsToFetch = LinkedHashSet<String>()
         if (isBootstrapOrFull) {
-            idsToFetch.addAll(unreadIds)
+            for (cid in unreadIds) {
+                if (cid !in knownLocalCanonical) {
+                    idsToFetch.add(cid)
+                }
+            }
             idsToFetch.addAll(readIds)
         } else {
-            idsToFetch.addAll(readIds)
             val prevExtras = decodeTabSyncExtras(syncState?.providerExtrasJson)
             if (prevExtras.initialized) {
                 val thresholdUsec = if (prevWatermarkMs > 0L) {
@@ -159,10 +183,13 @@ internal class GReaderBackend(
                 } else {
                     0L
                 }
-                for (ref in unreadStream.ids) {
+                for (ref in unreadOrderedRefs) {
                     val cid = GReaderIdCodec.tryCanonicalizeItemId(ref.id) ?: continue
-                    val refUsec = ref.timestampUsec?.toLongOrNull() ?: 0L
-                    if (cid !in prevExtras.lastUnreadIds || (thresholdUsec > 0L && refUsec >= thresholdUsec)) {
+                    val refUsec = ref.timestampUsec?.trim()?.toLongOrNull() ?: 0L
+                    if (cid !in prevExtras.lastUnreadIds ||
+                        cid !in knownLocalCanonical ||
+                        (thresholdUsec > 0L && refUsec >= thresholdUsec)
+                    ) {
                         idsToFetch.add(cid)
                     }
                 }
@@ -172,30 +199,49 @@ internal class GReaderBackend(
                     }
                 }
             } else {
-                idsToFetch.addAll(unreadIds)
+                for (cid in unreadIds) {
+                    if (cid !in knownLocalCanonical) {
+                        idsToFetch.add(cid)
+                    }
+                }
                 idsToFetch.addAll(starredIds)
             }
+            idsToFetch.addAll(readIds)
         }
 
-        val rawItems = if (idsToFetch.isNotEmpty()) {
+        val normalized = ArrayList<NormalizedDocument>(idsToFetch.size)
+        if (idsToFetch.isNotEmpty()) {
             val list = idsToFetch.toList()
-            onProgress?.invoke(0, list.size)
-            val fetched = apiClient.fetchItemContents(account, list)
-            onProgress?.invoke(fetched.size, maxOf(fetched.size, list.size))
-            fetched
-        } else {
-            emptyList()
-        }
-
-        val normalized = rawItems.map { item ->
-            mapItemToNormalized(
-                item = item,
-                subsById = subsById,
-                unreadIds = unreadIds,
-                starredIds = starredIds,
-                readIds = readIds,
-                unreadIdsComplete = !unreadStream.truncated,
-            )
+            val total = list.size
+            var fetchedCount = 0
+            onProgress?.invoke(0, total)
+            for (chunkIds in list.chunked(GReaderApiClient.CONTENTS_POST_CHUNK_SIZE)) {
+                val chunkItems = apiClient.fetchItemContents(account, chunkIds)
+                val mappedChunk = chunkItems.map { item ->
+                    mapItemToNormalized(
+                        item = item,
+                        subsById = subsById,
+                        unreadIds = unreadIds,
+                        starredIds = starredIds,
+                        readIds = readIds,
+                        unreadIdsComplete = !unreadStream.truncated,
+                    )
+                }
+                if (onHtmlChunk != null && mappedChunk.isNotEmpty()) {
+                    onHtmlChunk(mappedChunk)
+                }
+                for (doc in mappedChunk) {
+                    normalized.add(
+                        if (onHtmlChunk != null && doc.htmlContent != null) {
+                            doc.copy(htmlContent = null)
+                        } else {
+                            doc
+                        },
+                    )
+                }
+                fetchedCount += chunkItems.size
+                onProgress?.invoke(fetchedCount, maxOf(fetchedCount, total))
+            }
         }
 
         // Only mark history initialized when bootstrap/full returned a continuation; if ot=30d exhausted
@@ -359,6 +405,28 @@ internal class GReaderBackend(
         return mapped.takeIf { !it.htmlContent.isNullOrBlank() }
     }
 
+    suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> {
+        val canonicalIds = remoteIds.asSequence()
+            .mapNotNull { GReaderIdCodec.tryCanonicalizeItemId(it) }
+            .distinct()
+            .toList()
+        if (canonicalIds.isEmpty()) return emptyList()
+        return apiClient.fetchItemContents(account, canonicalIds).mapNotNull { item ->
+            val mapped = mapItemToNormalized(
+                item = item,
+                subsById = emptyMap(),
+                unreadIds = emptySet(),
+                starredIds = emptySet(),
+                readIds = emptySet(),
+                unreadIdsComplete = false,
+            )
+            mapped.takeIf { !it.htmlContent.isNullOrBlank() }
+        }
+    }
+
     private suspend fun fetchSubscriptionsMap(
         account: AccountRecord,
         baseServerUrl: String?,
@@ -511,7 +579,7 @@ internal class GReaderBackend(
         private const val THIRTY_DAYS_MS = 30L * 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_SEC = 120L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
-        private const val MAX_UNREAD_ID_PAGES = 10
+        private const val MAX_UNREAD_ID_PAGES = 20
         private const val MAX_STARRED_ID_PAGES = 5
         private const val MAX_READ_ID_PAGES = 3
         private const val MAX_HISTORY_CATCHUP_PAGES = 5

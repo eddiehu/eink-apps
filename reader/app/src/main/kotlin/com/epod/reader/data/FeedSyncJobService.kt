@@ -137,7 +137,12 @@ class FeedSyncJobService : JobService() {
             awaitCoreReady = { container.isCoreReadyFlow.first { it } },
             hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() },
             cancelJob = { FeedSyncScheduler.cancel(applicationContext) },
-            syncFn = { container.syncCoordinator.syncAll(forceFullSync = false) },
+            syncFn = {
+                container.syncCoordinator.syncAll(
+                    forceFullSync = false,
+                    awaitFeedPrefetch = true,
+                )
+            },
             onFinished = { runCatching { jobFinished(jobParams, false) } },
         )
         return true

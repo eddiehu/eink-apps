@@ -1577,6 +1577,9 @@ object HtmlBlockParser {
                                 val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                 val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                 val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
+                                if (isHiddenOrTrackingPixelImage(token.attrs, attrW, attrH, altText)) {
+                                    return@tokenize
+                                }
                                 val inTextRun = preDepth == 0 && activeText.isNotBlank()
                                 val inlineGlyph = decodedSrc != null &&
                                     isInlineGlyphImage(token.attrs, decodedSrc, attrW, attrH, inTextRun)
@@ -2419,6 +2422,23 @@ object HtmlBlockParser {
         val style = attrs["style"].orEmpty().lowercase(Locale.US).replace(" ", "")
         if (style.contains("height:1em") || style.contains("width:1em")) return true
         return inTextRun && attrW in 1..MAX_INLINE_GLYPH_PX && attrH in 1..MAX_INLINE_GLYPH_PX
+    }
+
+    private fun isHiddenOrTrackingPixelImage(
+        attrs: Map<String, String>,
+        attrW: Int,
+        attrH: Int,
+        altText: String?,
+    ): Boolean {
+        if (attrW in 1..2 && attrH in 1..2) return true
+        if ((attrW == 1 || attrH == 1) && altText.isNullOrBlank()) return true
+        val rawStyle = attrs["style"]?.takeIf { it.isNotBlank() } ?: return false
+        val compact = buildString(rawStyle.length) {
+            for (ch in rawStyle) {
+                if (!ch.isWhitespace()) append(ch.lowercaseChar())
+            }
+        }
+        return compact.contains("display:none") || compact.contains("visibility:hidden")
     }
 
     private fun extractBestImageUrl(attrs: Map<String, String>): String? {

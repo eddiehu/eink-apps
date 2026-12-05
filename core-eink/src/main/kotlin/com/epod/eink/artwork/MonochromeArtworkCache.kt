@@ -48,6 +48,9 @@ class MonochromeArtworkCache(
     fun suffixFor(colorMode: Boolean = isColorMode): String =
         if (colorMode) COLOR_PNG_SUFFIX else PNG_SUFFIX
 
+    fun previewSuffixFor(colorMode: Boolean = isColorMode): String =
+        if (colorMode) COLOR_PREVIEW_PNG_SUFFIX else PREVIEW_PNG_SUFFIX
+
     fun memoryKey(cacheKey: String, colorMode: Boolean = isColorMode): String =
         if (colorMode) "color:$cacheKey" else "mono:$cacheKey"
 
@@ -247,11 +250,18 @@ class MonochromeArtworkCache(
         const val MAX_IMAGE_DOWNLOAD_BYTES = 16 * 1024 * 1024
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+        const val PREVIEW_PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PREVIEW_SUFFIX
+        const val COLOR_PREVIEW_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PREVIEW_SUFFIX
 
         fun isTranscodedPngName(name: String): Boolean =
-            name.endsWith(PNG_SUFFIX) || name.endsWith(COLOR_PNG_SUFFIX)
+            name.endsWith(COLOR_PREVIEW_PNG_SUFFIX) ||
+                name.endsWith(PREVIEW_PNG_SUFFIX) ||
+                name.endsWith(COLOR_PNG_SUFFIX) ||
+                name.endsWith(PNG_SUFFIX)
 
         fun stripTranscodedPngSuffix(name: String): String? = when {
+            name.endsWith(COLOR_PREVIEW_PNG_SUFFIX) -> name.removeSuffix(COLOR_PREVIEW_PNG_SUFFIX)
+            name.endsWith(PREVIEW_PNG_SUFFIX) -> name.removeSuffix(PREVIEW_PNG_SUFFIX)
             name.endsWith(COLOR_PNG_SUFFIX) -> name.removeSuffix(COLOR_PNG_SUFFIX)
             name.endsWith(PNG_SUFFIX) -> name.removeSuffix(PNG_SUFFIX)
             else -> null
