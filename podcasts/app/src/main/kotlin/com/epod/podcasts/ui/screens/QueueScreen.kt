@@ -43,7 +43,6 @@ import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.QueueLastGlyph
 import com.epod.eink.ui.components.QueueNextGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
@@ -340,17 +339,8 @@ fun QueueScreen(
                                     onSyncNow = onSyncNow,
                                     itemKey = { it.uuid },
                                     actionsFor = { episode ->
-                                        remember(episode, onFeedEpisodeClicked, onPlayFeedNext, onPlayFeedLast) {
+                                        remember(episode, onPlayFeedNext, onPlayFeedLast) {
                                             listOf(
-                                                EInkInlineAction(
-                                                    id = "play_now",
-                                                    label = "Play Now",
-                                                    tone = EInkButtonTone.PRIMARY,
-                                                    icon = { color, mod ->
-                                                        PlayPauseGlyph(isPlaying = false, color = color, modifier = mod)
-                                                    },
-                                                    onClick = { onFeedEpisodeClicked(episode) },
-                                                ),
                                                 EInkInlineAction(
                                                     id = "play_next",
                                                     label = "Play Next",
@@ -410,21 +400,11 @@ fun QueueScreen(
                                     actionsFor = { episode ->
                                         remember(
                                             episode,
-                                            onEpisodeClicked,
                                             onPlayUpNextNext,
                                             onPlayUpNextLast,
                                             onRemoveFromUpNext,
                                         ) {
                                             listOf(
-                                                EInkInlineAction(
-                                                    id = "play_now",
-                                                    label = "Play Now",
-                                                    tone = EInkButtonTone.PRIMARY,
-                                                    icon = { color, mod ->
-                                                        PlayPauseGlyph(isPlaying = false, color = color, modifier = mod)
-                                                    },
-                                                    onClick = { onEpisodeClicked(episode) },
-                                                ),
                                                 EInkInlineAction(
                                                     id = "play_next",
                                                     label = "Play Next",

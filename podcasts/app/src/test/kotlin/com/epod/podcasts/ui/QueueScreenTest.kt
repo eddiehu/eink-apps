@@ -303,4 +303,72 @@ class QueueScreenTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("No recent episodes.\nPull down to refresh.").assertIsDisplayed()
     }
+
+    @Test
+    fun `up next single tap plays and long press omits play now`() {
+        val queue = sampleQueue(upNextCount = 2)
+        var clickedUuid: String? = null
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = { clickedUuid = it.uuid },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Queue Episode 1").performClick()
+        composeRule.waitForIdle()
+        assertEquals("ep-1", clickedUuid)
+
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Next").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Last").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+    }
+
+    @Test
+    fun `feed single tap plays and long press omits play now`() {
+        val queue = sampleQueue(upNextCount = 1)
+        val feed = sampleFeed(count = 2)
+        var clickedUuid: String? = null
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onFeedEpisodeClicked = { clickedUuid = it.uuid },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Feed Episode 1").performClick()
+        composeRule.waitForIdle()
+        assertEquals("feed-1", clickedUuid)
+
+        composeRule.onNodeWithText("Feed Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Next").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Last").assertIsDisplayed()
+        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+    }
 }
