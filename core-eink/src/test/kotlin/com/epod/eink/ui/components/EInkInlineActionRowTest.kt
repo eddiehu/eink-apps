@@ -2,6 +2,8 @@ package com.epod.eink.ui.components
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -61,7 +63,16 @@ class EInkInlineActionRowTest {
                 override fun starting(description: Description) {
                     val context = ApplicationProvider.getApplicationContext<Context>()
                     val componentName = ComponentName(context, ComponentActivity::class.java)
-                    val activityInfo = context.packageManager.getActivityInfo(componentName, 0)
+                    val activityInfo = try {
+                        context.packageManager.getActivityInfo(componentName, 0)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        ActivityInfo().apply {
+                            name = ComponentActivity::class.java.name
+                            packageName = context.packageName
+                            applicationInfo = context.applicationInfo
+                            exported = true
+                        }
+                    }
                     activityInfo.theme = android.R.style.Theme_DeviceDefault_NoActionBar
                     Shadows.shadowOf(context.packageManager).addOrUpdateActivity(activityInfo)
                 }

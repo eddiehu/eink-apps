@@ -1,6 +1,11 @@
 package com.epod.podcasts.ui
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
@@ -21,16 +27,43 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class QueueScreenTest {
 
+    private val composeRule = createComposeRule()
+
     @get:Rule
-    val composeRule = createComposeRule()
+    val ruleChain: RuleChain = RuleChain
+        .outerRule(
+            object : TestWatcher() {
+                override fun starting(description: Description) {
+                    val context = ApplicationProvider.getApplicationContext<Context>()
+                    val componentName = ComponentName(context, ComponentActivity::class.java)
+                    val activityInfo = try {
+                        context.packageManager.getActivityInfo(componentName, 0)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        ActivityInfo().apply {
+                            name = ComponentActivity::class.java.name
+                            packageName = context.packageName
+                            applicationInfo = context.applicationInfo
+                            exported = true
+                        }
+                    }
+                    activityInfo.theme = android.R.style.Theme_DeviceDefault_NoActionBar
+                    Shadows.shadowOf(context.packageManager).addOrUpdateActivity(activityInfo)
+                }
+            },
+        )
+        .around(composeRule)
 
     private fun sampleQueue(upNextCount: Int = 3): List<QueuedEpisodeEntity> {
         val nowPlaying = QueuedEpisodeEntity(
