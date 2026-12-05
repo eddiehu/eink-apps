@@ -64,8 +64,8 @@ interface PlayerController {
     fun togglePlayPause()
     fun seekTo(positionMs: Long)
     fun seekRelative(deltaMs: Long)
-    fun skipBack15s() = seekRelative(-15_000L)
-    fun skipForward30s() = seekRelative(30_000L)
+    fun skipBack15s() = seekRelative(-SKIP_BACK_INCREMENT_MS)
+    fun skipForward30s() = seekRelative(SKIP_FORWARD_INCREMENT_MS)
     fun setPlaybackSpeed(speed: Float)
 
     suspend fun readCurrentPositionMs(): Long
@@ -78,6 +78,11 @@ interface PlayerController {
     suspend fun removeFromUpNext(episodeUuid: String): Boolean
     suspend fun markCurrentPlayed(autoPlayNext: Boolean = true)
     fun onEpisodeDownloaded(episodeUuid: String) {}
+
+    companion object {
+        const val SKIP_BACK_INCREMENT_MS = 15_000L
+        const val SKIP_FORWARD_INCREMENT_MS = 30_000L
+    }
 }
 
 internal data class PlayerMediaRequest(
@@ -437,6 +442,8 @@ class AudioPlayerController internal constructor(
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(PlayerController.SKIP_BACK_INCREMENT_MS)
+            .setSeekForwardIncrementMs(PlayerController.SKIP_FORWARD_INCREMENT_MS)
             .build()
 
         created.playbackParameters = PlaybackParameters(appPreferences.playbackSpeedFlow.value)

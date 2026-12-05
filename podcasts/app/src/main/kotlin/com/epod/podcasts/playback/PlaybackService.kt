@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Process
 import androidx.annotation.OptIn
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -36,7 +37,13 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         val app = application as PodcastsApplication
-        val exoPlayer = app.container.audioPlayerController.getOrCreateExoPlayer()
+        val playerController = app.container.audioPlayerController
+        val exoPlayer = playerController.getOrCreateExoPlayer()
+        val sessionPlayer = SkipToSeekForwardingPlayer(
+            player = exoPlayer,
+            onSkipBack = playerController::skipBack15s,
+            onSkipForward = playerController::skipForward30s,
+        )
 
         val activityIntent = PendingIntent.getActivity(
             this,
@@ -47,7 +54,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val session = MediaSession.Builder(this, exoPlayer)
+        val session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(activityIntent)
             .setCallback(SecureMediaSessionCallback())
             .build()
@@ -180,6 +187,139 @@ class PlaybackService : MediaSessionService() {
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
+        }
+    }
+}
+
+/**
+ * Remaps MediaSession/AVRCP previous- and next-track commands (earbud taps, lockscreen/notification
+ * controls, wired headset buttons) as well as seek-back/seek-forward actions to the app's
+ * configured -15s rewind and +30s fast-forward handlers.
+ */
+@OptIn(UnstableApi::class)
+internal class SkipToSeekForwardingPlayer(
+    player: Player,
+    private val onSkipBack: () -> Unit,
+    private val onSkipForward: () -> Unit,
+    private val seekBackIncrementMs: Long = PlayerController.SKIP_BACK_INCREMENT_MS,
+    private val seekForwardIncrementMs: Long = PlayerController.SKIP_FORWARD_INCREMENT_MS,
+) : ForwardingPlayer(player) {
+
+    override fun getSeekBackIncrement(): Long = seekBackIncrementMs
+
+    override fun getSeekForwardIncrement(): Long = seekForwardIncrementMs
+
+    override fun seekBack() = onSkipBack()
+
+    override fun seekToPrevious() = onSkipBack()
+
+    override fun seekToPreviousMediaItem() = onSkipBack()
+
+    @Deprecated("Deprecated in Java")
+    override fun seekToPreviousWindow() = onSkipBack()
+
+    @Deprecated("Deprecated in Java")
+    override fun previous() = onSkipBack()
+
+    override fun seekForward() = onSkipForward()
+
+    override fun seekToNext() = onSkipForward()
+
+    override fun seekToNextMediaItem() = onSkipForward()
+
+    @Deprecated("Deprecated in Java")
+    override fun seekToNextWindow() = onSkipForward()
+
+    @Deprecated("Deprecated in Java")
+    override fun next() = onSkipForward()
+
+    override fun getAvailableCommands(): Player.Commands =
+        augmentAvailableCommands(super.getAvailableCommands(), hasActiveNonAdItem())
+
+    override fun isCommandAvailable(command: Int): Boolean {
+        return when (command) {
+            Player.COMMAND_SEEK_BACK,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            -> super.isCommandAvailable(command) ||
+                super.isCommandAvailable(Player.COMMAND_SEEK_BACK) ||
+                hasActiveNonAdItem()
+
+            Player.COMMAND_SEEK_FORWARD,
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            -> super.isCommandAvailable(command) ||
+                super.isCommandAvailable(Player.COMMAND_SEEK_FORWARD) ||
+                hasActiveNonAdItem()
+
+            else -> super.isCommandAvailable(command)
+        }
+    }
+
+    override fun addListener(listener: Player.Listener) {
+        super.addListener(CommandsAugmentingListener(this, listener))
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        super.removeListener(CommandsAugmentingListener(this, listener))
+    }
+
+    private fun hasActiveNonAdItem(): Boolean =
+        wrappedPlayer.mediaItemCount > 0 && !wrappedPlayer.isPlayingAd
+
+    private class CommandsAugmentingListener(
+        private val owner: SkipToSeekForwardingPlayer,
+        private val delegate: Player.Listener,
+    ) : Player.Listener by delegate {
+
+        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+            delegate.onAvailableCommandsChanged(
+                augmentAvailableCommands(availableCommands, owner.hasActiveNonAdItem()),
+            )
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is CommandsAugmentingListener) return false
+            return owner === other.owner && delegate == other.delegate
+        }
+
+        override fun hashCode(): Int =
+            31 * System.identityHashCode(owner) + delegate.hashCode()
+    }
+
+    companion object {
+        /**
+         * Single-item podcast timelines omit `COMMAND_SEEK_TO_NEXT` (and cold-start `STATE_IDLE`
+         * timelines omit `COMMAND_SEEK_BACK`/`COMMAND_SEEK_FORWARD`), which causes Bluetooth AVRCP
+         * and media notifications to drop Next/Prev track actions. Advertise both skip and seek
+         * commands whenever seeking is possible or an episode is loaded.
+         */
+        internal fun augmentAvailableCommands(
+            baseCommands: Player.Commands,
+            hasActiveItem: Boolean,
+        ): Player.Commands {
+            val canSeekBack = baseCommands.contains(Player.COMMAND_SEEK_BACK) || hasActiveItem
+            val canSeekForward = baseCommands.contains(Player.COMMAND_SEEK_FORWARD) || hasActiveItem
+            if (!canSeekBack && !canSeekForward) {
+                return baseCommands
+            }
+            val builder = baseCommands.buildUpon()
+            if (canSeekBack) {
+                builder.addAll(
+                    Player.COMMAND_SEEK_BACK,
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                )
+            }
+            if (canSeekForward) {
+                builder.addAll(
+                    Player.COMMAND_SEEK_FORWARD,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                )
+            }
+            return builder.build()
         }
     }
 }
