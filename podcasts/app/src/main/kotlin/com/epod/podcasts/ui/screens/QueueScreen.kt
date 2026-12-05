@@ -337,7 +337,6 @@ fun QueueScreen(
                                     onPageChange = { feedPage = it },
                                     onTotalPagesChanged = { feedTotalPages = it },
                                     inlineActionState = inlineActionState,
-                                    rowHorizPadDp = rowHorizPadDp,
                                     onSyncNow = onSyncNow,
                                     itemKey = { it.uuid },
                                     actionsFor = { episode ->
@@ -406,7 +405,6 @@ fun QueueScreen(
                                     onPageChange = { queuePage = it },
                                     onTotalPagesChanged = { queueTotalPages = it },
                                     inlineActionState = inlineActionState,
-                                    rowHorizPadDp = rowHorizPadDp,
                                     onSyncNow = onSyncNow,
                                     itemKey = { it.uuid },
                                     actionsFor = { episode ->
@@ -527,7 +525,6 @@ private fun <T> HomeEpisodeTabList(
     onPageChange: (Int) -> Unit,
     onTotalPagesChanged: (Int) -> Unit,
     inlineActionState: EInkInlineActionState,
-    rowHorizPadDp: Dp,
     onSyncNow: () -> Unit,
     itemKey: (T) -> Any,
     actionsFor: @Composable (T) -> List<EInkInlineAction>,

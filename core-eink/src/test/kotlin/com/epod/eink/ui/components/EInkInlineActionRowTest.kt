@@ -465,6 +465,7 @@ class EInkInlineActionRowTest {
                                 EInkInlineAction(
                                     id = "now",
                                     label = "Play Now",
+                                    contentDescription = "Single Play Now",
                                     icon = { color, mod ->
                                         PlayPauseGlyph(isPlaying = false, color = color, modifier = mod.testTag("single-icon-now"))
                                     },
@@ -512,10 +513,14 @@ class EInkInlineActionRowTest {
         composeRule.onNodeWithTag("multi-icon-now", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("multi-icon-rm", useUnmergedTree = true).assertIsDisplayed()
 
-        composeRule.onNodeWithText("Play Now").let { Unit }
+        composeRule.onNodeWithContentDescription("Single Play Now").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, playNowClicks)
+        assertEquals(0, removeClicks)
+
         composeRule.onNodeWithContentDescription("Remove").performClick()
         composeRule.waitForIdle()
         assertEquals(1, removeClicks)
-        assertEquals(0, playNowClicks)
+        assertEquals(1, playNowClicks)
     }
 }
