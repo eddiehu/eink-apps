@@ -485,7 +485,7 @@ internal class ReaderDocumentOpenHelper(
     }
 
     fun goToReaderPage(pageIndex: Int) {
-        goToReaderPageInternal(pageIndex, recordPaceSample = true)
+        goToReaderPageInternal(pageIndex, recordPaceSample = true, dismissOverlay = true)
     }
 
     fun onScrollReaderPageVisible(pageIndex: Int) {
@@ -502,10 +502,17 @@ internal class ReaderDocumentOpenHelper(
         explicitCharOffset: Int? = null,
         suppressProgressSync: Boolean = false,
         suppressAutoPromote: Boolean = false,
+        dismissOverlay: Boolean = false,
     ) {
         val state = uiState.value
-        val paginated = state.paginatedDocument ?: return
-        val doc = state.activeDoc ?: return
+        val paginated = state.paginatedDocument
+        val doc = state.activeDoc
+        if (paginated == null || doc == null) {
+            if (dismissOverlay) {
+                dismissReaderOverlayChromeIfVisible()
+            }
+            return
+        }
         val total = paginated.pageCount.coerceAtLeast(1)
         val rawClamped = pageIndex.coerceIn(0, total - 1)
         val dualPane = state.isEffectiveDualPane
@@ -527,6 +534,7 @@ internal class ReaderDocumentOpenHelper(
             autoPromotedDocId != doc.id
         anchoredCharOffset = explicitCharOffset ?: paginated.pages.getOrNull(clamped)?.startCharOffset
 
+        var dismissedOverlay = false
         uiState.update { cur ->
             val promotedDoc = if (shouldAutoPromoteWtr && cur.activeDoc?.id == doc.id) {
                 val now = nowMs()
@@ -539,11 +547,19 @@ internal class ReaderDocumentOpenHelper(
             } else {
                 cur.activeDoc
             }
+            val dismissChrome = dismissOverlay && (
+                cur.showOverlay ||
+                    cur.showFormattingSheet ||
+                    cur.confirmAction != ConfirmAction.NONE
+                )
+            dismissedOverlay = dismissChrome
             cur.copy(
                 activeDoc = promotedDoc,
                 currentReaderPage = clamped,
                 anchoredProgress = newProgress,
-                confirmAction = if (!cur.showOverlay && clamped != cur.currentReaderPage) {
+                showOverlay = if (dismissChrome) false else cur.showOverlay,
+                showFormattingSheet = if (dismissChrome) false else cur.showFormattingSheet,
+                confirmAction = if (dismissChrome || (!cur.showOverlay && clamped != cur.currentReaderPage)) {
                     ConfirmAction.NONE
                 } else {
                     cur.confirmAction
@@ -568,6 +584,9 @@ internal class ReaderDocumentOpenHelper(
         }
 
         if (!keepReturnProgress) {
+            if (dismissedOverlay) {
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+            }
             val paceUpdated = sessionController.onPageChanged(
                 doc = uiState.value.activeDoc ?: doc,
                 previousPage = previousPage,
@@ -586,30 +605,61 @@ internal class ReaderDocumentOpenHelper(
         }
     }
 
+    private fun dismissReaderOverlayChromeIfVisible() {
+        val cur = uiState.value
+        if (!cur.showOverlay && !cur.showFormattingSheet && cur.confirmAction == ConfirmAction.NONE) {
+            return
+        }
+        uiState.update {
+            it.copy(
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
     fun nextReaderPage() {
         val cur = uiState.value
-        val total = cur.paginatedDocument?.pageCount ?: return
+        val total = cur.paginatedDocument?.pageCount ?: 0
+        if (total <= 0) {
+            dismissReaderOverlayChromeIfVisible()
+            return
+        }
         if (cur.isEffectiveDualPane) {
             val lastSpreadStart = ((total - 1).coerceAtLeast(0) / 2) * 2
             val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
             if (currentSpreadStart < lastSpreadStart) {
                 goToReaderPage(minOf(currentSpreadStart + 2, lastSpreadStart))
+            } else {
+                dismissReaderOverlayChromeIfVisible()
             }
         } else if (cur.currentReaderPage < total - 1) {
             goToReaderPage(cur.currentReaderPage + 1)
+        } else {
+            dismissReaderOverlayChromeIfVisible()
         }
     }
 
     fun prevReaderPage() {
         val cur = uiState.value
-        if (cur.paginatedDocument == null) return
+        val total = cur.paginatedDocument?.pageCount ?: 0
+        if (total <= 0) {
+            dismissReaderOverlayChromeIfVisible()
+            return
+        }
         if (cur.isEffectiveDualPane) {
             val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
             if (currentSpreadStart > 0) {
                 goToReaderPage((currentSpreadStart - 2).coerceAtLeast(0))
+            } else {
+                dismissReaderOverlayChromeIfVisible()
             }
         } else if (cur.currentReaderPage > 0) {
             goToReaderPage(cur.currentReaderPage - 1)
+        } else {
+            dismissReaderOverlayChromeIfVisible()
         }
     }
 

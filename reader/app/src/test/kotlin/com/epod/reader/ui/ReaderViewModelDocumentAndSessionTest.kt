@@ -2495,4 +2495,226 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertNotNull(continuousAnchor)
         assertNull(continuousAnchor?.sourcePageNumber)
     }
+
+    @Test
+    fun volumeKeysAndPageTurns_minimizeOverlayChromeWhileNavigatingAndResumePaceTracking() = runTest(testDispatcher) {
+        var clockMs = 1_800_000_000_000L
+        val body = (1..16).joinToString("") { pIdx ->
+            val sentences = (1..12).joinToString(" ") { sIdx ->
+                "Section $pIdx sentence $sIdx with enough words to fill reader lines and pages cleanly."
+            }
+            "<p>$sentences</p>"
+        }
+        val htmlFile = File(tempDir, "overlay_paging.html").apply {
+            writeText("<html><body><h1>Overlay Paging</h1>$body</body></html>")
+        }
+        val laterDoc = ReaderDocumentEntity(
+            id = "art_overlay_paging",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Overlay Paging",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val epubFile = File(tempDir, "overlay_wtr.epub")
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            linkedMapOf(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>WTR Overlay Book</dc:title></metadata>
+                      <manifest>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine><itemref idref="ch1"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>$body</body></html>".toByteArray(),
+            ),
+        )
+        val wtrBook = ReaderDocumentEntity(
+            id = "book_overlay_wtr",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.WANT_TO_READ.mcpShelf,
+            title = "WTR Overlay Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(laterDoc, wtrBook),
+            nowMs = { clockMs },
+            sessionTracker = ReadingSessionTracker(nowMs = { clockMs }),
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val singlePageCount = harness.viewModel.uiState.value.paginatedDocument!!.pageCount
+        assertTrue("Expected >= 6 pages in 480x720 viewport, got $singlePageCount", singlePageCount >= 6)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 1. Long pause with overlay visible (> MAX_DWELL_MS): Volume Down advances page, minimizes overlay, and invalidates stale dwell
+        clockMs += 5_000L
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        clockMs += ReadingPaceTracker.MAX_DWELL_MS + 10_000L
+
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertEquals(ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE, harness.viewModel.uiState.value.readingCharsPerMinute, 0.01f)
+
+        // 2. Subsequent normal dwell on page 1 resumes pace tracking automatically after overlay minimized
+        clockMs += 45_000L
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(
+            "Expected LATER CPM < default after normal 45s read following overlay-dismissing turn, got ${harness.viewModel.uiState.value.readingCharsPerMinute}",
+            harness.viewModel.uiState.value.readingCharsPerMinute < ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        )
+
+        // 3. Volume Up while overlay visible retreats page and minimizes overlay
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // 4. Volume Down while FormattingSheet or ConfirmAction is open turns page and clears all overlay chrome
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        harness.viewModel.toggleReaderOverlay()
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(3, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // 5. Boundary Volume presses with overlay visible minimize overlay without navigating past ends
+        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        harness.viewModel.goToReaderPage(singlePageCount - 1)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(singlePageCount - 1, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // 6. Dual-pane spread mode advances/retreats spreads and minimizes overlay (including boundary presses)
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 1680,
+            viewportHeightPx = 1340,
+            density = 2f,
+            scaledDensity = 2f,
+            footerReservePx = 84,
+        )
+        advanceUntilIdle()
+        val dualPaginated = harness.viewModel.uiState.value.paginatedDocument!!
+        assertTrue(harness.viewModel.uiState.value.isEffectiveDualPane)
+        assertTrue("Expected >= 4 pages for dual-pane spread test, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 4)
+
+        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+
+        val lastSpreadStart = ((dualPaginated.pageCount - 1) / 2) * 2
+        harness.viewModel.goToReaderPage(lastSpreadStart)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+
+        // 7. Continuous-scroll page visibility tracking must keep showOverlay visible when scrolling
+        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.setReaderPaginationEnabled(false)
+        harness.viewModel.paginateReaderViewport(480, 720, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.goToReaderPage(0)
+        harness.viewModel.setReaderOverlayVisible(true)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        harness.viewModel.onScrollReaderPageVisible(1)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // 8. WTR book boundary Volume Up at page 0 minimizes overlay without auto-promoting WANT_TO_READ -> READING
+        harness.viewModel.setNonEInkMode(false)
+        harness.viewModel.openDocument(wtrBook)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
+
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        advanceUntilIdle()
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
+        assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
+    }
 }
