@@ -2,9 +2,9 @@ package com.epod.eink.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,7 +31,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
@@ -59,6 +60,7 @@ data class EInkInlineAction(
     val contentDescription: String = label,
     val tone: EInkButtonTone = EInkButtonTone.PRIMARY,
     val enabled: Boolean = true,
+    val icon: (@Composable (Color, Modifier) -> Unit)? = null,
     val onClick: () -> Unit,
 )
 
@@ -102,13 +104,13 @@ internal fun computeInlineActionGridSpec(
     availableWidthDp: Float,
     fontScale: Float,
     longestWordChars: Int,
-    stripHorizontalPaddingDp: Float = 24f,
+    stripHorizontalPaddingDp: Float = 0f,
     frameOverheadDp: Float = 41f,
 ): InlineActionGridSpec {
     if (actionCount <= 0) return InlineActionGridSpec(columns = 1, rows = 1)
     val safeWidth = availableWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(0.85f)
-    val safePad = stripHorizontalPaddingDp.takeIf { it.isFinite() && it >= 0f } ?: 24f
+    val safePad = stripHorizontalPaddingDp.takeIf { it.isFinite() && it >= 0f } ?: 0f
     val safeOverhead = frameOverheadDp.takeIf { it.isFinite() && it >= 0f } ?: 41f
     val usableActionsWidthDp = (safeWidth - safePad - safeOverhead).coerceAtLeast(80f)
     val singleRowCellWidthDp =
@@ -165,12 +167,12 @@ private fun resolveInlineActionTextStyleSpec(
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 /**
- * In-row replacement long-press action strip container.
+ * In-row replacement long-press action band container.
  *
- * Swaps [content] in place with a responsive segmented action frame inside the exact same cell
- * bounds in fixed-slot E-Ink mode, and sizes safely via `IntrinsicSize.Min` inside unbounded
+ * Swaps [content] in place with a full-bleed vertical-divider action band inside the exact same
+ * cell bounds in fixed-slot E-Ink mode, and sizes safely via `IntrinsicSize.Min` inside unbounded
  * vertical scroll containers (`LazyColumn`). [content] is rendered edge-to-edge with zero outer
- * padding; [stripPadding] applies strictly around the expanded action strip.
+ * padding; [stripPadding] defaults to `PaddingValues(0.dp)` so the expanded band spans the row.
  */
 @Composable
 fun EInkInlineActionRow(
@@ -180,7 +182,7 @@ fun EInkInlineActionRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    stripPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 3.dp),
+    stripPadding: PaddingValues = PaddingValues(0.dp),
     preserveNormalHeight: Boolean = true,
     normalContentDescription: String? = null,
     longClickLabel: String? = "More actions",
@@ -250,8 +252,7 @@ fun EInkInlineActionRow(
 
             val density = LocalDensity.current
             val layoutDirection = LocalLayoutDirection.current
-            val frameBorderWidth = if (style.isTonal) 1.dp else 2.dp
-            val frameBg = if (style.isTonal) colors.surface else colors.background
+            val bandBg = if (style.isTonal) colors.surface else colors.background
             val closeGlyphColor = if (style.isTonal) colors.inkSecondary else colors.ink
             val horizPadSumDp = stripPadding.calculateLeftPadding(layoutDirection).value +
                 stripPadding.calculateRightPadding(layoutDirection).value
@@ -269,14 +270,16 @@ fun EInkInlineActionRow(
                 fontScale = density.fontScale,
                 longestWordChars = longestWordChars,
                 stripHorizontalPaddingDp = horizPadSumDp,
-                frameOverheadDp = frameBorderWidth.value * 2f + 36f + 1f,
+                frameOverheadDp = 41f,
             )
 
             val isMultiRow = gridSpec.rows > 1
-            val defaultMinStripHeightDp = if (isMultiRow) {
-                (72f * density.fontScale.coerceAtLeast(1f)).dp
-            } else {
-                (48f * density.fontScale.coerceAtLeast(1f)).dp
+            val hasAnyIcon = actions.any { it.icon != null }
+            val safeFontScale = density.fontScale.coerceAtLeast(1f)
+            val defaultMinStripHeightDp = when {
+                isMultiRow -> (76f * safeFontScale).dp
+                hasAnyIcon -> (60f * safeFontScale).dp
+                else -> (48f * safeFontScale).dp
             }
             val normalHeightDp = if (preserveNormalHeight && normalHeightPx > 0) {
                 with(density) { normalHeightPx.toDp() }
@@ -284,11 +287,11 @@ fun EInkInlineActionRow(
                 0.dp
             }
             val minStripHeightDp = maxOf(normalHeightDp, defaultMinStripHeightDp)
-            val frameMinHeightDp = (minStripHeightDp - vertPadSum).coerceAtLeast(44.dp)
+            val bandMinHeightDp = (minStripHeightDp - vertPadSum).coerceAtLeast(44.dp)
             val rowCount = gridSpec.rows.coerceAtLeast(1)
             val dividerCount = (rowCount - 1).coerceAtLeast(0)
             val unboundedRowMinHeightDp =
-                ((frameMinHeightDp - frameBorderWidth * 2 - dividerCount.dp) / rowCount)
+                ((bandMinHeightDp - dividerCount.dp) / rowCount)
                     .coerceAtLeast(32.dp)
 
             val gutterInteractionSource = remember { MutableInteractionSource() }
@@ -300,18 +303,37 @@ fun EInkInlineActionRow(
                 )
                 .padding(stripPadding)
 
-            val frameModifier = (if (hasBoundedHeight) {
+            val eInkTopBottomBorderModifier = if (!style.isTonal) {
+                val borderColor = colors.border
+                Modifier.drawWithContent {
+                    drawContent()
+                    val strokePx = 1.dp.toPx()
+                    drawLine(
+                        color = borderColor,
+                        start = Offset(0f, strokePx * 0.5f),
+                        end = Offset(size.width, strokePx * 0.5f),
+                        strokeWidth = strokePx,
+                    )
+                    drawLine(
+                        color = borderColor,
+                        start = Offset(0f, size.height - strokePx * 0.5f),
+                        end = Offset(size.width, size.height - strokePx * 0.5f),
+                        strokeWidth = strokePx,
+                    )
+                }
+            } else {
+                Modifier
+            }
+            val bandModifier = (if (hasBoundedHeight) {
                 Modifier.fillMaxSize()
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = frameMinHeightDp)
+                    .defaultMinSize(minHeight = bandMinHeightDp)
                     .height(IntrinsicSize.Min)
             })
-                .clip(EInkButtonShape)
-                .background(frameBg, EInkButtonShape)
-                .border(width = frameBorderWidth, color = colors.border, shape = EInkButtonShape)
-                .padding(frameBorderWidth)
+                .background(bandBg)
+                .then(eInkTopBottomBorderModifier)
 
             val captionStyle = EInkTypography.caption
             val actionBaseStyle = if (isMultiRow) {
@@ -328,7 +350,7 @@ fun EInkInlineActionRow(
                 modifier = outerStripModifier,
                 contentAlignment = Alignment.Center,
             ) {
-                Row(modifier = frameModifier) {
+                Row(modifier = bandModifier) {
                     if (actions.isEmpty()) {
                         Spacer(modifier = Modifier.weight(1f).fillMaxHeight())
                     } else {
@@ -380,18 +402,58 @@ fun EInkInlineActionRow(
                                                         action.onClick()
                                                     },
                                                 )
-                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                .padding(
+                                                    horizontal = 6.dp,
+                                                    vertical = if (isMultiRow) 2.dp else 4.dp,
+                                                ),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            BasicText(
-                                                text = action.label,
-                                                style = actionBaseStyle.copy(
-                                                    color = textSpec.color,
-                                                    fontWeight = textSpec.fontWeight,
-                                                ),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            val actionIcon = action.icon
+                                            if (actionIcon == null) {
+                                                BasicText(
+                                                    text = action.label,
+                                                    style = actionBaseStyle.copy(
+                                                        color = textSpec.color,
+                                                        fontWeight = textSpec.fontWeight,
+                                                    ),
+                                                    maxLines = if (isMultiRow) 1 else 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            } else if (isMultiRow) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center,
+                                                ) {
+                                                    actionIcon(textSpec.color, Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    BasicText(
+                                                        text = action.label,
+                                                        style = actionBaseStyle.copy(
+                                                            color = textSpec.color,
+                                                            fontWeight = textSpec.fontWeight,
+                                                        ),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            } else {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.Center,
+                                                ) {
+                                                    actionIcon(textSpec.color, Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    BasicText(
+                                                        text = action.label,
+                                                        style = actionBaseStyle.copy(
+                                                            color = textSpec.color,
+                                                            fontWeight = textSpec.fontWeight,
+                                                        ),
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -406,7 +468,7 @@ fun EInkInlineActionRow(
                     )
                     Box(
                         modifier = Modifier
-                            .width(36.dp)
+                            .width(40.dp)
                             .fillMaxHeight()
                             .eInkClickable(
                                 role = Role.Button,
@@ -417,7 +479,7 @@ fun EInkInlineActionRow(
                     ) {
                         CloseCrossGlyph(
                             color = closeGlyphColor,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }

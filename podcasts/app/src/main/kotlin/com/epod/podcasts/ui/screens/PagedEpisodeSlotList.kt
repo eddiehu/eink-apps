@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,7 +30,6 @@ internal fun <T> PagedEpisodeSlotList(
     onPageChange: (Int) -> Unit,
     onTotalPagesChanged: (Int) -> Unit,
     inlineActionState: EInkInlineActionState,
-    rowHorizPadDp: Dp,
     itemKey: (T) -> Any,
     actionsFor: @Composable (T) -> List<EInkInlineAction>,
     onClickItem: (T) -> Unit,
@@ -110,7 +108,6 @@ internal fun <T> PagedEpisodeSlotList(
                             state = inlineActionState,
                             actions = actions,
                             onClick = onClick,
-                            stripPadding = PaddingValues(horizontal = rowHorizPadDp, vertical = 3.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),

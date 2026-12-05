@@ -43,7 +43,11 @@ import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
+import com.epod.eink.ui.components.PlayPauseGlyph
+import com.epod.eink.ui.components.QueueLastGlyph
+import com.epod.eink.ui.components.QueueNextGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
+import com.epod.eink.ui.components.TrashGlyph
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
 import com.epod.eink.ui.components.rememberEInkInlineActionState
@@ -343,18 +347,23 @@ fun QueueScreen(
                                                     id = "play_now",
                                                     label = "Play Now",
                                                     tone = EInkButtonTone.PRIMARY,
+                                                    icon = { color, mod ->
+                                                        PlayPauseGlyph(isPlaying = false, color = color, modifier = mod)
+                                                    },
                                                     onClick = { onFeedEpisodeClicked(episode) },
                                                 ),
                                                 EInkInlineAction(
                                                     id = "play_next",
                                                     label = "Play Next",
                                                     tone = EInkButtonTone.NEUTRAL,
+                                                    icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
                                                     onClick = { onPlayFeedNext(episode) },
                                                 ),
                                                 EInkInlineAction(
                                                     id = "play_last",
                                                     label = "Play Last",
                                                     tone = EInkButtonTone.NEUTRAL,
+                                                    icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
                                                     onClick = { onPlayFeedLast(episode) },
                                                 ),
                                             )
@@ -413,24 +422,30 @@ fun QueueScreen(
                                                     id = "play_now",
                                                     label = "Play Now",
                                                     tone = EInkButtonTone.PRIMARY,
+                                                    icon = { color, mod ->
+                                                        PlayPauseGlyph(isPlaying = false, color = color, modifier = mod)
+                                                    },
                                                     onClick = { onEpisodeClicked(episode) },
                                                 ),
                                                 EInkInlineAction(
                                                     id = "play_next",
                                                     label = "Play Next",
                                                     tone = EInkButtonTone.NEUTRAL,
+                                                    icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
                                                     onClick = { onPlayUpNextNext(episode) },
                                                 ),
                                                 EInkInlineAction(
                                                     id = "play_last",
                                                     label = "Play Last",
                                                     tone = EInkButtonTone.NEUTRAL,
+                                                    icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
                                                     onClick = { onPlayUpNextLast(episode) },
                                                 ),
                                                 EInkInlineAction(
                                                     id = "remove",
                                                     label = "Remove",
                                                     tone = EInkButtonTone.DESTRUCTIVE,
+                                                    icon = { color, mod -> TrashGlyph(color = color, modifier = mod) },
                                                     onClick = { onRemoveFromUpNext(episode) },
                                                 ),
                                             )
@@ -544,7 +559,6 @@ private fun <T> HomeEpisodeTabList(
                 state = inlineActionState,
                 actions = actions,
                 onClick = onClick,
-                stripPadding = PaddingValues(horizontal = rowHorizPadDp, vertical = 3.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 rowContent(item, index, 2, 10.dp, 3.dp, Modifier.fillMaxWidth())
@@ -557,7 +571,6 @@ private fun <T> HomeEpisodeTabList(
             onPageChange = onPageChange,
             onTotalPagesChanged = onTotalPagesChanged,
             inlineActionState = inlineActionState,
-            rowHorizPadDp = rowHorizPadDp,
             itemKey = itemKey,
             actionsFor = actionsFor,
             onClickItem = onClickItem,

@@ -3085,6 +3085,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(listOf("mark_unseen", "save_to_later"), seenFeedActions.map { it.id })
         assertEquals(listOf("Mark Unseen", "Save to Later"), seenFeedActions.map { it.label })
         assertEquals(listOf(EInkButtonTone.NEUTRAL, EInkButtonTone.PRIMARY), seenFeedActions.map { it.tone })
+        assertTrue(seenFeedActions.all { it.icon != null })
 
         val unseenFeedActions = buildFeedInlineActions(
             doc = unseenFeedDoc,
@@ -3094,6 +3095,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         )
         assertEquals(listOf("mark_seen", "save_to_later"), unseenFeedActions.map { it.id })
         assertEquals(listOf("Mark Seen", "Save to Later"), unseenFeedActions.map { it.label })
+        assertTrue(unseenFeedActions.all { it.icon != null })
 
         val laterUnfav = ReaderDocumentEntity(
             id = "l1",
@@ -3112,7 +3114,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(listOf("archive", "favorite"), laterActions.map { it.id })
         assertEquals(listOf("Archive", "Favorite"), laterActions.map { it.label })
         assertEquals(listOf(EInkButtonTone.PRIMARY, EInkButtonTone.NEUTRAL), laterActions.map { it.tone })
-        assertTrue(laterActions.all { it.enabled })
+        assertTrue(laterActions.all { it.enabled && it.icon != null })
 
         val archiveFavDisabled = buildLaterInlineActions(
             doc = laterUnfav.copy(location = DocumentLocations.ARCHIVE, isFavorite = true),
@@ -3125,6 +3127,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(listOf("Move to Later", "Remove Favorite"), archiveFavDisabled.map { it.label })
         assertFalse(archiveFavDisabled[0].enabled)
         assertFalse(archiveFavDisabled[1].enabled)
+        assertTrue(archiveFavDisabled.all { it.icon != null })
     }
 
     @Test

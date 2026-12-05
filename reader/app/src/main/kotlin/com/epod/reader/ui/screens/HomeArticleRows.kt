@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -57,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
@@ -89,7 +89,10 @@ import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.ArticleCardMeta
+import com.epod.reader.ui.components.ClockGlyph
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.components.EyeGlyph
+import com.epod.reader.ui.components.EyeOffGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.HomeFaviconBadge
 import java.time.Instant
@@ -394,6 +397,13 @@ internal fun buildFeedInlineActions(
         label = if (isEffectivelySeen) "Mark Unseen" else "Mark Seen",
         contentDescription = if (isEffectivelySeen) "Mark unseen" else "Mark seen",
         tone = EInkButtonTone.NEUTRAL,
+        icon = { color, mod ->
+            if (isEffectivelySeen) {
+                EyeOffGlyph(color = color, modifier = mod)
+            } else {
+                EyeGlyph(color = color, modifier = mod)
+            }
+        },
         onClick = onToggleSeen,
     ),
     EInkInlineAction(
@@ -401,6 +411,7 @@ internal fun buildFeedInlineActions(
         label = "Save to Later",
         contentDescription = "Save to Later",
         tone = EInkButtonTone.PRIMARY,
+        icon = { color, mod -> ClockGlyph(color = color, modifier = mod) },
         onClick = onSaveToLater,
     ),
 )
@@ -418,6 +429,13 @@ internal fun buildLaterInlineActions(
         contentDescription = if (doc.isArchived) "Move article to Later" else "Archive article",
         tone = EInkButtonTone.PRIMARY,
         enabled = supportsArchive,
+        icon = { color, mod ->
+            if (doc.isArchived) {
+                ClockGlyph(color = color, modifier = mod)
+            } else {
+                CheckmarkGlyph(color = color, modifier = mod)
+            }
+        },
         onClick = onToggleArchive,
     ),
     EInkInlineAction(
@@ -426,6 +444,7 @@ internal fun buildLaterInlineActions(
         contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
         tone = EInkButtonTone.NEUTRAL,
         enabled = supportsFavorites,
+        icon = { color, mod -> HeartGlyph(filled = doc.isFavorite, color = color, modifier = mod) },
         onClick = onToggleFavorite,
     ),
 )
@@ -864,7 +883,6 @@ internal fun ArticleRow(
             state = inlineActionState,
             actions = inlineActions,
             onClick = onOpenDocument,
-            stripPadding = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
             normalContentDescription = rowContentDescription,
             modifier = modifier,
         ) {

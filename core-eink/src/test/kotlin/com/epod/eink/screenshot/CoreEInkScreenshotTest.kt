@@ -50,6 +50,10 @@ import com.epod.eink.ui.components.EInkToastBanner
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.PlayPauseGlyph
+import com.epod.eink.ui.components.QueueLastGlyph
+import com.epod.eink.ui.components.QueueNextGlyph
+import com.epod.eink.ui.components.TrashGlyph
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
@@ -562,9 +566,24 @@ private fun InlineActionRowShowcaseContent(slotHeightDp: Int) {
                 itemKey = "three",
                 state = threeActionState,
                 actions = listOf(
-                    EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
-                    EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) {},
-                    EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
+                    EInkInlineAction(
+                        id = "now",
+                        label = "Play Now",
+                        tone = EInkButtonTone.PRIMARY,
+                        icon = { c, m -> PlayPauseGlyph(isPlaying = false, color = c, modifier = m) },
+                    ) {},
+                    EInkInlineAction(
+                        id = "next",
+                        label = "Play Next",
+                        tone = EInkButtonTone.NEUTRAL,
+                        icon = { c, m -> QueueNextGlyph(color = c, modifier = m) },
+                    ) {},
+                    EInkInlineAction(
+                        id = "last",
+                        label = "Play Last",
+                        tone = EInkButtonTone.NEUTRAL,
+                        icon = { c, m -> QueueLastGlyph(color = c, modifier = m) },
+                    ) {},
                 ),
                 onClick = {},
                 modifier = Modifier.fillMaxSize(),
@@ -576,10 +595,30 @@ private fun InlineActionRowShowcaseContent(slotHeightDp: Int) {
                 itemKey = "four",
                 state = fourActionState,
                 actions = listOf(
-                    EInkInlineAction("now", "Play Now", tone = EInkButtonTone.PRIMARY) {},
-                    EInkInlineAction("next", "Play Next", tone = EInkButtonTone.NEUTRAL) {},
-                    EInkInlineAction("last", "Play Last", tone = EInkButtonTone.NEUTRAL) {},
-                    EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) {},
+                    EInkInlineAction(
+                        id = "now",
+                        label = "Play Now",
+                        tone = EInkButtonTone.PRIMARY,
+                        icon = { c, m -> PlayPauseGlyph(isPlaying = false, color = c, modifier = m) },
+                    ) {},
+                    EInkInlineAction(
+                        id = "next",
+                        label = "Play Next",
+                        tone = EInkButtonTone.NEUTRAL,
+                        icon = { c, m -> QueueNextGlyph(color = c, modifier = m) },
+                    ) {},
+                    EInkInlineAction(
+                        id = "last",
+                        label = "Play Last",
+                        tone = EInkButtonTone.NEUTRAL,
+                        icon = { c, m -> QueueLastGlyph(color = c, modifier = m) },
+                    ) {},
+                    EInkInlineAction(
+                        id = "rm",
+                        label = "Remove",
+                        tone = EInkButtonTone.DESTRUCTIVE,
+                        icon = { c, m -> TrashGlyph(color = c, modifier = m) },
+                    ) {},
                 ),
                 onClick = {},
                 modifier = Modifier.fillMaxSize(),

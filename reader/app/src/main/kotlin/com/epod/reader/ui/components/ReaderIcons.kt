@@ -208,6 +208,16 @@ fun ClockGlyph(
 }
 
 @Composable
+fun EyeGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        drawEyeGlyph(color = color, withSlash = false)
+    }
+}
+
+@Composable
 fun EyeOffGlyph(
     color: Color,
     modifier: Modifier = Modifier,

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -443,5 +445,77 @@ class EInkInlineActionRowTest {
         composeRule.onNodeWithText("Play Now").assertDoesNotExist()
         assertEquals(0, disabledRowClicks)
         assertEquals(0, enabledActionCount)
+    }
+
+    @Test
+    fun `inline action icons render in both single-row and multi-row grids and remain clickable`() {
+        var playNowClicks = 0
+        var removeClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                val singleState = rememberEInkInlineActionState().apply { open("single") }
+                val multiState = rememberEInkInlineActionState().apply { open("multi") }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "single",
+                            state = singleState,
+                            actions = listOf(
+                                EInkInlineAction(
+                                    id = "now",
+                                    label = "Play Now",
+                                    icon = { color, mod ->
+                                        PlayPauseGlyph(isPlaying = false, color = color, modifier = mod.testTag("single-icon-now"))
+                                    },
+                                ) { playNowClicks++ },
+                                EInkInlineAction(
+                                    id = "next",
+                                    label = "Play Next",
+                                    icon = { color, mod ->
+                                        QueueNextGlyph(color = color, modifier = mod.testTag("single-icon-next"))
+                                    },
+                                ) {},
+                                EInkInlineAction(
+                                    id = "last",
+                                    label = "Play Last",
+                                    icon = { color, mod ->
+                                        QueueLastGlyph(color = color, modifier = mod.testTag("single-icon-last"))
+                                    },
+                                ) {},
+                            ),
+                            onClick = {},
+                            modifier = Modifier.fillMaxSize(),
+                        ) {}
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                        EInkInlineActionRow(
+                            itemKey = "multi",
+                            state = multiState,
+                            actions = listOf(
+                                EInkInlineAction("now4", "Play Now", icon = { c, m -> PlayPauseGlyph(false, c, m.testTag("multi-icon-now")) }) {},
+                                EInkInlineAction("next4", "Play Next", icon = { c, m -> QueueNextGlyph(c, m.testTag("multi-icon-next")) }) {},
+                                EInkInlineAction("last4", "Play Last", icon = { c, m -> QueueLastGlyph(c, m.testTag("multi-icon-last")) }) {},
+                                EInkInlineAction("rm4", "Remove", icon = { c, m -> TrashGlyph(c, m.testTag("multi-icon-rm")) }) { removeClicks++ },
+                            ),
+                            onClick = {},
+                            modifier = Modifier.fillMaxSize(),
+                        ) {}
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("single-icon-now", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("single-icon-next", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("single-icon-last", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("multi-icon-now", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("multi-icon-rm", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithText("Play Now").let { Unit }
+        composeRule.onNodeWithContentDescription("Remove").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, removeClicks)
+        assertEquals(0, playNowClicks)
     }
 }

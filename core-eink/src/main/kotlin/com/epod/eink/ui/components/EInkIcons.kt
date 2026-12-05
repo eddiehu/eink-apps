@@ -281,3 +281,133 @@ fun CloseCrossGlyph(
         )
     }
 }
+
+@Composable
+fun QueueNextGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    QueueLinesWithArrowGlyph(
+        color = color,
+        arrowUp = true,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun QueueLastGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    QueueLinesWithArrowGlyph(
+        color = color,
+        arrowUp = false,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun QueueLinesWithArrowGlyph(
+    color: Color,
+    arrowUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
+        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.5.dp.toPx())
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val arrowCx = w * 0.24f
+        val topY = h * 0.22f
+        val bottomY = h * 0.78f
+        val wingX = w * 0.13f
+        val wingY = h * 0.18f
+
+        val arrowPath = Path().apply {
+            if (arrowUp) {
+                moveTo(arrowCx, bottomY)
+                lineTo(arrowCx, topY)
+                moveTo(arrowCx - wingX, topY + wingY)
+                lineTo(arrowCx, topY)
+                lineTo(arrowCx + wingX, topY + wingY)
+            } else {
+                moveTo(arrowCx, topY)
+                lineTo(arrowCx, bottomY)
+                moveTo(arrowCx - wingX, bottomY - wingY)
+                lineTo(arrowCx, bottomY)
+                lineTo(arrowCx + wingX, bottomY - wingY)
+            }
+        }
+        drawPath(path = arrowPath, color = color, style = strokeStyle)
+
+        val lineStartX = w * 0.48f
+        val lineEndX = w * 0.88f
+        for (yFrac in floatArrayOf(0.25f, 0.50f, 0.75f)) {
+            val y = h * yFrac
+            drawLine(
+                color = color,
+                start = Offset(lineStartX, y),
+                end = Offset(lineEndX, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun TrashGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
+        val stroke = (size.minDimension * 0.10f).coerceAtLeast(1.5.dp.toPx())
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val lidY = h * 0.26f
+
+        val handlePath = Path().apply {
+            moveTo(w * 0.37f, lidY)
+            lineTo(w * 0.37f, h * 0.14f)
+            lineTo(w * 0.63f, h * 0.14f)
+            lineTo(w * 0.63f, lidY)
+        }
+        drawPath(path = handlePath, color = color, style = strokeStyle)
+
+        drawLine(
+            color = color,
+            start = Offset(w * 0.16f, lidY),
+            end = Offset(w * 0.84f, lidY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+
+        val binPath = Path().apply {
+            moveTo(w * 0.24f, lidY)
+            lineTo(w * 0.29f, h * 0.86f)
+            lineTo(w * 0.71f, h * 0.86f)
+            lineTo(w * 0.76f, lidY)
+        }
+        drawPath(path = binPath, color = color, style = strokeStyle)
+
+        for (xFrac in floatArrayOf(0.42f, 0.58f)) {
+            val x = w * xFrac
+            drawLine(
+                color = color,
+                start = Offset(x, h * 0.42f),
+                end = Offset(x, h * 0.71f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
