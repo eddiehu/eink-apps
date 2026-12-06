@@ -28,6 +28,7 @@ import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -366,6 +367,9 @@ class AudioPlayerController internal constructor(
             val clamped = newPositionMs.coerceAtLeast(0L)
             syncSnapshotFromPlayer(player, overridePositionMs = clamped)
             if (!suppressPausePersistence) {
+                if (isLoggedInProvider()) {
+                    syncCoordinator.recordLocalInteraction()
+                }
                 val snapshotUuid = loadedEpisodeUuid
                 val durMs = effectiveDurationMs(player)
                 appScope.launch(mainDispatcher) {
@@ -477,6 +481,7 @@ class AudioPlayerController internal constructor(
         pendingAutoPlay = true
         _playbackStateFlow.update { it.copy(errorMessage = null) }
         invokeServiceStarter()
+        syncCoordinator.onPlaybackResumeRequested(loadedEpisodeUuid)
     }
 
     @OptIn(UnstableApi::class)
@@ -523,6 +528,7 @@ class AudioPlayerController internal constructor(
             loadedEpisodeUuid = episode.uuid
             pendingAutoPlay = true
             pendingSeekPositionMs = null
+            syncCoordinator.onPlaybackResumeRequested(episode.uuid)
 
             val fallbackDurationMs = episode.durationSec.coerceAtLeast(0L) * 1000L
             val rawPosMs = episode.playedUpToMs.coerceAtLeast(0L)
@@ -595,6 +601,7 @@ class AudioPlayerController internal constructor(
             if (prepareJob?.isActive == true && loadedEpisodeUuid != null) {
                 pendingAutoPlay = true
                 _playbackStateFlow.update { it.copy(isBuffering = true, errorMessage = null) }
+                syncCoordinator.onPlaybackResumeRequested(loadedEpisodeUuid)
                 return@launch
             }
 
@@ -631,6 +638,7 @@ class AudioPlayerController internal constructor(
                             autoPlay = pendingAutoPlay,
                             initialSeekPositionMs = pendingSeekPositionMs,
                         )
+                        syncCoordinator.onPlaybackResumeRequested(head.uuid)
                     } else {
                         pendingAutoPlay = false
                     }
@@ -653,7 +661,7 @@ class AudioPlayerController internal constructor(
             if (!upgraded) {
                 if (activePlayer.playbackState == Player.STATE_IDLE) {
                     val fallbackPos = _playbackStateFlow.value.positionMs.coerceAtLeast(0L)
-                    if (activePlayer.currentPositionMs <= 0L && fallbackPos > 0L) {
+                    if (abs(activePlayer.currentPositionMs - fallbackPos) > 1_000L) {
                         activePlayer.seekTo(fallbackPos)
                     }
                     _playbackStateFlow.update { it.copy(errorMessage = null) }
@@ -664,6 +672,7 @@ class AudioPlayerController internal constructor(
             invokeServiceStarter()
             activePlayer.play()
             syncSnapshotFromPlayer(activePlayer)
+            syncCoordinator.onPlaybackResumeRequested(loadedEpisodeUuid)
         }
     }
 
@@ -671,6 +680,9 @@ class AudioPlayerController internal constructor(
         appScope.launch(mainDispatcher) {
             playActionGeneration++
             pendingAutoPlay = false
+            if (isLoggedInProvider()) {
+                syncCoordinator.recordLocalInteraction()
+            }
             if (prepareJob?.isActive == true) {
                 _playbackStateFlow.update { it.copy(isPlaying = false, isBuffering = false) }
             }
@@ -724,6 +736,7 @@ class AudioPlayerController internal constructor(
 
     private suspend fun seekToOnMain(positionMs: Long) {
         if (!isLoggedInProvider()) return
+        syncCoordinator.recordLocalInteraction()
         val activeUuid = loadedEpisodeUuid
         if (prepareJob?.isActive == true && activeUuid != null) {
             val duration = _playbackStateFlow.value.durationMs
@@ -924,7 +937,11 @@ class AudioPlayerController internal constructor(
         }
     }
 
-    override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+    override suspend fun onActiveEpisodeChanged(
+        episode: QueuedEpisodeEntity?,
+        autoPlay: Boolean,
+        flushOutgoing: Boolean,
+    ) {
         withContext(mainDispatcher) {
             playActionGeneration++
             if (episode == null) {
@@ -951,19 +968,30 @@ class AudioPlayerController internal constructor(
                 return@withContext
             }
             if (!isLoggedInProvider()) return@withContext
-            startEpisodePrepareOnMain(episode, autoPlay = autoPlay)
+            startEpisodePrepareOnMain(episode, autoPlay = autoPlay, flushOutgoing = flushOutgoing)
         }
     }
 
-    override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) {
+    override suspend fun onRemotePositionUpdated(
+        episodeUuid: String,
+        positionMs: Long,
+        forceWhilePlaying: Boolean,
+    ) {
         withContext(mainDispatcher) {
-            if (loadedEpisodeUuid == episodeUuid && mediaPlayer?.let(::isPlayerActiveOrBuffering) != true) {
+            val player = mediaPlayer
+            val canSeek = loadedEpisodeUuid == episodeUuid &&
+                (forceWhilePlaying || player?.let(::isPlayerActiveOrBuffering) != true)
+            if (canSeek) {
                 val clamped = positionMs.coerceAtLeast(0L)
                 if (prepareJob?.isActive == true) {
                     pendingSeekPositionMs = clamped
                 }
-                if (mediaPlayer?.mediaItemCount ?: 0 > 0) {
-                    mediaPlayer?.seekTo(clamped)
+                if (player != null && player.mediaItemCount > 0) {
+                    val shouldSeekPlayer = player.playbackState == Player.STATE_IDLE ||
+                        abs(player.currentPositionMs - clamped) > 1_000L
+                    if (shouldSeekPlayer) {
+                        player.seekTo(clamped)
+                    }
                 }
                 _playbackStateFlow.update { it.copy(positionMs = clamped) }
             }
@@ -994,6 +1022,7 @@ class AudioPlayerController internal constructor(
         episode: QueuedEpisodeEntity,
         autoPlay: Boolean,
         initialSeekPositionMs: Long? = null,
+        flushOutgoing: Boolean = true,
     ) {
         val token = ++prepareToken
         prepareJob?.cancel()
@@ -1004,7 +1033,8 @@ class AudioPlayerController internal constructor(
         val existingPlayer = mediaPlayer
         val outgoingUuid = loadedEpisodeUuid
         val outgoingSnapshot: Triple<String, Long, Long>? =
-            if (outgoingUuid != null &&
+            if (flushOutgoing &&
+                outgoingUuid != null &&
                 outgoingUuid != episode.uuid &&
                 existingPlayer != null &&
                 existingPlayer.mediaItemCount > 0
@@ -1212,7 +1242,7 @@ class AudioPlayerController internal constructor(
         val currentState = _playbackStateFlow.value
         val fallbackPos = if (
             player.mediaItemCount > 0 &&
-            (player.playbackState != Player.STATE_IDLE || player.currentPositionMs > 0L)
+            player.playbackState != Player.STATE_IDLE
         ) {
             player.currentPositionMs
         } else {

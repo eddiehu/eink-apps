@@ -540,7 +540,7 @@ class PodcastsViewModel(
 
     fun onForegroundStart() {
         if (authStore.isLoggedIn) {
-            syncCoordinator.triggerSyncAsync(silent = true)
+            syncCoordinator.triggerSyncAsync(silent = true, forceEpisodeReconcile = true)
             retryMissingArtworkIfNeeded()
         }
     }

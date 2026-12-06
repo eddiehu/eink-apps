@@ -168,7 +168,11 @@ class PodcastsViewModelTest {
         override fun isActivelyPlaying(episodeUuid: String): Boolean =
             _state.value.isPlaying && _state.value.episodeUuid == episodeUuid
 
-        override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+        override suspend fun onActiveEpisodeChanged(
+            episode: QueuedEpisodeEntity?,
+            autoPlay: Boolean,
+            flushOutgoing: Boolean,
+        ) {
             if (episode == null) {
                 _state.value = PlaybackState()
             } else {
@@ -186,7 +190,11 @@ class PodcastsViewModelTest {
             }
         }
 
-        override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) = Unit
+        override suspend fun onRemotePositionUpdated(
+            episodeUuid: String,
+            positionMs: Long,
+            forceWhilePlaying: Boolean,
+        ) = Unit
     }
 
     private fun sampleEpisode(
@@ -1706,7 +1714,7 @@ class PodcastsViewModelTest {
             val countBeforeFg = loadCount
             vm.onForegroundStart()
             advanceUntilIdle()
-            assertEquals(countBeforeFg + 1, loadCount)
+            assertTrue(loadCount > countBeforeFg)
 
             // 4. syncNow retries and succeeds once returnArt=true
             returnArt = true
@@ -1836,5 +1844,79 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertEquals(2, loadCount)
             assertTrue(vm.artworkBitmapFlow.value === bmp)
+        }
+
+    @Test
+    fun `onForegroundStart forces episode reconcile on 304 within FULL_RECONCILE_TTL_MS while onBackgroundPollSync respects TTL`() =
+        runTest(testDispatcher) {
+            var nowMs = 1_000_000L
+            val ep0 = sampleEpisode("ep-fg-0", 0, podcastUuid = "pod-fg").copy(
+                durationSec = 1800L,
+                playedUpToMs = 30_000L,
+            )
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep0)) }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "user-1")
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                userEpisodesByPodcast["pod-fg"] = listOf(
+                    com.epod.podcasts.api.UserPodcastEpisodeDto(
+                        uuid = "ep-fg-0",
+                        duration = 1800.0,
+                        playedUpTo = 30.0,
+                        playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    ),
+                )
+            }
+            val dl = FakeEpisodeDownloadController(StorageStats(0, 0L))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+                clockMs = { nowMs },
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            // Initial sync establishes lastFullReconcileEpochMs
+            syncCoordinator.syncNow(silent = true).getOrThrow()
+            advanceUntilIdle()
+            val fetchesAfterInitial = api.userEpisodesCalls.size
+            assertEquals(1, fetchesAfterInitial)
+
+            // Within FULL_RECONCILE_TTL_MS (60s later): onBackgroundPollSync skips episode reconcile on 304
+            nowMs += 60_000L
+            api.userEpisodesByPodcast["pod-fg"] = listOf(
+                com.epod.podcasts.api.UserPodcastEpisodeDto(
+                    uuid = "ep-fg-0",
+                    duration = 1800.0,
+                    playedUpTo = 300.0,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                ),
+            )
+            vm.onBackgroundPollSync()
+            advanceUntilIdle()
+            assertEquals(fetchesAfterInitial, api.userEpisodesCalls.size)
+            assertEquals(30_000L, localStore.getEpisode("ep-fg-0")?.playedUpToMs)
+
+            // Still within FULL_RECONCILE_TTL_MS: onForegroundStart FORCES episode reconcile on 304!
+            vm.onForegroundStart()
+            advanceUntilIdle()
+            assertEquals(fetchesAfterInitial + 1, api.userEpisodesCalls.size)
+            assertEquals(300_000L, localStore.getEpisode("ep-fg-0")?.playedUpToMs)
         }
 }

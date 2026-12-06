@@ -302,12 +302,13 @@ class AudioPlayerControllerTest {
             assertEquals("ep-1", h.controller.playbackStateFlow.value.episodeUuid)
 
             // Pause once -> must flush progress exactly ONCE (not duplicated between pause() and onIsPlayingChanged(false))
+            val upNextBeforePause = h.api.upNextRequests.size
             h.adapter.currentPositionMs = 60_000L
             h.controller.pause()
             drainTasks()
             assertEquals(1, h.api.episodeProgressRequests.size)
             assertEquals(60L, h.api.episodeProgressRequests.single().position)
-            assertEquals(0, h.api.upNextRequests.size) // Lightweight progress flush did NOT trigger full /up_next/sync!
+            assertEquals(upNextBeforePause, h.api.upNextRequests.size) // Lightweight progress flush did NOT trigger full /up_next/sync!
 
             // Remote position update applies while paused, and is ignored while actively playing
             h.controller.onRemotePositionUpdated("ep-1", 150_000L)
@@ -1476,5 +1477,95 @@ class AudioPlayerControllerTest {
             }
             drainTasks()
             assertNull(logoutRace.await())
+        }
+
+    @Test
+    fun `play from STATE_IDLE seeks to updated remote fallbackPos even when currentPositionMs is non-zero and forceWhilePlaying seeks active player`() =
+        runTest {
+            val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 1800L, playedUpToMs = 60_000L)
+            val h = createPlayerHarness(initialQueue = listOf(ep1), initialClockMs = 5_000_000L)
+            drainTasks()
+
+            // Initial hydrated episode is in STATE_IDLE with currentPositionMs = 60_000L
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, h.adapter.playbackState)
+            assertEquals(60_000L, h.adapter.currentPositionMs)
+
+            // Remote update arrives while STATE_IDLE -> updates playbackStateFlow & player position
+            h.controller.onRemotePositionUpdated("ep-1", 240_000L)
+            runCurrent()
+            assertEquals(240_000L, h.controller.playbackStateFlow.value.positionMs)
+
+            // Even if adapter still holds a stale non-zero currentPositionMs while STATE_IDLE, play() must seek to fallbackPos!
+            h.adapter.currentPositionMs = 60_000L
+            h.controller.play()
+            runCurrent()
+            assertEquals(240_000L, h.adapter.currentPositionMs)
+            assertEquals(240_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            // While actively playing: forceWhilePlaying = false is ignored, forceWhilePlaying = true seeks active player
+            h.controller.onRemotePositionUpdated("ep-1", 500_000L, forceWhilePlaying = false)
+            runCurrent()
+            assertEquals(240_000L, h.adapter.currentPositionMs)
+
+            h.controller.onRemotePositionUpdated("ep-1", 500_000L, forceWhilePlaying = true)
+            runCurrent()
+            assertEquals(500_000L, h.adapter.currentPositionMs)
+            assertEquals(500_000L, h.controller.playbackStateFlow.value.positionMs)
+
+            h.controller.pause()
+            runCurrent()
+        }
+
+    @Test
+    fun `remote onActiveEpisodeChanged with flushOutgoing false skips outgoing progress flush and maybeUpgradeToLocalFile in STATE_IDLE preserves remote position`() =
+        runTest {
+            val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 1800L, playedUpToMs = 60_000L)
+            val ep2 = makeQueuedEpisode("ep-2", 1, durationSec = 1200L, playedUpToMs = 15_000L)
+            val h = createPlayerHarness(initialQueue = listOf(ep1, ep2), initialClockMs = 6_000_000L)
+            drainTasks()
+
+            // 1. Play ep-1 so it has a non-zero player position, then simulate remote head switch (flushOutgoing = false)
+            h.controller.play()
+            runCurrent()
+            h.adapter.currentPositionMs = 120_000L
+            val interactionBefore = h.prefs.lastLocalInteractionEpochMs
+            val progressReqsBefore = h.api.episodeProgressRequests.size
+
+            h.controller.onActiveEpisodeChanged(ep2, autoPlay = false, flushOutgoing = false)
+            drainTasks()
+
+            assertEquals("ep-2", h.controller.playbackStateFlow.value.episodeUuid)
+            assertFalse(h.controller.playbackStateFlow.value.isPlaying)
+            assertEquals(
+                "Remote head switch (flushOutgoing = false) must NOT POST stale outgoing progress",
+                progressReqsBefore,
+                h.api.episodeProgressRequests.size,
+            )
+            assertEquals(
+                "Remote head switch (flushOutgoing = false) must NOT advance lastLocalInteractionEpochMs",
+                interactionBefore,
+                h.prefs.lastLocalInteractionEpochMs,
+            )
+
+            // 2. ep-2 is in STATE_IDLE; remote position updates to 300_000L, adapter still holds stale non-zero 15_000L,
+            //    and local audio download finishes -> maybeUpgradeToLocalFile must use remote 300_000L, NOT stale 15_000L!
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, h.adapter.playbackState)
+            h.controller.onRemotePositionUpdated("ep-2", 300_000L)
+            runCurrent()
+            h.adapter.currentPositionMs = 15_000L
+
+            val localFile = File.createTempFile("ep2-upgrade", ".audio").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+                deleteOnExit()
+            }
+            h.downloads.localFilesByUuid["ep-2"] = localFile
+
+            h.controller.onEpisodeDownloaded("ep-2")
+            drainTasks()
+
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals(300_000L, h.adapter.currentPositionMs)
+            assertEquals(300_000L, h.controller.playbackStateFlow.value.positionMs)
         }
 }

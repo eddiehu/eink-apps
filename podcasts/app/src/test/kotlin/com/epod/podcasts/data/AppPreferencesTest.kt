@@ -74,6 +74,7 @@ class AppPreferencesTest {
         prefs.setWifiOnlyDownloads(false)
         prefs.setKompaktPreviewMode(KompaktPreviewMode.FIT_SCREEN)
         prefs.upNextServerModified = 987654L
+        prefs.lastLocalInteractionEpochMs = 555666L
         prefs.setLastSyncEpochMs(123456L)
 
         val reloaded = SharedPrefsAppPreferences(raw)
@@ -84,10 +85,12 @@ class AppPreferencesTest {
         assertFalse(reloaded.wifiOnlyDownloadsFlow.value)
         assertEquals(KompaktPreviewMode.FIT_SCREEN, reloaded.kompaktPreviewModeFlow.value)
         assertEquals(987654L, reloaded.upNextServerModified)
+        assertEquals(555666L, reloaded.lastLocalInteractionEpochMs)
         assertEquals(123456L, reloaded.lastSyncEpochMsFlow.value)
 
         reloaded.resetSyncState()
         assertEquals(0L, reloaded.upNextServerModified)
+        assertEquals(0L, reloaded.lastLocalInteractionEpochMs)
         assertNull(reloaded.lastSyncEpochMsFlow.value)
         assertEquals(LauncherIconStyle.LIGHT, reloaded.launcherIconStyleFlow.value)
         assertEquals(LightColorTheme.SEPIA, reloaded.lightColorThemeFlow.value)
