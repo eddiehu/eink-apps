@@ -1882,4 +1882,117 @@ class SyncCoordinatorTest {
             assertEquals(420_000L, progFeed.playedUpToMs)
             assertEquals(1000L, progFeed.durationSec)
         }
+
+    @Test
+    fun `syncNow prefetches missing artwork for queued episodes, skips cached ones, and preserves non-blank podcastUuid`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artworkDir = Files.createTempDirectory("sync-art-prefetch").toFile()
+            try {
+                val artworkRepo = MonochromeArtworkRepository(
+                    artworkDir = artworkDir,
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    imageTranscoder = { it },
+                )
+
+                // Seed cached artwork for pod-cached; pod-uncached-1 and pod-uncached-2 are missing
+                artworkRepo.cachedFileFor("pod-cached").writeBytes(byteArrayOf(1, 2, 3))
+                localStore.replaceQueue(
+                    listOf(
+                        makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-cached"),
+                        makeQueuedEpisode("ep-2", 1, podcastUuid = "pod-uncached-1"),
+                        makeQueuedEpisode("ep-3", 2, podcastUuid = "pod-uncached-2"),
+                    ),
+                )
+                // Remote /up_next/sync returns blank podcast "" for ep-1; must preserve existing "pod-cached"
+                api.onSyncUpNext = {
+                    UpNextSyncResult.Success(
+                        UpNextSyncResponse(
+                            serverModified = 100L,
+                            episodes = listOf(
+                                UpNextEpisodeDto(uuid = "ep-1", title = "Ep 1", url = "https://cdn/1.mp3", podcast = "  "),
+                                UpNextEpisodeDto(uuid = "ep-2", title = "Ep 2", url = "https://cdn/2.mp3", podcast = "pod-uncached-1"),
+                                UpNextEpisodeDto(uuid = "ep-3", title = "Ep 3", url = "https://cdn/3.mp3", podcast = "pod-uncached-2"),
+                            ),
+                        ),
+                    )
+                }
+                val fetchedUrls = mutableListOf<String>()
+                api.onFetchRawBytes = { url ->
+                    fetchedUrls.add(url)
+                    byteArrayOf(9, 8, 7)
+                }
+
+                val coordinator = SyncCoordinator(
+                    api = api,
+                    authStore = authStore,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    downloadController = downloads,
+                    networkMonitor = network,
+                    scope = backgroundScope,
+                    artworkRepository = artworkRepo,
+                    ioDispatcher = dispatcher,
+                )
+
+                // 1. Offline: syncNow is a no-op and fetches zero artwork
+                network.setState(isConnected = false)
+                coordinator.syncNow(silent = false).getOrThrow()
+                drainTasks()
+                assertTrue(fetchedUrls.isEmpty())
+
+                // 2. Online: syncNow preserves "pod-cached" and prefetches only missing pods
+                network.setState(isConnected = true)
+                coordinator.syncNow(silent = false).getOrThrow()
+                drainTasks()
+
+                assertEquals("pod-cached", localStore.getEpisode("ep-1")?.podcastUuid)
+                assertTrue(artworkRepo.hasCachedArtworkForCurrentMode("pod-uncached-1"))
+                assertTrue(artworkRepo.hasCachedArtworkForCurrentMode("pod-uncached-2"))
+                assertTrue(fetchedUrls.none { "pod-cached" in it })
+                assertEquals(2, fetchedUrls.size)
+
+                // 3. Subsequent TTL-skipped sync does not re-fetch already-cached artwork
+                val callsAfterFirst = fetchedUrls.size
+                coordinator.syncNow(silent = true).getOrThrow()
+                drainTasks()
+                assertEquals(callsAfterFirst, fetchedUrls.size)
+
+                // 4. signOut() cancels active gated artworkPrefetchJob and prevents post-wipe resurrection
+                localStore.replaceQueue(
+                    listOf(
+                        makeQueuedEpisode("ep-cancel-1", 0, podcastUuid = "pod-cancel-1"),
+                        makeQueuedEpisode("ep-cancel-2", 1, podcastUuid = "pod-cancel-2"),
+                    ),
+                )
+                val firstPrefetchStarted = CompletableDeferred<Unit>()
+                val unblockPrefetch = CompletableDeferred<Unit>()
+                api.onSyncUpNext = { UpNextSyncResult.NotModified }
+                api.onFetchRawBytes = { _ ->
+                    firstPrefetchStarted.complete(Unit)
+                    unblockPrefetch.await()
+                    byteArrayOf(4, 5, 6)
+                }
+
+                coordinator.syncNow(silent = false, forceFeed = true).getOrThrow()
+                runCurrent()
+                firstPrefetchStarted.await()
+
+                coordinator.signOut()
+                unblockPrefetch.complete(Unit)
+                drainTasks()
+
+                assertFalse(artworkRepo.hasCachedArtworkForCurrentMode("pod-cancel-1"))
+                assertFalse(artworkRepo.hasCachedArtworkForCurrentMode("pod-cancel-2"))
+            } finally {
+                artworkDir.deleteRecursively()
+            }
+        }
 }

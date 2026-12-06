@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.podcasts.api.PocketCastsApi
+import com.epod.podcasts.playback.AudioPlayerController
 import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,21 @@ class MonochromeArtworkRepository(
             maxWidthPx = MAX_ARTWORK_DIMENSION_PX,
             maxHeightPx = MAX_ARTWORK_DIMENSION_PX,
         )
+    },
+    private val metadataCompressor: (ByteArray, Boolean) -> ByteArray? = { bytes, colorMode ->
+        if (colorMode) {
+            MonochromeLuminanceConverter.transcodeToCompressedColor(
+                encodedImage = bytes,
+                maxWidthPx = METADATA_ARTWORK_DIMENSION_PX,
+                maxHeightPx = METADATA_ARTWORK_DIMENSION_PX,
+            )
+        } else {
+            MonochromeLuminanceConverter.transcodeToCompressedMonochrome(
+                encodedImage = bytes,
+                maxWidthPx = METADATA_ARTWORK_DIMENSION_PX,
+                maxHeightPx = METADATA_ARTWORK_DIMENSION_PX,
+            )
+        }
     },
 ) {
     private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(maxBytes = 2 * 1024 * 1024) { bytes ->
@@ -74,6 +90,11 @@ class MonochromeArtworkRepository(
             onDiskBytesLoaded = { memKey, bytes -> memoryPngCache.put(memKey, bytes) },
         )
 
+    fun hasCachedArtworkForCurrentMode(podcastUuid: String): Boolean {
+        if (podcastUuid.isBlank()) return false
+        return cache.isValidDiskFile(cache.cachedFileFor(podcastUuid, colorModeProvider()))
+    }
+
     suspend fun getArtworkPngBytes(
         podcastUuid: String,
         fallbackUrl: String? = null,
@@ -82,6 +103,17 @@ class MonochromeArtworkRepository(
         fallbackUrl = fallbackUrl,
         colorMode = colorModeProvider(),
     )?.first
+
+    suspend fun getMediaMetadataArtworkBytes(
+        podcastUuid: String,
+        fallbackUrl: String? = null,
+        maxBytes: Int = AudioPlayerController.MAX_MEDIA_METADATA_ARTWORK_BYTES,
+    ): ByteArray? = withContext(ioDispatcher) {
+        val bytes = getArtworkPngBytes(podcastUuid, fallbackUrl) ?: return@withContext null
+        if (bytes.size <= maxBytes) return@withContext bytes
+        val compressed = metadataCompressor(bytes, colorModeProvider()) ?: return@withContext null
+        compressed.takeIf { it.isNotEmpty() && it.size <= maxBytes }
+    }
 
     private suspend fun getArtworkPngBytesWithExactMatch(
         podcastUuid: String,
@@ -98,6 +130,7 @@ class MonochromeArtworkRepository(
             add(api.podcastArtworkUrl(podcastUuid, size = 480))
             if (!fallbackUrl.isNullOrBlank()) add(fallbackUrl)
             add(api.podcastArtworkUrl(podcastUuid, size = 200))
+            add(api.podcastArtworkJpegUrl(podcastUuid, size = 400))
         }.distinct()
 
         for (url in urls) {
@@ -135,6 +168,27 @@ class MonochromeArtworkRepository(
                 expectedGeneration = expectedGen,
                 isExactModeMatch = isExactModeMatch,
                 bytes = pngBytes,
+            )?.let { return@withContext it }
+
+            if (!isExactModeMatch || !cache.isGenerationCurrent(expectedGen)) {
+                return@withContext null
+            }
+
+            // Self-heal corrupt or undecodable active-mode disk/RAM entries while preserving valid sibling art.
+            cache.removeModeEntry(podcastUuid, colorMode) { removedKey ->
+                memoryPngCache.retainIf { it != removedKey }
+            }
+            if (!cache.isGenerationCurrent(expectedGen)) return@withContext null
+            val (retriedBytes, retriedExactMatch) = getArtworkPngBytesWithExactMatch(
+                podcastUuid = podcastUuid,
+                fallbackUrl = fallbackUrl,
+                colorMode = colorMode,
+            ) ?: return@withContext null
+            cache.decodeAndCacheBitmap(
+                memKey = key,
+                expectedGeneration = expectedGen,
+                isExactModeMatch = retriedExactMatch,
+                bytes = retriedBytes,
             )
         }
     }
@@ -162,6 +216,7 @@ class MonochromeArtworkRepository(
 
     companion object {
         const val MAX_ARTWORK_DIMENSION_PX = 960
+        const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX

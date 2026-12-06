@@ -190,5 +190,10 @@ class MonochromeArtworkAndHeaderSnifferTest {
         assertNotNull(MonochromeLuminanceConverter.transcodeToCompressedColor(gif, 640, 960, quality = 75))
         assertNull(MonochromeLuminanceConverter.transcodeToCompressedMonochrome(byteArrayOf(1, 2, 3), 480, 720))
         assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(byteArrayOf(1, 2, 3), 640, 960))
+        assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(byteArrayOf(), 480, 800))
+        assertNull(MonochromeLuminanceConverter.transcodeToCompressedMonochrome(byteArrayOf(), 480, 720))
+        assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(byteArrayOf(), 640, 960))
+        assertNull(MonochromeLuminanceConverter.decodeSampledRgb565(byteArrayOf(), 480, 800))
+        assertNull(MonochromeLuminanceConverter.decodeSampledRgb565(byteArrayOf(1, 2, 3), 480, 800))
     }
 }

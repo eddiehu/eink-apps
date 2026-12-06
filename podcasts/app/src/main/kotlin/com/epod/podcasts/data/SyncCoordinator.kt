@@ -83,6 +83,9 @@ class SyncCoordinator(
     @Volatile
     private var sessionEpoch: Long = 0L
 
+    @Volatile
+    private var artworkPrefetchJob: Job? = null
+
     private var lastFullReconcileEpochMs: Long = 0L
     private var lastFeedSyncEpochMs: Long = 0L
     private var lastPodcastListFetchEpochMs: Long = 0L
@@ -274,6 +277,8 @@ class SyncCoordinator(
         resetInMemorySyncCachesLocked()
         _isFeedSyncingFlow.value = false
         playbackBridge?.onActiveEpisodeChanged(null, autoPlay = false)
+        artworkPrefetchJob?.cancel()
+        artworkPrefetchJob = null
         appPreferences.resetSyncState()
         downloadController.deleteAllDownloads()
         artworkRepository?.clearCache()
@@ -924,6 +929,9 @@ class SyncCoordinator(
                             flushedOutbox = flushedOutbox,
                         )
                     }
+                    if (queueAfterUpNext.isNotEmpty()) {
+                        prefetchQueuedArtworkAsync(queueAfterUpNext)
+                    }
                     if (_syncStatusFlow.value !is SyncStatus.Synced) {
                         _syncStatusFlow.value = SyncStatus.Synced(clockMs())
                     }
@@ -964,6 +972,7 @@ class SyncCoordinator(
                 // 4. Prune removed/played audio files, chapters, show notes, and artwork; enqueue downloads for 0..N
                 downloadController.reconcileWithQueue(fullyReconciledQueue)
                 pruneOrphanedCaches(fullyReconciledQueue)
+                prefetchQueuedArtworkAsync(fullyReconciledQueue)
 
                 // 5. Notify playback engine if index 0 changed or gained enriched metadata while paused
                 val newIndexZero = fullyReconciledQueue.firstOrNull()
@@ -1012,6 +1021,47 @@ class SyncCoordinator(
         }
         localStore.pruneOrphanedMetadata(activeEpisodeUuids)
         artworkRepository?.pruneOrphanedArtwork(activePodcastUuids)
+    }
+
+    private fun prefetchQueuedArtworkAsync(queue: List<QueuedEpisodeEntity>) {
+        val repo = artworkRepository ?: return
+        if (!authStore.isLoggedIn || !networkMonitor.isOnline || queue.isEmpty()) return
+
+        val targets = linkedMapOf<String, String?>()
+        for (episode in queue) {
+            val podUuid = episode.podcastUuid.trim()
+            if (podUuid.isNotEmpty() && podUuid !in targets && !repo.hasCachedArtworkForCurrentMode(podUuid)) {
+                targets[podUuid] = episode.artworkUrl
+            }
+        }
+        if (targets.isEmpty()) return
+
+        val expectedEpoch = sessionEpoch
+        artworkPrefetchJob?.cancel()
+        artworkPrefetchJob = scope.launch(ioDispatcher) {
+            val semaphore = Semaphore(MAX_CONCURRENT_ARTWORK_PREFETCHES)
+            coroutineScope {
+                for ((podUuid, artUrl) in targets) {
+                    if (sessionEpoch != expectedEpoch || !authStore.isLoggedIn || !networkMonitor.isOnline) {
+                        break
+                    }
+                    launch {
+                        semaphore.withPermit {
+                            if (sessionEpoch != expectedEpoch || !authStore.isLoggedIn || !networkMonitor.isOnline) {
+                                return@withPermit
+                            }
+                            try {
+                                repo.getArtworkPngBytes(podUuid, artUrl)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                // Best-effort offline artwork cache warming
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun flushEpisodeOutbox(): FlushedOutboxSnapshot {
@@ -1125,8 +1175,8 @@ class SyncCoordinator(
                         .mapIndexed { idx, remoteEp ->
                             val prev = localByUuid[remoteEp.uuid]
                             val feedPrev = feedByUuid[remoteEp.uuid]
-                            val podcastUuid = remoteEp.podcast
-                                ?: prev?.podcastUuid
+                            val podcastUuid = remoteEp.podcast?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: prev?.podcastUuid?.takeIf { it.isNotBlank() }
                                 ?: feedPrev?.podcastUuid.orEmpty()
                             QueuedEpisodeEntity(
                                 uuid = remoteEp.uuid,
@@ -1677,6 +1727,7 @@ class SyncCoordinator(
     companion object {
         private const val POSITION_RECONCILE_THRESHOLD_MS = 2_000L
         private const val MAX_CONCURRENT_PODCAST_FETCHES = 4
+        private const val MAX_CONCURRENT_ARTWORK_PREFETCHES = 2
         private const val REPLAY_RECONCILE_GRACE_MS = 2 * 60_000L
         internal const val FULL_RECONCILE_TTL_MS = 5 * 60_000L
         internal const val FEED_SYNC_TTL_MS = 5 * 60_000L

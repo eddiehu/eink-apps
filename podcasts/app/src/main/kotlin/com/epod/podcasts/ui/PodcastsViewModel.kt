@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontFamily
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -143,6 +145,7 @@ class PodcastsViewModel(
     private val artworkLoader: suspend (podcastUuid: String, fallbackUrl: String?) -> Bitmap? = { _, _ -> null },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val customFontStore: CustomFontStore? = null,
+    private val networkMonitor: NetworkMonitor? = null,
 ) : ViewModel() {
 
     private val _route = MutableStateFlow(
@@ -187,8 +190,10 @@ class PodcastsViewModel(
         val podcastUuid: String,
         val fallbackArtUrl: String?,
         val nonEInkMode: Boolean,
+        val retryNonce: Long,
     )
 
+    private val _artworkRetryNonce = MutableStateFlow(0L)
     private var loadedArtworkPodcastUuid: String? =
         if (initialArtworkBitmap != null) initialPodcastUuid else null
     private var loadedArtworkColorMode: Boolean = appPreferences.nonEInkModeFlow.value
@@ -228,6 +233,7 @@ class PodcastsViewModel(
         val fallbackArtUrl: String?,
         val isLoggedIn: Boolean,
         val nonEInkMode: Boolean,
+        val retryNonce: Long,
     )
 
     private val coreFlow = combine(
@@ -392,18 +398,20 @@ class PodcastsViewModel(
                 syncCoordinator.nowPlayingFlow,
                 authStore.sessionFlow,
                 appPreferences.nonEInkModeFlow,
-            ) { playback, queueHead, session, nonEInkMode ->
+                _artworkRetryNonce,
+            ) { playback, queueHead, session, nonEInkMode, retryNonce ->
                 val activeUuid = playback.episodeUuid ?: queueHead?.uuid
                 val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
-                val fallbackArtUrl = queueHead?.artworkUrl
+                val fallbackArtUrl = queueHead?.takeIf { it.podcastUuid == podcastUuid }?.artworkUrl
                 ActiveMediaKey(
                     activeUuid = activeUuid,
                     podcastUuid = podcastUuid,
                     fallbackArtUrl = fallbackArtUrl,
                     isLoggedIn = session != null,
                     nonEInkMode = nonEInkMode,
+                    retryNonce = retryNonce,
                 )
-            }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn, nonEInkMode) ->
+            }.distinctUntilChanged().collect { (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn, nonEInkMode, retryNonce) ->
                 if (!isLoggedIn) {
                     lastObservedEpisodeUuid = null
                     hasUserNavigated = false
@@ -453,6 +461,7 @@ class PodcastsViewModel(
                             podcastUuid = podcastUuid,
                             fallbackArtUrl = fallbackArtUrl,
                             nonEInkMode = nonEInkMode,
+                            retryNonce = retryNonce,
                         )
                         if (requestKey != inFlightArtworkKey || artworkLoadJob?.isActive != true) {
                             artworkLoadJob?.cancel()
@@ -490,6 +499,39 @@ class PodcastsViewModel(
                 }
             }
         }
+
+        // Retry missing artwork automatically when connectivity recovers or sync succeeds.
+        networkMonitor?.let { monitor ->
+            viewModelScope.launch {
+                monitor.networkStateFlow.drop(1).collect { state ->
+                    if (state.isConnected) {
+                        retryMissingArtworkIfNeeded()
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            syncCoordinator.syncStatusFlow.drop(1).collect { status ->
+                if (status is SyncStatus.Synced) {
+                    retryMissingArtworkIfNeeded()
+                }
+            }
+        }
+    }
+
+    private fun retryMissingArtworkIfNeeded() {
+        if (!authStore.isLoggedIn || artworkLoadJob?.isActive == true) return
+        val playback = playerController.playbackStateFlow.value
+        val queueHead = syncCoordinator.nowPlayingFlow.value
+        val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
+        if (podcastUuid.isBlank()) return
+        val currentColorMode = appPreferences.nonEInkModeFlow.value
+        val alreadyLoaded = podcastUuid == loadedArtworkPodcastUuid &&
+            currentColorMode == loadedArtworkColorMode
+        if (!alreadyLoaded) {
+            _artworkRetryNonce.update { it + 1L }
+        }
     }
 
     // =========================================================================
@@ -499,6 +541,7 @@ class PodcastsViewModel(
     fun onForegroundStart() {
         if (authStore.isLoggedIn) {
             syncCoordinator.triggerSyncAsync(silent = true)
+            retryMissingArtworkIfNeeded()
         }
     }
 
@@ -511,6 +554,7 @@ class PodcastsViewModel(
     fun syncNow() {
         if (authStore.isLoggedIn) {
             syncCoordinator.triggerSyncAsync(silent = false, forceFeed = true)
+            retryMissingArtworkIfNeeded()
         }
     }
 
@@ -523,6 +567,7 @@ class PodcastsViewModel(
     fun openNowPlaying() {
         hasUserNavigated = true
         _route.value = AppRoute.NowPlaying
+        retryMissingArtworkIfNeeded()
     }
 
     private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
@@ -1068,6 +1113,7 @@ class PodcastsViewModel(
                             artworkRepository.getArtworkBitmap(podcastUuid, fallbackUrl)
                         },
                         customFontStore = container.customFontStore,
+                        networkMonitor = container.networkMonitor,
                     )
                 }
         }

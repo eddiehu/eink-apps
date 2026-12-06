@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.system.NetworkState
 import com.epod.eink.ui.components.SETTINGS_MAX_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_MIN_SECTION_SPACING_DP
 import com.epod.eink.ui.components.SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP
@@ -212,6 +213,7 @@ class PodcastsViewModelTest {
         prefs: InMemoryAppPreferences = InMemoryAppPreferences(),
         localStore: InMemoryPodcastLocalStore = InMemoryPodcastLocalStore(),
         customFontStore: CustomFontStore? = null,
+        networkMonitor: FakeNetworkMonitor = FakeNetworkMonitor(),
     ): Triple<PodcastsViewModel, FakePocketCastsApi, FakePlayerController> {
         val authStore = InMemoryAuthStore(
             if (loggedIn) AuthSession("acc", "ref", "reader@example.com", "user-1") else null,
@@ -221,14 +223,13 @@ class PodcastsViewModelTest {
         }
         val api = FakePocketCastsApi(authStore)
         val downloads = FakeEpisodeDownloadController(StorageStats(2, 4 * 1024 * 1024L))
-        val network = FakeNetworkMonitor()
         val syncCoordinator = SyncCoordinator(
             api = api,
             authStore = authStore,
             localStore = localStore,
             appPreferences = prefs,
             downloadController = downloads,
-            networkMonitor = network,
+            networkMonitor = networkMonitor,
             scope = scope.backgroundScope,
             ioDispatcher = testDispatcher,
         )
@@ -260,6 +261,7 @@ class PodcastsViewModelTest {
             cachedArtworkLookup = cachedArtworkLookup,
             artworkLoader = artworkLoader,
             customFontStore = customFontStore,
+            networkMonitor = networkMonitor,
         )
         return Triple(vm, api, player)
     }
@@ -1703,5 +1705,178 @@ class PodcastsViewModelTest {
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
             assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getQueue().first().playingStatus)
             assertEquals(0L, localStore.getQueue().first().playedUpToMs)
+        }
+
+    @Test
+    fun `missing artwork retries on reconnect, foreground, sync, NowPlaying, and ignores mismatched queueHead`() =
+        runTest(testDispatcher) {
+            val ep = sampleEpisode("ep-art-retry-full", 0, podcastUuid = "pod-talk-show")
+                .copy(artworkUrl = "https://static.pocketcasts.com/discover/images/webp/480/pod-talk-show.webp")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bmp = allocateTestBitmap()
+            var returnArt = false
+            var loadCount = 0
+            val localStore = InMemoryPodcastLocalStore()
+            val (vm, api, _) = createHarness(
+                scope = this,
+                initialQueue = listOf(ep),
+                localStore = localStore,
+                networkMonitor = network,
+                artworkLoader = { _, _ ->
+                    loadCount++
+                    if (returnArt) bmp else null
+                },
+            )
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            advanceUntilIdle()
+            assertEquals(1, loadCount)
+            assertNull(vm.artworkBitmapFlow.value)
+
+            // 1. Reconnect triggers retry -> still fails while returnArt=false
+            network.setState(isConnected = true)
+            advanceUntilIdle()
+            assertTrue(loadCount >= 2)
+            assertNull(vm.artworkBitmapFlow.value)
+
+            // 2. openNowPlaying retries when still missing
+            val countBeforeOpen = loadCount
+            vm.openNowPlaying()
+            advanceUntilIdle()
+            assertEquals(countBeforeOpen + 1, loadCount)
+
+            // 3. onForegroundStart retries when still missing
+            val countBeforeFg = loadCount
+            vm.onForegroundStart()
+            advanceUntilIdle()
+            assertEquals(countBeforeFg + 1, loadCount)
+
+            // 4. syncNow retries and succeeds once returnArt=true
+            returnArt = true
+            val countBeforeSync = loadCount
+            vm.syncNow()
+            advanceUntilIdle()
+            assertEquals(countBeforeSync + 1, loadCount)
+            assertTrue(vm.artworkBitmapFlow.value === bmp)
+
+            // 5. Once loaded, reconnect / foreground / sync / openNowPlaying do NOT re-fetch
+            val loadedCount = loadCount
+            network.setState(isConnected = false)
+            network.setState(isConnected = true)
+            vm.onForegroundStart()
+            vm.syncNow()
+            vm.openNowPlaying()
+            advanceUntilIdle()
+            assertEquals(loadedCount, loadCount)
+
+            // 6. Mismatched queueHead must not leak its artworkUrl onto playbackState's podcastUuid
+            val recordedFallbacks = mutableListOf<String?>()
+            val mismatchedStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(
+                    listOf(
+                        sampleEpisode("ep-other", 0, podcastUuid = "pod-other")
+                            .copy(artworkUrl = "https://wrong.example.com/other.jpg"),
+                    ),
+                )
+            }
+            val authStore2 = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs2 = InMemoryAppPreferences()
+            val api2 = FakePocketCastsApi(authStore2)
+            val dl2 = FakeEpisodeDownloadController()
+            val sc2 = SyncCoordinator(
+                api = api2,
+                authStore = authStore2,
+                localStore = mismatchedStore,
+                appPreferences = prefs2,
+                downloadController = dl2,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player2 = FakePlayerController(
+                syncCoordinator = sc2,
+                appPreferences = prefs2,
+                initialState = PlaybackState(
+                    episodeUuid = "ep-active",
+                    podcastUuid = "pod-active",
+                    isPlaying = false,
+                ),
+            )
+            PodcastsViewModel(
+                authStore = authStore2,
+                appPreferences = prefs2,
+                syncCoordinator = sc2,
+                downloadController = dl2,
+                chapterExtractor = ChapterExtractor(api = api2, localStore = mismatchedStore, ioDispatcher = testDispatcher),
+                playerController = player2,
+                artworkLoader = { _, fallbackUrl ->
+                    recordedFallbacks.add(fallbackUrl)
+                    null
+                },
+                ioDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+            assertEquals(listOf<String?>(null), recordedFallbacks)
+        }
+
+    @Test
+    fun `missing artwork retries independently when syncCoordinator syncStatusFlow emits Synced`() =
+        runTest(testDispatcher) {
+            val ep = sampleEpisode("ep-art-synced", 0, podcastUuid = "pod-synced-retry")
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bmp = allocateTestBitmap()
+            var returnArt = false
+            var loadCount = 0
+            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+            }
+            val dl = FakeEpisodeDownloadController(StorageStats(0, 0L))
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(
+                syncCoordinator = syncCoordinator,
+                appPreferences = prefs,
+                initialState = PlaybackState(
+                    episodeUuid = ep.uuid,
+                    podcastUuid = ep.podcastUuid,
+                    podcastTitle = ep.podcastTitle,
+                    episodeTitle = ep.title,
+                    isPlaying = false,
+                ),
+            )
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                artworkLoader = { _, _ ->
+                    loadCount++
+                    if (returnArt) bmp else null
+                },
+                ioDispatcher = testDispatcher,
+                networkMonitor = network,
+            )
+            advanceUntilIdle()
+            assertEquals(1, loadCount)
+            assertNull(vm.artworkBitmapFlow.value)
+
+            // Sync completes via SyncCoordinator directly (without vm.syncNow / vm.onForegroundStart)
+            returnArt = true
+            syncCoordinator.syncNow(silent = true, forceFeed = true).getOrThrow()
+            advanceUntilIdle()
+            assertEquals(2, loadCount)
+            assertTrue(vm.artworkBitmapFlow.value === bmp)
         }
 }

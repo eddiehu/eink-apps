@@ -230,8 +230,8 @@ object MonochromeLuminanceConverter {
             }
             working.setHasAlpha(false)
             val out = ByteArrayOutputStream()
-            working.compress(compressFormat, compressQuality, out)
-            out.toByteArray()
+            val compressed = working.compress(compressFormat, compressQuality, out)
+            if (compressed && out.size() > 0) out.toByteArray() else null
         } finally {
             working.recycle()
         }
@@ -251,11 +251,19 @@ object MonochromeLuminanceConverter {
             maxWidthPx = maxWidthPx,
             maxHeightPx = maxHeightPx,
         )
-        val decodeOpts = BitmapFactory.Options().apply {
+        val rgb565Opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rgb565Opts)?.let { return it }
+
+        val argb8888Opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, argb8888Opts)?.let { return it }
+
+        return decodeSoftwareBitmapWithImageDecoder(bytes, maxWidthPx, maxHeightPx)
     }
 
     private fun decodeSoftwareBitmapWithImageDecoder(

@@ -19,6 +19,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -1239,5 +1240,241 @@ class AudioPlayerControllerTest {
             drainTasks()
             assertEquals(3, progressWrites.count { it.first == "ep-1" })
             assertEquals("ep-2", controller.playbackStateFlow.value.episodeUuid)
+        }
+
+    @Test
+    fun `resolvePlaybackResumptionTarget loads queue head, prefers local file, cancels cold prepare, and validates auth and url`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artworkDir = File(tempDir, "resumption-art").apply { mkdirs() }
+            val artworkRepo = MonochromeArtworkRepository(
+                artworkDir = artworkDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+            )
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                artworkRepository = artworkRepo,
+                ioDispatcher = dispatcher,
+            )
+
+            // Gate ioDispatcher to verify racing cold-start prepareJob cancellation
+            val pendingIo = ArrayDeque<Runnable>()
+            var gateIo = false
+            val gatedIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (gateIo) {
+                        pendingIo.addLast(block)
+                    } else {
+                        dispatcher.dispatch(context, block)
+                    }
+                }
+            }
+            var loggedIn = true
+            val adapter = FakeMediaPlayerAdapter()
+            val ep1 = makeQueuedEpisode(
+                uuid = "ep-resume-1",
+                pos = 0,
+                podcastUuid = "pod-resume",
+                podcastTitle = "The Talk Show",
+                title = "458: Lick Fewer Things",
+                enclosureUrl = "https://cdn.example.com/458.mp3",
+                durationSec = 3600L,
+                playedUpToMs = 1_234_000L,
+            )
+            localStore.replaceQueue(listOf(ep1))
+
+            // 1. Seed cached local audio file -> must prefer file:// URI
+            val localAudio = File(tempDir, "ep-resume-1.audio").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            downloads.localFilesByUuid["ep-resume-1"] = localAudio
+
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = artworkRepo,
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = gatedIo,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { loggedIn },
+            )
+            // Drain cold-start init into prepareJob while IO is gated
+            gateIo = true
+            runCurrent()
+            // Unblock init's queue read so it launches prepareJob (gated on downloadController check)
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            runCurrent()
+            assertTrue(controller.isPreparingEpisode())
+
+            // Unblock IO for resolvePlaybackResumptionTarget and resolve
+            gateIo = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            val result = controller.resolvePlaybackResumptionTarget()
+            drainTasks()
+
+            assertNotNull(result)
+            assertEquals(1, result!!.mediaItems.size)
+            assertEquals("ep-resume-1", result.mediaItems[0].mediaId)
+            assertEquals("458: Lick Fewer Things", result.mediaItems[0].mediaMetadata.title?.toString())
+            assertEquals("The Talk Show", result.mediaItems[0].mediaMetadata.artist?.toString())
+            assertEquals(1_234_000L, result.startPositionMs)
+            assertFalse(controller.isPreparingEpisode())
+            assertEquals("ep-resume-1", controller.playbackStateFlow.value.episodeUuid)
+            assertTrue(controller.playbackStateFlow.value.isUsingLocalFile)
+
+            // 2. HTTPS fallback when local file is absent, and rejects non-HTTPS scheme
+            downloads.localFilesByUuid.clear()
+            val remoteEp = ep1.copy(uuid = "ep-remote-2", enclosureUrl = "https://cdn.example.com/2.mp3", playedUpToMs = 45_000L)
+            localStore.replaceQueue(listOf(remoteEp))
+            controller.onActiveEpisodeChanged(remoteEp, autoPlay = false)
+            drainTasks()
+            val remoteResult = controller.resolvePlaybackResumptionTarget()
+            drainTasks()
+            assertEquals("ep-remote-2", remoteResult?.mediaItems?.firstOrNull()?.mediaId)
+            assertFalse(controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals(45_000L, remoteResult?.startPositionMs)
+
+            // Unsafe URL rejected
+            val badEp = ep1.copy(uuid = "ep-bad", enclosureUrl = "http://127.0.0.1/bad.mp3")
+            localStore.replaceQueue(listOf(badEp))
+            controller.onActiveEpisodeChanged(badEp, autoPlay = false)
+            drainTasks()
+            assertNull(controller.resolvePlaybackResumptionTarget())
+
+            // Empty queue returns null
+            localStore.replaceQueue(emptyList())
+            controller.onActiveEpisodeChanged(null, autoPlay = false)
+            drainTasks()
+            assertNull(controller.resolvePlaybackResumptionTarget())
+
+            // Logged out returns null
+            localStore.replaceQueue(listOf(remoteEp))
+            loggedIn = false
+            assertNull(controller.resolvePlaybackResumptionTarget())
+        }
+
+    @Test
+    fun `resolvePlaybackResumptionTarget returns null when pause, episode switch, or sign-out races IO suspension`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artworkRepo = MonochromeArtworkRepository(
+                artworkDir = File(tempDir, "race-resumption-art").apply { mkdirs() },
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+            )
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                artworkRepository = artworkRepo,
+                ioDispatcher = dispatcher,
+            )
+
+            val pendingIo = ArrayDeque<Runnable>()
+            var gateIo = false
+            val gatedIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (gateIo) {
+                        pendingIo.addLast(block)
+                    } else {
+                        dispatcher.dispatch(context, block)
+                    }
+                }
+            }
+            var loggedIn = true
+            val adapter = FakeMediaPlayerAdapter()
+            val ep1 = makeQueuedEpisode("ep-race-1", 0, durationSec = 1800L, playedUpToMs = 10_000L)
+            val ep2 = makeQueuedEpisode("ep-race-2", 1, durationSec = 1800L, playedUpToMs = 20_000L)
+            localStore.replaceQueue(listOf(ep1, ep2))
+
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = artworkRepo,
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = gatedIo,
+                playerFactory = { adapter },
+                serviceStarter = {},
+                isLoggedInProvider = { loggedIn },
+            )
+            drainTasks()
+
+            // 1. pause() during suspended IO invalidates playActionGeneration -> null, zero playback started
+            gateIo = true
+            val pauseRace = async { controller.resolvePlaybackResumptionTarget() }
+            runCurrent()
+            controller.pause()
+            runCurrent()
+            gateIo = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            drainTasks()
+            assertNull(pauseRace.await())
+            assertFalse(adapter.playWhenReady)
+            assertFalse(adapter.isPlaying)
+
+            // 2. onActiveEpisodeChanged(ep2, autoPlay = false) during suspended IO -> null, zero playback started
+            gateIo = true
+            val switchRace = async { controller.resolvePlaybackResumptionTarget() }
+            runCurrent()
+            controller.onActiveEpisodeChanged(ep2, autoPlay = false)
+            runCurrent()
+            gateIo = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            drainTasks()
+            assertNull(switchRace.await())
+            assertFalse(adapter.playWhenReady)
+            assertFalse(adapter.isPlaying)
+
+            // 3. Sign-out during suspended IO -> null
+            gateIo = true
+            val logoutRace = async { controller.resolvePlaybackResumptionTarget() }
+            runCurrent()
+            loggedIn = false
+            gateIo = false
+            while (pendingIo.isNotEmpty()) {
+                pendingIo.removeFirst().run()
+            }
+            drainTasks()
+            assertNull(logoutRace.await())
         }
 }

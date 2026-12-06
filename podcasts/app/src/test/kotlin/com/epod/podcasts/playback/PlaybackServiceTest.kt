@@ -1,12 +1,30 @@
 package com.epod.podcasts.playback
 
 import android.app.Application
+import android.app.Notification
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.os.Process
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.media3.common.FlagSet
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.SilenceMediaSource
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaButtonReceiver
+import androidx.media3.session.MediaNotification
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.NetworkState
+import com.epod.podcasts.PodcastsApplication
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.SyncCoordinator
@@ -19,21 +37,27 @@ import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
+import com.google.common.collect.ImmutableList
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -120,6 +144,28 @@ class PlaybackServiceTest {
                 myUid = myAppUid,
             ),
         )
+
+        // Media3 fallback media-button caller using own package name or MediaSessionService.SERVICE_INTERFACE
+        assertTrue(
+            PlaybackService.isAllowedController(
+                controllerUid = -1,
+                packageName = "com.epod.podcasts",
+                isTrusted = false,
+                isNotificationController = false,
+                myUid = myAppUid,
+                myPackageName = "com.epod.podcasts",
+            ),
+        )
+        assertTrue(
+            PlaybackService.isAllowedController(
+                controllerUid = -1,
+                packageName = MediaSessionService.SERVICE_INTERFACE,
+                isTrusted = false,
+                isNotificationController = false,
+                myUid = myAppUid,
+                myPackageName = "com.epod.podcasts",
+            ),
+        )
     }
 
     @Test
@@ -141,7 +187,197 @@ class PlaybackServiceTest {
                 isTrusted = false,
                 isNotificationController = false,
                 myUid = myAppUid,
+                myPackageName = "com.epod.podcasts",
             ),
+        )
+
+        assertFalse(
+            PlaybackService.isAllowedController(
+                controllerUid = -1,
+                packageName = "",
+                isTrusted = false,
+                isNotificationController = false,
+                myUid = myAppUid,
+                myPackageName = "",
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldHoldForegroundDuringPause enforces 10-minute grace window and loaded paused state`() {
+        val graceMs = PlaybackService.PAUSE_FOREGROUND_GRACE_MS
+        assertEquals(10 * 60_000L, graceMs)
+
+        // First pause transition (deadline == 0) while already foreground -> holds foreground
+        assertTrue(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = false,
+                isPlaybackOngoing = true,
+                hasLoadedPausedItem = true,
+                nowUptimeMs = 5_000L,
+                pauseGraceDeadlineUptimeMs = 0L,
+            ),
+        )
+
+        // Within 10-minute grace window -> holds foreground
+        assertTrue(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = false,
+                isPlaybackOngoing = true,
+                hasLoadedPausedItem = true,
+                nowUptimeMs = 5_000L + graceMs - 1L,
+                pauseGraceDeadlineUptimeMs = 5_000L + graceMs,
+            ),
+        )
+
+        // Grace window expired -> detaches foreground
+        assertFalse(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = false,
+                isPlaybackOngoing = true,
+                hasLoadedPausedItem = true,
+                nowUptimeMs = 5_000L + graceMs,
+                pauseGraceDeadlineUptimeMs = 5_000L + graceMs,
+            ),
+        )
+
+        // Cold start (not already foreground) -> never attempts cold foreground start on pause
+        assertFalse(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = true,
+                isPlaybackOngoing = true,
+                hasLoadedPausedItem = true,
+                nowUptimeMs = 5_000L,
+                pauseGraceDeadlineUptimeMs = 0L,
+            ),
+        )
+        assertFalse(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = false,
+                isPlaybackOngoing = false,
+                hasLoadedPausedItem = true,
+                nowUptimeMs = 5_000L,
+                pauseGraceDeadlineUptimeMs = 0L,
+            ),
+        )
+
+        // Empty / IDLE / ENDED player -> detaches foreground immediately
+        assertFalse(
+            PlaybackService.shouldHoldForegroundDuringPause(
+                startInForegroundRequired = false,
+                isPlaybackOngoing = true,
+                hasLoadedPausedItem = false,
+                nowUptimeMs = 5_000L,
+                pauseGraceDeadlineUptimeMs = 0L,
+            ),
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun `SkipToSeekForwardingPlayer routes synchronous fast-path play vs async recovery and pause`() {
+        val fake = FakeProxyPlayerState()
+        var isPreparingFlag = false
+        var beforeDirectPlayCalls = 0
+        var asyncPlayCalls = 0
+        var pauseCalls = 0
+
+        val sessionPlayer = SkipToSeekForwardingPlayer(
+            player = fake.proxy,
+            onSkipBack = {},
+            onSkipForward = {},
+            isPreparing = { isPreparingFlag },
+            onBeforeDirectPlay = { beforeDirectPlayCalls++ },
+            onPlayAsync = { asyncPlayCalls++ },
+            onPause = { pauseCalls++ },
+        )
+
+        // 1. Loaded + STATE_READY + not preparing -> synchronous direct play fast-path
+        fake.mediaItemCount = 1
+        fake.playbackState = Player.STATE_READY
+        sessionPlayer.play()
+        assertEquals(1, beforeDirectPlayCalls)
+        assertEquals(0, asyncPlayCalls)
+        assertEquals(listOf("play"), fake.invokedMethods)
+
+        // 2. Loaded + STATE_IDLE -> async recovery path
+        fake.invokedMethods.clear()
+        fake.playbackState = Player.STATE_IDLE
+        sessionPlayer.play()
+        assertEquals(1, beforeDirectPlayCalls)
+        assertEquals(1, asyncPlayCalls)
+        assertTrue(fake.invokedMethods.isEmpty())
+
+        // 3. Loaded + STATE_ENDED -> async recovery path
+        fake.playbackState = Player.STATE_ENDED
+        sessionPlayer.play()
+        assertEquals(2, asyncPlayCalls)
+
+        // 4. Empty queue -> async reload path
+        fake.mediaItemCount = 0
+        fake.playbackState = Player.STATE_READY
+        sessionPlayer.play()
+        assertEquals(3, asyncPlayCalls)
+
+        // 5. Currently preparing -> async path
+        fake.mediaItemCount = 1
+        isPreparingFlag = true
+        sessionPlayer.play()
+        assertEquals(4, asyncPlayCalls)
+
+        // 6. setPlayWhenReady(true/false) and pause() route through play()/onPause
+        isPreparingFlag = false
+        sessionPlayer.setPlayWhenReady(true)
+        assertEquals(2, beforeDirectPlayCalls)
+        assertEquals(listOf("play"), fake.invokedMethods)
+
+        sessionPlayer.pause()
+        sessionPlayer.setPlayWhenReady(false)
+        assertEquals(2, pauseCalls)
+
+        // 7. shouldSuppressPlay suppresses play() and setPlayWhenReady(true) without touching wrapped player or async play
+        var suppressed = false
+        val suppressedPlayer = SkipToSeekForwardingPlayer(
+            player = fake.proxy,
+            onSkipBack = {},
+            onSkipForward = {},
+            isPreparing = { false },
+            shouldSuppressPlay = { suppressed },
+            onBeforeDirectPlay = { beforeDirectPlayCalls++ },
+            onPlayAsync = { asyncPlayCalls++ },
+            onPause = { pauseCalls++ },
+        )
+        fake.invokedMethods.clear()
+        val beforeSuppressedDirect = beforeDirectPlayCalls
+        val beforeSuppressedAsync = asyncPlayCalls
+        suppressed = true
+        suppressedPlayer.prepare()
+        suppressedPlayer.seekToDefaultPosition()
+        suppressedPlayer.seekToDefaultPosition(0)
+        suppressedPlayer.play()
+        suppressedPlayer.setPlayWhenReady(true)
+        assertEquals(beforeSuppressedDirect, beforeDirectPlayCalls)
+        assertEquals(beforeSuppressedAsync, asyncPlayCalls)
+        assertTrue(fake.invokedMethods.isEmpty())
+    }
+
+    @Test
+    fun `manifest declares MediaButtonReceiver and PlaybackService handles MEDIA_BUTTON`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+
+        val mediaButtonIntent = Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(context.packageName)
+        val receivers = pm.queryBroadcastReceivers(mediaButtonIntent, 0)
+        assertTrue(
+            "Expected MediaButtonReceiver registered for ACTION_MEDIA_BUTTON, got $receivers",
+            receivers.any { it.activityInfo.name == MediaButtonReceiver::class.java.name },
+        )
+
+        val serviceIntent = Intent(MediaSessionService.SERVICE_INTERFACE).setPackage(context.packageName)
+        val services = pm.queryIntentServices(serviceIntent, 0)
+        assertTrue(
+            "Expected PlaybackService registered for MediaSessionService, got $services",
+            services.any { it.serviceInfo.name == PlaybackService::class.java.name },
         )
     }
 
@@ -355,6 +591,75 @@ class PlaybackServiceTest {
 
     @OptIn(UnstableApi::class)
     @Test
+    fun `SkipToSeekForwardingPlayer forwards playbackState, playWhenReady, isPlaying, timeline, metadata, and events`() {
+        val fake = FakeProxyPlayerState()
+        val forwarding = SkipToSeekForwardingPlayer(
+            player = fake.proxy,
+            onSkipBack = {},
+            onSkipForward = {},
+        )
+        var observedState = -1
+        var observedPlayWhenReady: Boolean? = null
+        var observedPlayWhenReadyReason = -1
+        var observedIsPlaying: Boolean? = null
+        var observedTimelineCount = 0
+        var observedMetadataTitle: String? = null
+        var observedEventsCount = 0
+
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                observedState = playbackState
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                observedPlayWhenReady = playWhenReady
+                observedPlayWhenReadyReason = reason
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                observedIsPlaying = isPlaying
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                observedTimelineCount++
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                observedMetadataTitle = mediaMetadata.title?.toString()
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                observedEventsCount += events.size()
+            }
+        }
+
+        forwarding.addListener(listener)
+        assertEquals(1, fake.listeners.size)
+
+        val events = Player.Events(
+            FlagSet.Builder().add(Player.EVENT_PLAYBACK_STATE_CHANGED).build(),
+        )
+        val metadata = MediaMetadata.Builder().setTitle("The Talk Show").build()
+        for (registered in fake.listeners.toList()) {
+            registered.onPlaybackStateChanged(Player.STATE_READY)
+            registered.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            registered.onIsPlayingChanged(true)
+            registered.onTimelineChanged(Timeline.EMPTY, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+            registered.onMediaMetadataChanged(metadata)
+            registered.onEvents(forwarding, events)
+        }
+
+        assertEquals(Player.STATE_READY, observedState)
+        assertEquals(true, observedPlayWhenReady)
+        assertEquals(Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST, observedPlayWhenReadyReason)
+        assertEquals(true, observedIsPlaying)
+        assertEquals(1, observedTimelineCount)
+        assertEquals("The Talk Show", observedMetadataTitle)
+        assertEquals(1, observedEventsCount)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
     fun `SkipToSeekForwardingPlayer wired to AudioPlayerController seeks -15s and +30s instead of switching episodes`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
@@ -449,8 +754,299 @@ class PlaybackServiceTest {
             drainTasks()
         }
 
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `resolvePlaybackResumptionTarget populates file and https MediaItem URIs under Robolectric`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artworkRepo = MonochromeArtworkRepository(
+                artworkDir = File(tempDir, "resumption-art"),
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+            )
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                artworkRepository = artworkRepo,
+                ioDispatcher = dispatcher,
+            )
+            val ep = makeQueuedEpisode(
+                uuid = "ep-robo-1",
+                pos = 0,
+                podcastUuid = "pod-robo",
+                enclosureUrl = "https://cdn.example.com/robo.mp3",
+                durationSec = 1200L,
+                playedUpToMs = 90_000L,
+            )
+            localStore.replaceQueue(listOf(ep))
+            val localFile = File(tempDir, "ep-robo-1.audio").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            downloads.localFilesByUuid["ep-robo-1"] = localFile
+
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = artworkRepo,
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = dispatcher,
+                ioDispatcher = dispatcher,
+                playerFactory = { FakeMediaPlayerAdapter() },
+                serviceStarter = {},
+            )
+            drainTasks()
+
+            val localResumption = controller.resolvePlaybackResumptionTarget()
+            drainTasks()
+            val localUri = localResumption?.mediaItems?.firstOrNull()?.localConfiguration?.uri?.toString()
+            assertTrue("Expected file URI, got $localUri", localUri?.startsWith("file:") == true)
+            assertEquals(90_000L, localResumption?.startPositionMs)
+
+            downloads.localFilesByUuid.clear()
+            val remoteResumption = controller.resolvePlaybackResumptionTarget()
+            drainTasks()
+            assertEquals(
+                "https://cdn.example.com/robo.mp3",
+                remoteResumption?.mediaItems?.firstOrNull()?.localConfiguration?.uri?.toString(),
+            )
+        }
+
+    @Test
+    @OptIn(UnstableApi::class)
+    fun `PauseGraceMediaNotificationProvider reroutes async bitmap callback during pause grace with reentrancy guard`() {
+        var capturedCallback: MediaNotification.Provider.Callback? = null
+        val delegate = object : MediaNotification.Provider {
+            override fun createNotification(
+                mediaSession: MediaSession,
+                customLayout: ImmutableList<CommandButton>,
+                actionFactory: MediaNotification.ActionFactory,
+                onNotificationChangedCallback: MediaNotification.Provider.Callback,
+            ): MediaNotification {
+                capturedCallback = onNotificationChangedCallback
+                return MediaNotification(1001, Notification())
+            }
+
+            override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = true
+        }
+
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val realPlayer = ExoPlayer.Builder(appContext).build()
+        val session = MediaSession.Builder(appContext, realPlayer)
+            .setId("pause-grace-provider-test")
+            .build()
+        try {
+            var holdingGrace = true
+            var graceUpdates = 0
+            var forwardedUpdates = 0
+            lateinit var provider: PauseGraceMediaNotificationProvider
+            provider = PauseGraceMediaNotificationProvider(
+                delegate = delegate,
+                isHoldingPauseGrace = { holdingGrace },
+                onGraceNotificationUpdate = {
+                    graceUpdates++
+                    // Reentrant invocation while already dispatching grace update falls back cleanly
+                    if (graceUpdates == 1) {
+                        capturedCallback!!.onNotificationChanged(MediaNotification(1001, Notification()))
+                    }
+                },
+            )
+
+            val factory = Proxy.newProxyInstance(
+                MediaNotification.ActionFactory::class.java.classLoader,
+                arrayOf(MediaNotification.ActionFactory::class.java),
+            ) { _, method, _ ->
+                when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    else -> null
+                }
+            } as MediaNotification.ActionFactory
+
+            val outerCallback = MediaNotification.Provider.Callback { forwardedUpdates++ }
+            provider.createNotification(session, ImmutableList.of(), factory, outerCallback)
+            assertNotNull(capturedCallback)
+
+            // Holding grace: outer async callback triggers onGraceNotificationUpdate; reentrant inner forwards to outerCallback
+            capturedCallback!!.onNotificationChanged(MediaNotification(1001, Notification()))
+            assertEquals(1, graceUpdates)
+            assertEquals(1, forwardedUpdates)
+
+            // Outside pause grace: forwards directly to outerCallback without calling onGraceNotificationUpdate
+            holdingGrace = false
+            capturedCallback!!.onNotificationChanged(MediaNotification(1001, Notification()))
+            assertEquals(1, graceUpdates)
+            assertEquals(2, forwardedUpdates)
+        } finally {
+            session.release()
+            realPlayer.release()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], application = PodcastsApplication::class)
+    @OptIn(UnstableApi::class)
+    fun `PlaybackService promotes placeholder foreground for logged-out MEDIA_BUTTON then stops cleanly`() {
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
+        val container = app.container
+        try {
+            assertFalse(container.authStore.isLoggedIn)
+            service.onStartCommand(Intent(Intent.ACTION_MEDIA_BUTTON), 0, 1)
+            assertNotNull(shadowOf(service).lastForegroundNotification)
+            assertFalse(shadowOf(service).isForegroundStopped)
+
+            ShadowLooper.idleMainLooper()
+            assertTrue(shadowOf(service).isForegroundStopped)
+            assertTrue(shadowOf(service).isStoppedBySelf)
+            serviceController.destroy()
+
+            // Back-to-back logged-out MEDIA_BUTTON starts both flush cleanly on Main looper without stranding foreground
+            val sc2 = Robolectric.buildService(PlaybackService::class.java).create()
+            val svc2 = sc2.get()
+            try {
+                svc2.onStartCommand(Intent(Intent.ACTION_MEDIA_BUTTON), 0, 1)
+                svc2.onStartCommand(Intent(Intent.ACTION_MEDIA_BUTTON), 0, 2)
+                assertNotNull(shadowOf(svc2).lastForegroundNotification)
+                assertFalse(shadowOf(svc2).isForegroundStopped)
+
+                ShadowLooper.idleMainLooper()
+                assertTrue(shadowOf(svc2).isForegroundStopped)
+                assertTrue(shadowOf(svc2).isStoppedBySelf)
+            } finally {
+                runCatching { sc2.destroy() }
+            }
+        } finally {
+            runCatching { serviceController.destroy() }
+            container.audioPlayerController.release()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], application = PodcastsApplication::class)
+    @OptIn(UnstableApi::class)
+    fun `PlaybackService holds foreground during 10-minute pause grace timer and honors onTaskRemoved`() {
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
+        val container = app.container
+        try {
+            ShadowLooper.idleMainLooper()
+            val session = service.sessions.single()
+            val exoPlayer = container.audioPlayerController.getOrCreateExoPlayer()
+            exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
+            exoPlayer.setMediaSource(SilenceMediaSource(60_000_000L))
+            exoPlayer.playWhenReady = false
+            exoPlayer.prepare()
+
+            repeat(30) {
+                ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+                if (exoPlayer.playbackState == Player.STATE_READY) {
+                    exoPlayer.playWhenReady = true
+                    service.onUpdateNotification(session, /* startInForegroundRequired = */ true)
+                    ShadowLooper.idleMainLooper()
+                }
+                if (service.isPlaybackOngoing) return@repeat
+                Thread.sleep(10)
+            }
+            assertTrue(
+                "Expected PlaybackService in foreground (state=${exoPlayer.playbackState})",
+                service.isPlaybackOngoing,
+            )
+
+            // Transition to pause -> keeps foreground during 10-minute uptimeMillis grace window
+            exoPlayer.playWhenReady = false
+            service.onUpdateNotification(session, /* startInForegroundRequired = */ false)
+            ShadowLooper.idleMainLooper()
+            assertTrue(service.isPlaybackOngoing)
+            assertFalse(shadowOf(service).isForegroundStopped)
+
+            ShadowLooper.idleMainLooper(5 * 60_000L, TimeUnit.MILLISECONDS)
+            assertTrue(service.isPlaybackOngoing)
+            assertFalse(shadowOf(service).isForegroundStopped)
+
+            // After 10 minutes uptimeMillis, pauseGraceDetachRunnable detaches foreground
+            ShadowLooper.idleMainLooper(5 * 60_000L, TimeUnit.MILLISECONDS)
+            assertFalse(service.isPlaybackOngoing)
+            assertTrue(shadowOf(service).isForegroundStopped)
+
+            // onTaskRemoved keeps service alive while playing, stops self when paused
+            exoPlayer.playWhenReady = true
+            service.onTaskRemoved(Intent())
+            assertFalse(shadowOf(service).isStoppedBySelf)
+
+            exoPlayer.playWhenReady = false
+            service.onTaskRemoved(Intent())
+            assertTrue(shadowOf(service).isStoppedBySelf)
+        } finally {
+            runCatching { serviceController.destroy() }
+            container.audioPlayerController.release()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], application = PodcastsApplication::class)
+    @OptIn(UnstableApi::class)
+    fun `PlaybackService logged-in empty-queue MEDIA_BUTTON resumption abort and onDestroy never start playback`() {
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = serviceController.get()
+        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
+        val container = app.container
+        try {
+            // Allow MediaNotificationManager's internal MediaController connection & Room DB init to complete
+            ShadowLooper.idleMainLooper()
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                container.localStore.getQueue()
+            }
+            ShadowLooper.idleMainLooper()
+            container.authStore.saveSession(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val exoPlayer = container.audioPlayerController.getOrCreateExoPlayer()
+            val mediaButtonIntent = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
+                Intent.EXTRA_KEY_EVENT,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY),
+            )
+            service.onStartCommand(mediaButtonIntent, 0, 1)
+            assertNotNull(shadowOf(service).lastForegroundNotification)
+
+            repeat(100) {
+                ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+                if (shadowOf(service).isStoppedBySelf && shadowOf(service).isForegroundStopped) return@repeat
+                Thread.sleep(15)
+            }
+            ShadowLooper.idleMainLooper()
+
+            assertTrue(shadowOf(service).isForegroundStopped)
+            assertTrue(shadowOf(service).isStoppedBySelf)
+            assertFalse(exoPlayer.playWhenReady)
+            assertFalse(container.audioPlayerController.playbackStateFlow.value.isPlaying)
+
+            serviceController.destroy()
+            ShadowLooper.idleMainLooper()
+            assertFalse(exoPlayer.playWhenReady)
+            assertFalse(container.audioPlayerController.playbackStateFlow.value.isPlaying)
+        } finally {
+            runCatching { serviceController.destroy() }
+            container.audioPlayerController.release()
+        }
+    }
+
     private class FakeProxyPlayerState(
         var mediaItemCount: Int = 0,
+        var playbackState: Int = Player.STATE_IDLE,
         var isPlayingAd: Boolean = false,
         var availableCommands: Player.Commands = Player.Commands.EMPTY,
     ) {
@@ -466,6 +1062,7 @@ class PlaybackServiceTest {
                 "hashCode" -> System.identityHashCode(self)
                 "toString" -> "FakeProxyPlayer"
                 "getMediaItemCount" -> mediaItemCount
+                "getPlaybackState" -> playbackState
                 "isPlayingAd" -> isPlayingAd
                 "getAvailableCommands" -> availableCommands
                 "isCommandAvailable" -> availableCommands.contains(args[0] as Int)

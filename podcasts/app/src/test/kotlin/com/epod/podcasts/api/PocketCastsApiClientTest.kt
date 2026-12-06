@@ -1,5 +1,6 @@
 package com.epod.podcasts.api
 
+import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import java.io.IOException
 import java.net.InetAddress
@@ -671,6 +672,44 @@ class PocketCastsApiClientTest {
             "https://static.pocketcasts.com/discover/images/webp/480/invalid.webp",
             client.podcastArtworkUrl("..", 480),
         )
+
+        // 7. podcastArtworkJpegUrl size buckets, encoding & interface default method safety
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/400/pod-1.jpg",
+            client.podcastArtworkJpegUrl("pod-1", 480),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/200/pod-1.jpg",
+            client.podcastArtworkJpegUrl("pod-1", 120),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/400/invalid.jpg",
+            client.podcastArtworkJpegUrl("..", 480),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/400/invalid.jpg",
+            client.podcastArtworkJpegUrl("%2e%2e", 480),
+        )
+        val encodedInjectionUrl = client.podcastArtworkJpegUrl("pod/evil?admin=1#frag", 480)
+        assertFalse(encodedInjectionUrl.contains("?admin="))
+        assertFalse(encodedInjectionUrl.contains("#frag"))
+        assertTrue(encodedInjectionUrl.startsWith("https://static.pocketcasts.com/discover/images/400/"))
+
+        val fakeApi = FakePocketCastsApi()
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/400/pod-1.jpg",
+            fakeApi.podcastArtworkJpegUrl("pod-1"),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/200/pod-1.jpg",
+            fakeApi.podcastArtworkJpegUrl("pod-1", 200),
+        )
+        assertEquals(
+            "https://static.pocketcasts.com/discover/images/400/invalid.jpg",
+            fakeApi.podcastArtworkJpegUrl("..", 480),
+        )
+        val fakeInjectionUrl = fakeApi.podcastArtworkJpegUrl("pod/evil?admin=1#frag", 480)
+        assertEquals(encodedInjectionUrl, fakeInjectionUrl)
     }
 
     @Test

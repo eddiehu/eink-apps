@@ -15,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
 import com.epod.podcasts.api.PocketCastsApiClient
 import com.epod.podcasts.api.isLocalOrPrivateHost
 import com.epod.podcasts.api.isLoopbackHost
@@ -27,6 +28,7 @@ import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -240,24 +242,26 @@ internal class ExoPlayerAdapter(
         exoPlayer.release()
     }
 
-    private fun buildMediaItem(item: PlayerMediaRequest): MediaItem {
-        return MediaItem.Builder()
-            .setMediaId(item.mediaId)
-            .setUri(Uri.parse(item.uri))
-            .setMediaMetadata(buildMediaMetadata(item))
-            .build()
-    }
-
-    private fun buildMediaMetadata(item: PlayerMediaRequest): MediaMetadata {
-        val builder = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.podcastTitle)
-            .setAlbumTitle(item.podcastTitle)
-        val safeArtwork = AudioPlayerController.sanitizeMediaMetadataArtworkBytes(item.artworkBytes)
-        if (safeArtwork != null) {
-            builder.setArtworkData(safeArtwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+    companion object {
+        internal fun buildMediaItem(item: PlayerMediaRequest): MediaItem {
+            return MediaItem.Builder()
+                .setMediaId(item.mediaId)
+                .setUri(Uri.parse(item.uri))
+                .setMediaMetadata(buildMediaMetadata(item))
+                .build()
         }
-        return builder.build()
+
+        internal fun buildMediaMetadata(item: PlayerMediaRequest): MediaMetadata {
+            val builder = MediaMetadata.Builder()
+                .setTitle(item.title)
+                .setArtist(item.podcastTitle)
+                .setAlbumTitle(item.podcastTitle)
+            val safeArtwork = AudioPlayerController.sanitizeMediaMetadataArtworkBytes(item.artworkBytes)
+            if (safeArtwork != null) {
+                builder.setArtworkData(safeArtwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+            return builder.build()
+        }
     }
 }
 
@@ -463,6 +467,126 @@ class AudioPlayerController internal constructor(
         mediaPlayer = created
         return created
     }
+
+    internal fun isPreparingEpisode(): Boolean = prepareJob?.isActive == true
+
+    internal fun isPreparingWithAutoPlay(): Boolean =
+        prepareJob?.isActive == true && pendingAutoPlay
+
+    internal fun onDirectSessionPlayStarting() {
+        pendingAutoPlay = true
+        _playbackStateFlow.update { it.copy(errorMessage = null) }
+        invokeServiceStarter()
+    }
+
+    @OptIn(UnstableApi::class)
+    internal suspend fun resolvePlaybackResumptionTarget(): MediaSession.MediaItemsWithStartPosition? =
+        withContext(mainDispatcher) {
+            if (!isLoggedInProvider()) return@withContext null
+            val playGenAtStart = playActionGeneration
+
+            val candidateUuid = loadedEpisodeUuid
+            val episode = withContext(ioDispatcher) {
+                if (!isLoggedInProvider()) return@withContext null
+                if (candidateUuid != null) {
+                    localStore.getEpisode(candidateUuid) ?: localStore.getQueue().firstOrNull()
+                } else {
+                    localStore.getQueue().firstOrNull()
+                }
+            } ?: return@withContext null
+            if (!isLoggedInProvider() || playGenAtStart != playActionGeneration) {
+                return@withContext null
+            }
+
+            val localFile: File? = withContext(ioDispatcher) {
+                downloadController.getLocalAudioFileIfReady(episode.uuid)
+                    ?: episode.localAudioPath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+            }
+            if (!isLoggedInProvider() || playGenAtStart != playActionGeneration) {
+                return@withContext null
+            }
+
+            val resolvedUri: String = when {
+                localFile != null -> localFile.toURI().toString()
+                episode.enclosureUrl.isBlank() -> return@withContext null
+                !isValidStreamUrl(episode.enclosureUrl) -> return@withContext null
+                else -> episode.enclosureUrl.trim()
+            }
+
+            val token = ++prepareToken
+            prepareJob?.cancel()
+            prepareJob = null
+            artworkUpdateJob?.cancel()
+            artworkUpdateJob = null
+            stopCheckpointLoop()
+
+            loadedEpisodeUuid = episode.uuid
+            pendingAutoPlay = true
+            pendingSeekPositionMs = null
+
+            val fallbackDurationMs = episode.durationSec.coerceAtLeast(0L) * 1000L
+            val rawPosMs = episode.playedUpToMs.coerceAtLeast(0L)
+            val effectivePosMs = if (fallbackDurationMs > 0L) {
+                rawPosMs.coerceIn(0L, fallbackDurationMs)
+            } else {
+                rawPosMs
+            }
+
+            val player = getOrCreatePlayer()
+            player.setPlaybackSpeed(appPreferences.playbackSpeedFlow.value)
+            _playbackStateFlow.value = PlaybackState(
+                episodeUuid = episode.uuid,
+                podcastUuid = episode.podcastUuid,
+                podcastTitle = episode.podcastTitle,
+                episodeTitle = episode.title,
+                isPlaying = false,
+                isBuffering = true,
+                positionMs = effectivePosMs,
+                durationMs = fallbackDurationMs,
+                playbackSpeed = appPreferences.playbackSpeedFlow.value,
+                isUsingLocalFile = localFile != null,
+                errorMessage = null,
+            )
+
+            val cachedArtworkBytes = sanitizeMediaMetadataArtworkBytes(
+                artworkRepository.getCachedPngBytesOrNull(episode.podcastUuid),
+            )
+            val mediaRequest = PlayerMediaRequest(
+                mediaId = episode.uuid,
+                uri = resolvedUri,
+                title = episode.title,
+                podcastTitle = episode.podcastTitle,
+                artworkBytes = cachedArtworkBytes,
+            )
+
+            if (cachedArtworkBytes == null && episode.podcastUuid.isNotBlank()) {
+                artworkUpdateJob = appScope.launch(mainDispatcher) {
+                    val fetchedBytes = withContext(ioDispatcher) {
+                        runCatching {
+                            artworkRepository.getMediaMetadataArtworkBytes(episode.podcastUuid, episode.artworkUrl)
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    }
+                    val safeFetchedBytes = sanitizeMediaMetadataArtworkBytes(fetchedBytes)
+                    if (safeFetchedBytes != null &&
+                        token == prepareToken &&
+                        loadedEpisodeUuid == episode.uuid
+                    ) {
+                        val currentPlayer = mediaPlayer
+                        if (currentPlayer != null && currentPlayer.mediaItemCount > 0) {
+                            currentPlayer.updateMediaMetadata(
+                                mediaRequest.copy(artworkBytes = safeFetchedBytes),
+                            )
+                        }
+                    }
+                }
+            }
+
+            MediaSession.MediaItemsWithStartPosition(
+                listOf(ExoPlayerAdapter.buildMediaItem(mediaRequest)),
+                0,
+                effectivePosMs,
+            )
+        }
 
     override fun play() {
         appScope.launch(mainDispatcher) {
@@ -1046,8 +1170,8 @@ class AudioPlayerController internal constructor(
             artworkUpdateJob = appScope.launch(mainDispatcher) {
                 val fetchedBytes = withContext(ioDispatcher) {
                     runCatching {
-                        artworkRepository.getArtworkPngBytes(episode.podcastUuid, episode.artworkUrl)
-                    }.getOrNull()
+                        artworkRepository.getMediaMetadataArtworkBytes(episode.podcastUuid, episode.artworkUrl)
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 }
                 val safeFetchedBytes = sanitizeMediaMetadataArtworkBytes(fetchedBytes)
                 if (safeFetchedBytes != null &&
@@ -1125,6 +1249,28 @@ class AudioPlayerController internal constructor(
                 positionMs = resumePos,
                 errorMessage = null,
             )
+        }
+        if (cachedArtwork == null && currentState.podcastUuid.isNotBlank()) {
+            artworkUpdateJob?.cancel()
+            artworkUpdateJob = appScope.launch(mainDispatcher) {
+                val fetchedBytes = withContext(ioDispatcher) {
+                    runCatching {
+                        artworkRepository.getMediaMetadataArtworkBytes(currentState.podcastUuid, null)
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                }
+                val safeFetchedBytes = sanitizeMediaMetadataArtworkBytes(fetchedBytes)
+                if (safeFetchedBytes != null &&
+                    tokenAtStart == prepareToken &&
+                    loadedEpisodeUuid == uuid
+                ) {
+                    val currentPlayer = mediaPlayer
+                    if (currentPlayer === player && currentPlayer.mediaItemCount > 0) {
+                        currentPlayer.updateMediaMetadata(
+                            request.copy(artworkBytes = safeFetchedBytes),
+                        )
+                    }
+                }
+            }
         }
         return true
     }

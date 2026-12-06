@@ -223,4 +223,140 @@ class MonochromeArtworkRepositoryTest {
         }
         assertNull(gatedRepo.warmDiskCachedBitmapIfPresent("pod-huge"))
     }
+
+    @Test
+    fun `getArtworkPngBytes falls back to 400 jpg when webp URLs fail or fail transcoding`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val attemptedUrls = mutableListOf<String>()
+        val validJpgBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val api = FakePocketCastsApi().apply {
+            onFetchRawBytes = { url ->
+                attemptedUrls.add(url)
+                when {
+                    url.endsWith("/400/pod-jpg.jpg") -> validJpgBytes
+                    url.endsWith("/960/pod-jpg.webp") -> byteArrayOf(0, 1, 2) // fails transcoder
+                    else -> throw IOException("404")
+                }
+            }
+        }
+        val repo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = api,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { raw -> if (raw.contentEquals(validJpgBytes)) raw else null },
+            bitmapDecoder = { allocateTestBitmap() },
+        )
+
+        val bytes = repo.getArtworkPngBytes(podcastUuid = "pod-jpg")
+        assertArrayEquals(validJpgBytes, bytes)
+        assertEquals(
+            listOf(
+                "https://static.pocketcasts.com/discover/images/webp/960/pod-jpg.webp",
+                "https://static.pocketcasts.com/discover/images/webp/480/pod-jpg.webp",
+                "https://static.pocketcasts.com/discover/images/webp/200/pod-jpg.webp",
+                "https://static.pocketcasts.com/discover/images/400/pod-jpg.jpg",
+            ),
+            attemptedUrls,
+        )
+        assertTrue(repo.hasCachedArtworkForCurrentMode("pod-jpg"))
+    }
+
+    @Test
+    fun `getArtworkBitmap evicts corrupt cached disk entry and recovers in a single re-fetch`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val corruptBytes = byteArrayOf(1, 2, 3, 4)
+        val validBytes = byteArrayOf(5, 6, 7, 8)
+        val recoveredBmp = allocateTestBitmap()
+        var returnValid = true
+        val api = FakePocketCastsApi().apply {
+            onFetchRawBytes = {
+                if (returnValid) validBytes else corruptBytes
+            }
+        }
+        val repo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = api,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+            bitmapDecoder = { bytes -> if (bytes.contentEquals(validBytes)) recoveredBmp else null },
+        )
+
+        // 1. Seed corrupt cached file on disk -> getArtworkBitmap evicts it and re-fetches once
+        val cachedFile = repo.cachedFileFor("pod-corrupt", colorMode = false)
+        cachedFile.parentFile?.mkdirs()
+        cachedFile.writeBytes(corruptBytes)
+        assertTrue(repo.hasCachedArtworkForCurrentMode("pod-corrupt"))
+
+        val loaded = repo.getArtworkBitmap("pod-corrupt")
+        assertSame(recoveredBmp, loaded)
+        assertEquals(1, api.rawBytesCallCount)
+        assertSame(recoveredBmp, repo.peekCachedBitmapOrNull("pod-corrupt"))
+        assertArrayEquals(validBytes, cachedFile.readBytes())
+
+        // 2. If network also returns undecodable bytes, re-fetch stops after the single pass and returns null
+        returnValid = false
+        val unrecoverableFile = repo.cachedFileFor("pod-bad-net", colorMode = false)
+        unrecoverableFile.writeBytes(corruptBytes)
+        val beforeCalls = api.rawBytesCallCount
+        assertNull(repo.getArtworkBitmap("pod-bad-net"))
+        assertEquals(beforeCalls + 1, api.rawBytesCallCount)
+
+        // 3. Evicting corrupt active-mode (.color.png) while offline preserves valid sibling (.v2.png) for fallback
+        var activeColorMode = true
+        val monoValidBytes = byteArrayOf(7, 7, 7, 7)
+        val monoBmp = allocateTestBitmap()
+        val offlineFailingApi = FakePocketCastsApi().apply {
+            onFetchRawBytes = { throw IOException("offline") }
+        }
+        val siblingRepo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = offlineFailingApi,
+            colorModeProvider = { activeColorMode },
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+            bitmapDecoder = { bytes -> if (bytes.contentEquals(monoValidBytes)) monoBmp else null },
+        )
+        val monoFile = siblingRepo.cachedFileFor("pod-sibling", colorMode = false)
+        val colorFile = siblingRepo.cachedFileFor("pod-sibling", colorMode = true)
+        monoFile.writeBytes(monoValidBytes)
+        colorFile.writeBytes(corruptBytes)
+
+        val fallbackBmp = siblingRepo.getArtworkBitmap("pod-sibling")
+        assertSame(monoBmp, fallbackBmp)
+        assertFalse(colorFile.exists())
+        assertTrue(monoFile.exists())
+        assertArrayEquals(monoValidBytes, monoFile.readBytes())
+    }
+
+    @Test
+    fun `getMediaMetadataArtworkBytes compresses oversized artwork and enforces 256KB cap`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val largeBytes = ByteArray(300 * 1024) { 0x11 }
+        val smallBytes = ByteArray(32 * 1024) { 0x22 }
+        var compressorShouldFit = true
+        val api = FakePocketCastsApi().apply {
+            onFetchRawBytes = { url ->
+                if ("pod-small" in url) smallBytes else largeBytes
+            }
+        }
+        val repo = MonochromeArtworkRepository(
+            artworkDir = tempDir,
+            api = api,
+            ioDispatcher = dispatcher,
+            imageTranscoder = { it },
+            bitmapDecoder = { allocateTestBitmap() },
+            metadataCompressor = { _, _ ->
+                if (compressorShouldFit) ByteArray(24 * 1024) { 0x33 } else ByteArray(280 * 1024) { 0x44 }
+            },
+        )
+
+        val smallMeta = repo.getMediaMetadataArtworkBytes("pod-small")
+        assertArrayEquals(smallBytes, smallMeta)
+
+        val compressedMeta = repo.getMediaMetadataArtworkBytes("pod-large")
+        assertEquals(24 * 1024, compressedMeta?.size)
+
+        compressorShouldFit = false
+        assertNull(repo.getMediaMetadataArtworkBytes("pod-large"))
+    }
 }

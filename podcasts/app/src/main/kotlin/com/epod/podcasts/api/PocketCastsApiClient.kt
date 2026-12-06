@@ -35,6 +35,12 @@ interface PocketCastsApi {
     suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto>
     suspend fun fetchRawBytes(url: String): ByteArray
     fun podcastArtworkUrl(podcastUuid: String, size: Int = 480): String
+    fun podcastArtworkJpegUrl(podcastUuid: String, size: Int = 400): String =
+        PocketCastsApiClient.buildPodcastArtworkJpegUrl(
+            baseUrl = PocketCastsConstants.DEFAULT_STATIC_BASE_URL,
+            podcastUuid = podcastUuid,
+            size = size,
+        )
 }
 
 class PocketCastsApiClient(
@@ -366,6 +372,13 @@ class PocketCastsApiClient(
             .toString()
     }
 
+    override fun podcastArtworkJpegUrl(podcastUuid: String, size: Int): String =
+        buildPodcastArtworkJpegUrl(
+            baseUrl = staticBaseUrl,
+            podcastUuid = podcastUuid,
+            size = size,
+        )
+
     private inline fun <T> executeJsonPost(
         client: OkHttpClient,
         pathSegments: String,
@@ -473,6 +486,21 @@ class PocketCastsApiClient(
         internal const val MAX_ARTWORK_BYTES = 10L * 1024L * 1024L
         internal const val MAX_SHOW_NOTES_BYTES = 24L * 1024L * 1024L
         private const val MAX_ERROR_BODY_BYTES = 256L * 1024L
+
+        internal fun buildPodcastArtworkJpegUrl(
+            baseUrl: String,
+            podcastUuid: String,
+            size: Int = 400,
+        ): String {
+            val bucket = if (size > 200) 400 else 200
+            val safeLeaf = if (isSafePathSegmentId(podcastUuid)) "$podcastUuid.jpg" else "invalid.jpg"
+            return baseUrl.toHttpUrl().newBuilder()
+                .addPathSegments("discover/images")
+                .addPathSegment(bucket.toString())
+                .addPathSegment(safeLeaf)
+                .build()
+                .toString()
+        }
 
         internal fun isSafePathSegmentId(id: String): Boolean {
             val trimmed = id.trim()

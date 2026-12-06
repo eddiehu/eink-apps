@@ -213,6 +213,20 @@ class MonochromeArtworkCache(
         }
     }
 
+    suspend fun removeModeEntry(
+        cacheKey: String,
+        colorMode: Boolean,
+        onRemovedLocked: ((memKey: String) -> Unit)? = null,
+    ) = withContext(ioDispatcher) {
+        if (cacheKey.isBlank()) return@withContext
+        fetchMutex.withLock {
+            val memKey = memoryKey(cacheKey, colorMode)
+            memoryBitmapCache.retainIf { key -> key != memKey }
+            onRemovedLocked?.invoke(memKey)
+            runCatching { cachedFileFor(cacheKey, colorMode).delete() }
+        }
+    }
+
     suspend fun pruneOrphanedFiles(
         retainMemoryKeyPredicate: (String) -> Boolean = { false },
         retainStemPredicate: (String) -> Boolean,
