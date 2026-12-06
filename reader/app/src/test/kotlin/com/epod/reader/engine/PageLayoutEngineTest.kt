@@ -1812,7 +1812,7 @@ class PageLayoutEngineTest {
         assertEquals(callsAfter1, recorder.callCount)
 
         val metaReq = recorder.capturedRequests.first { it.text.plainText.contains("Source") }
-        assertEquals("noto_sans", metaReq.style.fontId)
+        assertEquals("lato", metaReq.style.fontId)
         assertEquals(EInkFontWeight.REGULAR, metaReq.style.fontWeight)
         assertEquals(1L, metaReq.style.customFontGeneration)
 
@@ -1855,7 +1855,7 @@ class PageLayoutEngineTest {
         // Bundled fonts keep uniform gen=0L across generation bumps without thrashing, while user fonts purge on bump and resist stale gen=1L calls
         val measurer = AndroidStaticLayoutMeasurer(context = null)
         measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.BOLD, metaReq.style.customFontGeneration)
-        measurer.resolveTypefaceOrNull("noto_sans", EInkFontWeight.REGULAR, Typeface.NORMAL, metaReq.style.customFontGeneration)
+        measurer.resolveTypefaceOrNull("lato", EInkFontWeight.REGULAR, Typeface.NORMAL, metaReq.style.customFontGeneration)
         measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.ITALIC, metaReq.style.customFontGeneration)
         assertEquals(3, measurer.cachedTypefaceCountForTest())
         measurer.resolveTypefaceOrNull("literata", EInkFontWeight.REGULAR, Typeface.NORMAL, 2L)

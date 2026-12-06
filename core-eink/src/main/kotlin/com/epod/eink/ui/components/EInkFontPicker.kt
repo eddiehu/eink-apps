@@ -50,6 +50,7 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
@@ -920,6 +921,14 @@ private fun FontPickerRow(
         family = font,
         preferredWeight = preferredWeight,
     )
+    val previewWeight = if (
+        font.source is EInkFontSource.System &&
+        font.effectiveWeight(preferredWeight) == EInkFontWeight.MEDIUM
+    ) {
+        FontWeight.Medium
+    } else {
+        FontWeight.Normal
+    }
     val rowBg = if (isActive && style.isTonal) colors.surfaceSubtle else Color.Transparent
     Row(
         modifier = Modifier
@@ -941,7 +950,7 @@ private fun FontPickerRow(
             style = EInkTypography.body.copy(
                 color = colors.ink,
                 fontFamily = previewFamily,
-                fontWeight = FontWeight.Normal,
+                fontWeight = previewWeight,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -952,7 +961,7 @@ private fun FontPickerRow(
             style = EInkTypography.caption.copy(
                 color = colors.inkSecondary,
                 fontFamily = previewFamily,
-                fontWeight = FontWeight.Normal,
+                fontWeight = previewWeight,
                 fontFeatureSettings = "tnum",
                 textAlign = TextAlign.End,
             ),

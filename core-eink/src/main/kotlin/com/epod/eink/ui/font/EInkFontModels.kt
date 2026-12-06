@@ -147,6 +147,10 @@ fun writeUiFontScalePercentToPrefs(prefs: SharedPreferences, percent: Int) {
 
 @Immutable
 sealed interface EInkFontSource {
+    data class System(
+        val category: EInkFontCategory,
+    ) : EInkFontSource
+
     data class StaticResources(
         @FontRes val regularRes: Int,
         @FontRes val italicRes: Int = 0,

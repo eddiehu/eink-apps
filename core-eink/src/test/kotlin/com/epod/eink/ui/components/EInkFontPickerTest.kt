@@ -69,33 +69,33 @@ class EInkFontPickerTest {
     @Test
     fun `formatFontSelectionSummary appends Med only when weight is MEDIUM and font supportsMedium`() {
         assertEquals(
-            "Fira Sans",
+            "Atkinson Hyperlegible",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "fira_sans", weight = EInkFontWeight.REGULAR),
+                selection = EInkFontSelection(fontId = "atkinson_hyperlegible", weight = EInkFontWeight.REGULAR),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
-            "Fira Sans · Med",
+            "Atkinson Hyperlegible · Med",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "fira_sans", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "atkinson_hyperlegible", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
-            "Roboto Flex",
+            "System Sans",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "roboto_flex", weight = EInkFontWeight.REGULAR),
+                selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.REGULAR),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
-            "Roboto Flex · Med",
+            "System Sans · Med",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "roboto_flex", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
@@ -108,7 +108,7 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
-        // 400-only fonts (Lato, PT Serif, PT Sans, Noto Sans, supportsMedium = false) omit Med suffix
+        // 400-only fonts (Lato, PT Serif, PT Sans, Hack, System Serif, System Mono, supportsMedium = false) omit Med suffix
         assertEquals(
             "Lato",
             formatFontSelectionSummary(
@@ -134,13 +134,48 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Noto Sans",
+            "System Serif",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "noto_sans", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "system_serif", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
+        assertEquals(
+            "System Mono",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "system_mono", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Hack",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "hack", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        // Removed bundled font IDs fall back cleanly to default UI / Reading font
+        for (removedId in listOf("fira_sans", "noto_sans", "roboto_flex", "alegreya", "gelasio")) {
+            assertEquals(
+                "Lato",
+                formatFontSelectionSummary(
+                    selection = EInkFontSelection(fontId = removedId, weight = EInkFontWeight.MEDIUM),
+                    userFonts = emptyList(),
+                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                ),
+            )
+            assertEquals(
+                "Literata · Med",
+                formatFontSelectionSummary(
+                    selection = EInkFontSelection(fontId = removedId, weight = EInkFontWeight.MEDIUM),
+                    userFonts = emptyList(),
+                    fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+                ),
+            )
+        }
         // Missing custom font falls back cleanly to Literata
         assertEquals(
             "Literata",
@@ -399,16 +434,30 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Fira Sans",
+            "Atkinson Hyperlegible",
             formatUiFontSelectionSummary(
-                selection = EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
                 uiFontScalePercent = 100,
             ),
         )
         assertEquals(
-            "Fira Sans · 120%",
+            "Atkinson Hyperlegible · 120%",
             formatUiFontSelectionSummary(
-                selection = EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
+                uiFontScalePercent = 120,
+            ),
+        )
+        assertEquals(
+            "System Sans",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("system_sans", EInkFontWeight.MEDIUM),
+                uiFontScalePercent = 100,
+            ),
+        )
+        assertEquals(
+            "System Sans · 120%",
+            formatUiFontSelectionSummary(
+                selection = EInkFontSelection("system_sans", EInkFontWeight.MEDIUM),
                 uiFontScalePercent = 120,
             ),
         )

@@ -61,6 +61,32 @@ internal data class ResolvedVariableTypefaceSpec(
     val missingStyleFlags: Int,
 )
 
+internal data class ResolvedSystemTypefaceSpec(
+    val category: EInkFontCategory,
+    val useMediumWeight: Boolean,
+    val cleanFlags: Int,
+)
+
+internal fun resolveSystemTypefaceSpec(
+    category: EInkFontCategory,
+    effective: EInkFontWeight,
+    isBold: Boolean,
+    isItalic: Boolean,
+): ResolvedSystemTypefaceSpec {
+    val cleanFlags = when {
+        isBold && isItalic -> Typeface.BOLD_ITALIC
+        isBold -> Typeface.BOLD
+        isItalic -> Typeface.ITALIC
+        else -> Typeface.NORMAL
+    }
+    val useMedium = category == EInkFontCategory.SANS && !isBold && effective == EInkFontWeight.MEDIUM
+    return ResolvedSystemTypefaceSpec(
+        category = category,
+        useMediumWeight = useMedium,
+        cleanFlags = cleanFlags,
+    )
+}
+
 internal data class ChosenCustomFile(
     val file: File,
     val isVariable: Boolean,
@@ -112,6 +138,8 @@ fun peekCachedComposeFontFamily(
     preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     context: Context? = null,
 ): FontFamily? {
+    val src = family.source
+    if (src is EInkFontSource.System) return categoryFallbackComposeFontFamily(src.category)
     val effective = family.effectiveWeight(preferredWeight)
     val key = buildComposeFontCacheKey(family, effective, context) ?: return null
     return synchronized(composeFontCacheLock) { composeFontCache[key] }
@@ -166,6 +194,10 @@ internal fun buildComposeFontFamily(
     preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
     context: Context? = null,
 ): FontFamily {
+    val src = family.source
+    if (src is EInkFontSource.System) {
+        return categoryFallbackComposeFontFamily(src.category)
+    }
     val effective = family.effectiveWeight(preferredWeight)
     val key = buildComposeFontCacheKey(family, effective, context)
     if (key != null) {
@@ -191,6 +223,7 @@ private fun buildComposeFontCacheKey(
 ): ComposeFontCacheKey? {
     val usePlatform = context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     return when (val src = family.source) {
+        is EInkFontSource.System -> null
         is EInkFontSource.StaticResources -> ComposeFontCacheKey(
             fontId = family.id,
             effectiveWeight = effectiveWeight,
@@ -244,6 +277,8 @@ private fun buildUncachedComposeFontFamily(
     effective: EInkFontWeight,
     context: Context?,
 ): FontFamily = when (source) {
+    is EInkFontSource.System -> categoryFallbackComposeFontFamily(source.category)
+
     is EInkFontSource.StaticResources -> {
         val fonts = ArrayList<Font>(8)
         val normalUpright = if (effective == EInkFontWeight.MEDIUM && source.mediumRes != 0) {
@@ -693,6 +728,29 @@ internal fun resolveAndroidTypefaceOrNullImpl(
     }
 
     val resolved: Typeface? = when (val src = family.source) {
+        is EInkFontSource.System -> {
+            val spec = resolveSystemTypefaceSpec(src.category, effective, isBold, isItalic)
+            val systemBase = when (spec.category) {
+                EInkFontCategory.SERIF -> Typeface.SERIF
+                EInkFontCategory.SANS -> Typeface.SANS_SERIF
+                EInkFontCategory.MONO -> Typeface.MONOSPACE
+            }
+            if (spec.useMediumWeight) {
+                runCatching {
+                    Typeface.create(Typeface.SANS_SERIF, EInkFontWeight.MEDIUM.cssWeight, isItalic)
+                }.getOrNull() ?: run {
+                    val medBase = runCatching { Typeface.create("sans-serif-medium", Typeface.NORMAL) }.getOrNull()
+                    if (medBase != null && isItalic) {
+                        runCatching { Typeface.create(medBase, Typeface.ITALIC) }.getOrNull() ?: medBase
+                    } else {
+                        medBase
+                    }
+                }
+            } else {
+                runCatching { Typeface.create(systemBase, spec.cleanFlags) }.getOrNull()
+            }
+        }
+
         is EInkFontSource.StaticResources -> {
             val appCtx = context?.applicationContext ?: context
             if (appCtx == null) {

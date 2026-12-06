@@ -756,7 +756,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
 
         val prefs = InMemoryAppPreferences()
-        prefs.setUiFontSelection(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM))
+        prefs.setUiFontSelection(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("bitter", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.REGULAR))
         prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
@@ -767,7 +767,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        assertEquals(EInkFontSelection("fira_sans", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
 
         harness.viewModel.openDocument(feedUnseen)
         advanceUntilIdle()

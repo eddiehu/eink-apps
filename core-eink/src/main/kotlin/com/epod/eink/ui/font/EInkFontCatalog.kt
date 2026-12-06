@@ -6,25 +6,11 @@ import java.util.Locale
 object EInkFontCatalog {
     const val DEFAULT_UI_FONT_ID = "lato"
     const val DEFAULT_READING_FONT_ID = "literata"
-    const val DEFAULT_READING_SANS_ID = "noto_sans"
+    const val DEFAULT_READING_SANS_ID = "lato"
     const val DEFAULT_READING_MONO_ID = "hack"
 
     val bundledFonts: List<EInkFontFamily> = listOf(
-        // Serif (6)
-        EInkFontFamily(
-            id = "alegreya",
-            displayName = "Alegreya",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.alegreya_vf,
-                italicVfRes = R.font.alegreya_italic_vf,
-                minWeight = 400,
-                maxWeight = 900,
-                supportsMedium = true,
-            ),
-        ),
+        // Serif (5)
         EInkFontFamily(
             id = "bitter",
             displayName = "Bitter",
@@ -36,20 +22,6 @@ object EInkFontCatalog {
                 italicVfRes = R.font.bitter_italic_vf,
                 minWeight = 100,
                 maxWeight = 900,
-                supportsMedium = true,
-            ),
-        ),
-        EInkFontFamily(
-            id = "gelasio",
-            displayName = "Gelasio",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.gelasio_vf,
-                italicVfRes = R.font.gelasio_italic_vf,
-                minWeight = 400,
-                maxWeight = 700,
                 supportsMedium = true,
             ),
         ),
@@ -95,8 +67,16 @@ object EInkFontCatalog {
                 supportsMedium = true,
             ),
         ),
+        EInkFontFamily(
+            id = "system_serif",
+            displayName = "System Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = false,
+            supportsMedium = false,
+            source = EInkFontSource.System(EInkFontCategory.SERIF),
+        ),
 
-        // Sans (6)
+        // Sans (4)
         EInkFontFamily(
             id = "atkinson_hyperlegible",
             displayName = "Atkinson Hyperlegible",
@@ -109,21 +89,6 @@ object EInkFontCatalog {
                 minWeight = 200,
                 maxWeight = 800,
                 supportsMedium = true,
-            ),
-        ),
-        EInkFontFamily(
-            id = "fira_sans",
-            displayName = "Fira Sans",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = true,
-            source = EInkFontSource.StaticResources(
-                regularRes = R.font.fira_sans_regular,
-                italicRes = R.font.fira_sans_italic,
-                mediumRes = R.font.fira_sans_medium,
-                mediumItalicRes = R.font.fira_sans_medium_italic,
-                boldRes = R.font.fira_sans_bold,
-                boldItalicRes = R.font.fira_sans_bold_italic,
             ),
         ),
         EInkFontFamily(
@@ -140,19 +105,6 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
-            id = "noto_sans",
-            displayName = "Noto Sans",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = false,
-            source = EInkFontSource.StaticResources(
-                regularRes = R.font.noto_sans_regular,
-                italicRes = R.font.noto_sans_italic,
-                boldRes = R.font.noto_sans_bold,
-                boldItalicRes = R.font.noto_sans_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
             id = "pt_sans",
             displayName = "PT Sans",
             category = EInkFontCategory.SANS,
@@ -166,23 +118,15 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
-            id = "roboto_flex",
-            displayName = "Roboto Flex",
+            id = "system_sans",
+            displayName = "System Sans",
             category = EInkFontCategory.SANS,
             isUserFont = false,
             supportsMedium = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.roboto_flex_vf,
-                italicVfRes = 0,
-                minWeight = 100,
-                maxWeight = 1000,
-                supportsMedium = true,
-                opticalSize = 15f,
-                italicSlant = -10f,
-            ),
+            source = EInkFontSource.System(EInkFontCategory.SANS),
         ),
 
-        // Mono (1)
+        // Mono (2)
         EInkFontFamily(
             id = "hack",
             displayName = "Hack",
@@ -196,12 +140,24 @@ object EInkFontCatalog {
                 boldItalicRes = R.font.hack_bold_italic,
             ),
         ),
+        EInkFontFamily(
+            id = "system_mono",
+            displayName = "System Mono",
+            category = EInkFontCategory.MONO,
+            isUserFont = false,
+            supportsMedium = false,
+            source = EInkFontSource.System(EInkFontCategory.MONO),
+        ),
     )
 
     private val bundledById: Map<String, EInkFontFamily> = bundledFonts.associateBy { it.id }
 
     private val alphabeticalComparator =
         compareBy<EInkFontFamily> { it.displayName.lowercase(Locale.ROOT) }.thenBy { it.id }
+
+    private val bundledComparator =
+        compareBy<EInkFontFamily> { it.source is EInkFontSource.System }
+            .then(alphabeticalComparator)
 
     fun findById(
         fontId: String,
@@ -231,7 +187,7 @@ object EInkFontCatalog {
             .sortedWith(alphabeticalComparator)
         val sortedBundled = bundledFonts
             .filter { it.category == category }
-            .sortedWith(alphabeticalComparator)
+            .sortedWith(bundledComparator)
         return sortedUser + sortedBundled
     }
 }

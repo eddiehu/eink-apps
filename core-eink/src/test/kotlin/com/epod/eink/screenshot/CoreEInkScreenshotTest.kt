@@ -392,6 +392,55 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
+    fun uiFontPickerScreen_displaysPrunedCategoriesAndSelectsSystemFonts() {
+        var selected: EInkFontSelection? = null
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(
+                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                        weight = EInkFontWeight.REGULAR,
+                    ),
+                    userFonts = emptyList(),
+                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
+                    onSelectUiFontScalePercent = {},
+                    onSelect = { selected = it },
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Default active font is Lato (Sans)
+        for (expectedSans in listOf("Atkinson Hyperlegible", "Lato", "PT Sans", "System Sans")) {
+            composeRule.onNodeWithText(expectedSans).assertExists()
+        }
+        for (removedSans in listOf("Fira Sans", "Noto Sans", "Roboto Flex")) {
+            composeRule.onNodeWithText(removedSans).assertDoesNotExist()
+        }
+
+        // Switch to Serif tab
+        composeRule.onNodeWithText("Serif").performClick()
+        composeRule.waitForIdle()
+        for (expectedSerif in listOf("Bitter", "Literata", "PT Serif", "Vollkorn", "System Serif")) {
+            composeRule.onNodeWithText(expectedSerif).assertExists()
+        }
+        for (removedSerif in listOf("Alegreya", "Gelasio")) {
+            composeRule.onNodeWithText(removedSerif).assertDoesNotExist()
+        }
+
+        // Switch to Mono tab and select System Mono
+        composeRule.onNodeWithText("Mono").performClick()
+        composeRule.waitForIdle()
+        for (expectedMono in listOf("Hack", "System Mono")) {
+            composeRule.onNodeWithText(expectedMono).assertExists()
+        }
+        composeRule.onNodeWithContentDescription("System Mono").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontSelection("system_mono", EInkFontWeight.REGULAR), selected)
+    }
+
+    @Test
     fun eInkTheme_propagatesUiFontScaleWhilePreservingSystemFontScale() {
         var observedEffective = 0f
         var observedUiScale = 0f
