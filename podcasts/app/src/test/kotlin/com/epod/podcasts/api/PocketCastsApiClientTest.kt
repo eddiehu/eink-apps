@@ -1013,4 +1013,73 @@ class PocketCastsApiClientTest {
             val oversizedErr = runCatching { client.fetchNewReleases() }.exceptionOrNull()
             assertTrue(oversizedErr is IOException)
         }
+
+    @Test
+    fun `fetchUserPodcastEpisodes parses fractional float playedUpTo and duration and normalizeServerTimestampMs handles seconds and millis`() =
+        runTest {
+            val authStore = InMemoryAuthStore(
+                AuthSession("tok", "ref", "listener@epod.dev", "user-1"),
+            )
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = baseHttpClient,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+            )
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """
+                        {
+                          "episodes": [
+                            {
+                              "uuid": "ep-float",
+                              "duration": 3600.25,
+                              "playedUpTo": 1234.56,
+                              "playingStatus": 2
+                            },
+                            {
+                              "uuid": "ep-int",
+                              "duration": 1800,
+                              "playedUpTo": 90,
+                              "playingStatus": 1
+                            },
+                            {
+                              "uuid": "ep-neg",
+                              "duration": -5.0,
+                              "playedUpTo": -1.5,
+                              "playingStatus": 1
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    ),
+            )
+
+            val episodes = client.fetchUserPodcastEpisodes("pod-float")
+            assertEquals(3, episodes.size)
+
+            val epFloat = episodes[0]
+            assertEquals("ep-float", epFloat.uuid)
+            assertEquals(3600L, epFloat.durationSecOrNull)
+            assertEquals(1_234_560L, epFloat.playedUpToMsOrNull)
+
+            val epInt = episodes[1]
+            assertEquals(1800L, epInt.durationSecOrNull)
+            assertEquals(90_000L, epInt.playedUpToMsOrNull)
+
+            val epNeg = episodes[2]
+            assertNull(epNeg.durationSecOrNull)
+            assertNull(epNeg.playedUpToMsOrNull)
+
+            assertEquals(0L, normalizeServerTimestampMs(0L))
+            assertEquals(0L, normalizeServerTimestampMs(-100L))
+            assertEquals(200L, normalizeServerTimestampMs(200L))
+            assertEquals(1_700_000_000_000L, normalizeServerTimestampMs(1_700_000_000L))
+            assertEquals(1_700_000_000_123L, normalizeServerTimestampMs(1_700_000_000_123L))
+        }
 }

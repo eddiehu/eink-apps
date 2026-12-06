@@ -208,6 +208,7 @@ class RecordingPlaybackBridge : PlaybackSyncBridge {
     var activelyPlayingUuid: String? = null
     val activeChanges = mutableListOf<Pair<String?, Boolean>>()
     val remoteSeeks = mutableListOf<Pair<String, Long>>()
+    val remoteSeeksWithForce = mutableListOf<Triple<String, Long, Boolean>>()
     val flushedForUuid = mutableListOf<String?>()
 
     override fun isActivelyPlaying(episodeUuid: String): Boolean =
@@ -222,8 +223,13 @@ class RecordingPlaybackBridge : PlaybackSyncBridge {
         activelyPlayingUuid = if (autoPlay) episode?.uuid else null
     }
 
-    override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) {
+    override suspend fun onRemotePositionUpdated(
+        episodeUuid: String,
+        positionMs: Long,
+        forceWhilePlaying: Boolean,
+    ) {
         remoteSeeks.add(episodeUuid to positionMs)
+        remoteSeeksWithForce.add(Triple(episodeUuid, positionMs, forceWhilePlaying))
     }
 }
 
@@ -498,6 +504,7 @@ class InMemoryAppPreferences(
     wifiOnlyDownloads: Boolean = true,
     playbackSpeed: Float = 1.0f,
     override var upNextServerModified: Long = 0L,
+    override var lastLocalInteractionEpochMs: Long = 0L,
     lastSyncEpochMs: Long? = null,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
@@ -597,6 +604,7 @@ class InMemoryAppPreferences(
 
     override fun resetSyncState() {
         upNextServerModified = 0L
+        lastLocalInteractionEpochMs = 0L
         _lastSyncEpochMsFlow.value = null
     }
 }

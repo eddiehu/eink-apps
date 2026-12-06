@@ -37,6 +37,7 @@ interface AppPreferences {
         get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
 
     var upNextServerModified: Long
+    var lastLocalInteractionEpochMs: Long
 
     fun getSessionOwnerUserUuid(): String?
     fun setSessionOwnerUserUuid(uuid: String?)
@@ -114,6 +115,12 @@ class SharedPrefsAppPreferences internal constructor(
         get() = prefs.getLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
         set(value) {
             prefs.edit().putLong(KEY_UP_NEXT_SERVER_MODIFIED, value).apply()
+        }
+
+    override var lastLocalInteractionEpochMs: Long
+        get() = prefs.getLong(KEY_LAST_LOCAL_INTERACTION_MS, 0L)
+        set(value) {
+            prefs.edit().putLong(KEY_LAST_LOCAL_INTERACTION_MS, value).apply()
         }
 
     override fun getSessionOwnerUserUuid(): String? =
@@ -200,6 +207,7 @@ class SharedPrefsAppPreferences internal constructor(
     override fun resetSyncState() {
         prefs.edit()
             .putLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
+            .putLong(KEY_LAST_LOCAL_INTERACTION_MS, 0L)
             .remove(KEY_LAST_SYNC_MS)
             .apply()
         _lastSyncEpochMsFlow.value = null
@@ -211,6 +219,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_UP_NEXT_SERVER_MODIFIED = "up_next_server_modified"
+        private const val KEY_LAST_LOCAL_INTERACTION_MS = "last_local_interaction_epoch_ms"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_SESSION_OWNER_USER_UUID = "session_owner_user_uuid"

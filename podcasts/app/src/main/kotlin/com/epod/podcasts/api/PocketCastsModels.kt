@@ -199,12 +199,24 @@ data class PodcastEpisodesResponse(
 @Serializable
 data class UserPodcastEpisodeDto(
     val uuid: String,
-    val duration: Long? = null,
+    val duration: Double? = null,
     val playingStatus: Int? = null,
-    val playedUpTo: Long? = null,
+    val playedUpTo: Double? = null,
     val isDeleted: Boolean? = null,
     val starred: Boolean? = null,
-)
+) {
+    val durationSecOrNull: Long?
+        get() = duration?.takeIf { it.isFinite() && it >= 0.0 }?.toLong()
+
+    val playedUpToMsOrNull: Long?
+        get() = playedUpTo?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000.0).toLong() }
+}
+
+fun normalizeServerTimestampMs(raw: Long): Long = when {
+    raw <= 0L -> 0L
+    raw in 1_000_000_000L..99_999_999_999L -> raw * 1000L
+    else -> raw
+}
 
 @Serializable
 data class PodcastCacheResponse(

@@ -10,6 +10,7 @@ import com.epod.podcasts.api.UpNextPayload
 import com.epod.podcasts.api.UpNextSyncRequest
 import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastEpisodeDto
+import com.epod.podcasts.api.normalizeServerTimestampMs
 import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +23,14 @@ import kotlinx.coroutines.sync.withPermit
 internal data class FlushedOutboxSnapshot(
     val uncompletedProgressByUuid: Map<String, SyncOutboxEntity> = emptyMap(),
     val completedDurationsByUuid: Map<String, Long> = emptyMap(),
+    val prefetchedRemoteEpisodesByPodcast: Map<String, Map<String, UserPodcastEpisodeDto>> = emptyMap(),
+)
+
+internal data class UpNextReconcileOutcome(
+    val queue: List<QueuedEpisodeEntity>,
+    val wasNotModified: Boolean,
+    val remoteServerModifiedMs: Long,
+    val remoteUpNextIsNewer: Boolean,
 )
 
 /**
@@ -76,7 +85,33 @@ internal class UpNextReconciler(
         }
         val uncompletedProgressByUuid = linkedMapOf<String, SyncOutboxEntity>()
         val completedDurationsByUuid = linkedMapOf<String, Long>()
+        val prefetchedByPodcast = mutableMapOf<String, Map<String, UserPodcastEpisodeDto>>()
         for (entry in outbox) {
+            val isCompletedEntry = entry.type == OutboxActionType.EPISODE_MARK_PLAYED ||
+                entry.playingStatus == EpisodePlayingStatus.COMPLETED.code
+            if (!isCompletedEntry &&
+                entry.type == OutboxActionType.EPISODE_PROGRESS &&
+                entry.podcastUuid.isNotBlank()
+            ) {
+                val nowMs = clockMs()
+                val ageMs = nowMs - entry.clientModifiedMs
+                if (ageMs >= STALE_OUTBOX_CHECK_AGE_MS && !isWithinReplayGrace(entry.episodeUuid, nowMs)) {
+                    val remoteEpisodes = prefetchedByPodcast[entry.podcastUuid] ?: runCatching {
+                        api.fetchUserPodcastEpisodes(entry.podcastUuid).associateBy { it.uuid }
+                    }.onSuccess { fetched ->
+                        prefetchedByPodcast[entry.podcastUuid] = fetched
+                    }.getOrDefault(emptyMap())
+                    val remoteEp = remoteEpisodes[entry.episodeUuid]
+                    val remoteStatus = remoteEp?.let { EpisodePlayingStatus.fromCode(it.playingStatus) }
+                    if (remoteStatus == EpisodePlayingStatus.COMPLETED) {
+                        localMutationMutex.withLock {
+                            localStore.deleteOutboxEntries(listOf(entry.id))
+                        }
+                        continue
+                    }
+                }
+            }
+
             if (entry.podcastUuid.isNotBlank()) {
                 api.updateEpisodeProgress(
                     EpisodeSyncRequest(
@@ -88,8 +123,6 @@ internal class UpNextReconciler(
                     ),
                 )
             }
-            val isCompletedEntry = entry.type == OutboxActionType.EPISODE_MARK_PLAYED ||
-                entry.playingStatus == EpisodePlayingStatus.COMPLETED.code
             if (isCompletedEntry) {
                 uncompletedProgressByUuid.remove(entry.episodeUuid)
                 completedDurationsByUuid[entry.episodeUuid] = entry.durationSec.coerceAtLeast(entry.positionSec)
@@ -104,10 +137,14 @@ internal class UpNextReconciler(
         return FlushedOutboxSnapshot(
             uncompletedProgressByUuid = uncompletedProgressByUuid,
             completedDurationsByUuid = completedDurationsByUuid,
+            prefetchedRemoteEpisodesByPodcast = prefetchedByPodcast,
         )
     }
 
-    suspend fun flushAndReconcileUpNext(): Pair<List<QueuedEpisodeEntity>, Boolean> {
+    suspend fun flushAndReconcileUpNext(
+        lastLocalInteractionMs: Long = 0L,
+        awaitingResumeReconcileUuid: String? = null,
+    ): UpNextReconcileOutcome {
         val upNextOutbox = localStore.getOutboxEntries().filter {
             it.type == OutboxActionType.UP_NEXT_PLAY_NOW ||
                 it.type == OutboxActionType.UP_NEXT_PLAY_NEXT ||
@@ -152,9 +189,16 @@ internal class UpNextReconciler(
         }
 
         return when (result) {
-            is UpNextSyncResult.NotModified -> localStore.getQueue() to true
+            is UpNextSyncResult.NotModified -> UpNextReconcileOutcome(
+                queue = localStore.getQueue(),
+                wasNotModified = true,
+                remoteServerModifiedMs = normalizeServerTimestampMs(existingServerModified),
+                remoteUpNextIsNewer = false,
+            )
             is UpNextSyncResult.Success -> {
                 val response = result.response
+                val remoteServerModifiedMs = normalizeServerTimestampMs(response.serverModified)
+                val remoteUpNextIsNewer = remoteServerModifiedMs > 0L && remoteServerModifiedMs > lastLocalInteractionMs
                 val reconciled = localMutationMutex.withLock {
                     val currentLocal = localStore.getQueue()
                     val shouldApplyServerList = existingServerModified == 0L ||
@@ -225,10 +269,14 @@ internal class UpNextReconciler(
                         feedByUuid = feedByUuid,
                     )
 
-                    // Upstream safety invariant: if current head is actively playing right now, keep it at index 0.
+                    // Upstream safety invariant: if current head is actively playing right now, keep it at index 0
+                    // unless the server's Up Next update is strictly newer than our last local interaction
+                    // or we are reconciling a stale playback resume.
                     val playbackBridge = playbackBridgeProvider()
                     val activeLocal = currentLocal.firstOrNull()?.takeIf { playbackBridge?.isActivelyPlaying(it.uuid) == true }
                     if (activeLocal != null &&
+                        !remoteUpNextIsNewer &&
+                        activeLocal.uuid != awaitingResumeReconcileUuid &&
                         merged.firstOrNull()?.uuid != activeLocal.uuid &&
                         activeLocal.uuid !in concurrentlyRemovedUuids
                     ) {
@@ -260,7 +308,12 @@ internal class UpNextReconciler(
                 if (response.serverModified != 0L) {
                     appPreferences.upNextServerModified = response.serverModified
                 }
-                reconciled to false
+                UpNextReconcileOutcome(
+                    queue = reconciled,
+                    wasNotModified = false,
+                    remoteServerModifiedMs = remoteServerModifiedMs,
+                    remoteUpNextIsNewer = remoteUpNextIsNewer,
+                )
             }
         }
     }
@@ -269,13 +322,17 @@ internal class UpNextReconciler(
         queue: List<QueuedEpisodeEntity>,
         syncStartedMs: Long,
         flushedUncompletedProgressUuids: Set<String> = emptySet(),
+        remoteUpNextIsNewer: Boolean = false,
+        awaitingResumeReconcileUuidProvider: () -> String? = { null },
+        prefetchedRemoteEpisodesByPodcast: Map<String, Map<String, UserPodcastEpisodeDto>> = emptyMap(),
     ): List<QueuedEpisodeEntity> {
         if (queue.isEmpty()) return emptyList()
 
         val uniquePodcasts = queue.map { it.podcastUuid }.filter { it.isNotBlank() }.distinct()
+        val podcastsToFetch = uniquePodcasts.filterNot { it in prefetchedRemoteEpisodesByPodcast }
         val fetchSemaphore = Semaphore(MAX_CONCURRENT_PODCAST_FETCHES)
-        val remoteUserEpisodesByPodcast: Map<String, Map<String, UserPodcastEpisodeDto>> = coroutineScope {
-            uniquePodcasts.map { podcastUuid ->
+        val fetchedRemoteEpisodesByPodcast: Map<String, Map<String, UserPodcastEpisodeDto>> = coroutineScope {
+            podcastsToFetch.map { podcastUuid ->
                 async {
                     fetchSemaphore.withPermit {
                         val byEpisode = runCatching {
@@ -286,6 +343,7 @@ internal class UpNextReconciler(
                 }
             }.awaitAll().toMap()
         }
+        val remoteUserEpisodesByPodcast = prefetchedRemoteEpisodesByPodcast + fetchedRemoteEpisodesByPodcast
 
         // Resolve missing podcast/episode metadata outside localMutationMutex, handling sibling episodes cleanly
         val activeQueueUuids = queue.mapTo(HashSet(queue.size)) { it.uuid }
@@ -334,13 +392,14 @@ internal class UpNextReconciler(
             }
         }
 
-        var remotePositionSeek: Pair<String, Long>? = null
+        var remotePositionSeek: Triple<String, Long, Boolean>? = null
         val remotelyCompletedUuids = mutableListOf<String>()
         val playbackBridge = playbackBridgeProvider()
 
         val reindexed = localMutationMutex.withLock {
             val currentQueue = localStore.getQueue()
             if (currentQueue.isEmpty()) return@withLock emptyList()
+            val awaitingResumeReconcileUuid = awaitingResumeReconcileUuidProvider()
 
             val byUuid = currentQueue.associateBy { it.uuid }
             val feedByUuid = localStore.getFeed().associateBy { it.uuid }
@@ -393,8 +452,9 @@ internal class UpNextReconciler(
                 }
 
                 val remoteState = remoteUserEpisodesByPodcast[live.podcastUuid]?.get(live.uuid)
-                if (durationSec <= 0L && (remoteState?.duration ?: 0L) > 0L) {
-                    durationSec = remoteState?.duration ?: 0L
+                val remoteDurationSec = remoteState?.durationSecOrNull ?: 0L
+                if (durationSec <= 0L && remoteDurationSec > 0L) {
+                    durationSec = remoteDurationSec
                 }
 
                 val isActivelyPlaying = playbackBridge?.isActivelyPlaying(live.uuid) == true
@@ -412,21 +472,29 @@ internal class UpNextReconciler(
                 var playingStatus = live.playingStatus
                 var localModifiedAtMs = live.localModifiedAtMs
 
-                if (remoteState != null && remoteStatus != null && !isActivelyPlaying && !hasNewerLocalProgress) {
+                if (remoteState != null && remoteStatus != null && !hasNewerLocalProgress) {
                     if (remoteStatus == EpisodePlayingStatus.COMPLETED) {
                         remotelyCompletedUuids.add(live.uuid)
                         continue
                     }
 
-                    val remotePosMs = (remoteState.playedUpTo ?: 0L).coerceAtLeast(0L) * 1000L
-                    if (abs(remotePosMs - playedUpToMs) > POSITION_RECONCILE_THRESHOLD_MS) {
-                        playedUpToMs = remotePosMs
-                        if (updatedList.isEmpty()) {
-                            remotePositionSeek = live.uuid to remotePosMs
+                    val canApplyRemotePosition = !isActivelyPlaying || live.uuid == awaitingResumeReconcileUuid
+                    if (canApplyRemotePosition) {
+                        val remotePosMs = remoteState.playedUpToMsOrNull ?: 0L
+                        val positionDiffers = abs(remotePosMs - playedUpToMs) > POSITION_RECONCILE_THRESHOLD_MS
+                        if (positionDiffers) {
+                            playedUpToMs = remotePosMs
                         }
+                        if (updatedList.isEmpty()) {
+                            if (!isActivelyPlaying) {
+                                remotePositionSeek = Triple(live.uuid, playedUpToMs, false)
+                            } else if (live.uuid == awaitingResumeReconcileUuid && positionDiffers) {
+                                remotePositionSeek = Triple(live.uuid, remotePosMs, true)
+                            }
+                        }
+                        playingStatus = remoteStatus.code
+                        localModifiedAtMs = 0L
                     }
-                    playingStatus = remoteStatus.code
-                    localModifiedAtMs = 0L
                 } else if (!hasNewerLocalProgress) {
                     localModifiedAtMs = 0L
                 }
@@ -448,7 +516,7 @@ internal class UpNextReconciler(
 
             for (completedUuid in remotelyCompletedUuids) {
                 val prevEp = byUuid[completedUuid]
-                val remoteDur = remoteUserEpisodesByPodcast[prevEp?.podcastUuid]?.get(completedUuid)?.duration
+                val remoteDur = remoteUserEpisodesByPodcast[prevEp?.podcastUuid]?.get(completedUuid)?.durationSecOrNull
                     ?.takeIf { it > 0L }
                 val completedDurationSec = remoteDur ?: prevEp?.durationSec ?: 0L
                 localStore.updateFeedPlaybackState(
@@ -482,8 +550,8 @@ internal class UpNextReconciler(
         for (completedUuid in remotelyCompletedUuids) {
             downloadController.deleteEpisodeFiles(completedUuid)
         }
-        remotePositionSeek?.let { (uuid, posMs) ->
-            playbackBridge?.onRemotePositionUpdated(uuid, posMs)
+        remotePositionSeek?.let { (uuid, posMs, forceWhilePlaying) ->
+            playbackBridge?.onRemotePositionUpdated(uuid, posMs, forceWhilePlaying = forceWhilePlaying)
         }
 
         return reindexed
@@ -538,5 +606,6 @@ internal class UpNextReconciler(
     companion object {
         private const val POSITION_RECONCILE_THRESHOLD_MS = 2_000L
         private const val MAX_CONCURRENT_PODCAST_FETCHES = 4
+        internal const val STALE_OUTBOX_CHECK_AGE_MS = 5_000L
     }
 }

@@ -202,8 +202,8 @@ class SyncCoordinatorTest {
                 ),
             )
             api.userEpisodesByPodcast["pod-1"] = listOf(
-                UserPodcastEpisodeDto(uuid = "A", playedUpTo = 330L, playingStatus = 2, duration = 3600L),
-                UserPodcastEpisodeDto(uuid = "B", playedUpTo = 420L, playingStatus = 2, duration = 2400L),
+                UserPodcastEpisodeDto(uuid = "A", playedUpTo = 330.0, playingStatus = 2, duration = 3600.0),
+                UserPodcastEpisodeDto(uuid = "B", playedUpTo = 420.0, playingStatus = 2, duration = 2400.0),
             )
 
             // Toggle Mudita Offline+ switch OFF -> network reconnects and flushes outbox!
@@ -319,10 +319,10 @@ class SyncCoordinatorTest {
             // Unblock in-flight syncNow()
             episodeFetchGate.complete(
                 listOf(
-                    UserPodcastEpisodeDto(uuid = "D", playedUpTo = 100L, playingStatus = 2),
-                    UserPodcastEpisodeDto(uuid = "A", playedUpTo = 0L, playingStatus = 1),
-                    UserPodcastEpisodeDto(uuid = "B", playedUpTo = 0L, playingStatus = 1),
-                    UserPodcastEpisodeDto(uuid = "C", playedUpTo = 0L, playingStatus = 1),
+                    UserPodcastEpisodeDto(uuid = "D", playedUpTo = 100.0, playingStatus = 2),
+                    UserPodcastEpisodeDto(uuid = "A", playedUpTo = 0.0, playingStatus = 1),
+                    UserPodcastEpisodeDto(uuid = "B", playedUpTo = 0.0, playingStatus = 1),
+                    UserPodcastEpisodeDto(uuid = "C", playedUpTo = 0.0, playingStatus = 1),
                 ),
             )
             syncJob.join()
@@ -591,11 +591,11 @@ class SyncCoordinatorTest {
                 api.onSyncUpNext = { UpNextSyncResult.NotModified }
                 api.userEpisodesByPodcast["pod-1"] = listOf(
                     // Remote ahead on paused index-0 episode -> adopts 90s and seeks paused player
-                    UserPodcastEpisodeDto(uuid = "oldLocal", playedUpTo = 90L, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                    UserPodcastEpisodeDto(uuid = "oldLocal", playedUpTo = 90.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
                     // Remote stale on newLocal -> fresher localModifiedAtMs (500s) wins!
-                    UserPodcastEpisodeDto(uuid = "newLocal", playedUpTo = 120L, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                    UserPodcastEpisodeDto(uuid = "newLocal", playedUpTo = 120.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
                     // Remote COMPLETED -> removed from queue & local audio file deleted!
-                    UserPodcastEpisodeDto(uuid = "remoteDone", playedUpTo = 1800L, playingStatus = EpisodePlayingStatus.COMPLETED.code),
+                    UserPodcastEpisodeDto(uuid = "remoteDone", playedUpTo = 1800.0, playingStatus = EpisodePlayingStatus.COMPLETED.code),
                 )
 
                 var clock = 100_000L
@@ -849,6 +849,7 @@ class SyncCoordinatorTest {
             val epB = makeQueuedEpisode("ep-B", 1, podcastUuid = "pod-B")
             localStore.replaceQueue(listOf(epA, epB))
             localStore.recordPlaybackProgressTransaction("ep-A", 45_000L, 1800_000L, nowMs)
+            coordinator.recordLocalInteraction(nowMs)
             network.setState(isConnected = false, isUnmeteredWifi = false)
             val offlineResult = coordinator.syncNow()
             assertTrue(offlineResult.isSuccess)
@@ -1147,9 +1148,9 @@ class SyncCoordinatorTest {
             api.userEpisodesByPodcast["pod-feed"] = listOf(
                 UserPodcastEpisodeDto(
                     uuid = "feed-done",
-                    duration = 1200L,
+                    duration = 1200.0,
                     playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                    playedUpTo = 1200L,
+                    playedUpTo = 1200.0,
                 ),
             )
             network.setState(isConnected = true, isUnmeteredWifi = true)
@@ -1277,17 +1278,17 @@ class SyncCoordinatorTest {
             api.userEpisodesByPodcast["pod-fn"] = listOf(
                 UserPodcastEpisodeDto(
                     uuid = "feed-done-next",
-                    duration = 1200L,
+                    duration = 1200.0,
                     playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                    playedUpTo = 1200L,
+                    playedUpTo = 1200.0,
                 ),
             )
             api.userEpisodesByPodcast["pod-fl"] = listOf(
                 UserPodcastEpisodeDto(
                     uuid = "feed-done-last",
-                    duration = 900L,
+                    duration = 900.0,
                     playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                    playedUpTo = 900L,
+                    playedUpTo = 900.0,
                 ),
             )
             api.newReleases = listOf(
@@ -1410,7 +1411,11 @@ class SyncCoordinatorTest {
                 override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
                     activeChanges.add(episode?.uuid to autoPlay)
                 }
-                override suspend fun onRemotePositionUpdated(episodeUuid: String, positionMs: Long) {}
+                override suspend fun onRemotePositionUpdated(
+                    episodeUuid: String,
+                    positionMs: Long,
+                    forceWhilePlaying: Boolean,
+                ) {}
             }
 
             val coordinator = SyncCoordinator(
@@ -1814,9 +1819,9 @@ class SyncCoordinatorTest {
             api.userEpisodesByPodcast["pod-1"] = listOf(
                 UserPodcastEpisodeDto(
                     uuid = "ep-a",
-                    playedUpTo = 1800L,
+                    playedUpTo = 1800.0,
                     playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                    duration = 1800L,
+                    duration = 1800.0,
                 ),
             )
             coordinator.syncNow(silent = false).getOrThrow()
@@ -1994,5 +1999,342 @@ class SyncCoordinatorTest {
             } finally {
                 artworkDir.deleteRecursively()
             }
+        }
+
+    @Test
+    fun `remote COMPLETED stops actively playing episode, removes it from Up Next, deletes audio, and switches to next head paused`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 1_700_000_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(
+                upNextServerModified = 1_699_999_000_000L,
+                lastLocalInteractionEpochMs = 1_699_999_500_000L,
+                sessionOwnerUserUuid = "u1",
+            )
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode("ep-A", 0, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 600_000L),
+                    makeQueuedEpisode("ep-B", 1, podcastUuid = "pod-1", durationSec = 1200L, playedUpToMs = 0L),
+                ),
+            )
+            bridge.activelyPlayingUuid = "ep-A"
+
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-A",
+                    playedUpTo = 1800.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    duration = 1800.0,
+                ),
+                UserPodcastEpisodeDto(
+                    uuid = "ep-B",
+                    playedUpTo = 45.5,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    duration = 1200.0,
+                ),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs++ },
+            )
+            coordinator.playbackBridge = bridge
+
+            coordinator.syncNow(silent = true, forceEpisodeReconcile = true).getOrThrow()
+            drainTasks()
+
+            assertEquals(listOf("ep-B"), localStore.getQueue().map { it.uuid })
+            assertEquals(45_500L, localStore.getEpisode("ep-B")?.playedUpToMs)
+            assertTrue("ep-A" in downloads.deletedEpisodeUuids)
+            assertEquals(listOf("ep-B" to false), bridge.activeChanges)
+            assertNull(bridge.activelyPlayingUuid)
+        }
+
+    @Test
+    fun `remote Up Next with serverModified newer than lastLocalInteractionEpochMs overrides active playback while older serverModified pins active episode`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 1_700_000_100_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(
+                upNextServerModified = 1_700_000_000_000L,
+                lastLocalInteractionEpochMs = 1_700_000_050_000L,
+                sessionOwnerUserUuid = "u1",
+            )
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode("ep-A", 0, podcastUuid = "pod-1"),
+                    makeQueuedEpisode("ep-B", 1, podcastUuid = "pod-1"),
+                ),
+            )
+            bridge.activelyPlayingUuid = "ep-A"
+
+            // 1. Remote serverModified (10-digit epoch seconds -> 1_700_000_090_000 ms) > lastLocalInteractionEpochMs
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 1_700_000_090L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "ep-B", podcast = "pod-1"),
+                            UpNextEpisodeDto(uuid = "ep-A", podcast = "pod-1"),
+                        ),
+                    ),
+                )
+            }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-B", playedUpTo = 10.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-A", playedUpTo = 30.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs++ },
+            )
+            coordinator.playbackBridge = bridge
+
+            coordinator.syncNow(silent = true).getOrThrow()
+            drainTasks()
+
+            // Must NOT re-pin ep-A or enqueue UP_NEXT_PLAY_NOW; must stop ep-A and switch to ep-B paused
+            assertEquals(listOf("ep-B", "ep-A"), localStore.getQueue().map { it.uuid })
+            assertTrue(localStore.getOutboxEntries().none { it.type == OutboxActionType.UP_NEXT_PLAY_NOW })
+            assertEquals(listOf("ep-B" to false), bridge.activeChanges)
+            assertNull(bridge.activelyPlayingUuid)
+
+            // 2. Regression: when serverModified <= lastLocalInteractionEpochMs, active playback STILL pins head!
+            bridge.activeChanges.clear()
+            bridge.activelyPlayingUuid = "ep-B"
+            prefs.lastLocalInteractionEpochMs = 1_700_000_200_000L
+            api.onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 1_700_000_150_000L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "ep-A", podcast = "pod-1"),
+                            UpNextEpisodeDto(uuid = "ep-B", podcast = "pod-1"),
+                        ),
+                    ),
+                )
+            }
+
+            coordinator.syncNow(silent = true).getOrThrow()
+            drainTasks()
+
+            assertEquals(listOf("ep-B", "ep-A"), localStore.getQueue().map { it.uuid })
+            assertTrue(
+                "Expected UP_NEXT_PLAY_NOW outbox entry to pin active ep-B",
+                localStore.getOutboxEntries().any { it.type == OutboxActionType.UP_NEXT_PLAY_NOW && it.episodeUuid == "ep-B" },
+            )
+            assertTrue(bridge.activeChanges.isEmpty())
+            assertEquals("ep-B", bridge.activelyPlayingUuid)
+        }
+
+    @Test
+    fun `stale offline EPISODE_PROGRESS is dropped instead of clobbering remote COMPLETED while fresh explicit replay still flushes`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 2_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bridge = RecordingPlaybackBridge()
+
+            val epStale = makeQueuedEpisode("ep-stale", 0, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 300_000L)
+            val epReplay = makeFeedEpisode(
+                uuid = "ep-replay",
+                podcastUuid = "pod-2",
+                durationSec = 1200L,
+                playedUpToMs = 1_200_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.replaceQueue(listOf(epStale))
+            localStore.replaceFeed(listOf(epReplay))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Record offline progress on ep-stale at t = 2_000_000
+            coordinator.recordPlaybackProgress("ep-stale", positionMs = 320_000L, durationMs = 1_800_000L, flushRemote = false)
+            drainTasks()
+            assertEquals(1, localStore.getOutboxEntries().size)
+
+            // Advance clock by 10s (>= STALE_OUTBOX_CHECK_AGE_MS), then user explicitly replays ep-replay
+            nowMs += 10_000L
+            coordinator.playFeedEpisode(epReplay)
+            drainTasks()
+
+            // Remote says BOTH ep-stale and ep-replay are COMPLETED
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-stale",
+                    duration = 1800.0,
+                    playedUpTo = 1800.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                ),
+            )
+            api.userEpisodesByPodcast["pod-2"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-replay",
+                    duration = 1200.0,
+                    playedUpTo = 1200.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                ),
+            )
+
+            // Reconnect and sync
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            drainTasks()
+
+            // Stale ep-stale progress was DROPPED (never POSTed) and ep-stale removed; fresh ep-replay progress FLUSHED and survived!
+            assertTrue(api.episodeProgressRequests.none { it.uuid == "ep-stale" })
+            assertTrue(
+                api.episodeProgressRequests.any {
+                    it.uuid == "ep-replay" && it.status == EpisodePlayingStatus.NOT_PLAYED.code
+                },
+            )
+            assertEquals(listOf("ep-replay"), localStore.getQueue().map { it.uuid })
+            // pod-1 was prefetched during flushEpisodeOutbox and reused by enrichAndReconcileEpisodes (no duplicate fetch)
+            assertEquals(1, api.userEpisodesCalls.count { it == "pod-1" })
+        }
+
+    @Test
+    fun `onPlaybackResumeRequested reconciles stale resume by force-seeking active player, stopping if completed, and cancelling on explicit seek`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 3_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 60_000L),
+                    makeQueuedEpisode("ep-2", 1, podcastUuid = "pod-1", durationSec = 1200L, playedUpToMs = 0L),
+                ),
+            )
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 60.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Initial sync sets lastFullReconcileEpochMs = 3_000_000L
+            coordinator.syncNow(silent = true).getOrThrow()
+            drainTasks()
+            bridge.remoteSeeks.clear()
+            bridge.remoteSeeksWithForce.clear()
+
+            // 1. Stale resume (>= 10s later): remote advanced to 420.5s -> force-seeks actively playing ep-1!
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 1_000L
+            bridge.activelyPlayingUuid = "ep-1"
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 420.5, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+
+            coordinator.onPlaybackResumeRequested("ep-1")
+            drainTasks()
+
+            assertEquals(420_500L, localStore.getEpisode("ep-1")?.playedUpToMs)
+            assertEquals(listOf(Triple("ep-1", 420_500L, true)), bridge.remoteSeeksWithForce)
+            // Survived and still actively playing -> lastLocalInteractionEpochMs advanced
+            assertEquals(nowMs, prefs.lastLocalInteractionEpochMs)
+
+            // 2. Explicit user seek while stale resume sync is in flight cancels resume-reconcile
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 1_000L
+            val fetchGate = CompletableDeferred<List<UserPodcastEpisodeDto>>()
+            api.onFetchUserPodcastEpisodes = { fetchGate.await() }
+            bridge.remoteSeeksWithForce.clear()
+
+            coordinator.onPlaybackResumeRequested("ep-1")
+            runCurrent()
+            // User explicitly seeks -> recordLocalInteraction() clears awaitingResumeReconcileForUuid
+            coordinator.recordLocalInteraction(nowMs)
+            fetchGate.complete(
+                listOf(
+                    UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 900.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                    UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+                ),
+            )
+            drainTasks()
+
+            assertTrue(
+                "Expected explicit user seek to cancel force-seek on active playback",
+                bridge.remoteSeeksWithForce.isEmpty(),
+            )
+
+            // 3. Stale resume when episode was remotely COMPLETED -> stops active ep-1 and loads ep-2 paused
+            api.onFetchUserPodcastEpisodes = null
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 1_000L
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 1800.0, playingStatus = EpisodePlayingStatus.COMPLETED.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+
+            coordinator.onPlaybackResumeRequested("ep-1")
+            drainTasks()
+
+            assertEquals(listOf("ep-2"), localStore.getQueue().map { it.uuid })
+            assertEquals(listOf("ep-2" to false), bridge.activeChanges)
+            assertNull(bridge.activelyPlayingUuid)
         }
 }
