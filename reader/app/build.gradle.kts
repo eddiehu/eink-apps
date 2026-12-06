@@ -147,6 +147,7 @@ android {
     sourceSets {
         getByName("test") {
             java.srcDir("../../core-eink/test-sqlite/kotlin")
+            java.srcDir("../../core-eink/test-shared/kotlin")
         }
     }
 

@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
@@ -40,13 +41,32 @@ import androidx.media3.session.MediaSessionService
 import com.epod.podcasts.MainActivity
 import com.epod.podcasts.PodcastsApplication
 import com.epod.podcasts.R
+import com.epod.podcasts.api.AuthStore
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+@UnstableApi
+internal interface PlaybackServiceDependencies {
+    val authStore: AuthStore
+    val appScope: CoroutineScope
+    val resumptionDispatcher: CoroutineDispatcher
+    fun getOrCreatePlayer(): Player
+    fun skipBack15s()
+    fun skipForward30s()
+    fun isPreparingEpisode(): Boolean
+    fun isPreparingWithAutoPlay(): Boolean
+    fun onDirectSessionPlayStarting()
+    fun play()
+    fun pause()
+    suspend fun resolvePlaybackResumptionTarget(): MediaSession.MediaItemsWithStartPosition?
+}
 
 class PlaybackService : MediaSessionService() {
 
@@ -70,6 +90,36 @@ class PlaybackService : MediaSessionService() {
         if (!session.player.playWhenReady) {
             detachForegroundAfterPauseGrace(session)
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    private var cachedDependencies: PlaybackServiceDependencies? = null
+
+    @OptIn(UnstableApi::class)
+    private fun resolveDependencies(): PlaybackServiceDependencies? {
+        cachedDependencies?.let { return it }
+        val override = testDependenciesProvider?.invoke()
+        val resolved = override ?: (application as? PodcastsApplication)?.let { app ->
+            val container = app.container
+            val controller = container.audioPlayerController
+            object : PlaybackServiceDependencies {
+                override val authStore: AuthStore get() = container.authStore
+                override val appScope: CoroutineScope get() = container.appScope
+                override val resumptionDispatcher: CoroutineDispatcher get() = Dispatchers.Main.immediate
+                override fun getOrCreatePlayer(): Player = controller.getOrCreateExoPlayer()
+                override fun skipBack15s() = controller.skipBack15s()
+                override fun skipForward30s() = controller.skipForward30s()
+                override fun isPreparingEpisode(): Boolean = controller.isPreparingEpisode()
+                override fun isPreparingWithAutoPlay(): Boolean = controller.isPreparingWithAutoPlay()
+                override fun onDirectSessionPlayStarting() = controller.onDirectSessionPlayStarting()
+                override fun play() = controller.play()
+                override fun pause() = controller.pause()
+                override suspend fun resolvePlaybackResumptionTarget(): MediaSession.MediaItemsWithStartPosition? =
+                    controller.resolvePlaybackResumptionTarget()
+            }
+        }
+        cachedDependencies = resolved
+        return resolved
     }
 
     @OptIn(UnstableApi::class)
@@ -102,18 +152,19 @@ class PlaybackService : MediaSessionService() {
         )
         setMediaNotificationProvider(notificationProvider)
 
-        val app = application as PodcastsApplication
-        val playerController = app.container.audioPlayerController
-        val exoPlayer = playerController.getOrCreateExoPlayer()
+        val deps = requireNotNull(resolveDependencies()) {
+            "PlaybackService requires PodcastsApplication or testDependenciesProvider"
+        }
+        val exoPlayer = deps.getOrCreatePlayer()
         val sessionPlayer = SkipToSeekForwardingPlayer(
             player = exoPlayer,
-            onSkipBack = playerController::skipBack15s,
-            onSkipForward = playerController::skipForward30s,
-            isPreparing = playerController::isPreparingEpisode,
+            onSkipBack = deps::skipBack15s,
+            onSkipForward = deps::skipForward30s,
+            isPreparing = deps::isPreparingEpisode,
             shouldSuppressPlay = { isDestroyed || suppressFallbackPlayDepth > 0 },
-            onBeforeDirectPlay = playerController::onDirectSessionPlayStarting,
-            onPlayAsync = playerController::play,
-            onPause = playerController::pause,
+            onBeforeDirectPlay = deps::onDirectSessionPlayStarting,
+            onPlayAsync = deps::play,
+            onPause = deps::pause,
         )
 
         val activityIntent = PendingIntent.getActivity(
@@ -138,8 +189,8 @@ class PlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON && !isPlaybackOngoing) {
             startMediaButtonPlaceholderForeground()
-            val container = (application as? PodcastsApplication)?.container
-            if (container?.authStore?.isLoggedIn == false) {
+            val deps = resolveDependencies()
+            if (deps?.authStore?.isLoggedIn == false) {
                 mainHandler.post { clearMediaButtonPlaceholderAndStopIfIdle(startId) }
                 return START_NOT_STICKY
             }
@@ -238,13 +289,13 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     internal fun clearMediaButtonPlaceholderAndStopIfIdle(startId: Int? = null) {
         mainHandler.removeCallbacks(mediaButtonPlaceholderTimeoutRunnable)
-        val container = (application as? PodcastsApplication)?.container
+        val deps = resolveDependencies()
         if (isPlaybackOngoing || mediaSession?.player?.playWhenReady == true) {
             startedPlaceholderForegroundForMediaButton = false
             return
         }
         val stillPreparingPlay = activeResumptionFuture != null ||
-            container?.audioPlayerController?.isPreparingWithAutoPlay() == true
+            deps?.isPreparingWithAutoPlay() == true
         if (stillPreparingPlay) {
             if (startedPlaceholderForegroundForMediaButton) {
                 mainHandler.postDelayed(
@@ -371,10 +422,10 @@ class PlaybackService : MediaSessionService() {
             cancelPendingResumption()
             val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             activeResumptionFuture = future
-            val container = (application as PodcastsApplication).container
-            resumptionJob = container.appScope.launch(Dispatchers.Main.immediate) {
+            val deps = requireNotNull(resolveDependencies())
+            resumptionJob = deps.appScope.launch(deps.resumptionDispatcher) {
                 try {
-                    val target = container.audioPlayerController.resolvePlaybackResumptionTarget()
+                    val target = deps.resolvePlaybackResumptionTarget()
                     if (activeResumptionFuture === future) {
                         activeResumptionFuture = null
                     }
@@ -411,6 +462,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        @VisibleForTesting
+        @OptIn(UnstableApi::class)
+        internal var testDependenciesProvider: (() -> PlaybackServiceDependencies)? = null
+
         const val PLAYBACK_NOTIFICATION_CHANNEL_ID = "epod_podcasts_playback_silent"
         internal const val LEGACY_MEDIA_CONTROLLER_PACKAGE = "android.media.session.MediaController"
         internal const val PAUSE_FOREGROUND_GRACE_MS = 10 * 60_000L

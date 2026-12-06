@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -28,6 +30,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.shouldStackSettingRow
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -175,69 +178,111 @@ internal fun BookDetailsSheet(
                     BookStatus.WANT_TO_READ to BookStatus.READING,
                     BookStatus.FINISHED to BookStatus.DID_NOT_FINISH,
                 )
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for ((leftStatus, rightStatus) in statusRows) {
-                        Row(
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackRows = shouldStackSettingRow(
+                        availableWidthDp = maxWidth.value,
+                        fontScale = fontScale,
+                    ) || fontScale >= 1.35f
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            BookStatusChoiceButton(
-                                status = leftStatus,
-                                selected = currentStatus == leftStatus,
-                                onClick = { onSetStatus(book.id, leftStatus) },
-                                modifier = Modifier.weight(1f),
-                            )
-                            BookStatusChoiceButton(
-                                status = rightStatus,
-                                selected = currentStatus == rightStatus,
-                                onClick = { onSetStatus(book.id, rightStatus) },
-                                modifier = Modifier.weight(1f),
-                            )
+                            for ((leftStatus, rightStatus) in statusRows) {
+                                BookDetailsButtonPair(
+                                    stacked = stackRows,
+                                    first = { buttonModifier ->
+                                        BookStatusChoiceButton(
+                                            status = leftStatus,
+                                            selected = currentStatus == leftStatus,
+                                            onClick = { onSetStatus(book.id, leftStatus) },
+                                            modifier = buttonModifier,
+                                        )
+                                    },
+                                    second = { buttonModifier ->
+                                        BookStatusChoiceButton(
+                                            status = rightStatus,
+                                            selected = currentStatus == rightStatus,
+                                            onClick = { onSetStatus(book.id, rightStatus) },
+                                            modifier = buttonModifier,
+                                        )
+                                    },
+                                )
+                            }
                         }
-                    }
-                }
 
-                EInkDivider(thickness = 1.dp)
+                        EInkDivider(thickness = 1.dp)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EInkButton(
-                        text = "Open Book",
-                        onClick = { onOpenBook(book) },
-                        filled = true,
-                        minHeight = 42.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.weight(1f),
-                    )
-                    EInkButton(
-                        text = when {
+                        val downloadActionLabel = when {
                             isDownloading -> "Downloading…"
                             book.isDownloaded -> "Remove Download"
                             else -> "Download"
-                        },
-                        onClick = {
-                            if (book.isDownloaded) {
-                                onRemoveDownload(book.id)
-                            } else {
-                                onDownloadBook(book.id)
-                            }
-                        },
-                        filled = false,
-                        enabled = !isDownloading,
-                        tone = if (book.isDownloaded) EInkButtonTone.DESTRUCTIVE else EInkButtonTone.PRIMARY,
-                        minHeight = 42.dp,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.weight(1f),
-                    )
+                        }
+                        BookDetailsButtonPair(
+                            stacked = stackRows,
+                            first = { buttonModifier ->
+                                EInkButton(
+                                    text = "Open Book",
+                                    onClick = { onOpenBook(book) },
+                                    filled = true,
+                                    minHeight = 42.dp,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    modifier = buttonModifier,
+                                )
+                            },
+                            second = { buttonModifier ->
+                                EInkButton(
+                                    text = downloadActionLabel,
+                                    onClick = {
+                                        if (book.isDownloaded) {
+                                            onRemoveDownload(book.id)
+                                        } else {
+                                            onDownloadBook(book.id)
+                                        }
+                                    },
+                                    filled = false,
+                                    enabled = !isDownloading,
+                                    tone = if (book.isDownloaded) EInkButtonTone.DESTRUCTIVE else EInkButtonTone.PRIMARY,
+                                    minHeight = 42.dp,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    modifier = buttonModifier,
+                                )
+                            },
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BookDetailsButtonPair(
+    stacked: Boolean,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    if (stacked) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
         }
     }
 }

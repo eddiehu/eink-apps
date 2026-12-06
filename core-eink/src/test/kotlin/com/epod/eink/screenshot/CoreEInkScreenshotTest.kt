@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.LoadedFontFamily
 import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.font.resolveAsTypeface
+import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import com.epod.eink.ui.components.EInkCompactFontPickerSheet
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
@@ -85,7 +87,9 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.util.Locale
@@ -96,11 +100,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
-import org.junit.rules.TestWatcher
-import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -120,26 +121,7 @@ class CoreEInkScreenshotTest {
 
     @get:Rule
     val ruleChain: RuleChain = RuleChain
-        .outerRule(
-            object : TestWatcher() {
-                override fun starting(description: Description) {
-                    val context = ApplicationProvider.getApplicationContext<Context>()
-                    val componentName = ComponentName(context, ComponentActivity::class.java)
-                    val activityInfo = try {
-                        context.packageManager.getActivityInfo(componentName, 0)
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        ActivityInfo().apply {
-                            name = ComponentActivity::class.java.name
-                            packageName = context.packageName
-                            applicationInfo = context.applicationInfo
-                            exported = true
-                        }
-                    }
-                    activityInfo.theme = android.R.style.Theme_DeviceDefault_NoActionBar
-                    Shadows.shadowOf(context.packageManager).addOrUpdateActivity(activityInfo)
-                }
-            },
-        )
+        .outerRule(ComponentActivityTestWatcher())
         .around(composeRule)
 
     private lateinit var previousLocale: Locale
@@ -151,22 +133,7 @@ class CoreEInkScreenshotTest {
         previousTimeZone = TimeZone.getDefault()
         Locale.setDefault(Locale.US)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        for (font in EInkFontCatalog.bundledFonts) {
-            prewarmComposeFontFamily(
-                family = font,
-                preferredWeight = EInkFontWeight.REGULAR,
-                context = context,
-            )
-            if (font.supportsMedium) {
-                prewarmComposeFontFamily(
-                    family = font,
-                    preferredWeight = EInkFontWeight.MEDIUM,
-                    context = context,
-                )
-            }
-        }
+        prewarmBundledEInkFontsOnce()
     }
 
     @After
@@ -350,6 +317,113 @@ class CoreEInkScreenshotTest {
     fun inlineActionRow_einkNight() {
         composeRule.setContent {
             EInkTheme(nightMode = true) {
+                InlineActionRowShowcaseContent(slotHeightDp = 77)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScaffold_nonEInkTonal_sepia() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                EInkSettingsScaffold(
+                    nightModeSetting = NightModeSetting.OFF,
+                    darkAppIcon = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.BLUE,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = true,
+                    onSetNonEInkMode = {},
+                    lightColorTheme = LightColorTheme.SEPIA,
+                    onSetLightColorTheme = {},
+                    uiFontSummary = "Lato",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    wifiOnlyDownloads = true,
+                    onSetWifiOnlyDownloads = {},
+                    accountSubtitle = "reader@example.com",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScaffold_nonEInkTonal_navyDark_largeScale() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = true,
+                nonEInkMode = true,
+                darkColorTheme = DarkColorTheme.NAVY,
+                uiFontScalePercent = 140,
+            ) {
+                EInkSettingsScaffold(
+                    nightModeSetting = NightModeSetting.ON,
+                    darkAppIcon = true,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.NAVY,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = true,
+                    onSetNonEInkMode = {},
+                    darkColorTheme = DarkColorTheme.NAVY,
+                    onSetDarkColorTheme = {},
+                    uiFontSummary = "Lato \u00B7 140%",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    wifiOnlyDownloads = true,
+                    onSetWifiOnlyDownloads = {},
+                    accountSubtitle = "reader@example.com",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun primitivesShowcase_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                PrimitivesShowcaseContent()
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun inlineActionRow_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
                 InlineActionRowShowcaseContent(slotHeightDp = 77)
             }
         }

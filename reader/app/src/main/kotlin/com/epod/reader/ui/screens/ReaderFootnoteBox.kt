@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.ChevronGlyph
+import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
@@ -86,7 +87,6 @@ import com.epod.reader.engine.InlineStyleSpan
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RichText
 import com.epod.reader.ui.ReaderReturnAnchor
-import com.epod.reader.ui.components.CloseCrossGlyph
 import kotlin.math.roundToInt
 
 private const val FOOTNOTE_URL_TAG = "FOOTNOTE_URL"
@@ -523,6 +523,8 @@ internal fun ReaderFootnoteBox(
                 ) { fgColor ->
                     CloseCrossGlyph(
                         color = fgColor,
+                        strokeWidth = null,
+                        insetFraction = 0.20f,
                         modifier = Modifier.size(13.dp),
                     )
                 }
@@ -712,6 +714,7 @@ internal fun ReaderFootnoteReturnPill(
     ) {
         Row(
             modifier = Modifier
+                .weight(1f, fill = false)
                 .defaultMinSize(minHeight = 34.dp)
                 .eInkClickable(
                     contentDescription = labelText,
@@ -734,6 +737,7 @@ internal fun ReaderFootnoteReturnPill(
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
         Box(
@@ -753,6 +757,8 @@ internal fun ReaderFootnoteReturnPill(
         ) {
             CloseCrossGlyph(
                 color = colors.inkSecondary,
+                strokeWidth = null,
+                insetFraction = 0.20f,
                 modifier = Modifier.size(11.dp),
             )
         }

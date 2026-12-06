@@ -10,6 +10,7 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.OpenTypeTableSniffer
+import com.epod.eink.ui.font.buildMinimalSfnt
 import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
@@ -135,48 +136,8 @@ abstract class ReaderViewModelTestBase {
         tempDir.deleteRecursively()
     }
 
-    protected fun buildMinimalSfntBytes(familyName: String): ByteArray {
-        val nameRecords = listOf(1 to familyName, 2 to "Regular")
-        val strBuf = java.io.ByteArrayOutputStream()
-        val offsets = nameRecords.map { (_, v) ->
-            val b = v.toByteArray(java.nio.charset.StandardCharsets.UTF_16BE)
-            val pair = strBuf.size() to b.size
-            strBuf.write(b)
-            pair
-        }
-        val nameTable = java.io.ByteArrayOutputStream().apply {
-            write(0); write(0)
-            write((nameRecords.size ushr 8) and 0xFF); write(nameRecords.size and 0xFF)
-            val hdr = 6 + nameRecords.size * 12
-            write((hdr ushr 8) and 0xFF); write(hdr and 0xFF)
-            nameRecords.forEachIndexed { idx, (id, _) ->
-                val (off, len) = offsets[idx]
-                write(0); write(3); write(0); write(1); write(0x04); write(0x09)
-                write((id ushr 8) and 0xFF); write(id and 0xFF)
-                write((len ushr 8) and 0xFF); write(len and 0xFF)
-                write((off ushr 8) and 0xFF); write(off and 0xFF)
-            }
-            write(strBuf.toByteArray())
-        }.toByteArray()
-        val os2Table = ByteArray(78).apply {
-            this[4] = 1; this[5] = 0x90.toByte() // 400
-            this[62] = 0; this[63] = 0x40
-        }
-        val tables = linkedMapOf("name" to nameTable, "OS/2" to os2Table)
-        val out = java.io.ByteArrayOutputStream()
-        out.write(0x00); out.write(0x01); out.write(0x00); out.write(0x00)
-        out.write(0); out.write(tables.size); out.write(0); out.write(16); out.write(0); out.write(0); out.write(0); out.write(0)
-        var off = 12 + tables.size * 16
-        for ((tag, data) in tables) {
-            out.write(tag.toByteArray(java.nio.charset.StandardCharsets.ISO_8859_1))
-            out.write(0); out.write(0); out.write(0); out.write(0)
-            out.write((off ushr 24) and 0xFF); out.write((off ushr 16) and 0xFF); out.write((off ushr 8) and 0xFF); out.write(off and 0xFF)
-            out.write((data.size ushr 24) and 0xFF); out.write((data.size ushr 16) and 0xFF); out.write((data.size ushr 8) and 0xFF); out.write(data.size and 0xFF)
-            off += data.size
-        }
-        for ((_, data) in tables) out.write(data)
-        return out.toByteArray()
-    }
+    protected fun buildMinimalSfntBytes(familyName: String): ByteArray =
+        buildMinimalSfnt(family1 = familyName, subfamily2 = "Regular", usWeightClass = 400)
 
     protected fun buildMinimalEpubBytes(): ByteArray =
         ReaderTestFixtures.minimalEpubBytes(

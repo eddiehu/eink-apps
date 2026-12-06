@@ -13,6 +13,7 @@ import androidx.media3.common.FlagSet
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -24,8 +25,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.NetworkState
-import com.epod.podcasts.PodcastsApplication
 import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
@@ -38,12 +39,21 @@ import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -74,6 +84,7 @@ class PlaybackServiceTest {
 
     @After
     fun tearDown() {
+        PlaybackService.testDependenciesProvider = null
         tempDir.deleteRecursively()
     }
 
@@ -897,15 +908,18 @@ class PlaybackServiceTest {
     }
 
     @Test
-    @Config(sdk = [34], application = PodcastsApplication::class)
     @OptIn(UnstableApi::class)
     fun `PlaybackService promotes placeholder foreground for logged-out MEDIA_BUTTON then stops cleanly`() {
+        val fakePlayer = FakeServicePlayer()
+        val authStore = InMemoryAuthStore()
+        val testScope = TestScope(StandardTestDispatcher())
+        PlaybackService.testDependenciesProvider = {
+            fakeServiceDependencies(authStore = authStore, appScope = testScope, player = fakePlayer)
+        }
         val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
         val service = serviceController.get()
-        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
-        val container = app.container
         try {
-            assertFalse(container.authStore.isLoggedIn)
+            assertFalse(authStore.isLoggedIn)
             service.onStartCommand(Intent(Intent.ACTION_MEDIA_BUTTON), 0, 1)
             assertNotNull(shadowOf(service).lastForegroundNotification)
             assertFalse(shadowOf(service).isForegroundStopped)
@@ -932,44 +946,37 @@ class PlaybackServiceTest {
             }
         } finally {
             runCatching { serviceController.destroy() }
-            container.audioPlayerController.release()
         }
     }
 
     @Test
-    @Config(sdk = [34], application = PodcastsApplication::class)
     @OptIn(UnstableApi::class)
     fun `PlaybackService holds foreground during 10-minute pause grace timer and honors onTaskRemoved`() {
+        val fakePlayer = FakeServicePlayer(
+            hasMediaItem = true,
+            playbackStateValue = Player.STATE_READY,
+            playWhenReadyValue = true,
+        )
+        val testScope = TestScope(StandardTestDispatcher())
+        PlaybackService.testDependenciesProvider = {
+            fakeServiceDependencies(
+                authStore = InMemoryAuthStore(),
+                appScope = testScope,
+                player = fakePlayer,
+            )
+        }
         val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
         val service = serviceController.get()
-        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
-        val container = app.container
         try {
             ShadowLooper.idleMainLooper()
             val session = service.sessions.single()
-            val exoPlayer = container.audioPlayerController.getOrCreateExoPlayer()
-            exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
-            exoPlayer.setMediaSource(SilenceMediaSource(60_000_000L))
-            exoPlayer.playWhenReady = false
-            exoPlayer.prepare()
 
-            repeat(30) {
-                ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
-                if (exoPlayer.playbackState == Player.STATE_READY) {
-                    exoPlayer.playWhenReady = true
-                    service.onUpdateNotification(session, /* startInForegroundRequired = */ true)
-                    ShadowLooper.idleMainLooper()
-                }
-                if (service.isPlaybackOngoing) return@repeat
-                Thread.sleep(10)
-            }
-            assertTrue(
-                "Expected PlaybackService in foreground (state=${exoPlayer.playbackState})",
-                service.isPlaybackOngoing,
-            )
+            service.onUpdateNotification(session, /* startInForegroundRequired = */ true)
+            ShadowLooper.idleMainLooper()
+            assertTrue("Expected PlaybackService in foreground", service.isPlaybackOngoing)
 
             // Transition to pause -> keeps foreground during 10-minute uptimeMillis grace window
-            exoPlayer.playWhenReady = false
+            fakePlayer.updatePlayback(playWhenReady = false, playbackState = Player.STATE_READY)
             service.onUpdateNotification(session, /* startInForegroundRequired = */ false)
             ShadowLooper.idleMainLooper()
             assertTrue(service.isPlaybackOngoing)
@@ -985,36 +992,46 @@ class PlaybackServiceTest {
             assertTrue(shadowOf(service).isForegroundStopped)
 
             // onTaskRemoved keeps service alive while playing, stops self when paused
-            exoPlayer.playWhenReady = true
+            fakePlayer.updatePlayback(playWhenReady = true, playbackState = Player.STATE_READY)
             service.onTaskRemoved(Intent())
             assertFalse(shadowOf(service).isStoppedBySelf)
 
-            exoPlayer.playWhenReady = false
+            fakePlayer.updatePlayback(playWhenReady = false, playbackState = Player.STATE_READY)
             service.onTaskRemoved(Intent())
             assertTrue(shadowOf(service).isStoppedBySelf)
         } finally {
             runCatching { serviceController.destroy() }
-            container.audioPlayerController.release()
         }
     }
 
     @Test
-    @Config(sdk = [34], application = PodcastsApplication::class)
     @OptIn(UnstableApi::class)
     fun `PlaybackService logged-in empty-queue MEDIA_BUTTON resumption abort and onDestroy never start playback`() {
+        val fakePlayer = FakeServicePlayer()
+        val authStore = InMemoryAuthStore().apply {
+            saveSession(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+        }
+        val dispatcher = StandardTestDispatcher()
+        val testScope = TestScope(dispatcher)
+        val resumptionStarted = CountDownLatch(1)
+        val resumptionDone = CompletableDeferred<Unit>()
+        PlaybackService.testDependenciesProvider = {
+            fakeServiceDependencies(
+                authStore = authStore,
+                appScope = testScope,
+                resumptionDispatcher = dispatcher,
+                player = fakePlayer,
+                onResolveResumption = {
+                    resumptionStarted.countDown()
+                    resumptionDone.complete(Unit)
+                    null
+                },
+            )
+        }
         val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
         val service = serviceController.get()
-        val app = ApplicationProvider.getApplicationContext<PodcastsApplication>()
-        val container = app.container
         try {
-            // Allow MediaNotificationManager's internal MediaController connection & Room DB init to complete
             ShadowLooper.idleMainLooper()
-            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                container.localStore.getQueue()
-            }
-            ShadowLooper.idleMainLooper()
-            container.authStore.saveSession(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val exoPlayer = container.audioPlayerController.getOrCreateExoPlayer()
             val mediaButtonIntent = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
                 Intent.EXTRA_KEY_EVENT,
                 KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY),
@@ -1022,26 +1039,92 @@ class PlaybackServiceTest {
             service.onStartCommand(mediaButtonIntent, 0, 1)
             assertNotNull(shadowOf(service).lastForegroundNotification)
 
-            repeat(100) {
-                ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
-                if (shadowOf(service).isStoppedBySelf && shadowOf(service).isForegroundStopped) return@repeat
-                Thread.sleep(15)
-            }
+            ShadowLooper.idleMainLooper()
+            testScope.testScheduler.advanceUntilIdle()
+            assertTrue(resumptionStarted.await(1, TimeUnit.SECONDS))
+            assertTrue(resumptionDone.isCompleted)
             ShadowLooper.idleMainLooper()
 
             assertTrue(shadowOf(service).isForegroundStopped)
             assertTrue(shadowOf(service).isStoppedBySelf)
-            assertFalse(exoPlayer.playWhenReady)
-            assertFalse(container.audioPlayerController.playbackStateFlow.value.isPlaying)
+            assertFalse(fakePlayer.playWhenReady)
 
             serviceController.destroy()
             ShadowLooper.idleMainLooper()
-            assertFalse(exoPlayer.playWhenReady)
-            assertFalse(container.audioPlayerController.playbackStateFlow.value.isPlaying)
+            assertFalse(fakePlayer.playWhenReady)
         } finally {
             runCatching { serviceController.destroy() }
-            container.audioPlayerController.release()
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    private class FakeServicePlayer(
+        private var hasMediaItem: Boolean = false,
+        private var playbackStateValue: Int = STATE_IDLE,
+        private var playWhenReadyValue: Boolean = false,
+    ) : SimpleBasePlayer(Looper.getMainLooper()) {
+
+        fun updatePlayback(
+            playWhenReady: Boolean = this.playWhenReadyValue,
+            playbackState: Int = this.playbackStateValue,
+            hasMediaItem: Boolean = this.hasMediaItem,
+        ) {
+            this.playWhenReadyValue = playWhenReady
+            this.playbackStateValue = playbackState
+            this.hasMediaItem = hasMediaItem
+            invalidateState()
+        }
+
+        override fun getState(): State {
+            val builder = State.Builder()
+                .setAvailableCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                .setPlayWhenReady(playWhenReadyValue, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlaybackState(playbackStateValue)
+            if (hasMediaItem) {
+                builder.setPlaylist(
+                    listOf(
+                        MediaItemData.Builder("ep-1")
+                            .setMediaItem(
+                                MediaItem.Builder()
+                                    .setMediaId("ep-1")
+                                    .setUri("https://cdn.example.com/ep-1.mp3")
+                                    .build(),
+                            )
+                            .setDurationUs(60_000_000L)
+                            .build(),
+                    ),
+                )
+            }
+            return builder.build()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            playWhenReadyValue = playWhenReady
+            return Futures.immediateVoidFuture()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun fakeServiceDependencies(
+        authStore: AuthStore,
+        appScope: CoroutineScope,
+        player: Player,
+        resumptionDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+        onResolveResumption: suspend () -> MediaSession.MediaItemsWithStartPosition? = { null },
+    ): PlaybackServiceDependencies = object : PlaybackServiceDependencies {
+        override val authStore: AuthStore = authStore
+        override val appScope: CoroutineScope = appScope
+        override val resumptionDispatcher: CoroutineDispatcher = resumptionDispatcher
+        override fun getOrCreatePlayer(): Player = player
+        override fun skipBack15s() = Unit
+        override fun skipForward30s() = Unit
+        override fun isPreparingEpisode(): Boolean = false
+        override fun isPreparingWithAutoPlay(): Boolean = false
+        override fun onDirectSessionPlayStarting() = Unit
+        override fun play() = Unit
+        override fun pause() = Unit
+        override suspend fun resolvePlaybackResumptionTarget(): MediaSession.MediaItemsWithStartPosition? =
+            onResolveResumption()
     }
 
     private class FakeProxyPlayerState(

@@ -428,23 +428,28 @@ class EpisodeDownloadManagerTest {
 
             val childJob = Job(backgroundScope.coroutineContext[Job])
             val cancelScope = CoroutineScope(childJob + kotlinx.coroutines.Dispatchers.IO)
-            EpisodeDownloadManager(
-                episodesDir = tempDir,
-                localStore = baseStore,
-                appPreferences = prefs,
-                networkMonitor = network,
-                httpClient = blockingClient,
-                scope = cancelScope,
-                ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
-            )
+            try {
+                EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = baseStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = blockingClient,
+                    scope = cancelScope,
+                    ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+                )
 
-            assertTrue(firstChunkRead.await(2, TimeUnit.SECONDS))
-            assertEquals(DownloadStatus.DOWNLOADING, baseStore.getEpisode("ep-cancel")?.downloadStatus)
-            childJob.cancel()
-            allowNextChunk.countDown()
-            childJob.join()
+                assertTrue(firstChunkRead.await(2, TimeUnit.SECONDS))
+                assertEquals(DownloadStatus.DOWNLOADING, baseStore.getEpisode("ep-cancel")?.downloadStatus)
+                childJob.cancel()
+                allowNextChunk.countDown()
+                childJob.join()
 
-            assertEquals(DownloadStatus.PENDING, baseStore.getEpisode("ep-cancel")?.downloadStatus)
+                assertEquals(DownloadStatus.PENDING, baseStore.getEpisode("ep-cancel")?.downloadStatus)
+            } finally {
+                allowNextChunk.countDown()
+                childJob.cancel()
+            }
         }
 
     @Test
@@ -512,37 +517,42 @@ class EpisodeDownloadManagerTest {
         val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
         val testJob = Job()
         val testScope = CoroutineScope(testJob + Dispatchers.IO)
-        val manager = EpisodeDownloadManager(
-            episodesDir = tempDir,
-            localStore = localStore,
-            appPreferences = prefs,
-            networkMonitor = network,
-            httpClient = client,
-            scope = testScope,
-            ioDispatcher = Dispatchers.IO,
-        )
+        try {
+            val manager = EpisodeDownloadManager(
+                episodesDir = tempDir,
+                localStore = localStore,
+                appPreferences = prefs,
+                networkMonitor = network,
+                httpClient = client,
+                scope = testScope,
+                ioDispatcher = Dispatchers.IO,
+            )
 
-        val ep1 = QueuedEpisodeEntity(uuid = "ep-1", queuePosition = 0, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-1.mp3")
-        val ep2 = QueuedEpisodeEntity(uuid = "ep-2", queuePosition = 1, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-2.mp3")
-        localStore.replaceQueue(listOf(ep1, ep2))
-        manager.reconcileWithQueue(listOf(ep1, ep2))
+            val ep1 = QueuedEpisodeEntity(uuid = "ep-1", queuePosition = 0, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-1.mp3")
+            val ep2 = QueuedEpisodeEntity(uuid = "ep-2", queuePosition = 1, podcastUuid = "pod-1", enclosureUrl = "https://cdn.example.com/ep-2.mp3")
+            localStore.replaceQueue(listOf(ep1, ep2))
+            manager.reconcileWithQueue(listOf(ep1, ep2))
 
-        assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
-        manager.deleteEpisodeFiles("ep-1")
-        allowEp1Continue.countDown()
+            assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
+            manager.deleteEpisodeFiles("ep-1")
+            allowEp1Continue.countDown()
 
-        kotlinx.coroutines.withTimeout(2_000L) {
-            localStore.observeQueue().first { queue ->
-                queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
+            kotlinx.coroutines.withTimeout(2_000L) {
+                localStore.observeQueue().first { queue ->
+                    queue.firstOrNull { it.uuid == "ep-2" }?.downloadStatus == DownloadStatus.DOWNLOADED
+                }
             }
-        }
-        testJob.cancel()
+            testJob.cancel()
 
-        assertFalse(bgStreamTimedOut.get())
-        assertFalse(File(tempDir, "ep-1.audio").exists())
-        assertFalse(File(tempDir, "ep-1.part").exists())
-        assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-2")?.downloadStatus)
-        assertArrayEquals(ep2Payload, File(tempDir, "ep-2.audio").readBytes())
+            assertFalse(bgStreamTimedOut.get())
+            assertFalse(File(tempDir, "ep-1.audio").exists())
+            assertFalse(File(tempDir, "ep-1.part").exists())
+            assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-2")?.downloadStatus)
+            assertArrayEquals(ep2Payload, File(tempDir, "ep-2.audio").readBytes())
+        } finally {
+            allowEp1Continue.countDown()
+            testJob.cancel()
+        }
     }
 
     @Test
@@ -706,50 +716,55 @@ class EpisodeDownloadManagerTest {
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val testJob = Job()
             val testScope = CoroutineScope(testJob + Dispatchers.IO)
-            val manager = EpisodeDownloadManager(
-                episodesDir = tempDir,
-                localStore = localStore,
-                appPreferences = prefs,
-                networkMonitor = network,
-                httpClient = client,
-                scope = testScope,
-                ioDispatcher = Dispatchers.IO,
-            )
+            try {
+                val manager = EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = client,
+                    scope = testScope,
+                    ioDispatcher = Dispatchers.IO,
+                )
 
-            val epRemoved = QueuedEpisodeEntity(
-                uuid = "ep-removed",
-                queuePosition = 0,
-                podcastUuid = "pod-1",
-                enclosureUrl = "https://cdn.example.com/ep-removed.mp3",
-            )
-            val epEmpty = QueuedEpisodeEntity(
-                uuid = "ep-empty",
-                queuePosition = 1,
-                podcastUuid = "pod-1",
-                enclosureUrl = "https://cdn.example.com/ep-empty.mp3",
-            )
-            localStore.replaceQueue(listOf(epRemoved, epEmpty))
-            manager.reconcileWithQueue(listOf(epRemoved, epEmpty))
+                val epRemoved = QueuedEpisodeEntity(
+                    uuid = "ep-removed",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-removed.mp3",
+                )
+                val epEmpty = QueuedEpisodeEntity(
+                    uuid = "ep-empty",
+                    queuePosition = 1,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-empty.mp3",
+                )
+                localStore.replaceQueue(listOf(epRemoved, epEmpty))
+                manager.reconcileWithQueue(listOf(epRemoved, epEmpty))
 
-            assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
-            // Remote queue sync drops ep-removed WITHOUT calling deleteEpisodeFiles directly
-            localStore.replaceQueue(listOf(epEmpty.copy(queuePosition = 0)))
-            manager.reconcileWithQueue(listOf(epEmpty.copy(queuePosition = 0)))
-            allowEp1Continue.countDown()
+                assertTrue(ep1ChunkRead.await(2, TimeUnit.SECONDS))
+                // Remote queue sync drops ep-removed WITHOUT calling deleteEpisodeFiles directly
+                localStore.replaceQueue(listOf(epEmpty.copy(queuePosition = 0)))
+                manager.reconcileWithQueue(listOf(epEmpty.copy(queuePosition = 0)))
+                allowEp1Continue.countDown()
 
-            kotlinx.coroutines.withTimeout(2_000L) {
-                localStore.observeQueue().first { queue ->
-                    queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-empty" }?.downloadStatus == DownloadStatus.FAILED
+                    }
                 }
-            }
-            testJob.cancel()
+                testJob.cancel()
 
-            assertFalse(bgStreamTimedOut.get())
-            assertFalse(File(tempDir, "ep-removed.audio").exists())
-            assertFalse(File(tempDir, "ep-removed.part").exists())
-            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-empty")?.downloadStatus)
-            assertFalse(File(tempDir, "ep-empty.audio").exists())
-            assertFalse(File(tempDir, "ep-empty.part").exists())
+                assertFalse(bgStreamTimedOut.get())
+                assertFalse(File(tempDir, "ep-removed.audio").exists())
+                assertFalse(File(tempDir, "ep-removed.part").exists())
+                assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-empty")?.downloadStatus)
+                assertFalse(File(tempDir, "ep-empty.audio").exists())
+                assertFalse(File(tempDir, "ep-empty.part").exists())
+            } finally {
+                allowEp1Continue.countDown()
+                testJob.cancel()
+            }
         }
 
     @Test
@@ -821,78 +836,83 @@ class EpisodeDownloadManagerTest {
 
             val testJob = Job()
             val testScope = CoroutineScope(testJob + Dispatchers.IO)
-            val manager = EpisodeDownloadManager(
-                episodesDir = tempDir,
-                localStore = localStore,
-                appPreferences = prefs,
-                networkMonitor = network,
-                httpClient = client,
-                scope = testScope,
-                ioDispatcher = Dispatchers.IO,
-                maxEpisodeAudioBytes = 1024L,
-            )
+            try {
+                val manager = EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = client,
+                    scope = testScope,
+                    ioDispatcher = Dispatchers.IO,
+                    maxEpisodeAudioBytes = 1024L,
+                )
 
-            val epPause = QueuedEpisodeEntity(
-                uuid = "ep-pause",
-                queuePosition = 0,
-                podcastUuid = "pod-1",
-                enclosureUrl = "https://cdn.example.com/ep-pause.mp3",
-            )
-            localStore.replaceQueue(listOf(epPause))
-            manager.reconcileWithQueue(listOf(epPause))
-            assertTrue(firstChunkSent.await(2, TimeUnit.SECONDS))
-            network.setState(isConnected = true, isUnmeteredWifi = false)
-            resumeRead.countDown()
+                val epPause = QueuedEpisodeEntity(
+                    uuid = "ep-pause",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-pause.mp3",
+                )
+                localStore.replaceQueue(listOf(epPause))
+                manager.reconcileWithQueue(listOf(epPause))
+                assertTrue(firstChunkSent.await(2, TimeUnit.SECONDS))
+                network.setState(isConnected = true, isUnmeteredWifi = false)
+                resumeRead.countDown()
 
-            kotlinx.coroutines.withTimeout(2_000L) {
-                localStore.observeQueue().first { queue ->
-                    queue.firstOrNull { it.uuid == "ep-pause" }?.downloadStatus == DownloadStatus.PENDING
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-pause" }?.downloadStatus == DownloadStatus.PENDING
+                    }
                 }
-            }
-            assertFalse(bgStreamTimedOut.get())
-            assertTrue(File(tempDir, "ep-pause.part").exists())
+                assertFalse(bgStreamTimedOut.get())
+                assertTrue(File(tempDir, "ep-pause.part").exists())
 
-            // 2. Upfront Content-Length > maxEpisodeAudioBytes marks FAILED immediately
-            network.setState(isConnected = true, isUnmeteredWifi = true)
-            val epHuge = QueuedEpisodeEntity(
-                uuid = "ep-huge",
-                queuePosition = 0,
-                podcastUuid = "pod-1",
-                enclosureUrl = "https://cdn.example.com/ep-huge.mp3",
-            )
-            localStore.replaceQueue(listOf(epHuge))
-            manager.reconcileWithQueue(listOf(epHuge))
-            kotlinx.coroutines.withTimeout(2_000L) {
-                localStore.observeQueue().first { queue ->
-                    queue.firstOrNull { it.uuid == "ep-huge" }?.downloadStatus == DownloadStatus.FAILED
+                // 2. Upfront Content-Length > maxEpisodeAudioBytes marks FAILED immediately
+                network.setState(isConnected = true, isUnmeteredWifi = true)
+                val epHuge = QueuedEpisodeEntity(
+                    uuid = "ep-huge",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-huge.mp3",
+                )
+                localStore.replaceQueue(listOf(epHuge))
+                manager.reconcileWithQueue(listOf(epHuge))
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-huge" }?.downloadStatus == DownloadStatus.FAILED
+                    }
                 }
+                assertFalse(File(tempDir, "ep-huge.audio").exists())
+                testJob.cancel()
+
+                // 3. Stale DOWNLOADING state recovers back to PENDING when no active download matches
+                network.setState(isConnected = false, isUnmeteredWifi = false)
+                val epStale = QueuedEpisodeEntity(
+                    uuid = "ep-stale",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-stale.mp3",
+                    downloadStatus = DownloadStatus.DOWNLOADING,
+                    downloadProgressPct = 50,
+                )
+                localStore.replaceQueue(listOf(epStale))
+                manager.reconcileWithQueue(listOf(epStale))
+                assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-stale")?.downloadStatus)
+
+                // 4. deleteAllDownloads wipes all files and resets storage stats
+                File(tempDir, "ep-stale.audio").writeBytes(byteArrayOf(1, 2, 3, 4))
+                manager.refreshStorageStats()
+                assertEquals(1, manager.storageStatsFlow.value.downloadedEpisodeCount)
+                manager.deleteAllDownloads()
+                assertEquals(0, manager.storageStatsFlow.value.downloadedEpisodeCount)
+                assertEquals(0L, manager.storageStatsFlow.value.totalBytes)
+                assertFalse(File(tempDir, "ep-stale.audio").exists())
+                assertFalse(File(tempDir, "ep-pause.part").exists())
+            } finally {
+                resumeRead.countDown()
+                testJob.cancel()
             }
-            assertFalse(File(tempDir, "ep-huge.audio").exists())
-            testJob.cancel()
-
-            // 3. Stale DOWNLOADING state recovers back to PENDING when no active download matches
-            network.setState(isConnected = false, isUnmeteredWifi = false)
-            val epStale = QueuedEpisodeEntity(
-                uuid = "ep-stale",
-                queuePosition = 0,
-                podcastUuid = "pod-1",
-                enclosureUrl = "https://cdn.example.com/ep-stale.mp3",
-                downloadStatus = DownloadStatus.DOWNLOADING,
-                downloadProgressPct = 50,
-            )
-            localStore.replaceQueue(listOf(epStale))
-            manager.reconcileWithQueue(listOf(epStale))
-            assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-stale")?.downloadStatus)
-
-            // 4. deleteAllDownloads wipes all files and resets storage stats
-            File(tempDir, "ep-stale.audio").writeBytes(byteArrayOf(1, 2, 3, 4))
-            manager.refreshStorageStats()
-            assertEquals(1, manager.storageStatsFlow.value.downloadedEpisodeCount)
-            manager.deleteAllDownloads()
-            assertEquals(0, manager.storageStatsFlow.value.downloadedEpisodeCount)
-            assertEquals(0L, manager.storageStatsFlow.value.totalBytes)
-            assertFalse(File(tempDir, "ep-stale.audio").exists())
-            assertFalse(File(tempDir, "ep-pause.part").exists())
         }
 
     @Test

@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -258,25 +259,29 @@ fun PendingCircleGlyph(
 fun CloseCrossGlyph(
     color: Color,
     modifier: Modifier = Modifier,
+    strokeWidth: Dp? = 2.dp,
+    insetFraction: Float = 0.22f,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val strokeWidth = 2.dp.toPx()
-        val insetX = size.width * 0.22f
-        val insetY = size.height * 0.22f
-        val endX = size.width * 0.78f
-        val endY = size.height * 0.78f
+        val strokePx = strokeWidth?.toPx()
+            ?: (size.minDimension * 0.14f).coerceAtLeast(1.6.dp.toPx())
+        val clampedInset = insetFraction.coerceIn(0f, 0.45f)
+        val insetX = size.width * clampedInset
+        val insetY = size.height * clampedInset
+        val endX = size.width - insetX
+        val endY = size.height - insetY
         drawLine(
             color = color,
             start = Offset(insetX, insetY),
             end = Offset(endX, endY),
-            strokeWidth = strokeWidth,
+            strokeWidth = strokePx,
             cap = StrokeCap.Round,
         )
         drawLine(
             color = color,
             start = Offset(endX, insetY),
             end = Offset(insetX, endY),
-            strokeWidth = strokeWidth,
+            strokeWidth = strokePx,
             cap = StrokeCap.Round,
         )
     }

@@ -3,7 +3,7 @@ package com.epod.eink.ui.components
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Velocity
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -655,7 +655,7 @@ class EInkScrollableTest {
     }
 
     @Test
-    fun `EInkScrollBarCollapseState enforces thresholds, top padding latch, non-consuming scroll, and snaps`() = runBlocking {
+    fun `EInkScrollBarCollapseState enforces thresholds, top padding latch, non-consuming scroll, and snaps`() = runTest {
         var isNearTop = false
         val state = EInkScrollBarCollapseState(
             hideThresholdPx = 24f,
@@ -902,7 +902,7 @@ class EInkScrollableTest {
     }
 
     @Test
-    fun `EInkScrollBarCollapseState reader overlay config supports initialCollapsed, boundary overscroll, and scroll-only callbacks`() = runBlocking {
+    fun `EInkScrollBarCollapseState reader overlay config supports initialCollapsed, boundary overscroll, and scroll-only callbacks`() = runTest {
         val scrollCallbacks = mutableListOf<Boolean>()
         val state = EInkScrollBarCollapseState(
             hideThresholdPx = 24f,

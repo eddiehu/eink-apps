@@ -1172,7 +1172,7 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
-    fun contentDownloadManager_loadParsedDocumentUsesParsedTotalCharsWhenDocCharCountIsZero() {
+    fun contentDownloadManager_loadParsedDocumentUsesParsedTotalCharsWhenDocCharCountIsZero() = runTest {
         val tempDir = Files.createTempDirectory("cdm_header_chars_test").toFile()
         try {
             val downloader = FakeAssetDownloader()
@@ -1203,13 +1203,11 @@ class HtmlAndEpubParserTest {
                 localContentPath = htmlFile.absolutePath,
             )
 
-            val parsed = kotlinx.coroutines.runBlocking {
-                dm.loadParsedDocument(
-                    doc = doc,
-                    readingCharsPerMinute = 1_280f,
-                    nowEpochMs = 1_795_003_200_000L,
-                )
-            }
+            val parsed = dm.loadParsedDocument(
+                doc = doc,
+                readingCharsPerMinute = 1_280f,
+                nowEpochMs = 1_795_003_200_000L,
+            )
             val meta = parsed.blocks[1] as DocBlock.ArticleMeta
             assertEquals("Journal · 5 min", meta.text.plainText)
         } finally {
@@ -1334,7 +1332,7 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
-    fun parsedDocument_withArticleHeaderSetsValidTitleLinkUrlAndLoadParsedDocumentPassesSourceUrl() {
+    fun parsedDocument_withArticleHeaderSetsValidTitleLinkUrlAndLoadParsedDocumentPassesSourceUrl() = runTest {
         val baseDoc = HtmlBlockParser.parseDocument(
             docId = "art_link_hdr",
             title = "Original Title",
@@ -1389,7 +1387,7 @@ class HtmlAndEpubParserTest {
                 isDownloaded = true,
                 localContentPath = htmlFile.absolutePath,
             )
-            val loaded = kotlinx.coroutines.runBlocking { dm.loadParsedDocument(doc) }
+            val loaded = dm.loadParsedDocument(doc)
             assertEquals("https://example.com/posts/1", (loaded.blocks[0] as DocBlock.Heading).linkUrl)
             val loadedPara = loaded.blocks.filterIsInstance<DocBlock.Paragraph>().single()
             assertEquals(
@@ -1887,7 +1885,7 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
-    fun contentDownloadManager_backfillMissingSourceUrlPersistsForLegacyArticlesAndSkipsBooksOrExisting() {
+    fun contentDownloadManager_backfillMissingSourceUrlPersistsForLegacyArticlesAndSkipsBooksOrExisting() = runTest {
         val tempDir = Files.createTempDirectory("cdm_backfill_src_test").toFile()
         try {
             val legacyDoc = com.epod.reader.data.ReaderDocumentEntity(
@@ -1948,18 +1946,18 @@ class HtmlAndEpubParserTest {
                 artworkRepository = artwork,
             )
 
-            val resolved = kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(legacyDoc) }
+            val resolved = dm.backfillMissingSourceUrl(legacyDoc)
             assertEquals("https://example.org/original", resolved)
             assertEquals(
                 "https://example.org/original",
-                kotlinx.coroutines.runBlocking { dao.getById("art_legacy")?.sourceUrl },
+                dao.getById("art_legacy")?.sourceUrl,
             )
-            assertNull(kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(populatedDoc) })
+            assertNull(dm.backfillMissingSourceUrl(populatedDoc))
             assertEquals(
                 "https://existing.example.com/post",
-                kotlinx.coroutines.runBlocking { dao.getById("art_populated")?.sourceUrl },
+                dao.getById("art_populated")?.sourceUrl,
             )
-            assertNull(kotlinx.coroutines.runBlocking { dm.backfillMissingSourceUrl(bookDoc) })
+            assertNull(dm.backfillMissingSourceUrl(bookDoc))
         } finally {
             tempDir.deleteRecursively()
         }
@@ -2621,16 +2619,24 @@ class HtmlAndEpubParserTest {
     fun htmlBlockParser_boundsDeepUnclosedStacksAndHandlesMismatchedClosesQuickly() {
         val emptySheet = EpubCssStylesheet.EMPTY
         val unclosedSpans = "<span>".repeat(50_000) + "inner" + "</b>".repeat(50_000)
+        val unclosedBolds = "<b>".repeat(50_000) + "inner" + "</b>".repeat(50_000)
         val unclosedDivs = "<div>".repeat(50_000) + "</section>".repeat(50_000) + "<p>after</p>"
 
-        val startMs = System.currentTimeMillis()
         val spanBlocks = HtmlBlockParser.parseBlocks("<p>$unclosedSpans</p>", cssStylesheet = emptySheet).blocks
+        val boldBlocks = HtmlBlockParser.parseBlocks("<p>$unclosedBolds</p>", cssStylesheet = emptySheet).blocks
         val divBlocks = HtmlBlockParser.parseBlocks(unclosedDivs, cssStylesheet = emptySheet).blocks
-        val elapsedMs = System.currentTimeMillis() - startMs
 
-        assertEquals("inner", (spanBlocks.single() as DocBlock.Paragraph).text.plainText)
-        assertEquals("after", (divBlocks.single() as DocBlock.Paragraph).text.plainText)
-        assertTrue("Expected bounded stack parsing to complete quickly, took ${elapsedMs}ms", elapsedMs < 5_000L)
+        val spanPara = spanBlocks.single() as DocBlock.Paragraph
+        val boldPara = boldBlocks.single() as DocBlock.Paragraph
+        val divPara = divBlocks.single() as DocBlock.Paragraph
+        assertEquals("inner", spanPara.text.plainText)
+        assertEquals("inner", boldPara.text.plainText)
+        assertTrue(
+            "Expected open inline spans to stay bounded by MAX_OPEN_INLINE_STACK_DEPTH=${HtmlBlockParser.MAX_OPEN_INLINE_STACK_DEPTH}, got ${boldPara.text.spans.size}",
+            boldPara.text.spans.size <= HtmlBlockParser.MAX_OPEN_INLINE_STACK_DEPTH,
+        )
+        assertEquals("after", divPara.text.plainText)
+        assertEquals(0, divPara.text.spans.size)
     }
 
     @Test

@@ -79,6 +79,12 @@ android {
             }
         }
     }
+
+    sourceSets {
+        getByName("test") {
+            java.srcDir("test-shared/kotlin")
+        }
+    }
 }
 
 dependencies {

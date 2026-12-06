@@ -46,8 +46,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -58,6 +56,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.BlockAlignment
@@ -1129,10 +1128,9 @@ internal fun WideTableHorizontalOverlay(
             ) {
                 BasicText(
                     text = slice.expandHeaderMetaText.orEmpty(),
-                    style = TextStyle(
+                    style = EInkTypography.caption.copy(
                         color = colors.inkSecondary,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.SansSerif,
                         fontFeatureSettings = "tnum",
                     ),
                     maxLines = 1,
@@ -1156,11 +1154,10 @@ internal fun WideTableHorizontalOverlay(
                 ) {
                     BasicText(
                         text = slice.expandButtonLabel ?: "View table",
-                        style = TextStyle(
+                        style = EInkTypography.caption.copy(
                             color = colors.ink,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.SansSerif,
                             fontFeatureSettings = "tnum",
                         ),
                         maxLines = 1,

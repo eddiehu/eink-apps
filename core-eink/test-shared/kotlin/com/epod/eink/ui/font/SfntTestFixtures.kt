@@ -3,7 +3,7 @@ package com.epod.eink.ui.font
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
-internal fun buildMinimalSfnt(
+fun buildMinimalSfnt(
     sfntVersion: Int = 0x00010000,
     family1: String = "Test Font",
     subfamily2: String = "Regular",
@@ -33,7 +33,7 @@ internal fun buildMinimalSfnt(
     return buildSfntWithTables(tables = tables, sfntVersion = sfntVersion)
 }
 
-internal fun buildSfntWithTables(
+fun buildSfntWithTables(
     tables: Map<String, ByteArray>,
     sfntVersion: Int = 0x00010000,
 ): ByteArray {
@@ -60,7 +60,7 @@ internal fun buildSfntWithTables(
     return out.toByteArray()
 }
 
-internal fun buildNameTable(
+fun buildNameTable(
     family1: String,
     subfamily2: String,
     family16: String? = null,
@@ -97,7 +97,7 @@ internal fun buildNameTable(
     return out.toByteArray()
 }
 
-internal fun buildOs2Table(
+fun buildOs2Table(
     usWeightClass: Int,
     sFamilyClass: Int,
     panose: ByteArray,
@@ -111,19 +111,19 @@ internal fun buildOs2Table(
     return bytes
 }
 
-internal fun buildPostTable(isFixedPitch: Long): ByteArray {
+fun buildPostTable(isFixedPitch: Long): ByteArray {
     val bytes = ByteArray(32)
     putInt32(bytes, 12, isFixedPitch.toInt())
     return bytes
 }
 
-internal fun buildHeadTable(macStyle: Int): ByteArray {
+fun buildHeadTable(macStyle: Int): ByteArray {
     val bytes = ByteArray(54)
     putUInt16(bytes, 44, macStyle)
     return bytes
 }
 
-internal fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray {
+fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray {
     val bytes = ByteArray(16 + 20)
     putUInt16(bytes, 4, 16) // axesArrayOffset
     putUInt16(bytes, 8, 1) // axisCount
@@ -135,24 +135,24 @@ internal fun buildFvarTable(minWght: Float, maxWght: Float): ByteArray {
     return bytes
 }
 
-internal fun writeUInt16(out: ByteArrayOutputStream, value: Int) {
+fun writeUInt16(out: ByteArrayOutputStream, value: Int) {
     out.write((value ushr 8) and 0xFF)
     out.write(value and 0xFF)
 }
 
-internal fun writeInt32(out: ByteArrayOutputStream, value: Int) {
+fun writeInt32(out: ByteArrayOutputStream, value: Int) {
     out.write((value ushr 24) and 0xFF)
     out.write((value ushr 16) and 0xFF)
     out.write((value ushr 8) and 0xFF)
     out.write(value and 0xFF)
 }
 
-internal fun putUInt16(buf: ByteArray, offset: Int, value: Int) {
+fun putUInt16(buf: ByteArray, offset: Int, value: Int) {
     buf[offset] = ((value ushr 8) and 0xFF).toByte()
     buf[offset + 1] = (value and 0xFF).toByte()
 }
 
-internal fun putInt32(buf: ByteArray, offset: Int, value: Int) {
+fun putInt32(buf: ByteArray, offset: Int, value: Int) {
     buf[offset] = ((value ushr 24) and 0xFF).toByte()
     buf[offset + 1] = ((value ushr 16) and 0xFF).toByte()
     buf[offset + 2] = ((value ushr 8) and 0xFF).toByte()

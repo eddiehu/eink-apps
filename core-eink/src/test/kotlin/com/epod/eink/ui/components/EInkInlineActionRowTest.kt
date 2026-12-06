@@ -36,18 +36,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
-import org.junit.rules.TestWatcher
-import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -58,26 +55,7 @@ class EInkInlineActionRowTest {
 
     @get:Rule
     val ruleChain: RuleChain = RuleChain
-        .outerRule(
-            object : TestWatcher() {
-                override fun starting(description: Description) {
-                    val context = ApplicationProvider.getApplicationContext<Context>()
-                    val componentName = ComponentName(context, ComponentActivity::class.java)
-                    val activityInfo = try {
-                        context.packageManager.getActivityInfo(componentName, 0)
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        ActivityInfo().apply {
-                            name = ComponentActivity::class.java.name
-                            packageName = context.packageName
-                            applicationInfo = context.applicationInfo
-                            exported = true
-                        }
-                    }
-                    activityInfo.theme = android.R.style.Theme_DeviceDefault_NoActionBar
-                    Shadows.shadowOf(context.packageManager).addOrUpdateActivity(activityInfo)
-                }
-            },
-        )
+        .outerRule(ComponentActivityTestWatcher())
         .around(composeRule)
 
     @Test

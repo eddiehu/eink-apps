@@ -40,8 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.ui.components.ChevronGlyph
+import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.KompaktPreviewContainer
@@ -58,6 +57,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.BlockTextStyle
@@ -73,7 +73,6 @@ import com.epod.reader.engine.TableLayoutEngine
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TableViewerGridModel
 import com.epod.reader.engine.TableViewerPageSlice
-import com.epod.reader.ui.components.CloseCrossGlyph
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.drawTableGridRows
@@ -227,11 +226,10 @@ private fun TableViewerHeaderBar(
     ) {
         BasicText(
             text = title,
-            style = TextStyle(
+            style = EInkTypography.body.copy(
                 color = colors.ink,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.SansSerif,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -248,7 +246,7 @@ private fun TableViewerHeaderBar(
                 else -> colors.background
             }
             val pinText = when {
-                pinFirstColumn && isTonal -> colors.background
+                pinFirstColumn && isTonal -> colors.onAccent
                 pinFirstColumn -> colors.background
                 else -> colors.ink
             }
@@ -267,11 +265,10 @@ private fun TableViewerHeaderBar(
             ) {
                 BasicText(
                     text = if (pinFirstColumn) "Pinned" else "Pin 1",
-                    style = TextStyle(
+                    style = EInkTypography.caption.copy(
                         color = pinText,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.SansSerif,
                         fontFeatureSettings = "tnum",
                     ),
                     maxLines = 1,
@@ -289,6 +286,8 @@ private fun TableViewerHeaderBar(
         ) {
             CloseCrossGlyph(
                 color = colors.ink,
+                strokeWidth = null,
+                insetFraction = 0.20f,
                 modifier = Modifier.size(13.dp),
             )
         }
@@ -307,10 +306,9 @@ private fun TableViewerOptionalBanners(
     if (capText != null) {
         BasicText(
             text = capText,
-            style = TextStyle(
+            style = EInkTypography.caption.copy(
                 color = colors.inkSecondary,
                 fontSize = 12.sp,
-                fontFamily = FontFamily.SansSerif,
             ),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -324,10 +322,9 @@ private fun TableViewerOptionalBanners(
     if (table.truncatedByCap) {
         BasicText(
             text = "Showing first ${table.rows.size} rows \u00B7 Table truncated",
-            style = TextStyle(
+            style = EInkTypography.caption.copy(
                 color = colors.inkSecondary,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.SansSerif,
                 fontFeatureSettings = "tnum",
             ),
             maxLines = 1,
@@ -650,11 +647,10 @@ private fun TableViewerPagerBar(
         }
         BasicText(
             text = label,
-            style = TextStyle(
+            style = EInkTypography.caption.copy(
                 color = colors.ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.SansSerif,
                 fontFeatureSettings = "tnum",
                 textAlign = TextAlign.Center,
             ),

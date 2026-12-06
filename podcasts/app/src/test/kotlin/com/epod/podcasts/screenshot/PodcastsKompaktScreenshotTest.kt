@@ -12,10 +12,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.ChapterEntity
@@ -67,22 +66,7 @@ class PodcastsKompaktScreenshotTest {
         previousTimeZone = TimeZone.getDefault()
         Locale.setDefault(Locale.US)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        for (font in EInkFontCatalog.bundledFonts) {
-            prewarmComposeFontFamily(
-                family = font,
-                preferredWeight = EInkFontWeight.REGULAR,
-                context = context,
-            )
-            if (font.supportsMedium) {
-                prewarmComposeFontFamily(
-                    family = font,
-                    preferredWeight = EInkFontWeight.MEDIUM,
-                    context = context,
-                )
-            }
-        }
+        prewarmBundledEInkFontsOnce()
     }
 
     @After
@@ -584,6 +568,204 @@ class PodcastsKompaktScreenshotTest {
         }
         composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
             .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun nowPlayingScreen_nonEInkTonal() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    chapters = sampleChapters(),
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun nowPlayingScreen_largeScale_einkDay() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    chapters = sampleChapters(),
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun feedScreen_nonEInkTonal() {
+        val queue = sampleQueue()
+        val feed = sampleFeedEpisodes()
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = true,
+                    isSyncing = false,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScreen_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                SettingsScreen(
+                    nightModeSetting = NightModeSetting.OFF,
+                    wifiOnlyDownloads = true,
+                    accountEmail = "listener@example.com",
+                    nonEInkMode = true,
+                    lightColorTheme = LightColorTheme.SEPIA,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetWifiOnlyDownloads = {},
+                    onSetNonEInkMode = {},
+                    onSetLightColorTheme = {},
+                    uiFontSummary = "Lato",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    darkAppIcon = false,
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.BLUE,
+                    onSetLauncherIconStyle = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScreen_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                SettingsScreen(
+                    nightModeSetting = NightModeSetting.OFF,
+                    wifiOnlyDownloads = true,
+                    accountEmail = "listener@example.com",
+                    nonEInkMode = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetWifiOnlyDownloads = {},
+                    onSetNonEInkMode = {},
+                    uiFontSummary = "Lato \u00B7 140%",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    darkAppIcon = false,
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.WHITE,
+                    onSetLauncherIconStyle = {},
+                )
+            }
+        }
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage()
     }

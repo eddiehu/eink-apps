@@ -474,15 +474,20 @@ internal fun ReaderTopOverlayBar(
                         )
                     }
                 }
+                val aaContentPadding = if (LocalDensity.current.fontScale > 1.05f) {
+                    PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                } else {
+                    PaddingValues(0.dp)
+                }
                 EInkButton(
                     text = "Aa",
                     contentDescription = "Formatting options",
                     onClick = onToggleFormatting,
                     filled = showFormattingSheet,
                     minHeight = buttonSize,
-                    contentPadding = PaddingValues(0.dp),
+                    contentPadding = aaContentPadding,
                     textStyle = EInkTypography.button.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.size(buttonSize),
+                    modifier = Modifier.defaultMinSize(minWidth = buttonSize, minHeight = buttonSize),
                 )
                 EInkIconButton(
                     contentDescription = if (doc?.isFavorite == true) "Remove from favorites" else "Add to favorites",

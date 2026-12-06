@@ -684,35 +684,6 @@ fun FullTextDownloadGlyph(
 }
 
 @Composable
-fun CloseCrossGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(14.dp) else modifier) {
-        val stroke = (size.minDimension * 0.14f).coerceAtLeast(1.6.dp.toPx())
-        val inset = size.minDimension * 0.20f
-        val left = inset
-        val right = size.width - inset
-        val top = inset
-        val bottom = size.height - inset
-        drawLine(
-            color = color,
-            start = Offset(left, top),
-            end = Offset(right, bottom),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(right, top),
-            end = Offset(left, bottom),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}
-
-@Composable
 fun RestartGlyph(
     color: Color,
     modifier: Modifier = Modifier,

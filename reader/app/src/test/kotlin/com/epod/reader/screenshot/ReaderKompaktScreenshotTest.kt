@@ -23,10 +23,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
-import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -39,7 +38,11 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TableCell
+import com.epod.reader.engine.TableColumnAlign
+import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
@@ -52,6 +55,7 @@ import com.epod.reader.ui.screens.ArticleRowPageEInkLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkNightKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageNavyDarkKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageSepiaLargeFontKompaktPreview
+import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.BookDetailsSheetKompaktPreview
 import com.epod.reader.ui.screens.BooksContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.BooksListContinueReadingKompaktPreview
@@ -70,11 +74,14 @@ import com.epod.reader.ui.screens.HomeLaterInlineActionsSepiaKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
+import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
 import com.epod.reader.ui.screens.ReaderTableViewerDayEInkPreview
 import com.epod.reader.ui.screens.ReaderTableViewerNonEInkDarkPreview
+import com.epod.reader.ui.screens.ReaderTableViewerSheet
+import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import com.epod.reader.ui.screens.ReaderTopOverlayBarBookStatusKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarConfirmKompaktPreview
 import com.epod.reader.ui.screens.ReaderTopOverlayBarFeedSixActionsKompaktPreview
@@ -108,22 +115,7 @@ class ReaderKompaktScreenshotTest {
         previousTimeZone = TimeZone.getDefault()
         Locale.setDefault(Locale.US)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        for (font in EInkFontCatalog.bundledFonts) {
-            prewarmComposeFontFamily(
-                family = font,
-                preferredWeight = EInkFontWeight.REGULAR,
-                context = context,
-            )
-            if (font.supportsMedium) {
-                prewarmComposeFontFamily(
-                    family = font,
-                    preferredWeight = EInkFontWeight.MEDIUM,
-                    context = context,
-                )
-            }
-        }
+        prewarmBundledEInkFontsOnce()
     }
 
     @After
@@ -199,6 +191,120 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun bookDetailsSheetKompakt() = captureFullScreen {
         BookDetailsSheetKompaktPreview()
+    }
+
+    @Test
+    fun bookDetailsSheet_largeScale_einkDay() = captureFullScreen {
+        EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+            BookDetailsSheet(
+                book = ReaderDocumentEntity(
+                    id = "preview_book_large",
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Leviathan Wakes",
+                    author = "James S. A. Corey",
+                    seriesName = "The Expanse",
+                    seriesIndex = 1f,
+                    pageCount = 560,
+                    readingProgress = 0.42f,
+                    isDownloaded = true,
+                    isFavorite = true,
+                ),
+                isDownloading = false,
+                onSetStatus = { _, _ -> },
+                onToggleFavorite = {},
+                onOpenBook = {},
+                onDownloadBook = {},
+                onRemoveDownload = {},
+                onDismiss = {},
+            )
+        }
+    }
+
+    @Test
+    fun readerFootnoteReturnPill_largeScale_einkDay() = captureWrapped {
+        EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+            ReaderFootnoteReturnPill(
+                returnAnchor = ReaderReturnAnchor(charOffset = 42, sourcePageNumber = 123456),
+                onReturnToText = {},
+                onDismissReturn = {},
+            )
+        }
+    }
+
+    @Test
+    fun readerTopOverlayBar_largeScale_einkDay() = captureWrapped {
+        EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+            ReaderTopOverlayBar(
+                doc = ReaderDocumentEntity(
+                    id = "overlay_large",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Sample Article",
+                ),
+                hasToc = true,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                onBack = {},
+            )
+        }
+    }
+
+    @Test
+    fun readerTableViewer_nonEInkTonal_sepia() = captureFullScreen {
+        EInkTheme(
+            nightMode = false,
+            nonEInkMode = true,
+            lightColorTheme = LightColorTheme.SEPIA,
+        ) {
+            ReaderTableViewerSheet(
+                table = DocBlock.TableBlock(
+                    caption = RichText.plain("E-Ink Benchmark Matrix"),
+                    columnCount = 6,
+                    columnAlignments = listOf(
+                        TableColumnAlign.START,
+                        TableColumnAlign.END,
+                        TableColumnAlign.END,
+                        TableColumnAlign.END,
+                        TableColumnAlign.END,
+                        TableColumnAlign.END,
+                    ),
+                    hasExplicitHeader = true,
+                    rows = listOf(
+                        TableRow(
+                            isHeaderRow = true,
+                            cells = listOf("Model", "PPI", "Width", "Height", "RAM", "Mass").map {
+                                TableCell(RichText.plain(it), isHeader = true)
+                            },
+                        ),
+                        TableRow(
+                            cells = listOf("Kompakt", "240", "480", "800", "3 GB", "156 g").map {
+                                TableCell(RichText.plain(it))
+                            },
+                        ),
+                    ),
+                ),
+                titleLabel = "E-Ink Benchmark Matrix",
+                colPage = 0,
+                rowPage = 0,
+                pinFirstColumn = true,
+                nonEInkMode = true,
+                formatting = ReaderFormatting(),
+                userFonts = emptyList(),
+                horizontalCutoutInset = 0.dp,
+                canOpenExternalUrls = true,
+                allowLinkActionSheetWithoutBrowser = true,
+                onColPageChange = {},
+                onRowPageChange = {},
+                onTogglePinFirstColumn = {},
+                onReportPageBounds = { _, _ -> },
+                onOpenFootnote = {},
+                onJumpToBacklink = { _, _ -> },
+                onOpenLink = {},
+                onDismiss = {},
+            )
+        }
     }
 
     @Test
