@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/verify.sh <core-eink|reader|podcasts|all> [options]
+
+Options:
+  --unit           Run non-screenshot unit tests (testDebugUnitTest)
+  --lint           Run Android lint (lintDebug)
+  --compile        Run fast debug + unit-test Kotlin compile checks
+  --screenshots    Run Roborazzi screenshot verification (separate Gradle call)
+  --record         Record Roborazzi reference screenshots (separate Gradle call)
+  --tests <glob>   Filter tests (passed as --tests <glob>)
+  --stop-daemons   Stop the module's Gradle daemon after running (auto-enabled for 'all')
+  --no-daemon      Pass --no-daemon -Dkotlin.compiler.execution.strategy=in-process
+  -h, --help       Show this help
+
+Default when no mode flag is given: --unit --lint
+EOF
+}
+
+if [ $# -lt 1 ]; then
+  usage >&2
+  exit 1
+fi
+
+case "$1" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  core-eink|reader|podcasts|all)
+    TARGET="$1"
+    shift
+    ;;
+  *)
+    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, or all)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+RUN_UNIT=0
+RUN_LINT=0
+RUN_COMPILE=0
+RUN_VERIFY_SHOTS=0
+RUN_RECORD_SHOTS=0
+STOP_DAEMONS=0
+NO_DAEMON=0
+TEST_FILTER=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unit) RUN_UNIT=1; shift ;;
+    --lint) RUN_LINT=1; shift ;;
+    --compile) RUN_COMPILE=1; shift ;;
+    --screenshots) RUN_VERIFY_SHOTS=1; shift ;;
+    --record) RUN_RECORD_SHOTS=1; shift ;;
+    --stop-daemons) STOP_DAEMONS=1; shift ;;
+    --no-daemon) NO_DAEMON=1; shift ;;
+    --tests)
+      if [ $# -lt 2 ]; then
+        echo "Error: --tests requires a pattern argument" >&2
+        exit 1
+      fi
+      TEST_FILTER="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Error: unknown option '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ "$RUN_VERIFY_SHOTS" -eq 1 ] && [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
+  echo "Error: --screenshots and --record are mutually exclusive" >&2
+  exit 1
+fi
+
+if [ "$RUN_UNIT" -eq 0 ] && [ "$RUN_LINT" -eq 0 ] && [ "$RUN_COMPILE" -eq 0 ] && [ "$RUN_VERIFY_SHOTS" -eq 0 ] && [ "$RUN_RECORD_SHOTS" -eq 0 ]; then
+  RUN_UNIT=1
+  RUN_LINT=1
+fi
+
+# Auto-configure Java 17 & Android SDK toolchain when not already exported
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
+  if [ -x "/tmp/android-toolchain/jdk17/bin/java" ]; then
+    export JAVA_HOME="/tmp/android-toolchain/jdk17"
+  fi
+fi
+if [ -n "${JAVA_HOME:-}" ]; then
+  export PATH="${JAVA_HOME}/bin:${PATH}"
+fi
+
+if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME}" ]; then
+  if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "${ANDROID_SDK_ROOT}" ]; then
+    export ANDROID_HOME="${ANDROID_SDK_ROOT}"
+  elif [ -d "/tmp/android-toolchain/android-sdk" ]; then
+    export ANDROID_HOME="/tmp/android-toolchain/android-sdk"
+  fi
+fi
+if [ -n "${ANDROID_HOME:-}" ]; then
+  export ANDROID_SDK_ROOT="${ANDROID_HOME}"
+fi
+
+if [ "$TARGET" = "all" ]; then
+  MODULES=(core-eink reader podcasts)
+  STOP_DAEMONS=1
+else
+  MODULES=("$TARGET")
+fi
+
+EXTRA_GRADLE_ARGS=()
+if [ "$NO_DAEMON" -eq 1 ]; then
+  EXTRA_GRADLE_ARGS+=(--no-daemon -Dkotlin.compiler.execution.strategy=in-process)
+fi
+
+run_module() {
+  local mod="$1"
+  local mod_dir="${REPO_ROOT}/${mod}"
+  local shot_prefix=""
+  if [ "$mod" != "core-eink" ]; then
+    shot_prefix=":app:"
+  fi
+
+  echo "=== verify.sh: ${mod} ==="
+
+  # Phase 1: non-Roborazzi tasks (kept strictly separate so isRoborazziRun stays false)
+  local phase1_tasks=()
+  if [ "$RUN_COMPILE" -eq 1 ]; then
+    phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
+  fi
+  if [ "$RUN_UNIT" -eq 1 ]; then
+    phase1_tasks+=(testDebugUnitTest)
+    if [ -n "$TEST_FILTER" ] && { [ "$RUN_VERIFY_SHOTS" -eq 0 ] && [ "$RUN_RECORD_SHOTS" -eq 0 ] || [[ "$TEST_FILTER" != *screenshot* ]]; }; then
+      phase1_tasks+=(--tests "$TEST_FILTER")
+    fi
+  fi
+  if [ "$RUN_LINT" -eq 1 ]; then
+    phase1_tasks+=(lintDebug)
+  fi
+
+  if [ "${#phase1_tasks[@]}" -gt 0 ]; then
+    (
+      cd "$mod_dir"
+      ./gradlew "${EXTRA_GRADLE_ARGS[@]}" "${phase1_tasks[@]}"
+    )
+  fi
+
+  # Phase 2: Roborazzi screenshot tasks (always a separate Gradle invocation)
+  if [ "$RUN_VERIFY_SHOTS" -eq 1 ] || [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
+    local shot_task="${shot_prefix}verifyRoborazziDebug"
+    if [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
+      shot_task="${shot_prefix}recordRoborazziDebug"
+    fi
+    local phase2_tasks=("$shot_task")
+    if [ -n "$TEST_FILTER" ] && { [ "$RUN_UNIT" -eq 0 ] || [[ "$TEST_FILTER" == *screenshot* ]]; }; then
+      phase2_tasks+=(--tests "$TEST_FILTER")
+    fi
+    (
+      cd "$mod_dir"
+      ./gradlew "${EXTRA_GRADLE_ARGS[@]}" "${phase2_tasks[@]}"
+    )
+  fi
+
+  if [ "$STOP_DAEMONS" -eq 1 ] && [ "$NO_DAEMON" -eq 0 ]; then
+    (
+      cd "$mod_dir"
+      ./gradlew --stop >/dev/null 2>&1 || true
+    )
+  fi
+}
+
+for mod in "${MODULES[@]}"; do
+  run_module "$mod"
+done

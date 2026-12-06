@@ -36,6 +36,7 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 ./podcasts/scripts/publish-release.sh [version]   # triggers release-podcasts.yml
 ```
 - Tag format: `reader-vN` / `podcasts-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
+- **Monitoring Releases**: When triggering and monitoring GitHub Actions release workflows, immediately reply to the user with the workflow run URL(s) as soon as they are available before waiting for completion.
 - Obtainium config: Source `https://github.com/eddiehu/epod` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
 
 ## 5. Troubleshooting

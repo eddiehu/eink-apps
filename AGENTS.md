@@ -1,13 +1,14 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **Toolchain**: `java` isn't on `$PATH` and fresh worktrees lack `local.properties` (`sdk.dir=/tmp/android-toolchain/android-sdk`). Pass `JAVA_HOME`, `ANDROID_HOME` (`ANDROID_SDK_ROOT=$ANDROID_HOME` if set), and `PATH`:
+- **Fast Verification Wrapper (`scripts/verify.sh`)**: Auto-exports `JAVA_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, and `PATH` (for `/tmp/android-toolchain/*`), keeps unit/lint strictly separate from Roborazzi (preventing `isRoborazziRun` from skipping unit tests), and stops daemons between modules on `all` to prevent OOM crashes:
   ```bash
-  cd core-eink && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
-  cd reader && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
-  cd podcasts && JAVA_HOME=/tmp/android-toolchain/jdk17 ANDROID_HOME=/tmp/android-toolchain/android-sdk PATH="/tmp/android-toolchain/jdk17/bin:$PATH" ./gradlew testDebugUnitTest lintDebug
+  ./scripts/verify.sh core-eink                     # default: --unit --lint
+  ./scripts/verify.sh reader --unit --lint --screenshots
+  ./scripts/verify.sh podcasts --record --tests 'com.epod.podcasts.screenshot.*'
+  ./scripts/verify.sh all                           # core-eink -> reader -> podcasts (auto --stop-daemons)
   ```
-  Screenshots (separate; match `ANDROID_SDK_ROOT`): `verifyRoborazziDebug` (`core-eink`) / `:app:verifyRoborazziDebug` (`reader`, `podcasts`), or `record*`.
+- **Scoped Verification**: For asset/font-only edits in `core-eink`, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` (or targeted font tests) on `reader` and `podcasts`, rather than full Roborazzi suites across all 3 apps.
 - Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. Shared `core-eink/` (`include(":core-eink")` + `core-eink/gradlew`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
