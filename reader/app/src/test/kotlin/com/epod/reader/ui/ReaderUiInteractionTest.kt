@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
@@ -57,32 +60,55 @@ class ReaderUiInteractionTest {
     fun `ReaderFootnoteReturnPill preserves divider and close button at 140pct and 200pct font scales`() {
         var returnClicks = 0
         var dismissClicks = 0
+        var uiFontScalePercent by mutableIntStateOf(140)
+        var systemFontScale by mutableFloatStateOf(1.0f)
 
         composeRule.setContent {
-            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    ReaderFootnoteReturnPill(
-                        returnAnchor = ReaderReturnAnchor(charOffset = 42, sourcePageNumber = 123456),
-                        onReturnToText = { returnClicks++ },
-                        onDismissReturn = { dismissClicks++ },
-                    )
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = systemFontScale),
+            ) {
+                EInkTheme(nightMode = false, uiFontScalePercent = uiFontScalePercent) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ReaderFootnoteReturnPill(
+                            returnAnchor = ReaderReturnAnchor(charOffset = 42, sourcePageNumber = 123456),
+                            onReturnToText = { returnClicks++ },
+                            onDismissReturn = { dismissClicks++ },
+                        )
+                    }
                 }
             }
         }
 
+        // 140% UI font scale
         val closeNode = composeRule.onNodeWithContentDescription("Stay at note")
         closeNode.assertIsDisplayed()
-        val closeBounds = closeNode.getUnclippedBoundsInRoot()
+        val closeBounds140 = closeNode.getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected >=33.dp close button width, got ${closeBounds.right - closeBounds.left}",
-            (closeBounds.right - closeBounds.left) >= 33.dp,
+            "Expected >=33.dp close button width at 140%, got ${closeBounds140.right - closeBounds140.left}",
+            (closeBounds140.right - closeBounds140.left) >= 33.dp,
         )
-        assertTrue("Expected pill to respect 280dp max width", closeBounds.right <= 281.dp)
+        assertTrue("Expected pill to respect 280dp max width at 140%", closeBounds140.right <= 281.dp)
 
         composeRule.onNodeWithContentDescription("Back to p. 123456").performClick()
         closeNode.performClick()
         assertEquals(1, returnClicks)
         assertEquals(1, dismissClicks)
+
+        // 200% system font scale
+        uiFontScalePercent = 100
+        systemFontScale = 2.0f
+        composeRule.waitForIdle()
+
+        closeNode.assertIsDisplayed()
+        val closeBounds200 = closeNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected >=33.dp close button width at 200%, got ${closeBounds200.right - closeBounds200.left}",
+            (closeBounds200.right - closeBounds200.left) >= 33.dp,
+        )
+        assertTrue("Expected pill to respect 280dp max width at 200%", closeBounds200.right <= 281.dp)
+        closeNode.performClick()
+        assertEquals(2, dismissClicks)
     }
 
     @Test

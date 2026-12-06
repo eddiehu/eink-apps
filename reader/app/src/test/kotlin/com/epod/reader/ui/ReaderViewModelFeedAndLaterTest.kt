@@ -26,6 +26,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
+import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
@@ -3781,16 +3782,135 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
 
     @Test
     fun tabStatusProjection_stripsSyncProgressCountsFromUiState_whileCurrentTabSyncProgressExposesLiveCounts() = runTest(testDispatcher) {
-        val harness = createHarness()
+        val meta1 = testNormalizedDocument(
+            remoteId = "lat_1",
+            tabSlot = TabSlot.LATER,
+            title = "Later 1",
+            htmlContent = null,
+        )
+        val meta2 = testNormalizedDocument(
+            remoteId = "lat_2",
+            tabSlot = TabSlot.LATER,
+            title = "Later 2",
+            htmlContent = null,
+        )
+        val meta3 = testNormalizedDocument(
+            remoteId = "lat_3",
+            tabSlot = TabSlot.LATER,
+            title = "Later 3",
+            htmlContent = null,
+        )
+
+        val progressTick1Reached = CompletableDeferred<Unit>()
+        val progressTick1Release = CompletableDeferred<Unit>()
+        val progressTick2Reached = CompletableDeferred<Unit>()
+        val progressTick2Release = CompletableDeferred<Unit>()
+        val secondFetchEntered = CompletableDeferred<Unit>()
+        val secondFetchRelease = CompletableDeferred<Unit>()
+
+        val laterBackend = object : FakeLaterBackend(
+            laterDocs = listOf(meta1, meta2, meta3),
+            docById = mutableMapOf(
+                "lat_1" to meta1.copy(htmlContent = "<p>Body 1</p>"),
+                "lat_2" to meta2.copy(htmlContent = "<p>Body 2</p>"),
+                "lat_3" to meta3.copy(htmlContent = "<p>Body 3</p>"),
+            ),
+            onFetchDocumentHook = { remoteId ->
+                if (remoteId == "lat_2") {
+                    secondFetchEntered.complete(Unit)
+                    secondFetchRelease.await()
+                }
+            },
+        ) {
+            override suspend fun syncLaterAndArchive(
+                account: AccountRecord,
+                syncState: TabSyncState?,
+                forceFullSync: Boolean,
+                includeHtmlContent: Boolean,
+                syncCycleId: String?,
+                sharedMinWatermark: String?,
+                includeRawBookUrlsInDelta: Boolean,
+                onProgress: ((loaded: Int, total: Int) -> Unit)?,
+            ): BackendSyncResult<com.epod.reader.backends.model.NormalizedDocument> {
+                onProgress?.invoke(1, 3)
+                progressTick1Reached.complete(Unit)
+                progressTick1Release.await()
+
+                onProgress?.invoke(2, 3)
+                progressTick2Reached.complete(Unit)
+                progressTick2Release.await()
+
+                return super.syncLaterAndArchive(
+                    account = account,
+                    syncState = syncState,
+                    forceFullSync = forceFullSync,
+                    includeHtmlContent = includeHtmlContent,
+                    syncCycleId = syncCycleId,
+                    sharedMinWatermark = sharedMinWatermark,
+                    includeRawBookUrlsInDelta = includeRawBookUrlsInDelta,
+                    onProgress = onProgress,
+                )
+            }
+        }
+
+        val harness = createHarness(laterBackend = laterBackend)
         advanceUntilIdle()
 
-        // Projected tabStatusBySlot in ReaderUiState must always have completed=0, total=0
-        val projected = harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]
-        assertEquals(0, projected?.syncProgress?.completed ?: 0)
-        assertEquals(0, projected?.syncProgress?.total ?: 0)
+        val uiStateEmissions = mutableListOf<ReaderUiState>()
+        val collectorJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            harness.viewModel.uiState.collect { uiStateEmissions.add(it) }
+        }
+        try {
+            harness.viewModel.syncTab(TabSlot.LATER, forceFull = true)
+            runCurrent()
+            progressTick1Reached.await()
 
-        // currentTabSyncProgress returns a non-null SyncProgress snapshot
-        val live = harness.viewModel.currentTabSyncProgress(TabSlot.LATER)
-        assertFalse(live.active)
+            // Phase 1 (count-only onProgress tick 1/3 -> 2/3): uiState strips counts and does not re-emit
+            val projectedAtTick1 = harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]
+            assertEquals(true, projectedAtTick1?.syncProgress?.active)
+            assertEquals(0, projectedAtTick1?.syncProgress?.completed)
+            assertEquals(0, projectedAtTick1?.syncProgress?.total)
+            val liveAtTick1 = harness.viewModel.currentTabSyncProgress(TabSlot.LATER)
+            assertTrue(liveAtTick1.active)
+            assertEquals(1, liveAtTick1.completed)
+            assertEquals(3, liveAtTick1.total)
+
+            val emissionsBeforeTick2 = uiStateEmissions.size
+            progressTick1Release.complete(Unit)
+            runCurrent()
+            progressTick2Reached.await()
+
+            assertEquals(emissionsBeforeTick2, uiStateEmissions.size)
+            val liveAtTick2 = harness.viewModel.currentTabSyncProgress(TabSlot.LATER)
+            assertTrue(liveAtTick2.active)
+            assertEquals(2, liveAtTick2.completed)
+            assertEquals(3, liveAtTick2.total)
+            assertEquals(0, harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]?.syncProgress?.completed)
+            assertEquals(0, harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]?.syncProgress?.total)
+
+            // Phase 2 (mid-auto-download blocked inside fetchArticleHtml for lat_2 after lat_1 finishes)
+            progressTick2Release.complete(Unit)
+            runCurrent()
+            secondFetchEntered.await()
+
+            val projectedMidDownload = harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]
+            assertEquals(true, projectedMidDownload?.syncProgress?.active)
+            assertEquals(0, projectedMidDownload?.syncProgress?.completed)
+            assertEquals(0, projectedMidDownload?.syncProgress?.total)
+
+            val liveMidDownload = harness.viewModel.currentTabSyncProgress(TabSlot.LATER)
+            assertTrue(liveMidDownload.active)
+            assertTrue("Expected completed > 0, got ${liveMidDownload.completed}", liveMidDownload.completed > 0)
+            assertTrue("Expected total > 0, got ${liveMidDownload.total}", liveMidDownload.total > 0)
+
+            secondFetchRelease.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(harness.viewModel.currentTabSyncProgress(TabSlot.LATER).active)
+        } finally {
+            progressTick1Release.complete(Unit)
+            progressTick2Release.complete(Unit)
+            secondFetchRelease.complete(Unit)
+            collectorJob.cancel()
+        }
     }
 }
