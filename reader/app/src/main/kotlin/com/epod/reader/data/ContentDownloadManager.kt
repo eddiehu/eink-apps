@@ -650,7 +650,13 @@ class ContentDownloadManager(
                     return@withLock null
                 }
                 val postFetchLive = documentDao.getById(doc.id)
-                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, postFetchLive, isFullText)) {
+                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(
+                        doc = doc,
+                        liveRow = postFetchLive,
+                        isFullText = isFullText,
+                        requireExistingRow = liveRow != null,
+                    )
+                ) {
                     return@withLock null
                 }
                 inlineImageDownloader.writePreparedInlineHtmlAtomicallyLocked(

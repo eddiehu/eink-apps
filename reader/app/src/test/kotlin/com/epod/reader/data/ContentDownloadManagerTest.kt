@@ -1043,4 +1043,313 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun prefetchFeedArticleImages_zeroImageRssWritesActiveMarkerAndDeletesOppositeMarker() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_zero_img_prefetch").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+            val docId = "fb_1:zero_img"
+            val htmlFile = dm.articleHtmlFile(docId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Text only article without any images</p>")
+            }
+            val oppositeMarker = dm.feedImagePrefetchMarkerFile(docId, colorMode = true).apply {
+                parentFile?.mkdirs()
+                writeText("1")
+            }
+            val doc = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "zero_img",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Text Only",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+
+            assertTrue(dm.prefetchFeedArticleImages(doc, colorMode = false))
+            assertTrue(dm.hasFeedImagePrefetchMarker(docId, colorMode = false))
+            assertFalse(oppositeMarker.exists())
+            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prefetchFeedArticleImages_preExistingFilesWithoutMarkerCleanOppositeSiblingsWithoutDownloading() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_preexisting_cleanup").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(824, 1648) }, // upgradeOnOpenNeeded = true
+            )
+            val imgUrl = "https://cdn.test/already_cached.png"
+
+            // 1. Pre-existing full-res (.v2.png) without marker cleans preview + opposite siblings without network
+            val fullDocId = "fb_1:pre_full"
+            val fullHtml = dm.articleHtmlFile(fullDocId).apply {
+                parentFile?.mkdirs()
+                writeText("""<img src="$imgUrl" width="824" height="1236">""")
+            }
+            val activeFull = dm.articleInlineImageFile(fullDocId, imgUrl, colorMode = false).apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3))
+            }
+            val stalePreview = dm.articleInlinePreviewImageFile(fullDocId, imgUrl, colorMode = false).apply { writeBytes(byteArrayOf(4)) }
+            val staleOppFull = dm.articleInlineImageFile(fullDocId, imgUrl, colorMode = true).apply { writeBytes(byteArrayOf(5)) }
+            val staleOppPreview = dm.articleInlinePreviewImageFile(fullDocId, imgUrl, colorMode = true).apply { writeBytes(byteArrayOf(6)) }
+            val staleOppMarker = dm.feedImagePrefetchMarkerFile(fullDocId, colorMode = true).apply { writeText("1") }
+            val fullDoc = ReaderDocumentEntity(
+                id = fullDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "pre_full",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Pre Full",
+                isDownloaded = true,
+                localContentPath = fullHtml.absolutePath,
+            )
+            assertTrue(dm.prefetchFeedArticleImages(fullDoc, colorMode = false))
+            assertTrue(activeFull.exists())
+            assertFalse(stalePreview.exists())
+            assertFalse(staleOppFull.exists())
+            assertFalse(staleOppPreview.exists())
+            assertFalse(staleOppMarker.exists())
+            assertTrue(dm.hasFeedImagePrefetchMarker(fullDocId, colorMode = false))
+
+            // 2. Pre-existing preview (.sm.v2.png) when upgradeOnOpenNeeded = true keeps preview and cleans opposite siblings without network
+            val prevDocId = "fb_1:pre_prev"
+            val prevHtml = dm.articleHtmlFile(prevDocId).apply {
+                parentFile?.mkdirs()
+                writeText("""<img src="$imgUrl" width="824" height="1236">""")
+            }
+            val activePreview = dm.articleInlinePreviewImageFile(prevDocId, imgUrl, colorMode = false).apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(7, 8))
+            }
+            val oppFull2 = dm.articleInlineImageFile(prevDocId, imgUrl, colorMode = true).apply { writeBytes(byteArrayOf(9)) }
+            val oppPrev2 = dm.articleInlinePreviewImageFile(prevDocId, imgUrl, colorMode = true).apply { writeBytes(byteArrayOf(10)) }
+            val oppMarker2 = dm.feedImagePrefetchMarkerFile(prevDocId, colorMode = true).apply { writeText("1") }
+            assertTrue(dm.prefetchFeedArticleImages(fullDoc.copy(id = prevDocId, remoteId = "pre_prev", localContentPath = prevHtml.absolutePath), colorMode = false))
+            assertTrue(activePreview.exists())
+            assertFalse(oppFull2.exists())
+            assertFalse(oppPrev2.exists())
+            assertFalse(oppMarker2.exists())
+            assertTrue(dm.hasFeedImagePrefetchMarker(prevDocId, colorMode = false))
+            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prefetchFeedArticleImages_existingMarkerReturnsEarlyWithoutReadingHtmlOrNetwork() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_marker_early_return").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val imgUrl = "https://cdn.test/never_fetched.png"
+            val assetDownloader = FakeAssetDownloader(
+                binaryAssets = mutableMapOf(imgUrl to ReaderTestFixtures.makeValidPngHeader(600, 400)),
+            )
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+            val docId = "fb_1:early_marker"
+            val htmlFile = dm.articleHtmlFile(docId).apply {
+                parentFile?.mkdirs()
+                writeText("""<img src="$imgUrl" width="600" height="400">""")
+            }
+            dm.feedImagePrefetchMarkerFile(docId, colorMode = false).apply {
+                parentFile?.mkdirs()
+                writeText("1")
+            }
+            val doc = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "early_marker",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Early Marker",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+
+            assertTrue(dm.prefetchFeedArticleImages(doc, colorMode = false))
+            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
+            assertFalse(dm.articleInlineImageFile(docId, imgUrl, colorMode = false).exists())
+            assertFalse(dm.articleInlinePreviewImageFile(docId, imgUrl, colorMode = false).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prepareRawInlineHtmlFile_requireExistingRowAndPrepareInlineArticleFiles_postFetchAbort() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_prepare_live_guards").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val imgUrl = "https://cdn.test/mid_fetch.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(400, 300)
+            val docDao = InMemoryReaderDocumentDao()
+
+            val missingDoc = ReaderDocumentEntity(
+                id = "fb_1:missing_row",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "missing_row",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Missing",
+            )
+            val deletedId = "rw_1:deleted_mid_fetch"
+            val archivedId = "rw_1:archived_mid_fetch"
+            val deletedDoc = ReaderDocumentEntity(
+                id = deletedId,
+                tabSlot = TabSlot.LATER.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = "rw_1",
+                remoteId = "deleted_mid_fetch",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Deleted Mid-Fetch",
+            )
+            val archivedDoc = deletedDoc.copy(
+                id = archivedId,
+                remoteId = "archived_mid_fetch",
+                title = "Archived Mid-Fetch",
+            )
+            docDao.upsertAll(listOf(deletedDoc, archivedDoc))
+
+            var activeAction: (suspend () -> Unit)? = null
+            val mutatingDownloader = object : FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png)) {
+                override suspend fun <T> streamRemoteAsset(
+                    url: String,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                    block: (java.io.InputStream) -> T,
+                ): T {
+                    activeAction?.invoke()
+                    return super.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
+                }
+            }
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = mutatingDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                imageTranscoder = { raw, _, _ -> raw },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = mutatingDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            // 1. prepareRawInlineHtmlFile(requireExistingRow = true) returns null for missing row
+            assertNull(
+                dm.prepareRawInlineHtmlFile(
+                    doc = missingDoc,
+                    rawHtmlContent = "<p>Missing</p>",
+                    isFullText = false,
+                    requireExistingRow = true,
+                ),
+            )
+            assertFalse(dm.articleHtmlFile(missingDoc.id).exists())
+
+            // 2. prepareInlineArticleFiles aborts cleanly if row is deleted during image fetch
+            activeAction = {
+                docDao.deleteByIds(listOf(deletedId))
+            }
+            assertNull(
+                dm.prepareInlineArticleFiles(
+                    doc = deletedDoc,
+                    rawHtmlContent = """<p>Body</p><img src="$imgUrl">""",
+                    isFullText = true,
+                    downloadInlineImages = true,
+                ),
+            )
+            assertFalse(dm.articleHtmlFile(deletedId).exists())
+
+            // 3. prepareInlineArticleFiles aborts cleanly if row is archived during image fetch
+            activeAction = {
+                docDao.upsert(archivedDoc.copy(location = DocumentLocations.ARCHIVE))
+            }
+            assertNull(
+                dm.prepareInlineArticleFiles(
+                    doc = archivedDoc,
+                    rawHtmlContent = """<p>Body</p><img src="$imgUrl">""",
+                    isFullText = true,
+                    downloadInlineImages = true,
+                ),
+            )
+            assertFalse(dm.articleHtmlFile(archivedId).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

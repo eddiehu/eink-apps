@@ -77,6 +77,21 @@ class SyncCoordinatorRssOfflineCacheTest {
     )
 
     @Test
+    fun rssOfflineCacheConfig_productionDefaultsMatchExpectedLimits() {
+        assertEquals(1_000, RssOfflineCacheConfig.DEFAULT.maxHtmlDocs)
+        assertEquals(800, RssOfflineCacheConfig.DEFAULT.htmlLowWater)
+        assertEquals(300, RssOfflineCacheConfig.DEFAULT.maxImageDocs)
+        assertEquals(200, RssOfflineCacheConfig.DEFAULT.imageLowWater)
+        assertEquals(3L * 24L * 3_600_000L, RssOfflineCacheConfig.DEFAULT.seenTtlMs)
+        assertEquals(100, RssOfflineCacheConfig.DEFAULT.htmlCommitChunk)
+        assertEquals(1_000, SyncCoordinator.MAX_CACHED_RSS_FEED_HTML_DOCS)
+        assertEquals(800, SyncCoordinator.RSS_FEED_UNSEEN_HTML_LOW_WATER)
+        assertEquals(300, SyncCoordinator.MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS)
+        assertEquals(200, SyncCoordinator.RSS_FEED_UNSEEN_IMAGE_LOW_WATER)
+        assertEquals(3L * 24L * 3_600_000L, SyncCoordinator.RSS_FEED_CACHE_TTL_MS)
+    }
+
+    @Test
     fun syncFeed_streamsHtmlChunksToDiskAndRollsBackUncommittedFilesOnFailure() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
         val tempDir = Files.createTempDirectory("rss_stream_rollback").toFile()
@@ -153,6 +168,12 @@ class SyncCoordinatorRssOfflineCacheTest {
                 feedBackend = feedBackend,
                 backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
                 nowMs = { now },
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 10,
+                    htmlLowWater = 8,
+                    maxImageDocs = 5,
+                    imageLowWater = 3,
+                ),
             )
 
             // 1. Metadata bump must NOT rewrite already-valid RSS HTML on disk
@@ -181,8 +202,8 @@ class SyncCoordinatorRssOfflineCacheTest {
                     remoteUpdatedAtMs = 1_000L,
                 ),
             )
-            // Seed 304 more unseen RSS docs (total 305 <= 1,000 HTML) with image dirs; #304 has lastReadAtMs > 0L (active reading)
-            for (i in 1..304) {
+            // Seed 9 more unseen RSS docs (total 10 <= maxHtmlDocs 10) with image dirs; img_8 has lastReadAtMs > 0L (active reading)
+            for (i in 1..9) {
                 val id = buildLocalDocId(acc, "img_$i")
                 val f = harness.downloadManager.articleHtmlFile(id).apply { writeText("<p>H $i</p>") }
                 harness.downloadManager.articleImagesDir(id).apply {
@@ -203,9 +224,9 @@ class SyncCoordinatorRssOfflineCacheTest {
                         isFullTextFetched = false,
                         isDownloaded = true,
                         localContentPath = f.absolutePath,
-                        feedPublishedAtMs = now - (1_000 - i) * 1_000L,
-                        addedAtMs = now - (1_000 - i) * 1_000L,
-                        lastReadAtMs = if (i == 303) now - 5_000L else 0L,
+                        feedPublishedAtMs = now - (100 - i) * 1_000L,
+                        addedAtMs = now - (100 - i) * 1_000L,
+                        lastReadAtMs = if (i == 8) now - 5_000L else 0L,
                     ),
                 )
             }
@@ -229,35 +250,29 @@ class SyncCoordinatorRssOfflineCacheTest {
             assertEquals("<p>Original raw cached HTML</p>", existingFile.readText())
             assertEquals("Updated Title", docDao.getById(existingId)!!.title)
 
-            // Top 300 unseen + active reading #303 keep image dirs; #300..#302 & #304 (index >= 300, lastReadAtMs == 0) lose images ONLY while keeping HTML!
-            assertTrue(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_299")).exists())
-            assertFalse(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_300")).exists())
-            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "img_300")).exists())
-            assertTrue("Active reading doc past 300 must keep images", harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_303")).exists())
-            assertFalse(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_304")).exists())
+            // Top 5 unseen (keep_raw, img_1..img_4) + active reading img_8 keep image dirs; img_5..img_7 & img_9 lose images ONLY while keeping HTML!
+            assertTrue(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_4")).exists())
+            assertFalse(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_5")).exists())
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "img_5")).exists())
+            assertTrue("Active reading doc past maxImageDocs must keep images", harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_8")).exists())
+            assertFalse(harness.downloadManager.articleImagesDir(buildLocalDocId(acc, "img_9")).exists())
         } finally {
             tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun backfill_stageAHtmlThreshold800AndStageBWifi300AndModeSwitchAndDisconnectCancelWork() = runTest {
+    fun backfill_stageAThresholdSkipsAtLowWaterRespectsWifiOnlyAndFillsToMaxHtmlDocs() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("rss_backfill_stages").toFile()
-        val bgScope = this + SupervisorJob()
+        val tempDir = Files.createTempDirectory("rss_backfill_stage_a").toFile()
         try {
             val now = 1_760_500_000_000L
             val acc = feedbinAccount()
             val imgUrl = "https://cdn.test/hero.png"
-            val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
-            val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
-
-            // 900 unseen docs with HTML + 300 unseen docs metadata-only (total 1,200)
-            val seededDocs = (1..1_200).map { idx ->
+            val seededDocs = (1..14).map { idx ->
                 val remoteId = "doc_$idx"
-                val docId = buildLocalDocId(acc, remoteId)
                 ReaderDocumentEntity(
-                    id = docId,
+                    id = buildLocalDocId(acc, remoteId),
                     tabSlot = TabSlot.FEED.name,
                     providerId = ProviderType.FEEDBIN.id,
                     accountId = acc.id.value,
@@ -267,11 +282,11 @@ class SyncCoordinatorRssOfflineCacheTest {
                     title = "Doc $idx",
                     isSeen = false,
                     isFullTextFetched = false,
-                    feedPublishedAtMs = now - (2_000 - idx) * 1_000L,
-                    addedAtMs = now - (2_000 - idx) * 1_000L,
+                    feedPublishedAtMs = now - (200 - idx) * 1_000L,
+                    addedAtMs = now - (200 - idx) * 1_000L,
                 )
             }
-            val remoteById = (1..1_200).associate { idx ->
+            val remoteById = (1..14).associate { idx ->
                 "doc_$idx" to testNormalizedDocument(
                     remoteId = "doc_$idx",
                     tabSlot = TabSlot.FEED,
@@ -280,21 +295,83 @@ class SyncCoordinatorRssOfflineCacheTest {
                     isFullTextContent = false,
                 )
             }.toMutableMap()
-
             val feedBackend = FakeFeedBackend(docById = remoteById)
             val docDao = InMemoryReaderDocumentDao(seededDocs)
+            val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to ReaderTestFixtures.makeValidPngHeader(1080, 720)))
             val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true, nonEInkMode = false)
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore(
-                    AccountStoreSnapshot(
-                        legacyMigrationDone = true,
-                        accounts = listOf(acc),
-                        tabBindings = mapOf(TabSlot.FEED to acc.id),
-                    ),
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
+                documentDao = docDao,
+                preferences = prefs,
+                networkMonitor = netMonitor,
+                assetDownloader = assetDownloader,
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
+                nowMs = { now },
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 10,
+                    htmlLowWater = 8,
+                    maxImageDocs = 5,
+                    imageLowWater = 3,
+                    htmlCommitChunk = 2,
                 ),
+            )
+
+            // Seed HTML on disk for 1..9 (9 >= htmlLowWater 8)
+            val updates = (1..9).map { idx ->
+                val ent = docDao.getById(buildLocalDocId(acc, "doc_$idx"))!!
+                val f = harness.downloadManager.articleHtmlFile(ent.id).apply {
+                    parentFile?.mkdirs()
+                    writeText("""<p>Body $idx</p><img src="$imgUrl" width="1080" height="720">""")
+                }
+                ent.copy(isDownloaded = true, localContentPath = f.absolutePath)
+            }
+            docDao.upsertAll(updates)
+
+            // 1. THRESHOLD while HTML=9 (>=8) and cellular: skips Stage A and Stage B
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertTrue(feedBackend.fetchArticlesByIdsCalls.isEmpty())
+            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
+
+            // 2. Drop unseen HTML to 7 (<8) by marking 1..2 seen; cellular+wifiOnly=true blocks Stage A,
+            //    switching wifiOnly=false enables Stage A up to maxHtmlDocs=10 (3..9 have HTML -> fetches 10..12 in chunks 2, 1)!
+            docDao.updateSeenState((1..2).map { buildLocalDocId(acc, "doc_$it") }, isSeen = true, seenAtMs = now)
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertTrue("wifiOnly=true on cellular must skip Stage A", feedBackend.fetchArticlesByIdsCalls.isEmpty())
+
+            prefs.setWifiOnlyDownloads(false)
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertEquals(2, feedBackend.fetchArticlesByIdsCalls.size) // 3 docs in chunks of 2, 1
+            assertTrue(docDao.getRssFeedUnseenOrdered().take(10).all { it.isDownloaded })
+            assertFalse(docDao.getById(buildLocalDocId(acc, "doc_13"))!!.isDownloaded)
+            assertTrue("Stage B still skipped on cellular", assetDownloader.streamedBytesReadByUrl.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backfill_stageBWifiPrefetchesUpToMaxImageDocsAndModeSwitchReplacesOppositeArtifacts() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_backfill_stage_b_mode").toFile()
+        val bgScope = this + SupervisorJob()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount()
+            val imgUrl = "https://cdn.test/hero.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
+            val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
+            val docDao = InMemoryReaderDocumentDao()
+            val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false, nonEInkMode = false)
+            val feedBackend = FakeFeedBackend(authoritativeFeedInResult = false)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
                 documentDao = docDao,
                 preferences = prefs,
                 networkMonitor = netMonitor,
@@ -304,69 +381,81 @@ class SyncCoordinatorRssOfflineCacheTest {
                 nowMs = { now },
                 screenMetricsProvider = { DeviceScreenMetricsPx(1080, 2400) },
                 prefetchScope = bgScope,
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 10,
+                    htmlLowWater = 8,
+                    maxImageDocs = 5,
+                    imageLowWater = 3,
+                ),
             )
-
-            // Seed HTML on disk for 1..850 (850 >= 800) and mark 1..200 prefetched for mono
-            val updates = ArrayList<ReaderDocumentEntity>()
-            for (idx in 1..850) {
-                val ent = docDao.getById(buildLocalDocId(acc, "doc_$idx"))!!
-                val f = harness.downloadManager.articleHtmlFile(ent.id).apply {
+            val seeded = (1..7).map { idx ->
+                val id = buildLocalDocId(acc, "doc_$idx")
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
                     parentFile?.mkdirs()
                     writeText("""<p>Body $idx</p><img src="$imgUrl" width="1080" height="720">""")
                 }
-                if (idx <= 200) {
-                    harness.downloadManager.feedImagePrefetchMarkerFile(ent.id, colorMode = false).apply {
+                if (idx <= 2) {
+                    harness.downloadManager.feedImagePrefetchMarkerFile(id, colorMode = false).apply {
                         parentFile?.mkdirs()
                         writeText("1")
                     }
                 }
-                updates.add(ent.copy(isDownloaded = true, localContentPath = f.absolutePath))
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "doc_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Doc $idx",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                    feedPublishedAtMs = now - (100 - idx) * 1_000L,
+                    addedAtMs = now - (100 - idx) * 1_000L,
+                )
             }
-            docDao.upsertAll(updates)
+            docDao.upsertAll(seeded)
 
-            // 1. THRESHOLD trigger while HTML=850 (>=800) and cellular (not unmetered Wi-Fi): skips both Stage A and Stage B!
-            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
-            assertTrue(feedBackend.fetchArticlesByIdsCalls.isEmpty())
-            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
-
-            // 2. Drop unseen HTML to 790 (<800) by marking 1..60 seen; cellular+wifiOnly=true blocks Stage A, switching wifiOnly=false enables Stage A up to 1,000!
-            docDao.updateSeenState((1..60).map { buildLocalDocId(acc, "doc_$it") }, isSeen = true, seenAtMs = now)
-            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
-            assertTrue("wifiOnly=true on cellular must skip Stage A", feedBackend.fetchArticlesByIdsCalls.isEmpty())
-
-            prefs.setWifiOnlyDownloads(false)
-            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
-            // Unseen are now 61..1200 (1,140); 61..850 have HTML (790); 851..1060 fetched to reach 1,000!
-            assertEquals(3, feedBackend.fetchArticlesByIdsCalls.size) // 210 docs in chunks of 100,100,10
-            assertTrue(docDao.getRssFeedUnseenOrdered().take(1_000).all { it.isDownloaded })
-            assertTrue("Stage B still skipped on cellular", assetDownloader.streamedBytesReadByUrl.isEmpty())
-
-            // 3. Switch to unmetered Wi-Fi + awaitFeedPrefetch=true on syncAll -> Stage B prefetches up to 300 unseen docs (61..360)!
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            // 1. Unmetered Wi-Fi + awaitFeedPrefetch=true on syncAll -> Stage B prefetches up to maxImageDocs (5)
             assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false, awaitFeedPrefetch = true))
-            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = false))
-            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_361"), colorMode = false))
-            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_5"), colorMode = false))
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_6"), colorMode = false))
+            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_5"), imgUrl, colorMode = false).exists())
 
-            // 4. MODE_SWITCH to color mode -> prefetches color previews (.sm.color.png), deletes mono siblings + .prefetch_mono_v1;
+            // 2. MODE_SWITCH to color mode -> prefetches .sm.color.png, deletes mono siblings + .prefetch_mono_v1;
             //    switching back Color -> Mono re-prefetches Mono previews + deletes Color marker & siblings!
             prefs.setNonEInkMode(true)
             harness.syncCoordinator.onColorModeChanged()
             advanceUntilIdle()
-            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = true))
-            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = false))
-            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = true).exists())
-            assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_5"), colorMode = true))
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_5"), colorMode = false))
+            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_5"), imgUrl, colorMode = true).exists())
+            assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_5"), imgUrl, colorMode = false).exists())
 
             prefs.setNonEInkMode(false)
             harness.syncCoordinator.onColorModeChanged()
             advanceUntilIdle()
-            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = false))
-            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = true))
-            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
-            assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = true).exists())
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_5"), colorMode = false))
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_5"), colorMode = true))
+            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_5"), imgUrl, colorMode = false).exists())
+            assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_5"), imgUrl, colorMode = true).exists())
+        } finally {
+            bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
 
-            // 5. Mid-flight disconnect cancels active Stage B prefetch cleanly without deadlock
+    @Test
+    fun backfill_disconnectCancelsActiveStageBPrefetchWithoutDeadlock() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_backfill_disconnect").toFile()
+        val bgScope = this + SupervisorJob()
+        try {
+            val acc = feedbinAccount()
+            val imgUrl = "https://cdn.test/hero.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
             val prefetchStarted = CompletableDeferred<Unit>()
             val holdPrefetch = CompletableDeferred<Unit>()
             val blockingAssetDownloader = FakeAssetDownloader(
@@ -376,20 +465,15 @@ class SyncCoordinatorRssOfflineCacheTest {
                     holdPrefetch.await()
                 },
             )
-            // Use fresh unprefetched doc to trigger stream
-            docDao.upsert(
-                docDao.getById(buildLocalDocId(acc, "doc_61"))!!.copy(feedPublishedAtMs = 1L),
-            )
+            val htmlFile = java.io.File(tempDir, "files/articles/hang_1.html").apply {
+                parentFile?.mkdirs()
+                writeText("""<img src="$imgUrl" width="1080" height="720">""")
+            }
+            val feedBackend = FakeFeedBackend()
             val blockHarness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore(
-                    AccountStoreSnapshot(
-                        legacyMigrationDone = true,
-                        accounts = listOf(acc),
-                        tabBindings = mapOf(TabSlot.FEED to acc.id),
-                    ),
-                ),
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
                 documentDao = InMemoryReaderDocumentDao(
                     listOf(
                         ReaderDocumentEntity(
@@ -403,14 +487,12 @@ class SyncCoordinatorRssOfflineCacheTest {
                             title = "Hang",
                             isSeen = false,
                             isDownloaded = true,
-                            localContentPath = harness.downloadManager.articleHtmlFile("hang_1").apply {
-                                writeText("""<img src="$imgUrl" width="1080" height="720">""")
-                            }.absolutePath,
+                            localContentPath = htmlFile.absolutePath,
                         ),
                     ),
                 ),
-                preferences = prefs,
-                networkMonitor = netMonitor,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 assetDownloader = blockingAssetDownloader,
                 feedBackend = feedBackend,
                 backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
@@ -885,24 +967,13 @@ class SyncCoordinatorRssOfflineCacheTest {
     }
 
     @Test
-    fun backfill_coalescesRapidThresholdsDisconnectJoinsActiveJobDeadlineStopsStageBAndReauthGuards401() = runTest {
+    fun backfill_coalescesRapidThresholdTriggers() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("rss_coalesce_reauth_deadline").toFile()
+        val tempDir = Files.createTempDirectory("rss_coalesce").toFile()
         val bgScope = this + SupervisorJob()
         try {
-            var fakeNow = 1_760_500_000_000L
-            val acc = feedbinAccount("fb_ops")
-            val feedBackend = FakeFeedBackend(
-                docById = (1..3).associate { idx ->
-                    "d_$idx" to testNormalizedDocument(
-                        remoteId = "d_$idx",
-                        tabSlot = TabSlot.FEED,
-                        location = NormalizedArticleLocation.FEED,
-                        htmlContent = "<p>D$idx</p>",
-                        isFullTextContent = false,
-                    )
-                }.toMutableMap(),
-            )
+            val fakeNow = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_coalesce")
             val docDao = InMemoryReaderDocumentDao(
                 (1..3).map { idx ->
                     ReaderDocumentEntity(
@@ -943,22 +1014,13 @@ class SyncCoordinatorRssOfflineCacheTest {
                     }
                 }
             }
-            val accountStore = InMemoryAccountStore(
-                AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    accounts = listOf(acc),
-                    tabBindings = mapOf(TabSlot.FEED to acc.id),
-                ),
-            )
-            val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = accountStore,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
                 documentDao = docDao,
-                preferences = prefs,
-                networkMonitor = netMonitor,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false)),
                 feedBackend = gatingBackend,
                 backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(gatingBackend))),
                 nowMs = { fakeNow },
@@ -971,24 +1033,70 @@ class SyncCoordinatorRssOfflineCacheTest {
                 ),
             )
 
-            // 1. Rapid THRESHOLD calls while backfill is running coalesce into at most 1 queued rerun
-            repeat(5) {
-                harness.syncCoordinator.onFeedUnseenConsumed()
-            }
+            repeat(5) { harness.syncCoordinator.onFeedUnseenConsumed() }
             runCurrent()
             gateEntered.await()
-            // Re-fire while active
-            repeat(5) {
-                harness.syncCoordinator.onFeedUnseenConsumed()
-            }
+            repeat(5) { harness.syncCoordinator.onFeedUnseenConsumed() }
             releaseGate.complete(Unit)
             advanceUntilIdle()
             assertTrue("Expected coalesced fetchCalls <= 2, got $fetchCalls", fetchCalls <= 2)
+        } finally {
+            bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backfill_stageAUnauthorizedMarksNeedsReauthUnlessCredentialsChanged() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_reauth_401").toFile()
+        try {
+            val acc = feedbinAccount("fb_401")
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+
+            // 1. Valid account with unchanged credentials marks needsReauth = true on Stage A Unauthorized
+            val immediateUnauthBackend = object : FakeFeedBackend() {
+                override suspend fun fetchArticlesHtmlByIds(
+                    account: AccountRecord,
+                    remoteIds: List<String>,
+                ): List<NormalizedDocument> {
+                    throw BackendException.Unauthorized(401, "Session expired")
+                }
+            }
+            val store1 = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED)
+            val harness1 = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = store1,
+                documentDao = InMemoryReaderDocumentDao(
+                    listOf(
+                        ReaderDocumentEntity(
+                            id = buildLocalDocId(acc, "u_1"),
+                            tabSlot = TabSlot.FEED.name,
+                            providerId = ProviderType.FEEDBIN.id,
+                            accountId = acc.id.value,
+                            remoteId = "u_1",
+                            kind = DocumentKinds.ARTICLE,
+                            location = DocumentLocations.FEED,
+                            title = "U1",
+                            isSeen = false,
+                            isDownloaded = false,
+                        ),
+                    ),
+                ),
+                preferences = prefs,
+                networkMonitor = netMonitor,
+                feedBackend = immediateUnauthBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(immediateUnauthBackend))),
+            )
+            harness1.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertTrue(store1.accountFor(acc.id)!!.needsReauth)
 
             // 2. Stage A Unauthorized must NOT set needsReauth if account was reauthenticated with new credentials
             val reauthGate = CompletableDeferred<Unit>()
             val reauthRelease = CompletableDeferred<Unit>()
-            val unauthBackend = object : FakeFeedBackend() {
+            val delayedUnauthBackend = object : FakeFeedBackend() {
                 override suspend fun fetchArticlesHtmlByIds(
                     account: AccountRecord,
                     remoteIds: List<String>,
@@ -998,39 +1106,31 @@ class SyncCoordinatorRssOfflineCacheTest {
                     throw BackendException.Unauthorized(401, "Old creds expired")
                 }
             }
-            val reauthDao = InMemoryReaderDocumentDao(
-                listOf(
-                    ReaderDocumentEntity(
-                        id = buildLocalDocId(acc, "reauth_1"),
-                        tabSlot = TabSlot.FEED.name,
-                        providerId = ProviderType.FEEDBIN.id,
-                        accountId = acc.id.value,
-                        remoteId = "reauth_1",
-                        kind = DocumentKinds.ARTICLE,
-                        location = DocumentLocations.FEED,
-                        title = "Reauth 1",
-                        isSeen = false,
-                        isDownloaded = false,
-                    ),
-                ),
-            )
-            val reauthStore = InMemoryAccountStore(
-                AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    accounts = listOf(acc),
-                    tabBindings = mapOf(TabSlot.FEED to acc.id),
-                ),
-            )
+            val reauthStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED)
             val reauthHarness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
                 accountStore = reauthStore,
-                documentDao = reauthDao,
+                documentDao = InMemoryReaderDocumentDao(
+                    listOf(
+                        ReaderDocumentEntity(
+                            id = buildLocalDocId(acc, "reauth_1"),
+                            tabSlot = TabSlot.FEED.name,
+                            providerId = ProviderType.FEEDBIN.id,
+                            accountId = acc.id.value,
+                            remoteId = "reauth_1",
+                            kind = DocumentKinds.ARTICLE,
+                            location = DocumentLocations.FEED,
+                            title = "Reauth 1",
+                            isSeen = false,
+                            isDownloaded = false,
+                        ),
+                    ),
+                ),
                 preferences = prefs,
                 networkMonitor = netMonitor,
-                feedBackend = unauthBackend,
-                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(unauthBackend))),
-                prefetchScope = bgScope,
+                feedBackend = delayedUnauthBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(delayedUnauthBackend))),
             )
             val job = launch {
                 reauthHarness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
@@ -1044,8 +1144,17 @@ class SyncCoordinatorRssOfflineCacheTest {
             reauthRelease.complete(Unit)
             job.join()
             assertFalse(reauthStore.accountFor(acc.id)!!.needsReauth)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 
-            // 3. syncAllWithDeadline stops Stage B cleanly when deadline expires
+    @Test
+    fun syncAllWithDeadline_stopsStageBCleanlyWhenDeadlineExpires() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_deadline").toFile()
+        try {
+            var fakeNow = 1_760_500_000_000L
             val imgUrl = "https://cdn.test/deadline.png"
             val png = ReaderTestFixtures.makeValidPngHeader(800, 600)
             var imgFetches = 0
@@ -1058,7 +1167,6 @@ class SyncCoordinatorRssOfflineCacheTest {
                     block: (java.io.InputStream) -> T,
                 ): T {
                     imgFetches++
-                    // Advance fakeNow past deadline after 1st image fetch!
                     fakeNow += 10_000L
                     return super.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
                 }
@@ -1066,7 +1174,7 @@ class SyncCoordinatorRssOfflineCacheTest {
             val dlAcc = feedbinAccount("fb_deadline")
             val dlDocs = (1..3).map { idx ->
                 val id = buildLocalDocId(dlAcc, "dl_$idx")
-                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                val f = java.io.File(tempDir, "files/articles/$id.html").apply {
                     parentFile?.mkdirs()
                     writeText("""<img src="$imgUrl">""")
                 }
@@ -1084,22 +1192,17 @@ class SyncCoordinatorRssOfflineCacheTest {
                     localContentPath = f.absolutePath,
                 )
             }
+            val feedBackend = FakeFeedBackend(authoritativeFeedInResult = false)
             val dlHarness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore(
-                    AccountStoreSnapshot(
-                        legacyMigrationDone = true,
-                        accounts = listOf(dlAcc),
-                        tabBindings = mapOf(TabSlot.FEED to dlAcc.id),
-                    ),
-                ),
+                accountStore = InMemoryAccountStore.singleAccount(dlAcc, TabSlot.FEED),
                 documentDao = InMemoryReaderDocumentDao(dlDocs),
-                preferences = prefs,
-                networkMonitor = netMonitor,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 assetDownloader = deadlineDownloader,
-                feedBackend = FakeFeedBackend(authoritativeFeedInResult = false),
-                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(FakeFeedBackend(authoritativeFeedInResult = false)))),
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
                 nowMs = { fakeNow },
             )
             val outcome = dlHarness.syncCoordinator.syncAllWithDeadline(
@@ -1110,6 +1213,281 @@ class SyncCoordinatorRssOfflineCacheTest {
             assertTrue(outcome.allTabsSucceeded)
             assertFalse("Expired deadline must signal completedWithinDeadline = false", outcome.completedWithinDeadline)
             assertTrue(imgFetches >= 1)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backfill_stageBThresholdOnWifiSkipsAtImageLowWaterAndTopsUpBelowLowWater() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_stage_b_threshold").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_img_thresh")
+            val imgUrl = "https://cdn.test/thresh.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(400, 300)
+            val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
+            val docDao = InMemoryReaderDocumentDao()
+            val feedBackend = FakeFeedBackend()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = true, nonEInkMode = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                assetDownloader = assetDownloader,
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
+                nowMs = { now },
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 10,
+                    htmlLowWater = 8,
+                    maxImageDocs = 5,
+                    imageLowWater = 3,
+                ),
+            )
+            val seeded = (1..6).map { idx ->
+                val id = buildLocalDocId(acc, "t_$idx")
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("""<img src="$imgUrl" width="400" height="300">""")
+                }
+                if (idx <= 3) {
+                    harness.downloadManager.feedImagePrefetchMarkerFile(id, colorMode = false).apply {
+                        parentFile?.mkdirs()
+                        writeText("1")
+                    }
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "t_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "T $idx",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                    feedPublishedAtMs = now - (100 - idx) * 1_000L,
+                    addedAtMs = now - (100 - idx) * 1_000L,
+                )
+            }
+            docDao.upsertAll(seeded)
+
+            // 1. 3 of top 5 have image markers (>= imageLowWater 3): THRESHOLD skips Stage B
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertTrue(assetDownloader.streamedBytesReadByUrl.isEmpty())
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "t_4"), colorMode = false))
+
+            // 2. Mark t_1 seen -> only 2 unseen prefetched (< imageLowWater 3) -> THRESHOLD tops up t_4, t_5, t_6!
+            docDao.updateSeenState(listOf(buildLocalDocId(acc, "t_1")), isSeen = true, seenAtMs = now)
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertFalse(assetDownloader.streamedBytesReadByUrl.isEmpty())
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "t_4"), colorMode = false))
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "t_5"), colorMode = false))
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "t_6"), colorMode = false))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backfill_stageARejectedToDeleteCleansOrphanedHtmlOnArchiveOrDeleteRace() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_stage_a_reject_del").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_reject")
+            val delId = buildLocalDocId(acc, "race_del")
+            val archId = buildLocalDocId(acc, "race_arch")
+            var raceInjected = false
+            val racingDao = object : InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = delId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "race_del",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Race Delete",
+                        isSeen = false,
+                        isDownloaded = false,
+                        feedPublishedAtMs = now - 2_000L,
+                    ),
+                    ReaderDocumentEntity(
+                        id = archId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "race_arch",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Race Archive",
+                        isSeen = false,
+                        isDownloaded = false,
+                        feedPublishedAtMs = now - 1_000L,
+                    ),
+                ),
+            ) {
+                override suspend fun getByIdsBatch(ids: List<String>): List<ReaderDocumentEntity> {
+                    if (!raceInjected && ids.containsAll(listOf(delId, archId))) {
+                        raceInjected = true
+                        // Simulate concurrent delete & archive right before commitPreparedInlineHtmlBatch reads live rows
+                        deleteByIds(listOf(delId))
+                        upsert(getById(archId)!!.copy(location = DocumentLocations.ARCHIVE))
+                    }
+                    return super.getByIdsBatch(ids)
+                }
+            }
+            val feedBackend = FakeFeedBackend(
+                docById = mutableMapOf(
+                    "race_del" to testNormalizedDocument(
+                        remoteId = "race_del",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        htmlContent = "<p>Orphan deleted</p>",
+                    ),
+                    "race_arch" to testNormalizedDocument(
+                        remoteId = "race_arch",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        htmlContent = "<p>Orphan archived</p>",
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
+                documentDao = racingDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false)),
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
+                nowMs = { now },
+            )
+
+            harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            assertTrue(raceInjected)
+            assertFalse("Deleted row orphan HTML must be rolled back", harness.downloadManager.articleHtmlFile(delId).exists())
+            assertFalse("Archived row orphan HTML must be rolled back", harness.downloadManager.articleHtmlFile(archId).exists())
+            assertNull(racingDao.getById(delId))
+            assertFalse(racingDao.getById(archId)!!.isDownloaded)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun markArticlesSeen_andMoveArticleToLater_triggerOnFeedUnseenConsumedBackfill() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_unseen_consumed_triggers").toFile()
+        val bgScope = this + SupervisorJob()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_consume")
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val remoteDocs = (1..8).associate { idx ->
+                "c_$idx" to testNormalizedDocument(
+                    remoteId = "c_$idx",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    htmlContent = "<p>Body $idx</p>",
+                )
+            }.toMutableMap()
+            val feedBackend = FakeFeedBackend(docById = remoteDocs)
+            val laterBackend = com.epod.reader.testutil.FakeLaterBackend()
+            val rwProvider = FakeBackendRegistry.readwiseOnly(
+                FakeFeedBackend(),
+                laterBackend,
+                com.epod.reader.testutil.FakeBooksBackend(),
+            ).providerFor(ProviderType.READWISE)
+            val docDao = InMemoryReaderDocumentDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(acc, rwAcc),
+                        tabBindings = mapOf(
+                            TabSlot.FEED to acc.id,
+                            TabSlot.LATER to rwAcc.id,
+                        ),
+                    ),
+                ),
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false)),
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                backendRegistry = FakeBackendRegistry(
+                    listOf(
+                        feedbinProvider(feedBackend),
+                        FakeBackendProvider(
+                            descriptor = rwProvider.descriptor,
+                            feed = FakeFeedBackend(),
+                            later = laterBackend,
+                            books = com.epod.reader.testutil.FakeBooksBackend(),
+                        ),
+                    ),
+                ),
+                nowMs = { now },
+                prefetchScope = bgScope,
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 6,
+                    htmlLowWater = 5,
+                    maxImageDocs = 3,
+                    imageLowWater = 2,
+                ),
+            )
+            // Seed 8 unseen docs: 1..5 downloaded (== htmlLowWater 5), 6..8 metadata-only
+            val seeded = (1..8).map { idx ->
+                val id = buildLocalDocId(acc, "c_$idx")
+                val path = if (idx <= 5) {
+                    harness.downloadManager.articleHtmlFile(id).apply {
+                        parentFile?.mkdirs()
+                        writeText("<p>Seed $idx</p>")
+                    }.absolutePath
+                } else {
+                    null
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "c_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "C $idx",
+                    isSeen = false,
+                    isDownloaded = path != null,
+                    localContentPath = path,
+                    feedPublishedAtMs = now - (100 - idx) * 1_000L,
+                    addedAtMs = now - (100 - idx) * 1_000L,
+                )
+            }
+            docDao.upsertAll(seeded)
+
+            // 1. markArticlesSeen drops unseen HTML to 4 (<5) -> triggers onFeedUnseenConsumed -> tops up to 6 (c_6, c_7)!
+            harness.syncCoordinator.markArticlesSeen(listOf(buildLocalDocId(acc, "c_1")), flushImmediately = false)
+            advanceUntilIdle()
+            assertTrue(docDao.getById(buildLocalDocId(acc, "c_6"))!!.isDownloaded)
+            assertTrue(docDao.getById(buildLocalDocId(acc, "c_7"))!!.isDownloaded)
+            assertFalse(docDao.getById(buildLocalDocId(acc, "c_8"))!!.isDownloaded)
+
+            // 2. Consume 2 more unseen docs via markArticlesSeen + moveArticleToLater so unseen HTML drops below 5 -> tops up c_8!
+            harness.syncCoordinator.markArticlesSeen(listOf(buildLocalDocId(acc, "c_2")), flushImmediately = false)
+            harness.syncCoordinator.moveArticleToLater(buildLocalDocId(acc, "c_3"))
+            advanceUntilIdle()
+            assertTrue(docDao.getById(buildLocalDocId(acc, "c_8"))!!.isDownloaded)
         } finally {
             bgScope.cancel()
             tempDir.deleteRecursively()

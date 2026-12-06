@@ -143,11 +143,6 @@ interface LaterBackend {
         remoteId: String,
     ): NormalizedDocument?
 
-    suspend fun fetchArticlesHtmlByIds(
-        account: AccountRecord,
-        remoteIds: List<String>,
-    ): List<NormalizedDocument> = emptyList()
-
     suspend fun fetchFullArticleHtml(
         account: AccountRecord,
         remoteId: String,

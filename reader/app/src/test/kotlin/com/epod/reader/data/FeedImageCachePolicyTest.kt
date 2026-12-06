@@ -7,8 +7,6 @@ import android.content.res.Resources
 import android.util.DisplayMetrics
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,10 +43,6 @@ class FeedImageCachePolicyTest {
     fun readDeviceScreenMetricsPx_reads824x1648FromDisplay() {
         val metrics = readDeviceScreenMetricsPx(ApplicationProvider.getApplicationContext())
         assertEquals(DeviceScreenMetricsPx(824, 1648), metrics)
-        assertEquals(824, metrics.fullResInlineWidthPx)
-        assertEquals(1236, metrics.fullResInlineHeightPx)
-        assertTrue(metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
-        assertTrue(metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
     }
 
     @Test
@@ -56,8 +50,6 @@ class FeedImageCachePolicyTest {
     fun readDeviceScreenMetricsPx_reads640x960FromDisplay() {
         val metrics = readDeviceScreenMetricsPx(ApplicationProvider.getApplicationContext())
         assertEquals(DeviceScreenMetricsPx(640, 960), metrics)
-        assertTrue(metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
-        assertFalse(metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
     }
 
     @Test

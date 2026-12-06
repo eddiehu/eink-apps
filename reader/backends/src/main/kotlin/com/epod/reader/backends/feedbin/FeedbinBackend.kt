@@ -478,7 +478,6 @@ internal class FeedbinBackend(
                 starredIds = starredIds,
                 prevExtras = prevExtras,
                 alreadyFetchedIds = entriesById.keys,
-                includeStarredWhenUninitialized = false,
             )
             if (missingCandidates.isNotEmpty()) {
                 for (entry in apiClient.fetchEntriesByIds(account, missingCandidates)) {
@@ -770,6 +769,27 @@ internal class FeedbinBackend(
     ): NormalizedDocument? {
         val id = remoteId.trim().toLongOrNull() ?: return null
         val entry = apiClient.fetchEntry(account, id) ?: return null
+        return mapOnDemandEntry(entry, tabSlot)
+    }
+
+    suspend fun fetchArticlesHtmlByIds(
+        account: AccountRecord,
+        remoteIds: List<String>,
+    ): List<NormalizedDocument> {
+        val numericIds = remoteIds.asSequence()
+            .mapNotNull { it.trim().toLongOrNull() }
+            .distinct()
+            .toList()
+        if (numericIds.isEmpty()) return emptyList()
+        return apiClient.fetchEntriesByIds(account, numericIds).mapNotNull { entry ->
+            mapOnDemandEntry(entry, TabSlot.FEED)
+        }
+    }
+
+    private fun mapOnDemandEntry(
+        entry: FeedbinEntryDto,
+        tabSlot: TabSlot,
+    ): NormalizedDocument? {
         val html = buildEntryHtml(entry) ?: return null
         val location = if (tabSlot == TabSlot.FEED) {
             NormalizedArticleLocation.FEED
@@ -794,37 +814,6 @@ internal class FeedbinBackend(
             isSeen = false,
             isFavorite = false,
         )
-    }
-
-    suspend fun fetchArticlesHtmlByIds(
-        account: AccountRecord,
-        remoteIds: List<String>,
-    ): List<NormalizedDocument> {
-        val numericIds = remoteIds.asSequence()
-            .mapNotNull { it.trim().toLongOrNull() }
-            .distinct()
-            .toList()
-        if (numericIds.isEmpty()) return emptyList()
-        return apiClient.fetchEntriesByIds(account, numericIds).mapNotNull { entry ->
-            val html = buildEntryHtml(entry) ?: return@mapNotNull null
-            val host = PlainTextSanitizer.sanitizeHttpUrl(entry.url)
-                ?.toHttpUrlOrNull()
-                ?.host
-                ?.removePrefix("www.")
-                ?.let(PlainTextSanitizer::sanitizeSourceName)
-                ?.takeIf { it.isNotEmpty() }
-            mapEntryToNormalized(
-                entry = entry,
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                sourceName = host ?: "Feedbin",
-                feedHomeUrl = null,
-                sourceIconUrl = null,
-                htmlContent = html,
-                isSeen = false,
-                isFavorite = false,
-            )
-        }
     }
 
     suspend fun fetchFullArticleHtml(
@@ -1011,11 +1000,9 @@ internal class FeedbinBackend(
         starredIds: Set<Long>,
         prevExtras: FeedbinTabSyncExtras,
         alreadyFetchedIds: Set<Long>,
-        includeStarredWhenUninitialized: Boolean,
     ): List<Long> {
         if (!prevExtras.initialized) {
-            val base = if (includeStarredWhenUninitialized) unreadIds + starredIds else unreadIds
-            return base.asSequence()
+            return unreadIds.asSequence()
                 .filter { it !in alreadyFetchedIds }
                 .sortedDescending()
                 .take(maxMissingUnreadIds)

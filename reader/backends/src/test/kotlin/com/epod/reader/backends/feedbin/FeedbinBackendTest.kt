@@ -180,7 +180,14 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, sort missing unread ascending up to 10k, and exclude Pages feed`() = runTest {
+    fun `FeedbinBackend production cap companion constants match expected defaults`() {
+        assertEquals(10_000, FeedbinBackend.MAX_FEED_UNREAD_IDS)
+        assertEquals(500, FeedbinBackend.MAX_MISSING_UNREAD_IDS)
+        assertEquals(10_000, FeedbinBackend.MAX_STORED_EXTRA_IDS)
+    }
+
+    @Test
+    fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, sort missing unread ascending up to cap, and exclude Pages feed`() = runTest {
         val account = testAccount()
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":999,"is_authoritative":true}""")
         var fakeNow = 1_704_067_200_000L
@@ -188,11 +195,12 @@ class FeedbinBackendTest {
             apiClient = FeedbinApiClient(okHttp, baseUrl()),
             accountExtrasStore = extrasStore,
             nowMs = { fakeNow },
+            maxFeedUnreadIds = 20,
         )
 
-        // 510 unread IDs (1000..1509), plus entry 101 in page 1, entry 102 in page 2, entry 9990 in Pages feed
-        val manyUnreadIds = (1000L..1509L).toList() + listOf(101L)
-        val expectedFetchedMissing = (1000L..1509L).sorted() // all 510 ascending (1000..1509)
+        // 12 unread IDs (1000..1011), plus entry 101 in page 1, entry 102 in page 2, entry 9990 in Pages feed
+        val manyUnreadIds = (1000L..1011L).toList() + listOf(101L)
+        val expectedFetchedMissing = (1000L..1011L).sorted()
 
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -222,13 +230,10 @@ class FeedbinBackendTest {
                 """[{"id":102,"feed_id":10,"title":"Read Starred","content":"<p>Body</p>","url":"https://www.example.com/p2","published":"2024-01-01T01:00:00Z"}]""",
             ),
         )
-        // All 510 missing unread IDs -> 6 chunks (100,100,100,100,100,10)
-        for (chunk in expectedFetchedMissing.chunked(100)) {
-            val entriesJson = chunk.joinToString(",", "[", "]") { id ->
-                """{"id":$id,"feed_id":10,"title":"Old Unread $id","summary":"Excerpt $id","published":"2023-12-01T00:00:00Z"}"""
-            }
-            server.enqueue(MockResponse().setResponseCode(200).setBody(entriesJson))
+        val entriesJson = expectedFetchedMissing.joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Old Unread $id","summary":"Excerpt $id","published":"2023-12-01T00:00:00Z"}"""
         }
+        server.enqueue(MockResponse().setResponseCode(200).setBody(entriesJson))
 
         val initial = backend.syncFeed(
             account = account,
@@ -237,16 +242,15 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 1_703_900_000_000L,
         )
 
-        // Check requests: missing chunks fetched ascending & chunked <= 100
-        assertEquals(12, serverRequestCount())
-        val chunkPaths = List(12) { server.takeRequest().path!! }.filter { it.contains("ids=") }
-        assertEquals(6, chunkPaths.size)
-        assertTrue(chunkPaths.first().contains("ids=1000"))
-        assertTrue(chunkPaths.last().contains("ids=1500") && chunkPaths.last().contains("1509"))
+        // Check requests: missing IDs fetched ascending
+        assertEquals(7, serverRequestCount())
+        val chunkPaths = List(7) { server.takeRequest().path!! }.filter { it.contains("ids=") }
+        assertEquals(1, chunkPaths.size)
+        assertTrue(chunkPaths.first().contains("ids=1000") && chunkPaths.first().contains("1011"))
 
         // Pages feed (9990) excluded; www.example.com normalized to bare icon host example.com
         assertNull(initial.items.firstOrNull { it.remoteId == "9990" })
-        assertEquals(512, initial.items.size)
+        assertEquals(14, initial.items.size)
         val p1 = initial.items.first { it.remoteId == "101" }
         assertEquals("https://cdn.example.com/favicon.png", p1.sourceIconUrl)
         assertFalse(p1.isSeen)
@@ -289,8 +293,8 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 0L,
             knownLocalFeedRemoteIds = initial.items.mapTo(HashSet()) { it.remoteId },
         )
-        // Drain exact 6 delta requests (12 initial + 6 delta = 18)
-        assertEquals(18, serverRequestCount())
+        // Drain exact 6 delta requests (7 initial + 6 delta = 13)
+        assertEquals(13, serverRequestCount())
         val deltaPaths = List(6) { server.takeRequest().path!! }
         assertTrue(deltaPaths.any { it.contains("since=2023-12-31T23%3A58%3A00Z") || it.contains("since=2023-12-31T23:58:00Z") })
         assertEquals(setOf("2001", "2002"), delta.items.map { it.remoteId }.toSet())
@@ -530,7 +534,7 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `syncLaterAndArchive preserves entryIds matching subscribed feedIds, marks LATER truncated past 500, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
+    fun `syncLaterAndArchive preserves entryIds matching subscribed feedIds, marks LATER truncated past maxMissingUnreadIds, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
         val account = testAccount()
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":777,"is_authoritative":true}""")
         var fakeNow = 1_704_067_200_000L
@@ -538,13 +542,14 @@ class FeedbinBackendTest {
             apiClient = FeedbinApiClient(okHttp, baseUrl()),
             accountExtrasStore = extrasStore,
             nowMs = { fakeNow },
+            maxMissingUnreadIds = 5,
         )
 
         // 1. Cycle coalescing across syncFeed + syncLaterAndArchive shares 4 account-level calls
-        val feedSubscribedEntryIds = (10_000L..10_050L).toList() // RSS unread IDs should be excluded or separated cleanly
-        val extraUnreadPages = (20_000L..20_504L).toList() // 505 unread IDs > MAX_MISSING_UNREAD_IDS (500)
+        val feedSubscribedEntryIds = (10_000L..10_004L).toList() // RSS unread IDs should be excluded or separated cleanly
+        val extraUnreadPages = (20_000L..20_006L).toList() // 7 unread IDs > injected maxMissingUnreadIds (5)
         val allUnreadIds = feedSubscribedEntryIds + extraUnreadPages + listOf(901L)
-        val expectedMissingPages = extraUnreadPages.sortedDescending().take(500)
+        val expectedMissingPages = extraUnreadPages.sortedDescending().take(5)
 
         var subCalls = 0
         var iconCalls = 0
@@ -641,7 +646,7 @@ class FeedbinBackendTest {
         assertNull(archiveDoc.htmlContent)
         assertTrue(archiveDoc.wordCount > 0)
 
-        // Because 556 missing unread IDs > 500 AND hasMoreArchive == true, BOTH ARCHIVE and LATER are truncated!
+        // Because 12 missing unread IDs > 5 AND hasMoreArchive == true, BOTH ARCHIVE and LATER are truncated!
         assertTrue(NormalizedArticleLocation.ARCHIVE in pagesRes.truncatedLocations)
         assertTrue(NormalizedArticleLocation.LATER in pagesRes.truncatedLocations)
         assertEquals(expectedMissingPages.size + 2, pagesRes.items.size)
@@ -688,18 +693,21 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `5000+ unread and starred IDs persist floor IDs and prevent incremental re-fetch loops`() = runTest {
+    fun `unread and starred IDs past maxStoredExtraIds persist floor IDs and prevent incremental re-fetch loops`() = runTest {
         val account = testAccount()
         var fakeNow = 1_704_067_200_000L
         val backend = FeedbinBackend(
             apiClient = FeedbinApiClient(okHttp, baseUrl()),
             accountExtrasStore = extrasStore,
             nowMs = { fakeNow },
+            maxFeedUnreadIds = 20,
+            maxMissingUnreadIds = 20,
+            maxStoredExtraIds = 10,
         )
 
-        // 10005 unread IDs (1..10005) and 10005 starred IDs (20001..30005); initial sync returns entries 1..10005/20001..30005
-        val unreadIds = (1L..10005L).toList()
-        val starredIds = (20001L..30005L).toList()
+        // 15 unread IDs (1..15) and 15 starred IDs (20001..20015); initial sync returns entries 1..15/20001..20015
+        val unreadIds = (1L..15L).toList()
+        val starredIds = (20001L..20015L).toList()
         val initialEntries = (unreadIds + starredIds).joinToString(",", "[", "]") { id ->
             """{"id":$id,"feed_id":10,"title":"Entry $id","published":"2024-01-01T00:00:00Z"}"""
         }
@@ -720,11 +728,11 @@ class FeedbinBackendTest {
             FeedbinTabSyncExtras.serializer(),
             initial.updatedExtrasJson!!,
         )
-        // Stored top 10000 -> unreadFloorId = 6, starredFloorId = 20006
+        // Stored top 10 -> unreadFloorId = 6, starredFloorId = 20006
         assertEquals(6L, decodedExtras.unreadFloorId)
         assertEquals(20006L, decodedExtras.starredFloorId)
-        assertEquals(10_000, decodedExtras.lastUnreadIds.size)
-        assertEquals(10_000, decodedExtras.lastStarredIds.size)
+        assertEquals(10, decodedExtras.lastUnreadIds.size)
+        assertEquals(10, decodedExtras.lastStarredIds.size)
 
         // Drain initial 5 requests
         repeat(5) { server.takeRequest() }
@@ -943,11 +951,12 @@ class FeedbinBackendTest {
             apiClient = FeedbinApiClient(okHttp, baseUrl()),
             accountExtrasStore = extrasStore,
             nowMs = { 1_704_067_200_000L },
+            maxMissingUnreadIds = 5,
         )
 
         // Subscribed feed_id is 10L AND an unread Pages entry has entry.id = 10L!
-        // Also 505 high-numbered RSS unread entries (30_000..30_504) saturate MAX_MISSING_UNREAD_IDS = 500.
-        val rssUnreadIds = (30_000L..30_504L).toList()
+        // Also 7 high-numbered RSS unread entries (30_000..30_006) saturate maxMissingUnreadIds = 5.
+        val rssUnreadIds = (30_000L..30_006L).toList()
         val allUnread = rssUnreadIds + listOf(10L)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -1114,8 +1123,16 @@ class FeedbinBackendTest {
         assertTrue(fetched.all { !it.htmlContent.isNullOrBlank() })
         assertEquals(reqCountBefore + 2, serverRequestCount())
 
-        // Unread >10_000 caps at 10_000 ascending and flags truncatedLocations = {FEED} on bootstrap
-        val overCapUnreadJson = (1L..10_005L).joinToString(",", "[", "]")
+        // Unread > maxFeedUnreadIds caps ascending and flags truncatedLocations = {FEED} on bootstrap
+        val capBackend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_200_000L },
+            maxFeedUnreadIds = 10,
+            maxMissingUnreadIds = 10,
+            maxStoredExtraIds = 10,
+        )
+        val overCapUnreadJson = (1L..15L).joinToString(",", "[", "]")
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
             override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
                 val p = request.path.orEmpty()
@@ -1138,7 +1155,7 @@ class FeedbinBackendTest {
             }
         }
         val capChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
-        val capRes = backend.asFeedBackend().syncFeed(
+        val capRes = capBackend.asFeedBackend().syncFeed(
             account = account,
             syncState = null,
             forceFullSync = true,
@@ -1146,9 +1163,9 @@ class FeedbinBackendTest {
             onHtmlChunk = { capChunks.add(it) },
         )
         assertEquals(setOf(NormalizedArticleLocation.FEED), capRes.truncatedLocations)
-        assertEquals(10_000, capRes.items.size)
+        assertEquals(10, capRes.items.size)
         assertEquals("1", capRes.items.first().remoteId)
-        assertEquals("10000", capRes.items.last().remoteId)
+        assertEquals("10", capRes.items.last().remoteId)
     }
 
     @Test

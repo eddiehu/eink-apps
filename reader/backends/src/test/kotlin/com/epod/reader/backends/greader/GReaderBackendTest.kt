@@ -1039,19 +1039,26 @@ class GReaderBackendTest {
     }
 
     @Test
-    fun `syncFeed fetches unread oldest-first with r=o across 20 pages, sorts timestampUsec asc, streams 100-item chunks, recovers missing knownLocal unread, and fetchArticlesHtmlByIds works`() = runTest {
+    fun `GReaderBackend production cap companion constants match expected defaults`() {
+        assertEquals(20, GReaderBackend.MAX_UNREAD_ID_PAGES)
+        assertEquals(20_000, GReaderBackend.MAX_STORED_EXTRA_IDS)
+    }
+
+    @Test
+    fun `syncFeed fetches unread oldest-first with r=o across maxUnreadIdPages, sorts timestampUsec asc, streams 100-item chunks, recovers missing knownLocal unread, and fetchArticlesHtmlByIds works`() = runTest {
         val backend = GReaderBackend(
             GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
             nowMs = { 1_704_067_200_000L },
+            maxUnreadIdPages = 3,
         )
         val account = testAccount(token = "tok_stream")
 
-        // 1. Bootstrap with 20 unread pages -> NOT truncated on exact page 20 completion; verify r=o and ordering unread before read
+        // 1. Bootstrap with 3 unread pages (exact cap) -> NOT truncated on exact cap completion; verify r=o and ordering unread before read
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
-        for (page in 1..20) {
+        for (page in 1..3) {
             val hexId = "%016x".format(page)
-            val contJson = if (page < 20) ""","continuation":"u_cont_$page"""" else ""
-            val usec = (1_704_000_000L + (21 - page) * 100L) * 1_000_000L // intentionally reverse order in page stream to verify fallback sort!
+            val contJson = if (page < 3) ""","continuation":"u_cont_$page"""" else ""
+            val usec = (1_704_000_000L + (4 - page) * 100L) * 1_000_000L // intentionally reverse order in page stream to verify fallback sort!
             server.enqueue(
                 MockResponse().setResponseCode(200).setBody(
                     """{"itemRefs":[{"id":"$hexId","timestampUsec":"$usec"}]$contJson}""",
@@ -1063,7 +1070,7 @@ class GReaderBackendTest {
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"items":[
-                    {"id":"tag:google.com,2005:reader/item/0000000000000014","title":"Oldest","summary":{"content":"<p>Oldest</p>"}},
+                    {"id":"tag:google.com,2005:reader/item/0000000000000003","title":"Oldest","summary":{"content":"<p>Oldest</p>"}},
                     {"id":"tag:google.com,2005:reader/item/00000000000000ff","title":"Read","summary":{"content":"<p>Read</p>"},"categories":["user/-/state/com.google/read"]}
                 ]}""",
             ),
@@ -1084,10 +1091,10 @@ class GReaderBackendTest {
         // Verify r=o on unread stream calls and unread-oldest-first before readIds in contents POST body
         val reqs = List(serverRequestCount()) { server.takeRequest() }
         val unreadReqs = reqs.filter { it.path!!.contains("stream/items/ids") && it.path!!.contains("xt=") }
-        assertEquals(20, unreadReqs.size)
+        assertEquals(3, unreadReqs.size)
         assertTrue(unreadReqs.all { it.path!!.contains("r=o") })
         val contentsBody = reqs.last { it.path!!.contains("stream/items/contents") }.body.readUtf8()
-        val oldestPos = contentsBody.indexOf("0000000000000014")
+        val oldestPos = contentsBody.indexOf("0000000000000003")
         val newestUnreadPos = contentsBody.indexOf("0000000000000001")
         val readPos = contentsBody.indexOf("00000000000000ff")
         assertTrue(oldestPos in 0 until newestUnreadPos && newestUnreadPos < readPos)
@@ -1134,13 +1141,15 @@ class GReaderBackendTest {
     }
 
     @Test
-    fun `syncFeed over 10k unread stores up to 20k IDs in extras and incremental skips churn for items 10001 to 12000`() = runTest {
+    fun `syncFeed unread up to maxStoredExtraIds stores all IDs in extras and incremental skips churn without refetch`() = runTest {
         val backend = GReaderBackend(
             apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
             nowMs = { 1_704_067_500_000L },
+            maxUnreadIdPages = 4,
+            maxStoredExtraIds = 15,
         )
         val account = testAccount(token = "tok_12k")
-        val allHexIds = (1..12_000).map { it.toString(16).padStart(16, '0') }
+        val allHexIds = (1..12).map { it.toString(16).padStart(16, '0') }
         val knownLocalSet = allHexIds.mapTo(HashSet(allHexIds.size)) { "${GReaderIdCodec.ITEM_PREFIX}$it" }
 
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
@@ -1150,8 +1159,8 @@ class GReaderBackendTest {
                     p.contains("subscription/list") -> MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}""")
                     p.contains("stream/items/ids") && p.contains("xt=") -> {
                         val pageIdx = request.requestUrl!!.queryParameter("c")?.removePrefix("p")?.toIntOrNull() ?: 0
-                        val start = pageIdx * 1_000
-                        val end = minOf(start + 1_000, allHexIds.size)
+                        val start = pageIdx * 5
+                        val end = minOf(start + 5, allHexIds.size)
                         val refs = (start until end).joinToString(",", "[", "]") { idx ->
                             val hex = allHexIds[idx]
                             val usec = (1_704_000_000L + idx) * 1_000_000L
@@ -1176,25 +1185,25 @@ class GReaderBackendTest {
             }
         }
 
-        // 1. Bootstrap sync with knownLocal = emptySet() fetches all 12,000 unread items and stores all 12,000 in lastUnreadIds (<= 20,000 cap)
+        // 1. Bootstrap sync with knownLocal = emptySet() fetches all 12 unread items and stores all 12 in lastUnreadIds (<= 15 cap)
         val boot = backend.asFeedBackend().syncFeed(
             account = account,
             syncState = null,
             forceFullSync = true,
             feedWindowCutoffMs = 1_703_900_000_000L,
         )
-        assertEquals(12_000, boot.items.size)
+        assertEquals(12, boot.items.size)
         val extras = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
             com.epod.reader.backends.greader.GReaderTabSyncExtras.serializer(),
             boot.updatedExtrasJson!!,
         )
-        assertEquals(12_000, extras.lastUnreadIds.size)
+        assertEquals(12, extras.lastUnreadIds.size)
 
         // Drain bootstrap requests
         val bootReqCount = serverRequestCount()
         repeat(bootReqCount) { server.takeRequest() }
 
-        // 2. Incremental sync with watermark newer than all 12,000 items (2024-01-01T00:00:00Z = 1_704_067_200_000 ms > 1_704_012_000_000 ms)
+        // 2. Incremental sync with watermark newer than all items (2024-01-01T00:00:00Z = 1_704_067_200_000 ms > 1_704_000_012_000 ms)
         // must send ZERO stream/items/contents requests both with knownLocalFeedRemoteIds populated and empty!
         val incState = TabSyncState(
             accountId = account.id.value,

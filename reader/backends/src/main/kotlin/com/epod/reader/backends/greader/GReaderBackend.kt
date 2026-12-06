@@ -398,15 +398,7 @@ internal class GReaderBackend(
     ): NormalizedDocument? {
         val canonicalId = GReaderIdCodec.tryCanonicalizeItemId(remoteId) ?: return null
         val item = apiClient.fetchItemContents(account, listOf(canonicalId)).firstOrNull() ?: return null
-        val mapped = mapItemToNormalized(
-            item = item,
-            subsById = emptyMap(),
-            unreadIds = emptySet(),
-            starredIds = emptySet(),
-            readIds = emptySet(),
-            unreadIdsComplete = false,
-        )
-        return mapped.takeIf { !it.htmlContent.isNullOrBlank() }
+        return mapOnDemandItem(item)
     }
 
     suspend fun fetchArticlesHtmlByIds(
@@ -418,18 +410,18 @@ internal class GReaderBackend(
             .distinct()
             .toList()
         if (canonicalIds.isEmpty()) return emptyList()
-        return apiClient.fetchItemContents(account, canonicalIds).mapNotNull { item ->
-            val mapped = mapItemToNormalized(
-                item = item,
-                subsById = emptyMap(),
-                unreadIds = emptySet(),
-                starredIds = emptySet(),
-                readIds = emptySet(),
-                unreadIdsComplete = false,
-            )
-            mapped.takeIf { !it.htmlContent.isNullOrBlank() }
-        }
+        return apiClient.fetchItemContents(account, canonicalIds).mapNotNull(::mapOnDemandItem)
     }
+
+    private fun mapOnDemandItem(item: GReaderItemDto): NormalizedDocument? =
+        mapItemToNormalized(
+            item = item,
+            subsById = emptyMap(),
+            unreadIds = emptySet(),
+            starredIds = emptySet(),
+            readIds = emptySet(),
+            unreadIdsComplete = false,
+        ).takeIf { !it.htmlContent.isNullOrBlank() }
 
     private suspend fun fetchSubscriptionsMap(
         account: AccountRecord,
