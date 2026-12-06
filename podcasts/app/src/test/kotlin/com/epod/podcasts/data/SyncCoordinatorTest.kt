@@ -1408,7 +1408,11 @@ class SyncCoordinatorTest {
                 override suspend fun flushActiveEpisodeProgress(onlyIfLoadedUuid: String?) {
                     flushGate?.await()
                 }
-                override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+                override suspend fun onActiveEpisodeChanged(
+                    episode: QueuedEpisodeEntity?,
+                    autoPlay: Boolean,
+                    flushOutgoing: Boolean,
+                ) {
                     activeChanges.add(episode?.uuid to autoPlay)
                 }
                 override suspend fun onRemotePositionUpdated(
@@ -2336,5 +2340,107 @@ class SyncCoordinatorTest {
             assertEquals(listOf("ep-2"), localStore.getQueue().map { it.uuid })
             assertEquals(listOf("ep-2" to false), bridge.activeChanges)
             assertNull(bridge.activelyPlayingUuid)
+        }
+
+    @Test
+    fun `syncNow failure and offline early-return clear awaitingResumeReconcileForUuid, and fresh or offline resume records local interaction`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 4_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bridge = RecordingPlaybackBridge()
+
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 60_000L),
+                    makeQueuedEpisode("ep-2", 1, podcastUuid = "pod-1", durationSec = 1200L, playedUpToMs = 0L),
+                ),
+            )
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 60.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Initial sync establishes lastFullReconcileEpochMs = 4_000_000L
+            coordinator.syncNow(silent = true).getOrThrow()
+            drainTasks()
+            assertEquals(0L, prefs.lastLocalInteractionEpochMs)
+
+            // 1. Fresh (< 10s) onPlaybackResumeRequested advances lastLocalInteractionEpochMs without triggering sync
+            nowMs += 3_000L
+            val upNextCallsBeforeFresh = api.upNextRequests.size
+            coordinator.onPlaybackResumeRequested("ep-1")
+            drainTasks()
+            assertEquals(nowMs, prefs.lastLocalInteractionEpochMs)
+            assertEquals(upNextCallsBeforeFresh, api.upNextRequests.size)
+
+            // 2. Offline onPlaybackResumeRequested (even if stale >= 10s) advances lastLocalInteractionEpochMs
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 5_000L
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            coordinator.onPlaybackResumeRequested("ep-1")
+            drainTasks()
+            assertEquals(nowMs, prefs.lastLocalInteractionEpochMs)
+
+            // 3. Stale online resume whose syncNow fails must clear awaitingResumeReconcileForUuid
+            //    so a subsequent sync does NOT force-seek actively playing ep-1!
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 5_000L
+            bridge.activelyPlayingUuid = "ep-1"
+            bridge.remoteSeeksWithForce.clear()
+            api.onSyncUpNext = { throw java.io.IOException("Transient failure") }
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            drainTasks() // reconnect triggers syncNow which fails
+            coordinator.onPlaybackResumeRequested("ep-1")
+            drainTasks() // fails and must clear awaitingResumeReconcileForUuid
+
+            // Now remote recovers with a different position; normal syncNow must NOT force-seek active ep-1
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 500.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+            coordinator.syncNow(silent = false).getOrThrow()
+            drainTasks()
+            assertTrue(
+                "Expected failed syncNow to clear awaitingResumeReconcileForUuid so subsequent sync does not force-seek",
+                bridge.remoteSeeksWithForce.isEmpty(),
+            )
+
+            // 4. Stale online resume followed by network drop before syncNow executes (offline early-return)
+            //    must also clear awaitingResumeReconcileForUuid!
+            nowMs += SyncCoordinator.RESUME_RECONCILE_STALE_MS + 5_000L
+            coordinator.onPlaybackResumeRequested("ep-1") // queues syncNow on dispatcher
+            network.setState(isConnected = false, isUnmeteredWifi = false) // offline before syncNow runs
+            drainTasks() // hits offline early-return -> clears awaitingResumeReconcileForUuid
+
+            bridge.remoteSeeksWithForce.clear()
+            api.userEpisodesByPodcast["pod-1"] = listOf(
+                UserPodcastEpisodeDto(uuid = "ep-1", playedUpTo = 900.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                UserPodcastEpisodeDto(uuid = "ep-2", playedUpTo = 0.0, playingStatus = EpisodePlayingStatus.NOT_PLAYED.code),
+            )
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            drainTasks()
+            assertTrue(
+                "Expected offline early-return to clear awaitingResumeReconcileForUuid",
+                bridge.remoteSeeksWithForce.isEmpty(),
+            )
         }
 }

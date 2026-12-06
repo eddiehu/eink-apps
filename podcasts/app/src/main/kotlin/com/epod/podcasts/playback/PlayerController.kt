@@ -367,7 +367,9 @@ class AudioPlayerController internal constructor(
             val clamped = newPositionMs.coerceAtLeast(0L)
             syncSnapshotFromPlayer(player, overridePositionMs = clamped)
             if (!suppressPausePersistence) {
-                syncCoordinator.recordLocalInteraction()
+                if (isLoggedInProvider()) {
+                    syncCoordinator.recordLocalInteraction()
+                }
                 val snapshotUuid = loadedEpisodeUuid
                 val durMs = effectiveDurationMs(player)
                 appScope.launch(mainDispatcher) {
@@ -678,7 +680,9 @@ class AudioPlayerController internal constructor(
         appScope.launch(mainDispatcher) {
             playActionGeneration++
             pendingAutoPlay = false
-            syncCoordinator.recordLocalInteraction()
+            if (isLoggedInProvider()) {
+                syncCoordinator.recordLocalInteraction()
+            }
             if (prepareJob?.isActive == true) {
                 _playbackStateFlow.update { it.copy(isPlaying = false, isBuffering = false) }
             }
@@ -933,7 +937,11 @@ class AudioPlayerController internal constructor(
         }
     }
 
-    override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+    override suspend fun onActiveEpisodeChanged(
+        episode: QueuedEpisodeEntity?,
+        autoPlay: Boolean,
+        flushOutgoing: Boolean,
+    ) {
         withContext(mainDispatcher) {
             playActionGeneration++
             if (episode == null) {
@@ -960,7 +968,7 @@ class AudioPlayerController internal constructor(
                 return@withContext
             }
             if (!isLoggedInProvider()) return@withContext
-            startEpisodePrepareOnMain(episode, autoPlay = autoPlay)
+            startEpisodePrepareOnMain(episode, autoPlay = autoPlay, flushOutgoing = flushOutgoing)
         }
     }
 
@@ -1014,6 +1022,7 @@ class AudioPlayerController internal constructor(
         episode: QueuedEpisodeEntity,
         autoPlay: Boolean,
         initialSeekPositionMs: Long? = null,
+        flushOutgoing: Boolean = true,
     ) {
         val token = ++prepareToken
         prepareJob?.cancel()
@@ -1024,7 +1033,8 @@ class AudioPlayerController internal constructor(
         val existingPlayer = mediaPlayer
         val outgoingUuid = loadedEpisodeUuid
         val outgoingSnapshot: Triple<String, Long, Long>? =
-            if (outgoingUuid != null &&
+            if (flushOutgoing &&
+                outgoingUuid != null &&
                 outgoingUuid != episode.uuid &&
                 existingPlayer != null &&
                 existingPlayer.mediaItemCount > 0
@@ -1232,7 +1242,7 @@ class AudioPlayerController internal constructor(
         val currentState = _playbackStateFlow.value
         val fallbackPos = if (
             player.mediaItemCount > 0 &&
-            (player.playbackState != Player.STATE_IDLE || player.currentPositionMs > 0L)
+            player.playbackState != Player.STATE_IDLE
         ) {
             player.currentPositionMs
         } else {

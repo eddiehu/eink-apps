@@ -168,7 +168,11 @@ class PodcastsViewModelTest {
         override fun isActivelyPlaying(episodeUuid: String): Boolean =
             _state.value.isPlaying && _state.value.episodeUuid == episodeUuid
 
-        override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+        override suspend fun onActiveEpisodeChanged(
+            episode: QueuedEpisodeEntity?,
+            autoPlay: Boolean,
+            flushOutgoing: Boolean,
+        ) {
             if (episode == null) {
                 _state.value = PlaybackState()
             } else {

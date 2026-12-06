@@ -218,7 +218,11 @@ class RecordingPlaybackBridge : PlaybackSyncBridge {
         flushedForUuid.add(onlyIfLoadedUuid)
     }
 
-    override suspend fun onActiveEpisodeChanged(episode: QueuedEpisodeEntity?, autoPlay: Boolean) {
+    override suspend fun onActiveEpisodeChanged(
+        episode: QueuedEpisodeEntity?,
+        autoPlay: Boolean,
+        flushOutgoing: Boolean,
+    ) {
         activeChanges.add(episode?.uuid to autoPlay)
         activelyPlayingUuid = if (autoPlay) episode?.uuid else null
     }
