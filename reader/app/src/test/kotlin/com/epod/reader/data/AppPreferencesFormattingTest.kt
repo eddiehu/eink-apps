@@ -378,15 +378,15 @@ class AppPreferencesFormattingTest {
             assertEquals(EInkFontSelection("literata", EInkFontWeight.REGULAR), prefs.readingFontSelectionFor(tab))
         }
 
-        prefs.setUiFontSelection(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
-        prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
+        prefs.setUiFontSelection(EInkFontSelection("jost", EInkFontWeight.MEDIUM))
+        prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("jost", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("hack", EInkFontWeight.REGULAR))
 
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
-        assertEquals(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
+        assertEquals(EInkFontSelection("jost", EInkFontWeight.MEDIUM), reloaded.uiFontSelectionFlow.value)
         assertEquals(
-            EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
+            EInkFontSelection("jost", EInkFontWeight.MEDIUM),
             reloaded.readingFontSelectionFor(HomeTabKey.FEED),
         )
         assertEquals(

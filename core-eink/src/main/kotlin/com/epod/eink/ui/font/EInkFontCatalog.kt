@@ -78,16 +78,31 @@ object EInkFontCatalog {
 
         // Sans (4)
         EInkFontFamily(
-            id = "atkinson_hyperlegible",
-            displayName = "Atkinson Hyperlegible",
+            id = "inter",
+            displayName = "Inter",
             category = EInkFontCategory.SANS,
             isUserFont = false,
             supportsMedium = true,
             source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.atkinson_hyperlegible_vf,
-                italicVfRes = R.font.atkinson_hyperlegible_italic_vf,
-                minWeight = 200,
-                maxWeight = 800,
+                uprightVfRes = R.font.inter_vf,
+                italicVfRes = R.font.inter_italic_vf,
+                minWeight = 100,
+                maxWeight = 900,
+                supportsMedium = true,
+                opticalSize = 15f,
+            ),
+        ),
+        EInkFontFamily(
+            id = "jost",
+            displayName = "Jost",
+            category = EInkFontCategory.SANS,
+            isUserFont = false,
+            supportsMedium = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.jost_vf,
+                italicVfRes = R.font.jost_italic_vf,
+                minWeight = 100,
+                maxWeight = 900,
                 supportsMedium = true,
             ),
         ),
@@ -102,19 +117,6 @@ object EInkFontCatalog {
                 italicRes = R.font.lato_italic,
                 boldRes = R.font.lato_bold,
                 boldItalicRes = R.font.lato_bold_italic,
-            ),
-        ),
-        EInkFontFamily(
-            id = "pt_sans",
-            displayName = "PT Sans",
-            category = EInkFontCategory.SANS,
-            isUserFont = false,
-            supportsMedium = false,
-            source = EInkFontSource.StaticResources(
-                regularRes = R.font.pt_sans_regular,
-                italicRes = R.font.pt_sans_italic,
-                boldRes = R.font.pt_sans_bold,
-                boldItalicRes = R.font.pt_sans_bold_italic,
             ),
         ),
         EInkFontFamily(

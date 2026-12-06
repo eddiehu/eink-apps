@@ -446,7 +446,7 @@ class PodcastsViewModelTest {
         assertFalse(vm.uiState.value.nonEInkMode)
 
         vm.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.NAVY)
-        val customUiFont = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.REGULAR)
+        val customUiFont = EInkFontSelection("jost", EInkFontWeight.REGULAR)
         vm.setUiFontSelection(customUiFont)
         vm.setUiFontScalePercent(125)
         advanceUntilIdle()

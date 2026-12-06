@@ -756,9 +756,9 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
 
         val prefs = InMemoryAppPreferences()
-        prefs.setUiFontSelection(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM))
+        prefs.setUiFontSelection(EInkFontSelection("jost", EInkFontWeight.MEDIUM))
         prefs.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("bitter", EInkFontWeight.MEDIUM))
-        prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.REGULAR))
+        prefs.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("jost", EInkFontWeight.REGULAR))
         prefs.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("literata", EInkFontWeight.MEDIUM))
 
         val harness = createHarness(
@@ -767,7 +767,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        assertEquals(EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
+        assertEquals(EInkFontSelection("jost", EInkFontWeight.MEDIUM), harness.viewModel.uiState.value.uiFontSelection)
 
         harness.viewModel.openDocument(feedUnseen)
         advanceUntilIdle()
@@ -783,13 +783,13 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(laterDoc)
         advanceUntilIdle()
         assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
-        assertEquals("atkinson_hyperlegible", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals("jost", harness.viewModel.uiState.value.formatting.fontId)
         assertEquals(EInkFontWeight.REGULAR, harness.viewModel.uiState.value.formatting.fontWeight)
 
         harness.viewModel.openDocument(archiveDoc)
         advanceUntilIdle()
         assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
-        assertEquals("atkinson_hyperlegible", harness.viewModel.uiState.value.formatting.fontId)
+        assertEquals("jost", harness.viewModel.uiState.value.formatting.fontId)
 
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()

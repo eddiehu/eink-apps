@@ -412,10 +412,10 @@ class CoreEInkScreenshotTest {
         composeRule.waitForIdle()
 
         // Default active font is Lato (Sans)
-        for (expectedSans in listOf("Atkinson Hyperlegible", "Lato", "PT Sans", "System Sans")) {
+        for (expectedSans in listOf("Inter", "Jost", "Lato", "System Sans")) {
             composeRule.onNodeWithText(expectedSans).assertExists()
         }
-        for (removedSans in listOf("Fira Sans", "Noto Sans", "Roboto Flex")) {
+        for (removedSans in listOf("Atkinson Hyperlegible", "Fira Sans", "Noto Sans", "PT Sans", "Roboto Flex")) {
             composeRule.onNodeWithText(removedSans).assertDoesNotExist()
         }
 

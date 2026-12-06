@@ -69,17 +69,17 @@ class EInkFontPickerTest {
     @Test
     fun `formatFontSelectionSummary appends Med only when weight is MEDIUM and font supportsMedium`() {
         assertEquals(
-            "Atkinson Hyperlegible",
+            "Jost",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "atkinson_hyperlegible", weight = EInkFontWeight.REGULAR),
+                selection = EInkFontSelection(fontId = "jost", weight = EInkFontWeight.REGULAR),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
-            "Atkinson Hyperlegible · Med",
+            "Jost · Med",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "atkinson_hyperlegible", weight = EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection(fontId = "jost", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
@@ -108,7 +108,23 @@ class EInkFontPickerTest {
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
         )
-        // 400-only fonts (Lato, PT Serif, PT Sans, Hack, System Serif, System Mono, supportsMedium = false) omit Med suffix
+        assertEquals(
+            "Inter",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "inter", weight = EInkFontWeight.REGULAR),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Inter · Med",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "inter", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        // 400-only fonts (Lato, PT Serif, Hack, System Serif, System Mono, supportsMedium = false) omit Med suffix
         assertEquals(
             "Lato",
             formatFontSelectionSummary(
@@ -123,14 +139,6 @@ class EInkFontPickerTest {
                 selection = EInkFontSelection(fontId = "pt_serif", weight = EInkFontWeight.MEDIUM),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
-            ),
-        )
-        assertEquals(
-            "PT Sans",
-            formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "pt_sans", weight = EInkFontWeight.MEDIUM),
-                userFonts = emptyList(),
-                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
             ),
         )
         assertEquals(
@@ -158,7 +166,7 @@ class EInkFontPickerTest {
             ),
         )
         // Removed bundled font IDs fall back cleanly to default UI / Reading font
-        for (removedId in listOf("fira_sans", "noto_sans", "roboto_flex", "alegreya", "gelasio")) {
+        for (removedId in listOf("atkinson_hyperlegible", "fira_sans", "noto_sans", "roboto_flex", "pt_sans", "alegreya", "gelasio")) {
             assertEquals(
                 "Lato",
                 formatFontSelectionSummary(
@@ -434,16 +442,16 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Atkinson Hyperlegible",
+            "Jost",
             formatUiFontSelectionSummary(
-                selection = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection("jost", EInkFontWeight.MEDIUM),
                 uiFontScalePercent = 100,
             ),
         )
         assertEquals(
-            "Atkinson Hyperlegible · 120%",
+            "Jost · 120%",
             formatUiFontSelectionSummary(
-                selection = EInkFontSelection("atkinson_hyperlegible", EInkFontWeight.MEDIUM),
+                selection = EInkFontSelection("jost", EInkFontWeight.MEDIUM),
                 uiFontScalePercent = 120,
             ),
         )
