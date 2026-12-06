@@ -16,9 +16,11 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.SyncProgress
+import com.epod.reader.engine.AnchorPosition
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
+import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
@@ -26,20 +28,25 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.eink.ui.components.EINK_EXPANDED_MIN_EDGE_GUTTER_DP
 import com.epod.eink.ui.components.computeExpandedOuterHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveRowHorizontalPaddingDp
 import com.epod.eink.ui.components.computeResponsiveTopBarHorizontalPaddingDp
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.computeAspectPreservingGifTargetSize
+import com.epod.reader.ui.screens.ContinuousScrollAnchor
 import com.epod.reader.ui.screens.ContinuousScrollPageMetrics
+import com.epod.reader.ui.screens.ContinuousScrollTarget
 import com.epod.reader.ui.screens.FinalPageActionGlyph
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
 import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.captureContinuousScrollAnchor
 import com.epod.reader.ui.screens.computeAdaptiveArticleRowsPerPage
 import com.epod.reader.ui.screens.computeAdaptiveBookListRowsPerPage
 import com.epod.reader.ui.screens.computeArticleItemsPerPage
@@ -58,6 +65,7 @@ import com.epod.reader.ui.screens.quantizeReaderProgressFraction
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveActiveTocIndex
 import com.epod.reader.ui.screens.resolveArticleSnippetMaxLines
+import com.epod.reader.ui.screens.resolveContinuousScrollTarget
 import com.epod.reader.ui.screens.resolveDualPaneTapTarget
 import com.epod.reader.ui.screens.resolveFinalPageFavoriteButtonSpec
 import com.epod.reader.ui.screens.resolveFinalPagePrimaryActionSpec
@@ -1755,5 +1763,369 @@ class ResponsiveLayoutHelperTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `ParsedDocument findBlockAndLocalOffset maps global offsets across blocks, page breaks, and bounds`() {
+        val emptyDoc = ParsedDocument.create(docId = "empty", title = "Empty", author = null, blocks = emptyList())
+        assertEquals(AnchorPosition(0, 0), emptyDoc.findBlockAndLocalOffset(0))
+        assertEquals(AnchorPosition(0, 0), emptyDoc.findBlockAndLocalOffset(50))
+
+        val doc = ParsedDocument.create(
+            docId = "blocks",
+            title = "Title",
+            author = null,
+            blocks = listOf(
+                DocBlock.Heading(level = 1, text = RichText.plain("Title")), // 0..4 (len 5)
+                DocBlock.PageBreak, // start=5, len=0
+                DocBlock.Paragraph(RichText.plain("First paragraph.")), // 5..20 (len 16)
+                DocBlock.Paragraph(RichText.plain("Second paragraph.")), // 21..37 (len 17)
+                DocBlock.PageBreak, // trailing zero-len at 38
+            ),
+        )
+        assertEquals(AnchorPosition(0, 0), doc.findBlockAndLocalOffset(-5))
+        assertEquals(AnchorPosition(0, 3), doc.findBlockAndLocalOffset(3))
+        // Offset at PageBreak advances onto the following non-empty block (block 2, local 0)
+        assertEquals(AnchorPosition(2, 0), doc.findBlockAndLocalOffset(5))
+        assertEquals(AnchorPosition(2, 6), doc.findBlockAndLocalOffset(11))
+        assertEquals(AnchorPosition(3, 0), doc.findBlockAndLocalOffset(21))
+        // Trailing PageBreak falls back cleanly to the last non-empty block at its end
+        assertEquals(AnchorPosition(3, 17), doc.findBlockAndLocalOffset(doc.totalChars))
+        assertEquals(AnchorPosition(3, 17), doc.findBlockAndLocalOffset(doc.totalChars + 100))
+    }
+
+    @Test
+    fun `continuous scroll anchor preserves mid-page offset, dense page-1-to-page-0 reflow, images, seams, and round-trips`() {
+        val blocks = buildList {
+            add(DocBlock.Heading(level = 1, text = RichText.plain("Sampling Long Scroll Anchor Article")))
+            add(DocBlock.ArticleMeta(RichText.plain("Author · 6 min read")))
+            add(DocBlock.ArticleHeaderRule)
+            add(DocBlock.ImageBlock(src = "hero.png", localPath = null, alt = "Hero", intrinsicWidth = 480, intrinsicHeight = 180))
+            for (i in 1..16) {
+                add(
+                    DocBlock.Paragraph(
+                        RichText.plain(
+                            "Paragraph $i contains distinct marker_$i prose so reflow keeps the exact line across loose and dense layouts.",
+                        ),
+                    ),
+                )
+            }
+        }
+        val parsed = ParsedDocument.create(docId = "scroll-anchor", title = "Title", author = "Author", blocks = blocks)
+        val looseEngine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.56f))
+        val denseEngine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.48f))
+        val midEngine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.52f))
+
+        fun buildMetrics(paginated: PaginatedDocument, fmt: ReaderFormatting): List<ContinuousScrollPageMetrics> {
+            val bodyPx = fmt.fontSizeSp * 1.5f
+            val paraGap = kotlin.math.round(bodyPx * 0.85f).toInt().coerceAtLeast(8)
+            val userVPx = kotlin.math.round(fmt.verticalMarginDp * 1.5f).toInt().coerceAtLeast(0)
+            val firstY = paginated.pages.firstOrNull()?.items?.minOfOrNull { it.yPx }
+            val trim = computeContinuousScrollPage0CutoutTrimPx(paginated.layoutMetrics.outerVerticalMarginPx, userVPx, firstY)
+            return computeContinuousScrollPageMetrics(paginated.pages, paginated.layoutMetrics.outerVerticalMarginPx, paraGap, trim)
+        }
+
+        val jostFmt = ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.5f, verticalMarginDp = 16)
+        val latoFmt = ReaderFormatting(fontId = "lato", fontSizeSp = 18, lineHeightMultiplier = 1.1f, verticalMarginDp = 16)
+        val interFmt = ReaderFormatting(fontId = "inter", fontSizeSp = 18, lineHeightMultiplier = 1.3f, verticalMarginDp = 16)
+
+        val jostPaginated = looseEngine.paginate(parsed, 540, 820, jostFmt, density = 1.5f, scaledDensity = 1.5f)
+        val latoPaginated = denseEngine.paginate(parsed, 540, 820, latoFmt, density = 1.5f, scaledDensity = 1.5f)
+        val interPaginated = midEngine.paginate(parsed, 540, 820, interFmt, density = 1.5f, scaledDensity = 1.5f)
+        assertTrue("Dense Lato should pack more chars onto page 0 than loose Jost", latoPaginated.pages[0].endCharOffset > jostPaginated.pages[0].endCharOffset)
+        assertTrue(jostPaginated.pageCount >= 3 && latoPaginated.pageCount >= 2)
+
+        val jostMetrics = buildMetrics(jostPaginated, jostFmt)
+        val latoMetrics = buildMetrics(latoPaginated, latoFmt)
+        val interMetrics = buildMetrics(interPaginated, interFmt)
+
+        // 1. (0, 0) and past-last-page edge handling
+        assertEquals(ContinuousScrollAnchor(0, 0), captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, 0, 0))
+        assertEquals(ContinuousScrollTarget(0, 0), resolveContinuousScrollTarget(parsed, latoPaginated, latoMetrics, ContinuousScrollAnchor(0, 0)))
+        val pastEndAnchor = captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, jostPaginated.pageCount + 1, 20)
+        assertEquals(parsed.totalChars, pastEndAnchor.globalCharOffset)
+
+        // 2. Mid-Page-0 scroll survives repagination at non-zero pixel offset (no snap to (0, 0))
+        val p0MidOffset = (jostMetrics[0].totalItemHeightPx / 2).coerceAtLeast(40)
+        val midPage0Anchor = captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, 0, p0MidOffset)
+        assertTrue(midPage0Anchor.globalCharOffset > 0)
+        val midPage0Lato = resolveContinuousScrollTarget(parsed, latoPaginated, latoMetrics, midPage0Anchor)
+        assertEquals(0, midPage0Lato.pageIndex)
+        assertTrue("Expected non-zero scrollOffsetPx on mid-Page-0 reflow, got $midPage0Lato", midPage0Lato.scrollOffsetPx > 0)
+
+        // 3. Jost Page 1 top line pulled into Lato Page 0 resolves to (pageIndex=0, scrollOffsetPx > 0), NOT (0, 0)
+        val jostPage1Start = jostPaginated.pages[1].startCharOffset
+        assertTrue(
+            "Precondition: Jost page 1 start ($jostPage1Start) fits on Lato page 0 (end=${latoPaginated.pages[0].endCharOffset})",
+            jostPage1Start < latoPaginated.pages[0].endCharOffset,
+        )
+        val page1Anchor = captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, 1, 8)
+        val page1ToLatoTarget = resolveContinuousScrollTarget(parsed, latoPaginated, latoMetrics, page1Anchor)
+        assertEquals(0, page1ToLatoTarget.pageIndex)
+        assertTrue(
+            "Expected Page 1 -> Page 0 switch to restore inside Page 0 (> 0px) rather than jumping to top",
+            page1ToLatoTarget.scrollOffsetPx > 0,
+        )
+
+        // 4. Round-trip Jost -> Lato -> Inter -> Jost keeping the pinned anchor restores exact original Jost scroll spot
+        val roundTripInter = resolveContinuousScrollTarget(parsed, interPaginated, interMetrics, page1Anchor)
+        assertTrue(roundTripInter.pageIndex >= 0 && roundTripInter.scrollOffsetPx >= 0)
+        val roundTripJost = resolveContinuousScrollTarget(parsed, jostPaginated, jostMetrics, page1Anchor)
+        assertEquals(1, roundTripJost.pageIndex)
+        assertEquals(8, roundTripJost.scrollOffsetPx)
+
+        // 5. Image slice anchoring preserves offset on image
+        val imgPageIdx = jostPaginated.pages.indexOfFirst { p -> p.items.any { it is PageSlice.ImageSlice } }
+        assertTrue(imgPageIdx >= 0)
+        val imgSlice = jostPaginated.pages[imgPageIdx].items.first { it is PageSlice.ImageSlice }
+        val imgTopOffset = jostMetrics[imgPageIdx].topGapPx + (imgSlice.yPx - jostMetrics[imgPageIdx].trimTopPx) + 24
+        val imgAnchor = captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, imgPageIdx, imgTopOffset)
+        assertEquals(parsed.globalCharOffset(imgSlice.blockIndex, 0), imgAnchor.globalCharOffset)
+        val imgResolved = resolveContinuousScrollTarget(parsed, latoPaginated, latoMetrics, imgAnchor)
+        val resolvedSlice = latoPaginated.pages[imgResolved.pageIndex].items.first { it.blockIndex == imgSlice.blockIndex }
+        val expectedImgY = latoMetrics[imgResolved.pageIndex].topGapPx + (resolvedSlice.yPx - latoMetrics[imgResolved.pageIndex].trimTopPx) + 24
+        assertEquals(expectedImgY, imgResolved.scrollOffsetPx)
+
+        // 6. Cross-seam negative lineTopDeltaPx wraps cleanly into previous page without losing pixels
+        val boundaryAnchor = captureContinuousScrollAnchor(parsed, jostPaginated, jostMetrics, 1, 0)
+        val firstLineOnP1 = jostPaginated.pages[1].items.first() as PageSlice.TextSlice
+        assertEquals(
+            parsed.globalCharOffset(firstLineOnP1.blockIndex, firstLineOnP1.measuredParagraph.getLineCharStart(firstLineOnP1.firstLine)),
+            boundaryAnchor.globalCharOffset,
+        )
+        val crossSeamTarget = resolveContinuousScrollTarget(
+            parsed,
+            latoPaginated,
+            latoMetrics,
+            ContinuousScrollAnchor(globalCharOffset = boundaryAnchor.globalCharOffset, lineTopDeltaPx = 10_000),
+        )
+        assertEquals(0, crossSeamTarget.pageIndex)
+    }
+
+    @Test
+    fun `resolveContinuousScrollTarget preserves leading block offset when globalCharOffset is zero and lineTopDeltaPx is negative`() {
+        val leadingImageParsed = ParsedDocument.create(
+            docId = "leading-image",
+            title = "Leading Image",
+            author = null,
+            blocks = listOf(
+                DocBlock.ImageBlock(
+                    src = "hero.png",
+                    localPath = null,
+                    alt = "Hero",
+                    intrinsicWidth = 480,
+                    intrinsicHeight = 320,
+                ),
+                DocBlock.Paragraph(RichText.plain("Following body paragraph text for pagination.")),
+            ),
+        )
+        val engine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.50f))
+        val fmt = ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.4f, verticalMarginDp = 16)
+        val paginated = engine.paginate(leadingImageParsed, 540, 820, fmt, density = 1.5f, scaledDensity = 1.5f)
+        val firstY = paginated.pages.firstOrNull()?.items?.minOfOrNull { it.yPx }
+        val trim = computeContinuousScrollPage0CutoutTrimPx(paginated.layoutMetrics.outerVerticalMarginPx, 24, firstY)
+        val metrics = computeContinuousScrollPageMetrics(
+            pages = paginated.pages,
+            outerVerticalMarginPx = paginated.layoutMetrics.outerVerticalMarginPx,
+            paragraphGapPx = 23,
+            effectiveScrollTopCutoutPx = trim,
+        )
+
+        val imgSlice = paginated.pages[0].items.first { it is PageSlice.ImageSlice }
+        val scrollDownIntoHeroPx = (metrics[0].topGapPx + (imgSlice.yPx - metrics[0].trimTopPx) + 72)
+            .coerceAtLeast(1)
+        val captured = captureContinuousScrollAnchor(
+            parsed = leadingImageParsed,
+            paginated = paginated,
+            pageMetrics = metrics,
+            firstVisibleItemIndex = 0,
+            firstVisibleItemScrollOffsetPx = scrollDownIntoHeroPx,
+        )
+        assertEquals(0, captured.globalCharOffset)
+        assertTrue("Expected negative lineTopDeltaPx inside scrolled leading image, got $captured", captured.lineTopDeltaPx < 0)
+
+        val restored = resolveContinuousScrollTarget(leadingImageParsed, paginated, metrics, captured)
+        assertEquals(ContinuousScrollTarget(pageIndex = 0, scrollOffsetPx = scrollDownIntoHeroPx), restored)
+        assertEquals(
+            ContinuousScrollTarget(pageIndex = 0, scrollOffsetPx = 0),
+            resolveContinuousScrollTarget(leadingImageParsed, paginated, metrics, ContinuousScrollAnchor(0, 0)),
+        )
+    }
+
+    @Test
+    fun `resolveContinuousScrollTarget wraps past empty PageBreak page and anchors multi-page table slices by row`() {
+        // 1. Empty PageBreak page (totalItemHeightPx == 0) must be skipped when forward seam wraps
+        val p0Text = "Page zero paragraph text for seam wrapping test across multiple lines on narrow Kompakt width."
+        val p2Text = "Page two paragraph text after an empty page break so forward seam jump lands cleanly."
+        val pageBreakDoc = ParsedDocument.create(
+            docId = "pagebreak-wrap",
+            title = "Wrap",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain(p0Text)),
+                DocBlock.Paragraph(RichText.plain(p2Text)),
+            ),
+        )
+        val measurer = DeterministicTestMeasurer(averageCharWidthFactor = 0.50f)
+        val measureStyle = com.epod.reader.engine.BlockTextStyle(
+            fontFamily = com.epod.reader.engine.ReaderFontFamily.SANS,
+            textSizePx = 24f,
+            lineHeightMultiplier = 1.25f,
+        )
+        val fakeParagraph = measurer.measure(
+            com.epod.reader.engine.MeasureRequest(RichText.plain(p0Text), measureStyle, maxWidthPx = 400),
+        )
+        val fakeParagraph2 = measurer.measure(
+            com.epod.reader.engine.MeasureRequest(RichText.plain(p2Text), measureStyle, maxWidthPx = 400),
+        )
+        val p0Slice = PageSlice.TextSlice(
+            blockIndex = 0,
+            xPx = 10,
+            yPx = 20,
+            widthPx = 400,
+            heightPx = fakeParagraph.totalHeightPx,
+            measuredParagraph = fakeParagraph,
+            firstLine = 0,
+            lastLine = fakeParagraph.lineCount - 1,
+            plainTextSlice = p0Text,
+        )
+        val p2Slice = PageSlice.TextSlice(
+            blockIndex = 1,
+            xPx = 10,
+            yPx = 20,
+            widthPx = 400,
+            heightPx = fakeParagraph2.totalHeightPx,
+            measuredParagraph = fakeParagraph2,
+            firstLine = 0,
+            lastLine = fakeParagraph2.lineCount - 1,
+            plainTextSlice = p2Text,
+        )
+        val p0End = pageBreakDoc.globalCharOffset(1, 0)
+        val gapPaginated = PaginatedDocument(
+            docId = pageBreakDoc.docId,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = listOf(p0Slice),
+                    startCharOffset = 0,
+                    endCharOffset = p0End,
+                    contentBottomPx = 20 + fakeParagraph.totalHeightPx + 20,
+                    activeChapterTitle = null,
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 1,
+                    items = emptyList(),
+                    startCharOffset = p0End,
+                    endCharOffset = p0End,
+                    contentBottomPx = 0,
+                    activeChapterTitle = null,
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 2,
+                    items = listOf(p2Slice),
+                    startCharOffset = p0End,
+                    endCharOffset = pageBreakDoc.totalChars,
+                    contentBottomPx = 20 + fakeParagraph2.totalHeightPx + 20,
+                    activeChapterTitle = null,
+                    isFinalPage = true,
+                ),
+            ),
+            totalChars = pageBreakDoc.totalChars,
+        )
+        val gapMetrics = computeContinuousScrollPageMetrics(
+            pages = gapPaginated.pages,
+            outerVerticalMarginPx = 20,
+            paragraphGapPx = 16,
+        )
+        assertEquals(0, gapMetrics[1].totalItemHeightPx)
+        val wrapped = resolveContinuousScrollTarget(
+            parsed = pageBreakDoc,
+            paginated = gapPaginated,
+            pageMetrics = gapMetrics,
+            anchor = ContinuousScrollAnchor(globalCharOffset = 12, lineTopDeltaPx = -300),
+        )
+        assertEquals(2, wrapped.pageIndex)
+        assertTrue("Expected positive offset on page 2 after skipping empty page 1, got $wrapped", wrapped.scrollOffsetPx > 0)
+
+        // 2. Multi-page TableSlice preserves row position on continuation slice instead of snapping to slice 0
+        val tableRows = (0 until 18).map { r ->
+            com.epod.reader.engine.TableRow(
+                cells = listOf(
+                    com.epod.reader.engine.TableCell(RichText.plain("Key_$r")),
+                    com.epod.reader.engine.TableCell(RichText.plain("Value for row $r with enough words to fill cell")),
+                ),
+                isHeaderRow = (r == 0),
+            )
+        }
+        val tableDoc = ParsedDocument.create(
+            docId = "multipage-table",
+            title = "Table Article",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Lead intro paragraph before a long multi-page data table.")),
+                DocBlock.TableBlock(
+                    caption = null,
+                    rows = tableRows,
+                    columnCount = 2,
+                    columnAlignments = listOf(
+                        com.epod.reader.engine.TableColumnAlign.START,
+                        com.epod.reader.engine.TableColumnAlign.START,
+                    ),
+                    hasExplicitHeader = true,
+                ),
+                DocBlock.Paragraph(RichText.plain("Closing paragraph below table.")),
+            ),
+        )
+        val tableEngine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.54f))
+        val denseTableEngine = PageLayoutEngine(DeterministicTestMeasurer(averageCharWidthFactor = 0.46f))
+        val looseTablePag = tableEngine.paginate(
+            tableDoc,
+            520,
+            520,
+            ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.5f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val denseTablePag = denseTableEngine.paginate(
+            tableDoc,
+            520,
+            520,
+            ReaderFormatting(fontId = "lato", fontSizeSp = 18, lineHeightMultiplier = 1.15f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = true,
+        )
+        val tablePages = looseTablePag.pages.filter { p -> p.items.any { it is PageSlice.TableSlice } }
+        assertTrue("Expected multi-page TableSlice in loose layout (found ${tablePages.size})", tablePages.size >= 2)
+        val contPage = tablePages[1]
+        val contSlice = contPage.items.first { it is PageSlice.TableSlice } as PageSlice.TableSlice
+        val looseTableMetrics = computeContinuousScrollPageMetrics(looseTablePag.pages, looseTablePag.layoutMetrics.outerVerticalMarginPx, 22)
+        val denseTableMetrics = computeContinuousScrollPageMetrics(denseTablePag.pages, denseTablePag.layoutMetrics.outerVerticalMarginPx, 18)
+
+        val targetDataRow = contSlice.rows.first { !it.isRepeatedHeader }
+        val scrollAtContRow = (looseTableMetrics[contPage.pageIndex].topGapPx + (contSlice.yPx + targetDataRow.yOffsetPx - looseTableMetrics[contPage.pageIndex].trimTopPx) + 6)
+            .coerceAtLeast(1)
+        val tableAnchor = captureContinuousScrollAnchor(
+            parsed = tableDoc,
+            paginated = looseTablePag,
+            pageMetrics = looseTableMetrics,
+            firstVisibleItemIndex = contPage.pageIndex,
+            firstVisibleItemScrollOffsetPx = scrollAtContRow,
+        )
+        val expectedRowLocalStart = (tableDoc.blocks[1] as DocBlock.TableBlock).charOffsetForCell(targetDataRow.sourceRowIndex, 0, 0)
+        assertTrue(tableAnchor.globalCharOffset >= tableDoc.globalCharOffset(1, expectedRowLocalStart))
+
+        val restoredTable = resolveContinuousScrollTarget(tableDoc, denseTablePag, denseTableMetrics, tableAnchor)
+        val expectedDensePageIdx = denseTablePag.pages.indexOfFirst { p ->
+            p.items.any { it is PageSlice.TableSlice && it.rows.any { row -> !row.isRepeatedHeader && row.sourceRowIndex == targetDataRow.sourceRowIndex } }
+        }
+        assertEquals(expectedDensePageIdx, restoredTable.pageIndex)
+        val expectedDenseSlice = denseTablePag.pages[expectedDensePageIdx].items.first { it is PageSlice.TableSlice } as PageSlice.TableSlice
+        val expectedDenseRow = expectedDenseSlice.rows.first { !it.isRepeatedHeader && it.sourceRowIndex == targetDataRow.sourceRowIndex }
+        val expectedDenseY = denseTableMetrics[expectedDensePageIdx].topGapPx + (expectedDenseSlice.yPx + expectedDenseRow.yOffsetPx - denseTableMetrics[expectedDensePageIdx].trimTopPx) + 6
+        assertEquals(expectedDenseY, restoredTable.scrollOffsetPx)
     }
 }

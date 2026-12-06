@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.ResourceFont
 import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.ui.components.shouldShowCompactFontWeightToggle
 import com.epod.eink.ui.theme.buildEInkTypography
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -953,6 +954,51 @@ class OpenTypeTableSnifferAndCatalogTest {
         ).single()
         // EInkFontCategory.entries order is SERIF, SANS, MONO -> SANS beats MONO
         assertEquals(EInkFontCategory.SANS, tieNoRegularUpright.category)
+    }
+
+    @Test
+    fun platformSlotComposeFont_keysSlotAndFileStampAndWeightToggleFollowsSupportsMedium() {
+        val baseSlot = ResolvedFontSlot(
+            slotWeight = 700,
+            isItalic = false,
+            resId = 123,
+            variationWeight = 700,
+            opticalSize = 15f,
+            slant = null,
+        )
+        val sameSlotA = PlatformSlotComposeFont(slot = baseSlot, fileStamp = 10L, preloadedTypeface = null)
+        val sameSlotB = PlatformSlotComposeFont(slot = baseSlot.copy(), fileStamp = 10L, preloadedTypeface = Typeface.DEFAULT_BOLD)
+        val differentStamp = PlatformSlotComposeFont(slot = baseSlot, fileStamp = 11L, preloadedTypeface = null)
+        val italicSlot = PlatformSlotComposeFont(
+            slot = baseSlot.copy(isItalic = true),
+            fileStamp = 10L,
+            preloadedTypeface = null,
+        )
+        val mediumSlot = PlatformSlotComposeFont(
+            slot = baseSlot.copy(slotWeight = 500, variationWeight = 500),
+            fileStamp = 10L,
+            preloadedTypeface = null,
+        )
+
+        assertEquals(sameSlotA, sameSlotB)
+        assertEquals(sameSlotA.hashCode(), sameSlotB.hashCode())
+        assertFalse(sameSlotA == differentStamp)
+        assertFalse(sameSlotA == italicSlot)
+        assertFalse(sameSlotA == mediumSlot)
+        assertEquals(FontWeight.Bold, sameSlotA.weight)
+        assertEquals(FontStyle.Normal, sameSlotA.style)
+        assertEquals(FontWeight.Bold, italicSlot.weight)
+        assertEquals(FontStyle.Italic, italicSlot.style)
+        assertEquals(FontWeight.Medium, mediumSlot.weight)
+
+        val expectToggleIds = setOf("bitter", "literata", "vollkorn", "inter", "jost", "system_sans")
+        for (font in EInkFontCatalog.bundledFonts) {
+            assertEquals(
+                "Unexpected weight-toggle visibility for ${font.id}",
+                font.id in expectToggleIds,
+                shouldShowCompactFontWeightToggle(font),
+            )
+        }
     }
 
     private data class RawNameRecord(

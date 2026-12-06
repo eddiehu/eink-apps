@@ -1363,6 +1363,7 @@ private fun HomeInlineActionsPreviewHost(
             peekCachedCover = { null },
             loadCoverBitmap = { null },
             inlineActionState = inlineActionState,
+            nowMsProvider = { previewNowMs },
         )
     }
 }

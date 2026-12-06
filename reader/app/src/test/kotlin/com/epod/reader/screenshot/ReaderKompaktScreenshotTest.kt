@@ -8,14 +8,38 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.prewarmComposeFontFamily
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.engine.AndroidStaticLayoutMeasurer
+import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RichText
+import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
@@ -46,6 +70,7 @@ import com.epod.reader.ui.screens.HomeLaterInlineActionsSepiaKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
+import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
 import com.epod.reader.ui.screens.ReaderTableViewerDayEInkPreview
@@ -329,6 +354,269 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun homeArchiveInlineActionsLargeUiFontKompakt() = captureFullScreen {
         HomeArchiveInlineActionsLargeUiFontKompaktPreview()
+    }
+
+    @Test
+    fun continuousScroll_repaginationPreservesScrollPositionAcrossDenseReflowAndExplicitJumpResets() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val docEntity = ReaderDocumentEntity(
+            id = "continuous-scroll-reflow",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Continuous Scroll Font Switch Article",
+        )
+        val rawParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..24).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain(
+                        "Section $idx demonstrates continuous scroll anchoring across font switches between tall variable Jost and compact static Lato without jumping back to the very top of the article.",
+                    ),
+                )
+            },
+        )
+        val parsed = rawParsed.withArticleHeader(docEntity.title, "Author · 5 min read")
+
+        var formatting by mutableStateOf(
+            ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.6f),
+        )
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var currentPage by mutableIntStateOf(0)
+        var jumpSeq by mutableLongStateOf(0L)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = currentPage,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    readerJumpSeq = jumpSeq,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        val next = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                            enableWideTableHorizontalScroll = true,
+                        )
+                        val anchoredChar = paginated?.pages?.getOrNull(currentPage)?.startCharOffset ?: 0
+                        paginated = next
+                        currentPage = next.pageIndexForCharOffset(anchoredChar)
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onScrollPageChanged = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val initialJostPages = paginated!!.pageCount
+        org.junit.Assert.assertTrue("Expected multi-page Jost layout", initialJostPages >= 3)
+
+        fun progressValue(): Float {
+            val node = composeRule.onNode(
+                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+            ).fetchSemanticsNode()
+            return node.config[SemanticsProperties.ProgressBarRangeInfo].current
+        }
+
+        fun verticalScrollValue(): Float {
+            val node = composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode()
+            return node.config[SemanticsProperties.VerticalScrollAxisRange].value()
+        }
+
+        // Scroll partway down inside Jost (around Page 1 / lower Page 0)
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + (bottom - top) * 0.15f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        val jostProgress = progressValue()
+        val jostScrollAxis = verticalScrollValue()
+        org.junit.Assert.assertTrue("Expected scrolled progress > 0 after swipe (was $jostProgress)", jostProgress > 0.05f)
+        org.junit.Assert.assertTrue("Expected non-zero scroll axis after swipe (was $jostScrollAxis)", jostScrollAxis > 0f)
+
+        // Switch to denser Lato layout -> must NOT jump to top (0, 0) even if currentPage drops toward 0
+        formatting = formatting.copy(fontId = "lato", lineHeightMultiplier = 1.1f)
+        composeRule.waitForIdle()
+        org.junit.Assert.assertTrue(
+            "Expected denser Lato pageCount (${paginated!!.pageCount}) < Jost ($initialJostPages)",
+            paginated!!.pageCount < initialJostPages,
+        )
+        val latoProgress = progressValue()
+        val latoScrollAxis = verticalScrollValue()
+        org.junit.Assert.assertTrue("Expected Lato switch to preserve progress > 0 (was $latoProgress)", latoProgress > 0.03f)
+        org.junit.Assert.assertTrue("Expected Lato switch not to snap scroll to 0 (was $latoScrollAxis)", latoScrollAxis > 0f)
+
+        // Round-trip back to Jost without user scrolling must stay near original Jost scroll axis
+        formatting = formatting.copy(fontId = "jost", lineHeightMultiplier = 1.6f)
+        composeRule.waitForIdle()
+        val restoredJostScrollAxis = verticalScrollValue()
+        org.junit.Assert.assertTrue(
+            "Expected round-trip Jost scroll axis ($restoredJostScrollAxis) close to $jostScrollAxis",
+            kotlin.math.abs(restoredJostScrollAxis - jostScrollAxis) < 0.25f * jostScrollAxis.coerceAtLeast(1f) ||
+                kotlin.math.abs(restoredJostScrollAxis - jostScrollAxis) < 1f,
+        )
+
+        // Explicit jump to Page 0 resets scroll cleanly to top (0f)
+        currentPage = 0
+        jumpSeq += 1L
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals(0f, verticalScrollValue(), 0.01f)
+    }
+
+    @Test
+    fun continuousScroll_contentStampReplacementResetsScrollWithoutJumpSeq() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val docEntity = ReaderDocumentEntity(
+            id = "feed-fetch-full-scroll",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Snippet Before Full Fetch",
+        )
+        val snippetParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..16).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain("Feed snippet paragraph $idx with enough length to span multiple continuous pages."),
+                )
+            },
+        ).withArticleHeader(docEntity.title, "Author · 2 min read")
+        val fullParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..24).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain("Fetched full article body paragraph $idx replacing the initial feed teaser completely."),
+                )
+            },
+        ).withArticleHeader(docEntity.title, "Author · 6 min read")
+
+        var parsed by mutableStateOf(snippetParsed)
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var currentPage by mutableIntStateOf(0)
+        val formatting = ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.5f)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = currentPage,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    readerJumpSeq = 0L,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        paginated = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                            enableWideTableHorizontalScroll = true,
+                        )
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onScrollPageChanged = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + (bottom - top) * 0.15f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        val beforeAxis = composeRule.onNode(hasScrollToIndexAction())
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        org.junit.Assert.assertTrue("Expected scrolled position before full-article fetch", beforeAxis > 0f)
+
+        // Simulate onFetchFullArticle: same docId & readerJumpSeq=0L, new parsedDocument + currentPage=0
+        val oldStamp = paginated!!.contentStamp
+        currentPage = 0
+        parsed = fullParsed
+        composeRule.waitForIdle()
+        org.junit.Assert.assertNotEquals("Expected contentStamp to change on full-article replacement", oldStamp, paginated!!.contentStamp)
+        val afterAxis = composeRule.onNode(hasScrollToIndexAction())
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        org.junit.Assert.assertEquals(0f, afterAxis, 0.01f)
     }
 
     private companion object {

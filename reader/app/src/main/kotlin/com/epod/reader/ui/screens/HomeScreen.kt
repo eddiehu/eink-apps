@@ -187,6 +187,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
+    nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -313,15 +314,16 @@ fun HomeScreen(
         HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
     }
 
-    var relativeTimeNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val latestNowMsProvider by rememberUpdatedState(nowMsProvider)
+    var relativeTimeNowMs by remember { mutableLongStateOf(nowMsProvider()) }
     LaunchedEffect(lifecycleOwner, isScreenInteractive) {
         if (!isScreenInteractive) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            relativeTimeNowMs = System.currentTimeMillis()
+            relativeTimeNowMs = latestNowMsProvider()
         }
     }
     LaunchedEffect(selectedTab, feedFilter, articleFilter, activePage, isTabSyncing) {
-        relativeTimeNowMs = System.currentTimeMillis()
+        relativeTimeNowMs = latestNowMsProvider()
     }
 
     val pickerState = rememberEInkPickerState()

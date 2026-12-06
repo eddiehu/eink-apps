@@ -1,7 +1,6 @@
 package com.epod.eink.ui.font
 
 import android.content.Context
-import android.content.res.Resources
 import android.graphics.Typeface
 import android.graphics.fonts.Font as PlatformFont
 import android.graphics.fonts.FontFamily as PlatformFontFamily
@@ -16,8 +15,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.AndroidFont
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
@@ -316,7 +317,7 @@ private fun buildUncachedComposeFontFamily(
     is EInkFontSource.VariableResources -> {
         if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val appCtx = context.applicationContext ?: context
-            buildVariableResourceComposeFontFamily(appCtx.resources, source, effective)
+            buildVariableResourceComposeFontFamily(appCtx, source, effective)
                 ?.let { return it }
         }
         val slots = resolveVariableResourceSlots(source, effective)
@@ -325,7 +326,8 @@ private fun buildUncachedComposeFontFamily(
 
     is EInkFontSource.CustomFiles -> {
         if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            buildCustomComposeFontFamily(source, effective)
+            val appCtx = context.applicationContext ?: context
+            buildCustomComposeFontFamily(appCtx, source, effective)
                 ?.let { return it }
         }
         val slots = resolveCustomFileSlots(source, effective, requireExistingFiles = false)
@@ -587,52 +589,116 @@ private fun toComposeFileFont(slot: ResolvedFontSlot): Font {
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.Q)
-private fun buildVariableResourceComposeFontFamily(
-    resources: Resources,
-    src: EInkFontSource.VariableResources,
-    effectiveWeight: EInkFontWeight,
-): FontFamily? = runCatching {
-    val slots = resolveVariableResourceSlots(src, effectiveWeight)
-    val platformFonts = slots.map { slot ->
-        val slant = if (slot.isItalic) {
-            PlatformFontStyle.FONT_SLANT_ITALIC
+@OptIn(ExperimentalTextApi::class)
+internal class PlatformSlotComposeFont(
+    val slot: ResolvedFontSlot,
+    val fileStamp: Long = 0L,
+    private val preloadedTypeface: Typeface? = null,
+) : AndroidFont(FontLoadingStrategy.Blocking, PlatformSlotTypefaceLoader, FontVariation.Settings()) {
+    override val weight: FontWeight = FontWeight(slot.slotWeight)
+    override val style: FontStyle = if (slot.isItalic) FontStyle.Italic else FontStyle.Normal
+
+    internal fun resolveTypeface(context: Context): Typeface? =
+        preloadedTypeface ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            buildPlatformSlotTypeface(context, slot)
         } else {
-            PlatformFontStyle.FONT_SLANT_UPRIGHT
+            null
         }
-        val builder = PlatformFont.Builder(resources, slot.resId)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PlatformSlotComposeFont) return false
+        return slot == other.slot && fileStamp == other.fileStamp
+    }
+
+    override fun hashCode(): Int {
+        var result = slot.hashCode()
+        result = 31 * result + fileStamp.hashCode()
+        return result
+    }
+}
+
+private object PlatformSlotTypefaceLoader : AndroidFont.TypefaceLoader {
+    override fun loadBlocking(context: Context, font: AndroidFont): Typeface? =
+        (font as? PlatformSlotComposeFont)?.resolveTypeface(context)
+
+    override suspend fun awaitLoad(context: Context, font: AndroidFont): Typeface? =
+        loadBlocking(context, font)
+}
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildPlatformSlotTypeface(
+    context: Context,
+    slot: ResolvedFontSlot,
+): Typeface? = runCatching {
+    val appCtx = context.applicationContext ?: context
+    val slant = if (slot.isItalic) {
+        PlatformFontStyle.FONT_SLANT_ITALIC
+    } else {
+        PlatformFontStyle.FONT_SLANT_UPRIGHT
+    }
+    if (slot.resId != 0) {
+        val builder = PlatformFont.Builder(appCtx.resources, slot.resId)
             .setWeight(slot.slotWeight)
             .setSlant(slant)
         slot.variationWeight?.let { w ->
             builder.setFontVariationSettings(buildFontVariationSettingsString(w, slot.opticalSize, slot.slant))
         }
-        builder.build()
+        val platformFont = builder.build()
+        Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(platformFont).build())
+            .setStyle(PlatformFontStyle(slot.slotWeight, slant))
+            .build()
+    } else {
+        val file = slot.file?.takeIf { it.isFile } ?: return@runCatching null
+        val platformFont = buildCustomPlatformFont(
+            file = file,
+            slotWeight = slot.slotWeight,
+            slant = slant,
+            variationWeight = slot.variationWeight,
+        )
+        Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(platformFont).build())
+            .setStyle(PlatformFontStyle(slot.slotWeight, slant))
+            .build()
     }
-    buildPlatformComposeFontFamily(platformFonts)
+}.getOrNull()
+
+@RequiresApi(Build.VERSION_CODES.Q)
+private fun buildVariableResourceComposeFontFamily(
+    context: Context,
+    src: EInkFontSource.VariableResources,
+    effectiveWeight: EInkFontWeight,
+): FontFamily? = runCatching {
+    val slots = resolveVariableResourceSlots(src, effectiveWeight)
+    val fonts = ArrayList<Font>(slots.size)
+    for (slot in slots) {
+        val preloaded = buildPlatformSlotTypeface(context, slot) ?: return@runCatching null
+        fonts += PlatformSlotComposeFont(
+            slot = slot,
+            preloadedTypeface = preloaded,
+        )
+    }
+    if (fonts.isEmpty()) null else FontFamily(fonts)
 }.getOrNull()
 
 @RequiresApi(Build.VERSION_CODES.Q)
 private fun buildCustomComposeFontFamily(
+    context: Context,
     src: EInkFontSource.CustomFiles,
     effectiveWeight: EInkFontWeight,
 ): FontFamily? = runCatching {
     if (!src.regularFile.isFile && src.mediumFile?.isFile != true) return@runCatching null
     val slots = resolveCustomFileSlots(src, effectiveWeight, requireExistingFiles = true)
     if (slots.isEmpty()) return@runCatching null
-    val platformFonts = slots.map { slot ->
-        val slant = if (slot.isItalic) {
-            PlatformFontStyle.FONT_SLANT_ITALIC
-        } else {
-            PlatformFontStyle.FONT_SLANT_UPRIGHT
-        }
-        buildCustomPlatformFont(
-            file = requireNotNull(slot.file),
-            slotWeight = slot.slotWeight,
-            slant = slant,
-            variationWeight = slot.variationWeight,
+    val fonts = ArrayList<Font>(slots.size)
+    for (slot in slots) {
+        val preloaded = buildPlatformSlotTypeface(context, slot) ?: continue
+        fonts += PlatformSlotComposeFont(
+            slot = slot,
+            fileStamp = src.fileStamp,
+            preloadedTypeface = preloaded,
         )
     }
-    buildPlatformComposeFontFamily(platformFonts)
+    if (fonts.isEmpty()) null else FontFamily(fonts)
 }.getOrNull()
 
 @RequiresApi(Build.VERSION_CODES.Q)
@@ -649,17 +715,6 @@ private fun buildCustomPlatformFont(
         builder.setFontVariationSettings(buildFontVariationSettingsString(variationWeight))
     }
     return builder.build()
-}
-
-@RequiresApi(Build.VERSION_CODES.Q)
-private fun buildPlatformComposeFontFamily(platformFonts: List<PlatformFont>): FontFamily? {
-    if (platformFonts.isEmpty()) return null
-    val familyBuilder = PlatformFontFamily.Builder(platformFonts[0])
-    for (i in 1 until platformFonts.size) {
-        familyBuilder.addFont(platformFonts[i])
-    }
-    val typeface = Typeface.CustomFallbackBuilder(familyBuilder.build()).build()
-    return FontFamily(typeface)
 }
 
 @OptIn(ExperimentalTextApi::class)

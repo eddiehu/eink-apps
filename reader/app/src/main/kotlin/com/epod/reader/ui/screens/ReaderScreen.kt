@@ -300,7 +300,7 @@ fun ReaderScreen(
             0,
             (activeContinuousPaginated.pageCount - 1).coerceAtLeast(0),
         )
-        key(activeContinuousPaginated.docId, isPaginated) {
+        key(activeContinuousPaginated.docId, activeContinuousPaginated.contentStamp, isPaginated) {
             rememberLazyListState(initialFirstVisibleItemIndex = initialContinuousPageIndex)
         }
     } else {
@@ -870,13 +870,41 @@ fun ReaderScreen(
                     else -> {
                         val activePaginated = checkNotNull(activeContinuousPaginated)
                         val listState = checkNotNull(continuousListState)
+                        var activeScrollAnchor by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
+                            mutableStateOf<ContinuousScrollAnchor?>(null)
+                        }
+                        var suppressAnchorCapture by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
+                            mutableStateOf(false)
+                        }
+                        var hasUserScrolledSinceRestore by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
+                            mutableStateOf(false)
+                        }
                         var lastReportedScrollPage by remember(activePaginated, isPaginated) {
                             mutableIntStateOf(-1)
                         }
-                        var lastHandledJumpSeq by remember(activePaginated, isPaginated) {
+                        var lastHandledJumpSeq by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
                             mutableLongStateOf(readerJumpSeq)
                         }
                         val latestCurrentPage by rememberUpdatedState(currentPage)
+                        val latestParsedDocument by rememberUpdatedState(parsedDocument)
+                        val latestContinuousPageMetrics by rememberUpdatedState(continuousPageMetrics)
+                        val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
                         val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
@@ -917,15 +945,34 @@ fun ReaderScreen(
 
                         LaunchedEffect(activePaginated, isPaginated) {
                             val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
-                            val target = latestCurrentPage.coerceIn(0, maxIdx)
-                            lastReportedScrollPage = target
-                            if (listState.firstVisibleItemIndex != target ||
-                                listState.firstVisibleItemScrollOffset != 0
-                            ) {
-                                listState.scrollToItem(target)
+                            if (latestReaderJumpSeq != lastHandledJumpSeq) {
+                                activeScrollAnchor = null
+                                lastHandledJumpSeq = latestReaderJumpSeq
                             }
+                            lastReportedScrollPage = latestCurrentPage.coerceIn(0, maxIdx)
+                            val anchor = activeScrollAnchor
+                            val parsed = latestParsedDocument
+                            val target = if (anchor != null && parsed != null) {
+                                resolveContinuousScrollTarget(
+                                    parsed = parsed,
+                                    paginated = activePaginated,
+                                    pageMetrics = latestContinuousPageMetrics,
+                                    anchor = anchor,
+                                )
+                            } else {
+                                ContinuousScrollTarget(
+                                    pageIndex = latestCurrentPage.coerceIn(0, maxIdx),
+                                    scrollOffsetPx = 0,
+                                )
+                            }
+                            if (listState.firstVisibleItemIndex != target.pageIndex ||
+                                listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
+                            ) {
+                                listState.scrollToItem(target.pageIndex, target.scrollOffsetPx)
+                            }
+                            hasUserScrolledSinceRestore = false
                             snapshotFlow {
-                                computeVisibleReaderPageIndex(
+                                val visiblePage = computeVisibleReaderPageIndex(
                                     visibleItems = listState.layoutInfo.visibleItemsInfo.map {
                                         VisiblePageItemBounds(index = it.index, offset = it.offset, size = it.size)
                                     },
@@ -934,9 +981,28 @@ fun ReaderScreen(
                                     canScrollForward = listState.canScrollForward,
                                     pageCount = activePaginated.pageCount,
                                 )
+                                Triple(
+                                    listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
+                                    listState.isScrollInProgress,
+                                    visiblePage,
+                                )
                             }
                                 .distinctUntilChanged()
-                                .collect { visiblePage ->
+                                .collect { (scrollPos, isScrolling, visiblePage) ->
+                                    if (isScrolling && !suppressAnchorCapture) {
+                                        hasUserScrolledSinceRestore = true
+                                    }
+                                    if (hasUserScrolledSinceRestore && !suppressAnchorCapture) {
+                                        latestParsedDocument?.let { curParsed ->
+                                            activeScrollAnchor = captureContinuousScrollAnchor(
+                                                parsed = curParsed,
+                                                paginated = activePaginated,
+                                                pageMetrics = latestContinuousPageMetrics,
+                                                firstVisibleItemIndex = scrollPos.first,
+                                                firstVisibleItemScrollOffsetPx = scrollPos.second,
+                                            )
+                                        }
+                                    }
                                     if (visiblePage != null && visiblePage != latestCurrentPage) {
                                         lastReportedScrollPage = visiblePage
                                         latestOnScrollPageChanged(visiblePage)
@@ -945,15 +1011,22 @@ fun ReaderScreen(
                         }
 
                         LaunchedEffect(currentPage, readerJumpSeq, activePaginated, isPaginated) {
+                            val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
+                            val target = currentPage.coerceIn(0, maxIdx)
                             val jumpTriggered = readerJumpSeq != lastHandledJumpSeq
-                            if ((currentPage != lastReportedScrollPage || jumpTriggered) &&
+                            if ((target != lastReportedScrollPage || jumpTriggered) &&
                                 (!listState.isScrollInProgress || jumpTriggered)
                             ) {
-                                val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
-                                val target = currentPage.coerceIn(0, maxIdx)
+                                activeScrollAnchor = null
+                                hasUserScrolledSinceRestore = false
                                 lastReportedScrollPage = target
                                 lastHandledJumpSeq = readerJumpSeq
-                                listState.scrollToItem(target)
+                                suppressAnchorCapture = true
+                                try {
+                                    listState.scrollToItem(target)
+                                } finally {
+                                    suppressAnchorCapture = false
+                                }
                             }
                         }
 

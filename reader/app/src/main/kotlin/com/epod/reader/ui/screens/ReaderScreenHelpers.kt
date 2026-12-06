@@ -14,12 +14,15 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
+import com.epod.reader.engine.charLength
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
@@ -429,6 +432,264 @@ internal fun computeContinuousScrollPageMetrics(
                 contentHeightPx = contentHeightPx,
             )
         }
+    }
+}
+
+internal data class ContinuousScrollAnchor(
+    val globalCharOffset: Int,
+    val lineTopDeltaPx: Int = 0,
+)
+
+internal data class ContinuousScrollTarget(
+    val pageIndex: Int,
+    val scrollOffsetPx: Int,
+)
+
+internal fun captureContinuousScrollAnchor(
+    parsed: ParsedDocument,
+    paginated: PaginatedDocument,
+    pageMetrics: List<ContinuousScrollPageMetrics>,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+): ContinuousScrollAnchor {
+    if (paginated.pages.isEmpty() || pageMetrics.size != paginated.pages.size) {
+        return ContinuousScrollAnchor(0, 0)
+    }
+    if (firstVisibleItemIndex <= 0 && firstVisibleItemScrollOffsetPx <= 0) {
+        return ContinuousScrollAnchor(0, 0)
+    }
+    val safeTotalChars = parsed.totalChars.coerceAtLeast(0)
+    if (firstVisibleItemIndex >= paginated.pages.size) {
+        return ContinuousScrollAnchor(safeTotalChars, 0)
+    }
+    val pageIdx = firstVisibleItemIndex.coerceIn(0, paginated.pages.lastIndex)
+    val page = paginated.pages[pageIdx]
+    val metrics = pageMetrics[pageIdx]
+    if (page.items.isEmpty()) {
+        return ContinuousScrollAnchor(page.startCharOffset.coerceIn(0, safeTotalChars), 0)
+    }
+    val scrollYInItem = firstVisibleItemScrollOffsetPx
+        .coerceIn(0, (metrics.totalItemHeightPx - 1).coerceAtLeast(0))
+    val anchorPageY = (scrollYInItem - metrics.topGapPx) + metrics.trimTopPx
+    val slice = page.items.firstOrNull { it.yPx + it.heightPx > anchorPageY } ?: page.items.last()
+    if (slice is PageSlice.TextSlice) {
+        val measured = slice.measuredParagraph
+        val maxLineIdx = (measured.lineCount - 1).coerceAtLeast(0)
+        val sliceFirstLine = slice.firstLine.coerceIn(0, maxLineIdx)
+        val sliceLastLine = slice.lastLine.coerceIn(sliceFirstLine, maxLineIdx)
+        val baseTop = measured.getLineTop(sliceFirstLine)
+        var chosenLine = sliceLastLine
+        for (line in sliceFirstLine..sliceLastLine) {
+            val linePageBottom = slice.yPx + (measured.getLineBottom(line) - baseTop)
+            if (linePageBottom > anchorPageY) {
+                chosenLine = line
+                break
+            }
+        }
+        val linePageTop = slice.yPx + (measured.getLineTop(chosenLine) - baseTop)
+        val linePageBottom = slice.yPx + (measured.getLineBottom(chosenLine) - baseTop)
+        val lineHeight = (linePageBottom - linePageTop).coerceAtLeast(1)
+        val lineItemLocalY = metrics.topGapPx + (linePageTop - metrics.trimTopPx)
+        val maxDelta = maxOf(metrics.totalItemHeightPx, lineHeight)
+        val delta = (lineItemLocalY - scrollYInItem).coerceIn(-lineHeight, maxDelta)
+        val localChar = measured.getLineCharStart(chosenLine)
+        val globalChar = parsed.globalCharOffset(slice.blockIndex, localChar)
+        return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
+    }
+    if (slice is PageSlice.TableSlice && slice.rows.isNotEmpty()) {
+        val tableBlock = parsed.blocks.getOrNull(slice.blockIndex) as? DocBlock.TableBlock
+        val dataRows = slice.rows.filterNot { it.isRepeatedHeader }.ifEmpty { slice.rows }
+        val firstRowPageTop = slice.yPx + dataRows.first().yOffsetPx
+        if (!slice.isContinuation && slice.captionMeasured != null && anchorPageY < firstRowPageTop) {
+            val capPageTop = slice.yPx + slice.captionOffsetYPx
+            val capHeight = slice.captionHeightPx.coerceAtLeast(1)
+            val capItemLocalY = metrics.topGapPx + (capPageTop - metrics.trimTopPx)
+            val maxDelta = maxOf(metrics.totalItemHeightPx, capHeight)
+            val delta = (capItemLocalY - scrollYInItem).coerceIn(-capHeight, maxDelta)
+            val localChar = tableBlock?.charOffsetForCell(-2, 0, 0) ?: 0
+            val globalChar = parsed.globalCharOffset(slice.blockIndex, localChar)
+            return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
+        }
+        val chosenRow = dataRows.firstOrNull { row ->
+            slice.yPx + row.yOffsetPx + row.heightPx > anchorPageY
+        } ?: dataRows.last()
+        val rowPageTop = slice.yPx + chosenRow.yOffsetPx
+        val rowHeight = chosenRow.heightPx.coerceAtLeast(1)
+        val rowItemLocalY = metrics.topGapPx + (rowPageTop - metrics.trimTopPx)
+        val maxDelta = maxOf(metrics.totalItemHeightPx, rowHeight)
+        val delta = (rowItemLocalY - scrollYInItem).coerceIn(-rowHeight, maxDelta)
+        val localChar = if (tableBlock != null) {
+            val splitCell = if (chosenRow.isRowSplitContinuation) {
+                chosenRow.cells.firstOrNull { it.measured != null && it.lastLine >= it.firstLine }
+            } else {
+                null
+            }
+            if (splitCell != null) {
+                val measured = checkNotNull(splitCell.measured)
+                val lineIdx = splitCell.firstLine.coerceIn(0, (measured.lineCount - 1).coerceAtLeast(0))
+                tableBlock.charOffsetForCell(
+                    rowIndex = chosenRow.sourceRowIndex,
+                    cellIndex = splitCell.cellIndex,
+                    inCellOffset = measured.getLineCharStart(lineIdx),
+                )
+            } else {
+                tableBlock.charOffsetForCell(chosenRow.sourceRowIndex, 0, 0)
+            }
+        } else {
+            0
+        }
+        val globalChar = parsed.globalCharOffset(slice.blockIndex, localChar)
+        return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
+    }
+    val sliceItemLocalY = metrics.topGapPx + (slice.yPx - metrics.trimTopPx)
+    val sliceHeight = slice.heightPx.coerceAtLeast(1)
+    val maxDelta = maxOf(metrics.totalItemHeightPx, sliceHeight)
+    val delta = (sliceItemLocalY - scrollYInItem).coerceIn(-sliceHeight, maxDelta)
+    val globalChar = parsed.globalCharOffset(slice.blockIndex, 0)
+    return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
+}
+
+internal fun resolveContinuousScrollTarget(
+    parsed: ParsedDocument,
+    paginated: PaginatedDocument,
+    pageMetrics: List<ContinuousScrollPageMetrics>,
+    anchor: ContinuousScrollAnchor,
+): ContinuousScrollTarget {
+    if (paginated.pages.isEmpty() ||
+        pageMetrics.size != paginated.pages.size ||
+        (anchor.globalCharOffset <= 0 && anchor.lineTopDeltaPx == 0)
+    ) {
+        return ContinuousScrollTarget(0, 0)
+    }
+    val clampedCharOffset = anchor.globalCharOffset.coerceAtLeast(0)
+    val rawPageIdx = paginated.pageIndexForCharOffset(clampedCharOffset)
+        .coerceIn(0, paginated.pages.lastIndex)
+    val blockPos = parsed.findBlockAndLocalOffset(clampedCharOffset)
+    val candidatePages = buildList(3) {
+        add(rawPageIdx)
+        if (rawPageIdx + 1 <= paginated.pages.lastIndex) add(rawPageIdx + 1)
+        if (rawPageIdx - 1 >= 0) add(rawPageIdx - 1)
+    }
+
+    var exactMatch: Pair<Int, Int>? = null
+    var nearestBlockMatch: Pair<Int, Int>? = null
+    var bestBlockCharDistance = Int.MAX_VALUE
+
+    for (pIdx in candidatePages) {
+        val page = paginated.pages[pIdx]
+        val metrics = pageMetrics[pIdx]
+        if (page.items.isEmpty()) continue
+        for (slice in page.items) {
+            if (slice.blockIndex != blockPos.blockIndex) continue
+            if (slice is PageSlice.TextSlice) {
+                val measured = slice.measuredParagraph
+                val maxLineIdx = (measured.lineCount - 1).coerceAtLeast(0)
+                val firstLine = slice.firstLine.coerceIn(0, maxLineIdx)
+                val lastLine = slice.lastLine.coerceIn(firstLine, maxLineIdx)
+                val baseTop = measured.getLineTop(firstLine)
+                for (line in firstLine..lastLine) {
+                    val lineStart = measured.getLineCharStart(line)
+                    val lineEnd = measured.getLineCharEnd(line)
+                    val linePageTop = slice.yPx + (measured.getLineTop(line) - baseTop)
+                    val itemLocalY = metrics.topGapPx + (linePageTop - metrics.trimTopPx)
+                    if (blockPos.charOffset >= lineStart && blockPos.charOffset < lineEnd) {
+                        exactMatch = pIdx to itemLocalY
+                        break
+                    }
+                    val dist = when {
+                        blockPos.charOffset < lineStart -> lineStart - blockPos.charOffset
+                        blockPos.charOffset >= lineEnd -> (blockPos.charOffset - lineEnd) + 1
+                        else -> 0
+                    }
+                    if (dist < bestBlockCharDistance) {
+                        bestBlockCharDistance = dist
+                        nearestBlockMatch = pIdx to itemLocalY
+                    }
+                }
+                if (exactMatch != null) break
+            } else if (slice is PageSlice.TableSlice && slice.rows.isNotEmpty()) {
+                val tableBlock = parsed.blocks.getOrNull(slice.blockIndex) as? DocBlock.TableBlock
+                val captionLen = tableBlock?.caption?.plainText?.length ?: 0
+                if (tableBlock == null) {
+                    if (nearestBlockMatch == null) {
+                        val itemLocalY = metrics.topGapPx + (slice.yPx - metrics.trimTopPx)
+                        exactMatch = pIdx to itemLocalY
+                        break
+                    }
+                } else if (!slice.isContinuation && captionLen > 0 && blockPos.charOffset < captionLen) {
+                    val itemLocalY = metrics.topGapPx + ((slice.yPx + slice.captionOffsetYPx) - metrics.trimTopPx)
+                    exactMatch = pIdx to itemLocalY
+                    break
+                } else {
+                    val dataRows = slice.rows.filterNot { it.isRepeatedHeader }.ifEmpty { slice.rows }
+                    for (row in dataRows) {
+                        val rIdx = row.sourceRowIndex.coerceIn(0, (tableBlock.rows.size - 1).coerceAtLeast(0))
+                        val rStart = tableBlock.charOffsetForCell(rIdx, 0, 0)
+                        val rEnd = if (rIdx + 1 < tableBlock.rows.size) {
+                            tableBlock.charOffsetForCell(rIdx + 1, 0, 0)
+                        } else {
+                            tableBlock.charLength()
+                        }
+                        val rowPageTop = slice.yPx + row.yOffsetPx
+                        val itemLocalY = metrics.topGapPx + (rowPageTop - metrics.trimTopPx)
+                        if (blockPos.charOffset >= rStart && blockPos.charOffset < rEnd) {
+                            exactMatch = pIdx to itemLocalY
+                            break
+                        }
+                        val dist = when {
+                            blockPos.charOffset < rStart -> rStart - blockPos.charOffset
+                            blockPos.charOffset >= rEnd -> (blockPos.charOffset - rEnd) + 1
+                            else -> 0
+                        }
+                        if (dist < bestBlockCharDistance) {
+                            bestBlockCharDistance = dist
+                            nearestBlockMatch = pIdx to itemLocalY
+                        }
+                    }
+                    if (exactMatch != null) break
+                }
+            } else if (nearestBlockMatch == null) {
+                val itemLocalY = metrics.topGapPx + (slice.yPx - metrics.trimTopPx)
+                exactMatch = pIdx to itemLocalY
+                break
+            }
+        }
+        if (exactMatch != null) break
+    }
+
+    val matched = exactMatch ?: nearestBlockMatch
+    if (matched != null) {
+        var resolvedPage = matched.first
+        var desiredOffset = matched.second - anchor.lineTopDeltaPx
+        while (desiredOffset < 0 && resolvedPage > 0) {
+            resolvedPage--
+            desiredOffset += pageMetrics[resolvedPage].totalItemHeightPx
+        }
+        while (resolvedPage < paginated.pages.lastIndex &&
+            desiredOffset >= pageMetrics[resolvedPage].totalItemHeightPx
+        ) {
+            desiredOffset -= pageMetrics[resolvedPage].totalItemHeightPx
+            resolvedPage++
+        }
+        val maxScroll = (pageMetrics[resolvedPage].totalItemHeightPx - 1).coerceAtLeast(0)
+        return ContinuousScrollTarget(
+            pageIndex = resolvedPage,
+            scrollOffsetPx = desiredOffset.coerceIn(0, maxScroll),
+        )
+    }
+
+    val rawPage = paginated.pages[rawPageIdx]
+    val rawMetrics = pageMetrics[rawPageIdx]
+    val fallbackSlice = rawPage.items.firstOrNull { it.blockIndex >= blockPos.blockIndex }
+    return if (fallbackSlice != null) {
+        val sliceItemLocalY = rawMetrics.topGapPx + (fallbackSlice.yPx - rawMetrics.trimTopPx)
+        val maxScroll = (rawMetrics.totalItemHeightPx - 1).coerceAtLeast(0)
+        ContinuousScrollTarget(
+            pageIndex = rawPageIdx,
+            scrollOffsetPx = sliceItemLocalY.coerceIn(0, maxScroll),
+        )
+    } else {
+        ContinuousScrollTarget(rawPageIdx, 0)
     }
 }
 

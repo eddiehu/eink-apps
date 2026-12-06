@@ -341,6 +341,9 @@ fun EInkUiFontPickerScreen(
     }
 }
 
+internal fun shouldShowCompactFontWeightToggle(activeFont: EInkFontFamily): Boolean =
+    activeFont.supportsMedium
+
 /**
  * Compact in-place Reader font picker sheet (`FormattingSheet -> FONT`), wrapping content height
  * up to [maxSheetHeight] so live reading text remains visible above.
@@ -400,6 +403,7 @@ fun EInkCompactFontPickerSheet(
             FontPickerHeaderRow(
                 title = title,
                 weight = selection.weight,
+                showWeightToggle = shouldShowCompactFontWeightToggle(resolvedActiveFont),
                 onBack = onBack,
                 onToggleWeight = { nextWeight ->
                     onSelect(selection.copy(weight = nextWeight))

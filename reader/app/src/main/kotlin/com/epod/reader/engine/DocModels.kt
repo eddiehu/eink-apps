@@ -315,6 +315,28 @@ data class ParsedDocument(
             .coerceIn(0, totalChars)
     }
 
+    fun findBlockAndLocalOffset(globalCharOffset: Int): AnchorPosition {
+        if (blocks.isEmpty()) return AnchorPosition(0, 0)
+        val clamped = globalCharOffset.coerceIn(0, totalChars)
+        var lo = 0
+        var hi = blocks.lastIndex
+        var idx = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (blockStartOffsets[mid] <= clamped) {
+                idx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        while (idx > 0 && blocks[idx].charLength() == 0) {
+            idx--
+        }
+        val local = (clamped - blockStartOffsets[idx]).coerceIn(0, blocks[idx].charLength())
+        return AnchorPosition(idx, local)
+    }
+
     /**
      * Prepends a title + metadata + divider header for articles while deduplicating a matching
      * leading H1/H2 heading and shifting [toc] and footnote block indices to stay aligned.
