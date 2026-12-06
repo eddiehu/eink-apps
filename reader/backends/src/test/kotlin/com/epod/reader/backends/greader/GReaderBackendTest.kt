@@ -1132,4 +1132,96 @@ class GReaderBackendTest {
         )
         assertEquals(listOf("<p>TopUp</p>"), topUp.map { it.htmlContent })
     }
+
+    @Test
+    fun `syncFeed over 10k unread stores up to 20k IDs in extras and incremental skips churn for items 10001 to 12000`() = runTest {
+        val backend = GReaderBackend(
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            nowMs = { 1_704_067_500_000L },
+        )
+        val account = testAccount(token = "tok_12k")
+        val allHexIds = (1..12_000).map { it.toString(16).padStart(16, '0') }
+        val knownLocalSet = allHexIds.mapTo(HashSet(allHexIds.size)) { "${GReaderIdCodec.ITEM_PREFIX}$it" }
+
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.contains("subscription/list") -> MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}""")
+                    p.contains("stream/items/ids") && p.contains("xt=") -> {
+                        val pageIdx = request.requestUrl!!.queryParameter("c")?.removePrefix("p")?.toIntOrNull() ?: 0
+                        val start = pageIdx * 1_000
+                        val end = minOf(start + 1_000, allHexIds.size)
+                        val refs = (start until end).joinToString(",", "[", "]") { idx ->
+                            val hex = allHexIds[idx]
+                            val usec = (1_704_000_000L + idx) * 1_000_000L
+                            """{"id":"$hex","timestampUsec":"$usec"}"""
+                        }
+                        val cont = if (end < allHexIds.size) ""","continuation":"p${pageIdx + 1}"""" else ""
+                        MockResponse().setResponseCode(200).setBody("""{"itemRefs":$refs$cont}""")
+                    }
+                    p.contains("stream/items/ids") -> MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}""")
+                    p.contains("stream/items/contents") -> {
+                        val body = request.body.readUtf8()
+                        val ids = body.split("&")
+                            .filter { it.startsWith("i=") }
+                            .map { java.net.URLDecoder.decode(it.removePrefix("i="), "UTF-8") }
+                        val itemsJson = ids.joinToString(",", "[", "]") { cid ->
+                            """{"id":"$cid","title":"Item","summary":{"content":"<p>Body</p>"}}"""
+                        }
+                        MockResponse().setResponseCode(200).setBody("""{"items":$itemsJson}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        // 1. Bootstrap sync with knownLocal = emptySet() fetches all 12,000 unread items and stores all 12,000 in lastUnreadIds (<= 20,000 cap)
+        val boot = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+        )
+        assertEquals(12_000, boot.items.size)
+        val extras = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            com.epod.reader.backends.greader.GReaderTabSyncExtras.serializer(),
+            boot.updatedExtrasJson!!,
+        )
+        assertEquals(12_000, extras.lastUnreadIds.size)
+
+        // Drain bootstrap requests
+        val bootReqCount = serverRequestCount()
+        repeat(bootReqCount) { server.takeRequest() }
+
+        // 2. Incremental sync with watermark newer than all 12,000 items (2024-01-01T00:00:00Z = 1_704_067_200_000 ms > 1_704_012_000_000 ms)
+        // must send ZERO stream/items/contents requests both with knownLocalFeedRemoteIds populated and empty!
+        val incState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncWatermark = "2024-01-01T00:00:00Z",
+            backfillCompleted = true,
+            providerExtrasJson = boot.updatedExtrasJson,
+        )
+        val incKnown = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = incState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = knownLocalSet,
+        )
+        assertTrue(incKnown.items.isEmpty())
+        val incKnownReqs = List(serverRequestCount() - bootReqCount) { server.takeRequest().path!! }
+        assertTrue(incKnownReqs.none { it.contains("stream/items/contents") })
+
+        val incEmptyLocal = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = incState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = emptySet(),
+        )
+        assertTrue(incEmptyLocal.items.isEmpty())
+        val incEmptyReqs = List(serverRequestCount() - bootReqCount - incKnownReqs.size) { server.takeRequest().path!! }
+        assertTrue(incEmptyReqs.none { it.contains("stream/items/contents") })
+    }
 }

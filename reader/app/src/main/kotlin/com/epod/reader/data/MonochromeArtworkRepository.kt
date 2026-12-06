@@ -94,14 +94,11 @@ class MonochromeArtworkRepository(
                 val otherFullSibling = File(parent, "$strippedStem$otherFullSuffix")
                 val otherPreviewSibling = File(parent, "$strippedStem$otherPreviewSuffix")
                 when {
-                    requestedFile.name.endsWith(activeFullSuffix) && cache.isValidDiskFile(requestedFile) -> requestedFile
                     cache.isValidDiskFile(activeFullSibling) -> activeFullSibling
-                    requestedFile.name.endsWith(activePreviewSuffix) && cache.isValidDiskFile(requestedFile) ->
-                        requestedFile
                     cache.isValidDiskFile(activePreviewSibling) -> activePreviewSibling
-                    cache.isValidDiskFile(requestedFile) -> requestedFile
                     cache.isValidDiskFile(otherFullSibling) -> otherFullSibling
                     cache.isValidDiskFile(otherPreviewSibling) -> otherPreviewSibling
+                    cache.isValidDiskFile(requestedFile) -> requestedFile
                     else -> null
                 }
             } else {

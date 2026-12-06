@@ -9,6 +9,7 @@ import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BackendSyncResult
+import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
@@ -30,8 +31,11 @@ import com.epod.reader.testutil.testNormalizedDocument
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -39,6 +43,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -343,13 +348,23 @@ class SyncCoordinatorRssOfflineCacheTest {
             assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_361"), colorMode = false))
             assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
 
-            // 4. MODE_SWITCH to color mode -> prefetches color previews (.sm.color.png) & deletes mono siblings
+            // 4. MODE_SWITCH to color mode -> prefetches color previews (.sm.color.png), deletes mono siblings + .prefetch_mono_v1;
+            //    switching back Color -> Mono re-prefetches Mono previews + deletes Color marker & siblings!
             prefs.setNonEInkMode(true)
             harness.syncCoordinator.onColorModeChanged()
             advanceUntilIdle()
             assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = true))
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = false))
             assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = true).exists())
             assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
+
+            prefs.setNonEInkMode(false)
+            harness.syncCoordinator.onColorModeChanged()
+            advanceUntilIdle()
+            assertTrue(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = false))
+            assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(buildLocalDocId(acc, "doc_360"), colorMode = true))
+            assertTrue(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = false).exists())
+            assertFalse(harness.downloadManager.articleInlinePreviewImageFile(buildLocalDocId(acc, "doc_360"), imgUrl, colorMode = true).exists())
 
             // 5. Mid-flight disconnect cancels active Stage B prefetch cleanly without deadlock
             val prefetchStarted = CompletableDeferred<Unit>()
@@ -460,6 +475,323 @@ class SyncCoordinatorRssOfflineCacheTest {
             assertFalse(harness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
         } finally {
             bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun greaderStreamedSync_preservesIsFullTextFetchedFalseUntilManualUpgrade() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("greader_ft_parity").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val grAcc = AccountRecord(
+                id = AccountId("gr_ft"),
+                provider = ProviderType.GREADER,
+                displayLabel = "gr@example.com",
+                credentials = AuthCredentials.GReaderAuth(
+                    preset = GReaderPreset.FRESHRSS,
+                    serverBaseUrl = "https://gr.example.com",
+                    username = "gr",
+                    password = "pw",
+                    authToken = "tok",
+                ),
+            )
+            val remoteId = "tag:google.com,2005:reader/item/0000000000000001"
+            val localId = buildLocalDocId(grAcc, remoteId)
+            val feedBackend = FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = false,
+                    supportsRemoteProgressSync = false,
+                ),
+                feedDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = remoteId,
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "GReader Excerpt",
+                        htmlContent = "<p>Excerpt body</p>",
+                        isFullTextContent = false,
+                        publishedAtMs = now - 5_000L,
+                        addedAtMs = now - 5_000L,
+                        remoteUpdatedAtMs = now - 5_000L,
+                    ),
+                ),
+                fullArticleById = mutableMapOf(
+                    remoteId to com.epod.reader.backends.model.ExtractedArticleContent(
+                        htmlContent = "<article><p>Upgraded full text.</p></article>",
+                        wordCount = 150,
+                    ),
+                ),
+            )
+            val grProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.GREADER,
+                    displayName = "FreshRSS",
+                    supportedTabs = ProviderType.GREADER.supportedTabs,
+                    authSpec = AuthSpec.GReaderLogin(helperText = "GReader"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to feedBackend.capabilities),
+                ),
+                feed = feedBackend,
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(grAcc, TabSlot.FEED),
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(grProvider)),
+                nowMs = { now },
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true))
+            val streamed = harness.documentDao.getById(localId)!!
+            assertTrue(streamed.isDownloaded)
+            assertFalse("Streamed GReader excerpt must keep isFullTextFetched = false", streamed.isFullTextFetched)
+
+            // Subsequent remote full-text stream upgrades it to isFullTextFetched = true;
+            // later excerpt re-sync must NOT clear isFullTextFetched or overwrite disk full text
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = remoteId,
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "GReader Full Text",
+                    htmlContent = "<article><p>Upgraded full text.</p></article>",
+                    isFullTextContent = true,
+                    publishedAtMs = now - 5_000L,
+                    addedAtMs = now - 5_000L,
+                    remoteUpdatedAtMs = now - 2_000L,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = false))
+            val upgraded = harness.documentDao.getById(localId)!!
+            assertTrue(upgraded.isFullTextFetched)
+
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = remoteId,
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    title = "GReader Excerpt Updated",
+                    htmlContent = "<p>Excerpt 2</p>",
+                    isFullTextContent = false,
+                    publishedAtMs = now - 5_000L,
+                    addedAtMs = now - 5_000L,
+                    remoteUpdatedAtMs = now,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = false))
+            val after = harness.documentDao.getById(localId)!!
+            assertTrue(after.isFullTextFetched)
+            assertEquals("<article><p>Upgraded full text.</p></article>", harness.downloadManager.articleHtmlFile(localId).readText())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentFullTextAndMoveToLater_neverOverwrittenByOnHtmlChunkOrStageABackfill() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_race_guards").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_race")
+            val ftRemote = "race_ft"
+            val laterRemote = "race_later"
+            val ftLocal = buildLocalDocId(acc, ftRemote)
+            val laterLocal = buildLocalDocId(acc, laterRemote)
+
+            val seededDocs = listOf(
+                ReaderDocumentEntity(
+                    id = ftLocal,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = ftRemote,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Race FT",
+                    isSeen = false,
+                    isDownloaded = false,
+                    isFullTextFetched = false,
+                    feedPublishedAtMs = now - 10_000L,
+                    addedAtMs = now - 10_000L,
+                ),
+                ReaderDocumentEntity(
+                    id = laterLocal,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = laterRemote,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Race Later",
+                    isSeen = false,
+                    isDownloaded = false,
+                    isFullTextFetched = false,
+                    feedPublishedAtMs = now - 9_000L,
+                    addedAtMs = now - 9_000L,
+                ),
+            )
+            val docDao = InMemoryReaderDocumentDao(seededDocs)
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val rwBackend = FakeFeedBackend()
+            val rwProvider = FakeBackendRegistry.readwiseOnly(
+                rwBackend,
+                com.epod.reader.testutil.FakeLaterBackend(),
+                com.epod.reader.testutil.FakeBooksBackend(),
+            ).providerFor(ProviderType.READWISE)
+
+            val stageAFetchEntered = CompletableDeferred<Unit>()
+            val allowStageAFetchReturn = CompletableDeferred<Unit>()
+            val feedBackend = object : FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+                fullArticleById = mutableMapOf(
+                    ftRemote to com.epod.reader.backends.model.ExtractedArticleContent(
+                        htmlContent = "<article><p>Concurrent FT HTML</p></article>",
+                        wordCount = 100,
+                    ),
+                ),
+            ) {
+                override suspend fun fetchArticlesHtmlByIds(
+                    account: AccountRecord,
+                    remoteIds: List<String>,
+                ): List<NormalizedDocument> {
+                    fetchArticlesByIdsCalls.add(remoteIds)
+                    stageAFetchEntered.complete(Unit)
+                    allowStageAFetchReturn.await()
+                    return remoteIds.map { rid ->
+                        testNormalizedDocument(
+                            remoteId = rid,
+                            tabSlot = TabSlot.FEED,
+                            location = NormalizedArticleLocation.FEED,
+                            htmlContent = "<p>Stale Stage A excerpt for $rid</p>",
+                            isFullTextContent = false,
+                        )
+                    }
+                }
+            }
+            val laterBackend = com.epod.reader.testutil.FakeLaterBackend()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(acc, rwAcc),
+                        tabBindings = mapOf(
+                            TabSlot.FEED to acc.id,
+                            TabSlot.LATER to rwAcc.id,
+                        ),
+                    ),
+                ),
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false)),
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                backendRegistry = FakeBackendRegistry(
+                    listOf(
+                        feedbinProvider(feedBackend),
+                        FakeBackendProvider(
+                            descriptor = rwProvider.descriptor,
+                            feed = rwBackend,
+                            later = laterBackend,
+                            books = com.epod.reader.testutil.FakeBooksBackend(),
+                        ),
+                    ),
+                ),
+                nowMs = { now },
+            )
+
+            // 1. Stage A fetches in background while fetchAndStoreFullArticle and moveArticleToLater win concurrently!
+            coroutineScope {
+                val backfillJob: Job = launch {
+                    harness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+                }
+                stageAFetchEntered.await()
+                val ftRes = harness.syncCoordinator.fetchAndStoreFullArticle(ftLocal)!!
+                assertTrue(ftRes.isFullTextFetched)
+
+                // Move laterLocal to LATER and write Later HTML
+                harness.syncCoordinator.moveArticleToLater(laterLocal)
+                val laterDoc = docDao.getById(laterLocal)!!
+                harness.downloadManager.persistInlineArticleHtml(
+                    doc = laterDoc,
+                    rawHtmlContent = "<article><p>Pinned Later HTML</p></article>",
+                    isFullText = true,
+                    downloadInlineImages = false,
+                )
+
+                allowStageAFetchReturn.complete(Unit)
+                backfillJob.join()
+            }
+
+            assertTrue(docDao.getById(ftLocal)!!.isFullTextFetched)
+            assertEquals(
+                "<article><p>Concurrent FT HTML</p></article>",
+                harness.downloadManager.articleHtmlFile(ftLocal).readText(),
+            )
+            assertEquals(TabSlot.LATER.name, docDao.getById(laterLocal)!!.tabSlot)
+            assertEquals(
+                "<article><p>Pinned Later HTML</p></article>",
+                harness.downloadManager.articleHtmlFile(laterLocal).readText(),
+            )
+
+            // 2. prepareRawInlineHtmlFile live guard + full onHtmlChunk syncTab never overwrite live FT or LATER rows
+            assertNull(
+                harness.downloadManager.prepareRawInlineHtmlFile(
+                    doc = seededDocs[0],
+                    rawHtmlContent = "<p>Chunk excerpt FT</p>",
+                    isFullText = false,
+                    skipIfAlreadyDownloaded = true,
+                ),
+            )
+            assertNull(
+                harness.downloadManager.prepareRawInlineHtmlFile(
+                    doc = seededDocs[1],
+                    rawHtmlContent = "<p>Chunk excerpt Later</p>",
+                    isFullText = false,
+                    skipIfAlreadyDownloaded = true,
+                ),
+            )
+            feedBackend.feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = ftRemote,
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    htmlContent = "<p>Stream chunk excerpt FT</p>",
+                    isFullTextContent = false,
+                    publishedAtMs = now - 10_000L,
+                    addedAtMs = now - 10_000L,
+                    remoteUpdatedAtMs = now,
+                ),
+                testNormalizedDocument(
+                    remoteId = laterRemote,
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    htmlContent = "<p>Stream chunk excerpt Later</p>",
+                    isFullTextContent = false,
+                    publishedAtMs = now - 9_000L,
+                    addedAtMs = now - 9_000L,
+                    remoteUpdatedAtMs = now,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = false))
+            assertTrue(docDao.getById(ftLocal)!!.isFullTextFetched)
+            assertEquals(
+                "<article><p>Concurrent FT HTML</p></article>",
+                harness.downloadManager.articleHtmlFile(ftLocal).readText(),
+            )
+            assertEquals(TabSlot.LATER.name, docDao.getById(laterLocal)!!.tabSlot)
+            assertEquals(
+                "<article><p>Pinned Later HTML</p></article>",
+                harness.downloadManager.articleHtmlFile(laterLocal).readText(),
+            )
+        } finally {
             tempDir.deleteRecursively()
         }
     }

@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import android.graphics.Bitmap
 import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.auth.AccountStoreSnapshot
@@ -32,7 +33,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -582,6 +585,7 @@ class ContentDownloadManagerTest {
                 location = DocumentLocations.FEED,
                 title = "Images",
                 charCount = 77,
+                isFullTextFetched = false,
                 isDownloaded = true,
                 localContentPath = htmlFile.absolutePath,
             )
@@ -662,6 +666,176 @@ class ContentDownloadManagerTest {
             dm.deleteArticleImagesOnly(kId)
             assertFalse(dm.articleImagesDir(kId).exists())
             assertTrue(kHtml.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deviceScreenMetricsPx_computesCapsFor824x1648And640x960AndSwappedDimensions() {
+        val motoEInk = DeviceScreenMetricsPx(shortEdgePx = 824, longEdgePx = 1648)
+        assertEquals(824, motoEInk.fullResInlineWidthPx)
+        assertEquals(1236, motoEInk.fullResInlineHeightPx) // (824 * 3) / 2 = 1236 <= 1648
+        assertEquals(480, motoEInk.feedPreviewMaxWidthPx(colorMode = false))
+        assertEquals(720, motoEInk.feedPreviewMaxHeightPx(colorMode = false))
+        assertEquals(640, motoEInk.feedPreviewMaxWidthPx(colorMode = true))
+        assertEquals(960, motoEInk.feedPreviewMaxHeightPx(colorMode = true))
+        assertTrue(motoEInk.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
+        assertTrue(motoEInk.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
+
+        val midDisplay = DeviceScreenMetricsPx(shortEdgePx = 640, longEdgePx = 960)
+        assertEquals(640, midDisplay.fullResInlineWidthPx)
+        assertEquals(960, midDisplay.fullResInlineHeightPx)
+        assertEquals(480, midDisplay.feedPreviewMaxWidthPx(colorMode = false))
+        assertEquals(720, midDisplay.feedPreviewMaxHeightPx(colorMode = false))
+        assertEquals(640, midDisplay.feedPreviewMaxWidthPx(colorMode = true))
+        assertEquals(960, midDisplay.feedPreviewMaxHeightPx(colorMode = true))
+        assertTrue(midDisplay.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
+        assertFalse(midDisplay.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
+
+        val landscape = DeviceScreenMetricsPx(shortEdgePx = minOf(2400, 1080), longEdgePx = maxOf(2400, 1080))
+        assertEquals(1080, landscape.fullResInlineWidthPx)
+        assertEquals(1620, landscape.fullResInlineHeightPx)
+    }
+
+    @Test
+    fun monochromeArtworkRepository_decodeLocalFileBitmapPrefersFullResOverPreviewAndDoesNotCacheOppositeFallback() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("repo_decode_priority").toFile()
+        try {
+            fun allocBmp(): Bitmap {
+                val unsafeClass = Class.forName("sun.misc.Unsafe")
+                val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+                return unsafeClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, Bitmap::class.java) as Bitmap
+            }
+            val fullMonoBmp = allocBmp()
+            val previewMonoBmp = allocBmp()
+            val previewColorBmp = allocBmp()
+            val fullMonoBytes = byteArrayOf(1, 1, 1)
+            val previewMonoBytes = byteArrayOf(2, 2, 2)
+            val previewColorBytes = byteArrayOf(3, 3, 3)
+
+            var colorMode = false
+            val repo = MonochromeArtworkRepository(
+                coversDir = File(tempDir, "covers").apply { mkdirs() },
+                assetDownloader = FakeAssetDownloader(),
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { colorMode },
+                bitmapDecoder = { bytes ->
+                    when {
+                        bytes.contentEquals(fullMonoBytes) -> fullMonoBmp
+                        bytes.contentEquals(previewMonoBytes) -> previewMonoBmp
+                        bytes.contentEquals(previewColorBytes) -> previewColorBmp
+                        else -> null
+                    }
+                },
+            )
+            val imgDir = File(tempDir, "article_images/doc_1").apply { mkdirs() }
+            val stem = SafeKey.toSafeFileStem("https://cdn.test/photo.png")
+            val previewMonoFile = File(imgDir, "$stem.sm.v2.png")
+            val fullMonoFile = File(imgDir, "$stem.v2.png")
+            val previewColorFile = File(imgDir, "$stem.sm.color.png")
+
+            // 1. Offline opposite-mode fallback (.sm.color.png when mono) returns bitmap WITHOUT poisoning memoryBitmapCache
+            previewColorFile.writeBytes(previewColorBytes)
+            assertSame(previewColorBmp, repo.decodeLocalFileBitmap(previewMonoFile.absolutePath))
+            assertNull(repo.peekLocalFileBitmap(previewMonoFile.absolutePath))
+
+            // 2. Writing .sm.v2.png decodes mono preview & populates mono memory cache
+            previewMonoFile.writeBytes(previewMonoBytes)
+            assertSame(previewMonoBmp, repo.decodeLocalFileBitmap(previewMonoFile.absolutePath))
+            assertSame(previewMonoBmp, repo.peekLocalFileBitmap(previewMonoFile.absolutePath))
+
+            // 3. Clearing RAM cache and adding upgraded .v2.png resolves full-res even when called with .sm.v2.png path!
+            repo.clearCache()
+            fullMonoFile.writeBytes(fullMonoBytes)
+            assertSame(fullMonoBmp, repo.decodeLocalFileBitmap(previewMonoFile.absolutePath))
+            assertNotSame(previewMonoBmp, repo.decodeLocalFileBitmap(previewMonoFile.absolutePath))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prefetchFeedArticleImages_enforces20ImageCap4MbRawCapAndAnimatedGifFrame0Marker() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_prefetch_caps_gif").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val smallPng = ReaderTestFixtures.makeValidPngHeader(600, 400)
+            val assets = HashMap<String, ByteArray>()
+            val imgTags25 = (1..25).joinToString("\n") { i ->
+                val url = "https://cdn.test/img_$i.png"
+                assets[url] = smallPng
+                """<img src="$url" width="600" height="400">"""
+            }
+
+            val largePayload = smallPng + ByteArray(950_000) // ~950 KB each -> 4 fit inside 4 MiB (3.8M <= 4.19M), 5th exceeds!
+            val largeUrls = (1..5).map { "https://cdn.test/big_$it.png" }.onEach { assets[it] = largePayload }
+            val largeTags5 = largeUrls.joinToString("\n") { url -> """<img src="$url" width="600" height="400">""" }
+
+            val gifUrl = "https://cdn.test/anim.gif"
+            val gifBytes = ReaderTestFixtures.makeValidGif89a(width = 800, height = 600, frameCount = 2)
+            assets[gifUrl] = gifBytes
+
+            val assetDownloader = FakeAssetDownloader(binaryAssets = assets)
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                compressedMonoTranscoder = { raw, _, _, _ -> raw },
+                compressedColorTranscoder = { raw, _, _, _ -> raw },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(1080, 2400) },
+            )
+
+            // 1. 20-image cap
+            val doc25Id = "fb_1:cap20"
+            val html25 = dm.articleHtmlFile(doc25Id).apply { parentFile?.mkdirs(); writeText(imgTags25) }
+            val doc25 = ReaderDocumentEntity(
+                id = doc25Id,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "cap20",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Cap 20",
+                isDownloaded = true,
+                localContentPath = html25.absolutePath,
+            )
+            assertTrue(dm.prefetchFeedArticleImages(doc25, colorMode = false))
+            assertEquals(20, assetDownloader.streamedBytesReadByUrl.size)
+            assertTrue(dm.articleInlinePreviewImageFile(doc25Id, "https://cdn.test/img_20.png", colorMode = false).exists())
+            assertFalse(dm.articleInlinePreviewImageFile(doc25Id, "https://cdn.test/img_21.png", colorMode = false).exists())
+
+            // 2. 4 MB raw byte cap (4 * ~1.05 MB fits; 5th skipped cleanly without failure marker)
+            assetDownloader.streamedBytesReadByUrl.clear()
+            val doc4MbId = "fb_1:cap4mb"
+            val html4Mb = dm.articleHtmlFile(doc4MbId).apply { writeText(largeTags5) }
+            assertTrue(dm.prefetchFeedArticleImages(doc25.copy(id = doc4MbId, remoteId = "cap4mb", localContentPath = html4Mb.absolutePath), colorMode = false, concurrency = 1))
+            val savedBigCount = largeUrls.count { url ->
+                dm.articleInlinePreviewImageFile(doc4MbId, url, colorMode = false).exists()
+            }
+            assertEquals(4, savedBigCount)
+            assertFalse(dm.articleInlineFailMarkerFile(doc4MbId, largeUrls.last()).exists())
+
+            // 3. Animated GIF Frame-0 extraction + .anim marker
+            val docGifId = "fb_1:gif0"
+            val htmlGif = dm.articleHtmlFile(docGifId).apply { writeText("""<img src="$gifUrl" width="800" height="600">""") }
+            assertTrue(dm.prefetchFeedArticleImages(doc25.copy(id = docGifId, remoteId = "gif0", localContentPath = htmlGif.absolutePath), colorMode = false))
+            assertTrue(dm.articleInlinePreviewImageFile(docGifId, gifUrl, colorMode = false).exists())
+            assertTrue(dm.articleInlineAnimatedMarkerFile(docGifId, gifUrl).exists())
         } finally {
             tempDir.deleteRecursively()
         }

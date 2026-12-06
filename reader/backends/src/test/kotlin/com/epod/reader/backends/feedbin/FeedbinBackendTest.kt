@@ -697,9 +697,9 @@ class FeedbinBackendTest {
             nowMs = { fakeNow },
         )
 
-        // 5005 unread IDs (1..5005) and 5005 starred IDs (10001..15005); initial sync returns entries 1..5005/10001..15005
-        val unreadIds = (1L..5005L).toList()
-        val starredIds = (10001L..15005L).toList()
+        // 10005 unread IDs (1..10005) and 10005 starred IDs (20001..30005); initial sync returns entries 1..10005/20001..30005
+        val unreadIds = (1L..10005L).toList()
+        val starredIds = (20001L..30005L).toList()
         val initialEntries = (unreadIds + starredIds).joinToString(",", "[", "]") { id ->
             """{"id":$id,"feed_id":10,"title":"Entry $id","published":"2024-01-01T00:00:00Z"}"""
         }
@@ -720,27 +720,27 @@ class FeedbinBackendTest {
             FeedbinTabSyncExtras.serializer(),
             initial.updatedExtrasJson!!,
         )
-        // Stored top 5000 -> unreadFloorId = 6, starredFloorId = 10006
+        // Stored top 10000 -> unreadFloorId = 6, starredFloorId = 20006
         assertEquals(6L, decodedExtras.unreadFloorId)
-        assertEquals(10006L, decodedExtras.starredFloorId)
-        assertEquals(5_000, decodedExtras.lastUnreadIds.size)
-        assertEquals(5_000, decodedExtras.lastStarredIds.size)
+        assertEquals(20006L, decodedExtras.starredFloorId)
+        assertEquals(10_000, decodedExtras.lastUnreadIds.size)
+        assertEquals(10_000, decodedExtras.lastStarredIds.size)
 
         // Drain initial 5 requests
         repeat(5) { server.takeRequest() }
 
-        // Next incremental sync: same 1..5 are still unread (below floor!), plus 6000 is newly unread, and 16000 is newly starred
+        // Next incremental sync: same 1..5 are still unread (below floor!), plus 12000 is newly unread, and 32000 is newly starred
         fakeNow += 300_000L
         server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody((unreadIds + 6000L).joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody((starredIds + 16000L).joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody((unreadIds + 12000L).joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody((starredIds + 32000L).joinToString(",", "[", "]")))
         server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """[
-                    {"id":6000,"feed_id":10,"title":"New Unread"},
-                    {"id":16000,"feed_id":10,"title":"New Starred"}
+                    {"id":12000,"feed_id":10,"title":"New Unread"},
+                    {"id":32000,"feed_id":10,"title":"New Starred"}
                 ]""",
             ),
         )
@@ -757,13 +757,13 @@ class FeedbinBackendTest {
             feedWindowCutoffMs = 0L,
             knownLocalFeedRemoteIds = unreadIds.mapTo(HashSet()) { it.toString() },
         )
-        assertEquals(setOf("6000", "16000"), delta.items.map { it.remoteId }.toSet())
+        assertEquals(setOf("12000", "32000"), delta.items.map { it.remoteId }.toSet())
         val deltaReqCount = serverRequestCount() - 5
         val paths = (0 until deltaReqCount).map { server.takeRequest().path!! }
         val idsReq = paths.single { it.contains("ids=") }
-        assertTrue(idsReq.contains("6000") && idsReq.contains("16000"))
+        assertTrue(idsReq.contains("12000") && idsReq.contains("32000"))
         assertFalse("Old IDs below unreadFloorId must NOT be re-fetched", idsReq.contains("ids=1,"))
-        assertFalse("Old IDs below starredFloorId must NOT be re-fetched", idsReq.contains("10001"))
+        assertFalse("Old IDs below starredFloorId must NOT be re-fetched", idsReq.contains("20001"))
     }
 
     @Test
@@ -1149,5 +1149,55 @@ class FeedbinBackendTest {
         assertEquals(10_000, capRes.items.size)
         assertEquals("1", capRes.items.first().remoteId)
         assertEquals("10000", capRes.items.last().remoteId)
+    }
+
+    @Test
+    fun `incremental syncFeed skips unread Pages and unsubscribed IDs already in prevExtras lastUnreadIds`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_500_000L },
+        )
+
+        val prevExtrasJson = com.epod.reader.backends.common.SharedJson.json.encodeToString(
+            FeedbinTabSyncExtras.serializer(),
+            FeedbinTabSyncExtras(
+                initialized = true,
+                lastUnreadIds = setOf(101L, 102L),
+                lastStarredIds = emptySet(),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        // 101 = unread Pages entry, 102 = unread from unsubscribed feed (both absent locally!), 103 = new unread
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[101,102,103]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":103,"feed_id":10,"title":"Fresh Subscribed","content":"<p>103</p>"}]""",
+            ),
+        )
+
+        val res = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = "2024-01-01T00:00:00Z",
+                backfillCompleted = true,
+                providerExtrasJson = prevExtrasJson,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = emptySet(),
+        )
+
+        assertEquals(listOf("103"), res.items.map { it.remoteId })
+        val reqs = List(serverRequestCount()) { server.takeRequest().path!! }
+        val idsReq = reqs.single { it.contains("ids=") }
+        assertTrue(idsReq.contains("ids=103"))
+        assertFalse(idsReq.contains("101"))
+        assertFalse(idsReq.contains("102"))
     }
 }

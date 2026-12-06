@@ -621,6 +621,7 @@ class SyncCoordinator(
                             }
                             val deferredFullTextUpgradeHtml = HashMap<String, String>()
                             val deferredFullTextFlags = HashMap<String, Boolean>()
+                            val streamedHtmlFullTextById = HashMap<String, Boolean>()
                             val rssSeenTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
                             val onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)? = if (isRssAccount) {
                                 { chunk ->
@@ -637,6 +638,7 @@ class SyncCoordinator(
                                         }
                                         val rawHtml = doc.htmlContent?.takeIf { it.isNotBlank() } ?: continue
                                         val localId = buildLocalDocId(account, doc.remoteId)
+                                        streamedHtmlFullTextById[localId] = doc.isFullTextContent
                                         val existing = existingById[localId]
                                         if (existing?.tabSlot == TabSlot.LATER.name ||
                                             existing?.location == DocumentLocations.ARCHIVE
@@ -678,6 +680,7 @@ class SyncCoordinator(
                                             doc = tempEntity,
                                             rawHtmlContent = rawHtml,
                                             isFullText = doc.isFullTextContent,
+                                            skipIfAlreadyDownloaded = !doc.isFullTextContent,
                                         )
                                         if (prepared != null) {
                                             streamedWrittenFiles[localId] = prepared
@@ -744,6 +747,7 @@ class SyncCoordinator(
                                     fullSyncFeedQueryCutoffMs = fullSyncQueryCutoff,
                                     supportsRemoteProgressSync = supportsRemoteProgressSync,
                                     supportsManualFullTextFetch = supportsManualFullTextFetch,
+                                    streamedHtmlFullTextById = streamedHtmlFullTextById,
                                 )
                                 if (streamedWrittenFiles.isNotEmpty() && isRssAccount) {
                                     val allowedStreamedIds = cacheHelper.computeAllowedRssFeedHtmlIds(
@@ -771,7 +775,6 @@ class SyncCoordinator(
                                             InlineHtmlUpdate(
                                                 id = localId,
                                                 isFullText = (existing?.isFullTextFetched == true) ||
-                                                    live.isFullTextFetched ||
                                                     prepared.isFullText,
                                                 localContentPath = prepared.htmlFile.absolutePath,
                                                 charCount = maxOf(prepared.charCount, live.charCount),
@@ -1601,7 +1604,7 @@ class SyncCoordinator(
                 }.filter { it.accountId == accountId.value }
 
                 val targetHtmlWindow = unseenOrdered.take(MAX_CACHED_RSS_FEED_HTML_DOCS)
-                val cachedHtmlCount = unseenOrdered.count {
+                val cachedHtmlCount = targetHtmlWindow.count {
                     it.isDownloaded && downloadManager.hasValidLocalContent(it)
                 }
                 val shouldRunStageA = trigger != FeedBackfillTrigger.THRESHOLD ||
@@ -1638,7 +1641,9 @@ class SyncCoordinator(
                                 downloadManager.prepareRawInlineHtmlFile(
                                     doc = localEntity,
                                     rawHtmlContent = rawHtml,
-                                    isFullText = localEntity.isFullTextFetched || remoteDoc.isFullTextContent,
+                                    isFullText = remoteDoc.isFullTextContent,
+                                    skipIfAlreadyDownloaded = true,
+                                    requireExistingRow = true,
                                 )
                             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                             if (files != null) {

@@ -42,6 +42,7 @@ internal class CatalogReconciler(
         fullSyncFeedQueryCutoffMs: Long? = null,
         supportsRemoteProgressSync: Boolean = true,
         supportsManualFullTextFetch: Boolean = false,
+        streamedHtmlFullTextById: Map<String, Boolean> = emptyMap(),
     ): ReconcileOutcome {
         require(tabSlot == TabSlot.FEED || tabSlot == TabSlot.LATER) {
             "reconcileArticlesForTab requires FEED or LATER, got $tabSlot"
@@ -95,6 +96,7 @@ internal class CatalogReconciler(
                 supportsManualFullTextFetch = supportsManualFullTextFetch,
                 authoritativeUnreadRemoteIds = authUnread,
                 authoritativeStarredRemoteIds = authStarred,
+                streamedHtmlFullTextById = streamedHtmlFullTextById,
             )
             if (tabSlot == TabSlot.FEED && isExpiredFeedArticle(entity, feedCutoffMs)) {
                 expiredFeedIds.add(localId)
@@ -344,6 +346,7 @@ internal class CatalogReconciler(
         supportsManualFullTextFetch: Boolean = false,
         authoritativeUnreadRemoteIds: Set<String>? = null,
         authoritativeStarredRemoteIds: Set<String>? = null,
+        streamedHtmlFullTextById: Map<String, Boolean> = emptyMap(),
     ): ReaderDocumentEntity {
         val localId = buildLocalDocId(account, remote.remoteId)
         val pendingTypes = pending.mapTo(HashSet()) { it.mutationType }
@@ -413,13 +416,16 @@ internal class CatalogReconciler(
             downloadManager.hasValidLocalContent(local)
 
         // Never regress already-fetched full-text HTML back to an RSS feed excerpt on routine sync
+        val streamedFullTextFlag = streamedHtmlFullTextById[localId]
+        val hadRemoteHtml = remote.htmlContent != null || streamedFullTextFlag != null
+        val remoteIsFullText = remote.isFullTextContent || (streamedFullTextFlag == true)
         val preserveFullText = local?.isFullTextFetched == true &&
-            !remote.isFullTextContent &&
+            !remoteIsFullText &&
             !transitionedToArchive
         val resolvedIsFullText = when {
-            remote.isFullTextContent -> true
+            remoteIsFullText -> true
             preserveFullText -> true
-            remote.htmlContent != null -> false
+            hadRemoteHtml -> false
             transitionedToArchive -> !supportsManualFullTextFetch
             else -> local?.isFullTextFetched ?: !supportsManualFullTextFetch
         }

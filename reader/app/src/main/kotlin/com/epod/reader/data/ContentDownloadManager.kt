@@ -659,6 +659,7 @@ class ContentDownloadManager(
                         false
                     } else {
                         imgDir.mkdirs()
+                        runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
                         SafeKey.writeTextAtomically(feedImagePrefetchMarkerFile(doc.id, colorMode), "1")
                         true
                     }
@@ -709,6 +710,7 @@ class ContentDownloadManager(
                                     runCatching { previewFile.delete() }
                                     oppositeFull?.let { runCatching { it.delete() } }
                                     oppositePreview?.let { runCatching { it.delete() } }
+                                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
                                 }
                                 return@withPermit
                             }
@@ -716,6 +718,7 @@ class ContentDownloadManager(
                                 mutexFor(doc.id).withLock {
                                     oppositeFull?.let { runCatching { it.delete() } }
                                     oppositePreview?.let { runCatching { it.delete() } }
+                                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
                                 }
                                 return@withPermit
                             }
@@ -756,7 +759,15 @@ class ContentDownloadManager(
                             }
                             if (extracted == null) {
                                 if (budgetBefore >= maxRawBytes) {
-                                    writeFailureMarker(failMarkerFile, now)
+                                    mutexFor(doc.id).withLock {
+                                        if (!aborted.get() &&
+                                            shouldContinue() &&
+                                            isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
+                                            contentFile.exists()
+                                        ) {
+                                            writeFailureMarker(failMarkerFile, now)
+                                        }
+                                    }
                                 }
                                 return@withPermit
                             }
@@ -800,6 +811,7 @@ class ContentDownloadManager(
                                         }
                                         oppositeFull?.let { runCatching { it.delete() } }
                                         oppositePreview?.let { runCatching { it.delete() } }
+                                        runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
                                         runCatching { failMarkerFile.delete() }
                                         if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
                                             runCatching { articleInlineAnimatedMarkerFile(doc.id, imgUrl) }.getOrNull()
@@ -813,7 +825,15 @@ class ContentDownloadManager(
                                 isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
                                 contentFile.exists()
                             ) {
-                                writeFailureMarker(failMarkerFile, now)
+                                mutexFor(doc.id).withLock {
+                                    if (!aborted.get() &&
+                                        shouldContinue() &&
+                                        isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
+                                        contentFile.exists()
+                                    ) {
+                                        writeFailureMarker(failMarkerFile, now)
+                                    }
+                                }
                             }
                         }
                     }
@@ -837,6 +857,7 @@ class ContentDownloadManager(
                     false
                 } else {
                     imgDir.mkdirs()
+                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
                     SafeKey.writeTextAtomically(feedImagePrefetchMarkerFile(doc.id, colorMode), "1")
                     true
                 }
@@ -1273,6 +1294,15 @@ class ContentDownloadManager(
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                val liveRow = documentDao.getById(doc.id)
+                if (liveRow != null && (
+                        liveRow.location == DocumentLocations.ARCHIVE ||
+                            (doc.resolvedTabSlot == TabSlot.FEED && liveRow.tabSlot == TabSlot.LATER.name) ||
+                            (liveRow.isFullTextFetched && !isFullText)
+                        )
+                ) {
+                    return@withLock null
+                }
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
@@ -1294,6 +1324,15 @@ class ContentDownloadManager(
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     return@withLock null
                 }
+                val postFetchLive = documentDao.getById(doc.id)
+                if (postFetchLive != null && (
+                        postFetchLive.location == DocumentLocations.ARCHIVE ||
+                            (doc.resolvedTabSlot == TabSlot.FEED && postFetchLive.tabSlot == TabSlot.LATER.name) ||
+                            (postFetchLive.isFullTextFetched && !isFullText)
+                        )
+                ) {
+                    return@withLock null
+                }
                 SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     runCatching { destHtmlFile.delete() }
@@ -1313,6 +1352,8 @@ class ContentDownloadManager(
         doc: ReaderDocumentEntity,
         rawHtmlContent: String,
         isFullText: Boolean,
+        skipIfAlreadyDownloaded: Boolean = false,
+        requireExistingRow: Boolean = false,
     ): PreparedInlineArticleFiles? {
         if (rawHtmlContent.isBlank()) return null
         val expectedGen = downloadGeneration.get()
@@ -1323,6 +1364,15 @@ class ContentDownloadManager(
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
+                val liveRow = documentDao.getById(doc.id)
+                if ((requireExistingRow && liveRow == null) ||
+                    liveRow?.location == DocumentLocations.ARCHIVE ||
+                    (liveRow != null && doc.resolvedTabSlot == TabSlot.FEED && liveRow.tabSlot == TabSlot.LATER.name) ||
+                    (liveRow != null && liveRow.isFullTextFetched && !isFullText) ||
+                    (skipIfAlreadyDownloaded && liveRow != null && liveRow.isDownloaded && hasValidLocalContent(liveRow))
+                ) {
+                    return@withLock null
+                }
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
                 currentCoroutineContext().ensureActive()

@@ -186,10 +186,12 @@ internal class GReaderBackend(
                 for (ref in unreadOrderedRefs) {
                     val cid = GReaderIdCodec.tryCanonicalizeItemId(ref.id) ?: continue
                     val refUsec = ref.timestampUsec?.trim()?.toLongOrNull() ?: 0L
-                    if (cid !in prevExtras.lastUnreadIds ||
-                        cid !in knownLocalCanonical ||
-                        (thresholdUsec > 0L && refUsec >= thresholdUsec)
-                    ) {
+                    val isMissingLocally = if (knownLocalCanonical.isNotEmpty()) {
+                        cid !in knownLocalCanonical
+                    } else {
+                        cid !in prevExtras.lastUnreadIds
+                    }
+                    if (isMissingLocally || (thresholdUsec > 0L && refUsec >= thresholdUsec)) {
                         idsToFetch.add(cid)
                     }
                 }
@@ -584,7 +586,7 @@ internal class GReaderBackend(
         private const val MAX_READ_ID_PAGES = 3
         private const val MAX_HISTORY_CATCHUP_PAGES = 5
         private const val LOAD_MORE_PAGE_SIZE = 100
-        private const val MAX_STORED_EXTRA_IDS = 10_000
+        private const val MAX_STORED_EXTRA_IDS = 20_000
         private val CANONICAL_HEX_BODY_REGEX = Regex("^(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{24})$")
 
         val FEED_CAPABILITIES = BackendCapabilities(
