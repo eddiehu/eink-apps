@@ -93,7 +93,7 @@ fi
 
 # Auto-configure Java 17 & Android SDK toolchain when not already exported
 if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
-  if [ -x "/tmp/android-toolchain/jdk17/bin/java" ]; then
+  if [ -O "/tmp/android-toolchain/jdk17" ] && [ -x "/tmp/android-toolchain/jdk17/bin/java" ]; then
     export JAVA_HOME="/tmp/android-toolchain/jdk17"
   fi
 fi
@@ -104,7 +104,7 @@ fi
 if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME}" ]; then
   if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "${ANDROID_SDK_ROOT}" ]; then
     export ANDROID_HOME="${ANDROID_SDK_ROOT}"
-  elif [ -d "/tmp/android-toolchain/android-sdk" ]; then
+  elif [ -O "/tmp/android-toolchain/android-sdk" ] && [ -d "/tmp/android-toolchain/android-sdk" ]; then
     export ANDROID_HOME="/tmp/android-toolchain/android-sdk"
   fi
 fi
@@ -134,14 +134,38 @@ run_module() {
 
   echo "=== verify.sh: ${mod} ==="
 
+  local is_screenshot_filter=0
+  if [ -n "$TEST_FILTER" ] && [[ "${TEST_FILTER,,}" == *screenshot* ]]; then
+    is_screenshot_filter=1
+  fi
+
+  local run_phase1_unit="$RUN_UNIT"
+  local run_phase2_shots=0
+  if [ "$RUN_VERIFY_SHOTS" -eq 1 ] || [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
+    run_phase2_shots=1
+  fi
+
+  if [ -n "$TEST_FILTER" ]; then
+    if [ "$run_phase1_unit" -eq 1 ] && [ "$run_phase2_shots" -eq 1 ]; then
+      if [ "$is_screenshot_filter" -eq 1 ]; then
+        run_phase1_unit=0
+      else
+        run_phase2_shots=0
+      fi
+    elif [ "$run_phase1_unit" -eq 1 ] && [ "$run_phase2_shots" -eq 0 ] && [ "$is_screenshot_filter" -eq 1 ]; then
+      echo "Error: screenshot test filter '$TEST_FILTER' requires --screenshots or --record (not --unit)" >&2
+      exit 1
+    fi
+  fi
+
   # Phase 1: non-Roborazzi tasks (kept strictly separate so isRoborazziRun stays false)
   local phase1_tasks=()
   if [ "$RUN_COMPILE" -eq 1 ]; then
     phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
   fi
-  if [ "$RUN_UNIT" -eq 1 ]; then
+  if [ "$run_phase1_unit" -eq 1 ]; then
     phase1_tasks+=(testDebugUnitTest)
-    if [ -n "$TEST_FILTER" ] && { [ "$RUN_VERIFY_SHOTS" -eq 0 ] && [ "$RUN_RECORD_SHOTS" -eq 0 ] || [[ "$TEST_FILTER" != *screenshot* ]]; }; then
+    if [ -n "$TEST_FILTER" ]; then
       phase1_tasks+=(--tests "$TEST_FILTER")
     fi
   fi
@@ -157,13 +181,13 @@ run_module() {
   fi
 
   # Phase 2: Roborazzi screenshot tasks (always a separate Gradle invocation)
-  if [ "$RUN_VERIFY_SHOTS" -eq 1 ] || [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
+  if [ "$run_phase2_shots" -eq 1 ]; then
     local shot_task="${shot_prefix}verifyRoborazziDebug"
     if [ "$RUN_RECORD_SHOTS" -eq 1 ]; then
       shot_task="${shot_prefix}recordRoborazziDebug"
     fi
     local phase2_tasks=("$shot_task")
-    if [ -n "$TEST_FILTER" ] && { [ "$RUN_UNIT" -eq 0 ] || [[ "$TEST_FILTER" == *screenshot* ]]; }; then
+    if [ -n "$TEST_FILTER" ]; then
       phase2_tasks+=(--tests "$TEST_FILTER")
     fi
     (

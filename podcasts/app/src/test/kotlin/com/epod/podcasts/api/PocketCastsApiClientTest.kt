@@ -547,6 +547,40 @@ class PocketCastsApiClientTest {
     }
 
     @Test
+    fun `TokenRefreshAuthenticator rejects User A 401 after signOut and User B login without replaying User B token`() = runTest {
+        val userA = AuthSession("tok-user-a", "ref-user-a", "a@epod.dev", "uuid-a")
+        val userB = AuthSession("tok-user-b", "ref-user-b", "b@epod.dev", "uuid-b")
+        val authStore = InMemoryAuthStore(userA)
+        val receivedAuthHeaders = mutableListOf<String?>()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val client = PocketCastsApiClient(
+            authStore = authStore,
+            baseHttpClient = baseHttpClient,
+            apiBaseUrl = baseUrl,
+            cacheBaseUrl = baseUrl,
+            staticBaseUrl = baseUrl,
+        )
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                receivedAuthHeaders.add(request.getHeader("Authorization"))
+                // Simulate User A signing out and User B signing in while User A's request is in flight
+                if (request.getHeader("Authorization") == "Bearer tok-user-a") {
+                    authStore.clear()
+                    authStore.saveSession(userB)
+                    return MockResponse().setResponseCode(401)
+                }
+                return MockResponse().setResponseCode(200).setBody("""{"episodes":[]}""")
+            }
+        }
+
+        val err = runCatching { client.fetchUserPodcastEpisodes("pod-user-a") }.exceptionOrNull()
+        assertNotNull("Expected 401 failure instead of cross-user replay", err)
+        assertEquals(listOf("Bearer tok-user-a"), receivedAuthHeaders)
+        assertEquals(userB, authStore.currentSession)
+    }
+
+    @Test
     fun `chunked decodeBoundedJsonStreamOrNull accounts for leading whitespace against maxBytes`() = runTest {
         val authStore = InMemoryAuthStore()
         val baseUrl = server.url("/").toString().trimEnd('/')

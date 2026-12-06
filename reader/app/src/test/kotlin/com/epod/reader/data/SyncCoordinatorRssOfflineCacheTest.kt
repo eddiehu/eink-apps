@@ -1493,4 +1493,89 @@ class SyncCoordinatorRssOfflineCacheTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rssBackfill_invalidatedMidChunk_deletesRejectedUncommittedHtmlFilesFromDisk() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_backfill_rollback_test").toFile()
+        val bgScope = this + SupervisorJob()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_rollback")
+            val docId = buildLocalDocId(acc, "rb_1")
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = docId,
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "rb_1",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Rollback Doc",
+                        isSeen = false,
+                        isDownloaded = false,
+                        feedPublishedAtMs = now - 1_000L,
+                        addedAtMs = now - 1_000L,
+                    ),
+                ),
+            )
+            val chunkEntered = CompletableDeferred<Unit>()
+            val releaseChunk = CompletableDeferred<Unit>()
+            val feedBackend = object : FakeFeedBackend(
+                capabilities = TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                    supportsRemoteProgressSync = false,
+                ),
+            ) {
+                override suspend fun fetchArticlesHtmlByIds(
+                    account: AccountRecord,
+                    remoteIds: List<String>,
+                ): List<NormalizedDocument> {
+                    chunkEntered.complete(Unit)
+                    releaseChunk.await()
+                    return remoteIds.map { rid ->
+                        testNormalizedDocument(
+                            remoteId = rid,
+                            tabSlot = TabSlot.FEED,
+                            location = NormalizedArticleLocation.FEED,
+                            title = "Rollback Doc",
+                            htmlContent = "<p>Orphan candidate body</p>",
+                            isFullTextContent = true,
+                            publishedAtMs = now - 1_000L,
+                            addedAtMs = now - 1_000L,
+                        )
+                    }
+                }
+            }
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.FEED),
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                feedBackend = feedBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(feedBackend))),
+                prefetchScope = bgScope,
+                nowMs = { now },
+            )
+
+            // Trigger RSS backfill; while fetchArticlesByIds is suspended, bump feedBackfillGeneration mid-chunk
+            harness.syncCoordinator.onWifiReconnected()
+            runCurrent()
+            chunkEntered.await()
+            harness.syncCoordinator.bumpFeedBackfillGenerationForTest()
+            releaseChunk.complete(Unit)
+            advanceUntilIdle()
+
+            // Rejected uncommitted HTML file must be rolled back (deleted from disk) and DB row stays undownloaded
+            assertFalse("Expected uncommitted HTML file to be deleted on rollback", harness.downloadManager.articleHtmlFile(docId).exists())
+            assertFalse(docDao.getById(docId)!!.isDownloaded)
+        } finally {
+            bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -424,6 +424,7 @@ private fun ReaderAppShell(
                             readingCharsPerMinuteByTab = state.readingCharsPerMinuteByTab,
                             accountSnapshot = state.accountSnapshot,
                             tabStatusBySlot = state.tabStatusBySlot,
+                            currentTabSyncProgress = viewModel::currentTabSyncProgress,
                             laterCapabilities = state.laterCapabilities,
                             allDescriptors = backendRegistry.allDescriptors(),
                             homeToastMessage = state.homeToastMessage,

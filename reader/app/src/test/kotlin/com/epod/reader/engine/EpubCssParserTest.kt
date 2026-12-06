@@ -299,4 +299,30 @@ class EpubCssParserTest {
         assertEquals(1.0f, neg.marginTopEm!!, 0.001f)
         assertEquals(1.0f, neg.marginBottomEm!!, 0.001f)
     }
+
+    @Test
+    fun adjacentSiblingSelector_doesNotMatchFirstChildInsideNestedContainerAfterRootBlock() {
+        val sheet = EpubCssParser.parse(
+            """
+            p { text-indent: 1.5em; }
+            h1 + p { text-indent: 0; }
+            """.trimIndent(),
+        )
+        val html = """<h1>Title</h1><div class="section"><p>First inside div</p></div>"""
+        val result = HtmlBlockParser.parseBlocks(html = html, cssStylesheet = sheet)
+        val firstPara = result.blocks.filterIsInstance<DocBlock.Paragraph>().first { it.text.plainText == "First inside div" }
+        assertEquals(1.5f, firstPara.publisherStyle?.textIndentEm ?: -1f, 0.001f)
+    }
+
+    @Test
+    fun footnotePillSpan_cachesMetricsAcrossRepeatedGetSizeAndDrawCalls() {
+        val span = FootnotePillSpan("1")
+        val paint = android.text.TextPaint()
+        val w1 = span.getSize(paint, "1", 0, 1, null)
+        val w2 = span.getSize(paint, "1", 0, 1, null)
+        val w3 = span.getSize(paint, "1", 0, 1, null)
+        assertEquals(w1, w2)
+        assertEquals(w2, w3)
+        assertEquals(1, span.metricsComputationCount)
+    }
 }

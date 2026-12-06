@@ -1086,4 +1086,112 @@ class TableParserAndLayoutTest {
             },
         )
     }
+
+    @Test
+    fun splitTallRow_preservesBottomMarginOnNonTruncatedTable_andNeverDuplicatesRepeatedHeaderMidPage() {
+        val longCellBody = (1..140).joinToString(" ") { "word$it" }
+        val tableEndingInTallRow = DocBlock.TableBlock(
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.START),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Col A"), isHeader = true),
+                        TableCell(RichText.plain("Col B"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("Tall")),
+                        TableCell(RichText.plain(longCellBody)),
+                    ),
+                ),
+            ),
+        )
+        val trailingPara = DocBlock.Paragraph(RichText.plain("Trailing paragraph after split table"))
+        val docA = ParsedDocument(
+            docId = "split_tall_bottom_gap",
+            title = "Split Tall Bottom Gap",
+            author = null,
+            blocks = listOf(tableEndingInTallRow, trailingPara),
+            toc = emptyList(),
+            totalChars = tableEndingInTallRow.charLength() + trailingPara.charLength(),
+        )
+        val engine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
+        val paginatedA = engine.paginate(
+            doc = docA,
+            viewportWidthPx = 480,
+            viewportHeightPx = 560,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = false,
+        )
+        val pageWithTrailing = paginatedA.pages.first { p ->
+            p.items.any { it is PageSlice.TextSlice && it.blockIndex == 1 }
+        }
+        val tableSliceOnSamePage = pageWithTrailing.items.filterIsInstance<PageSlice.TableSlice>().lastOrNull()
+        val trailingSlice = pageWithTrailing.items.filterIsInstance<PageSlice.TextSlice>().first { it.blockIndex == 1 }
+        if (tableSliceOnSamePage != null) {
+            val gapPx = trailingSlice.yPx - (tableSliceOnSamePage.yPx + tableSliceOnSamePage.heightPx)
+            assertTrue("Expected positive outerBottomGapPx after non-truncated split tall row, got $gapPx", gapPx > 0)
+        }
+
+        // (b) Split tall row followed by another row with repeated header: at most 1 repeated header per page
+        val tableWithFollowingRow = DocBlock.TableBlock(
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.START),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Header 1"), isHeader = true),
+                        TableCell(RichText.plain("Header 2"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("Tall Row")),
+                        TableCell(RichText.plain(longCellBody)),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("Next Row")),
+                        TableCell(RichText.plain("Short trailing row")),
+                    ),
+                ),
+            ),
+        )
+        val docB = ParsedDocument(
+            docId = "split_tall_no_dup_header",
+            title = "Split Tall No Dup Header",
+            author = null,
+            blocks = listOf(tableWithFollowingRow),
+            toc = emptyList(),
+            totalChars = tableWithFollowingRow.charLength(),
+        )
+        val paginatedB = engine.paginate(
+            doc = docB,
+            viewportWidthPx = 480,
+            viewportHeightPx = 560,
+            formatting = ReaderFormatting(fontSizeSp = 16),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            enableWideTableHorizontalScroll = false,
+        )
+        assertTrue("Expected table to span multiple pages", paginatedB.pages.size >= 2)
+        for ((idx, page) in paginatedB.pages.withIndex()) {
+            val tableSlices = page.items.filterIsInstance<PageSlice.TableSlice>()
+            val totalRepeatedHeaders = tableSlices.count { it.repeatedHeaderRowCount > 0 }
+            assertTrue(
+                "Page $idx emitted $totalRepeatedHeaders repeated headers across ${tableSlices.size} slices",
+                totalRepeatedHeaders <= 1,
+            )
+            assertTrue("Page $idx emitted ${tableSlices.size} table slices for one table", tableSlices.size <= 1)
+        }
+    }
 }

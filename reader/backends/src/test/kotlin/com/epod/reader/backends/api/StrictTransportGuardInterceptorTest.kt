@@ -255,6 +255,98 @@ class StrictTransportGuardInterceptorTest {
     }
 
     @Test
+    fun `blocks expanded SSRF IPv4-mapped, IPv4-compatible, multicast, benchmarking, octal, short IPv4, localhost aliases, and null peerAddress`() {
+        val guard = StrictTransportGuardInterceptor(
+            isLocalCleartextOriginAllowed = { _, _, _ -> false },
+            allowLoopbackHttpForTest = false,
+        )
+        val httpsInitial = Request.Builder().url("https://api.example.com/entry").build()
+        val publicIp = byteArrayOf(93, 184.toByte(), 216.toByte(), 34)
+
+        val expandedHostTargets = listOf(
+            "https://[::127.0.0.1]/compat-loopback",
+            "https://[::ffff:127.0.0.1]/mapped-loopback",
+            "https://224.0.0.1/multicast",
+            "https://198.18.0.1/benchmark",
+            "https://192.0.0.1/ietf",
+            "https://127.1/short-ipv4",
+            "https://0177.0.0.1/octal-ipv4",
+            "https://localhost.localdomain/alias",
+            "https://ip6-localhost/alias",
+            "https://ip6-loopback/alias",
+        )
+        for (target in expandedHostTargets) {
+            val err = runCatching {
+                guard.intercept(
+                    FakeInterceptorChain(
+                        initialRequest = httpsInitial,
+                        hopRequest = Request.Builder().url(target).build(),
+                        peerIp = publicIp,
+                    ),
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected SSRF block for $target", err is IOException)
+        }
+
+        // Null peerAddress on non-test HTTPS must fail closed
+        val nullPeerErr = runCatching {
+            guard.intercept(
+                FakeInterceptorChain(
+                    initialRequest = httpsInitial,
+                    hopRequest = httpsInitial,
+                    peerIp = null,
+                ),
+            )
+        }.exceptionOrNull()
+        assertTrue("Expected fail-closed block when peerAddress is null", nullPeerErr is IOException)
+
+        // Expanded private/reserved InetAddress checks (IPv4-compatible ::127.0.0.1, multicast 224.0.0.1, benchmarking 198.18.0.1)
+        val blockedResolvedIps = listOf(
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1), // ::127.0.0.1
+            byteArrayOf(224.toByte(), 0, 0, 1), // multicast
+            byteArrayOf(198.toByte(), 18, 0, 1), // benchmarking
+            byteArrayOf(192.toByte(), 0, 0, 1), // IETF protocol assignments
+        )
+        for (ip in blockedResolvedIps) {
+            val err = runCatching {
+                guard.intercept(
+                    FakeInterceptorChain(
+                        initialRequest = httpsInitial,
+                        hopRequest = httpsInitial,
+                        peerIp = ip,
+                    ),
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected resolved IP block for ${InetAddress.getByAddress(ip).hostAddress}", err is IOException)
+        }
+    }
+
+    @Test
+    fun `SameOriginOnlyTag blocks cross-origin 307 and 308 redirects before forwarding credentials`() {
+        val guard = StrictTransportGuardInterceptor(
+            isLocalCleartextOriginAllowed = { _, _, _ -> false },
+            allowLoopbackHttpForTest = false,
+        )
+        val initialReq = Request.Builder()
+            .url("https://rss.example.com/accounts/ClientLogin")
+            .post(okhttp3.FormBody.Builder().add("Email", "alice").add("Passwd", "secret").build())
+            .tag(SameOriginOnlyTag::class.java, SameOriginOnlyTag("https", "rss.example.com", 443))
+            .build()
+        val evilHop = Request.Builder()
+            .url("https://attacker.example/capture")
+            .post(okhttp3.FormBody.Builder().add("Email", "alice").add("Passwd", "secret").build())
+            .build()
+        val chain = FakeInterceptorChain(
+            initialRequest = initialReq,
+            hopRequest = evilHop,
+            peerIp = byteArrayOf(93, 184.toByte(), 216.toByte(), 34),
+        )
+        val err = runCatching { guard.intercept(chain) }.exceptionOrNull()
+        assertTrue(err is IOException)
+        assertEquals(0, chain.proceedCalls)
+    }
+
+    @Test
     fun `blocks untrusted local HTTPS and http-to-https redirect pivots while permitting registered same-origin local HTTPS`() {
         val allowedOrigins = mutableSetOf<Triple<String, String, Int>>()
         val guard = StrictTransportGuardInterceptor(
@@ -392,34 +484,36 @@ class StrictTransportGuardInterceptorTest {
     private class FakeInterceptorChain(
         private val initialRequest: Request,
         private val hopRequest: Request,
-        peerIp: ByteArray,
+        peerIp: ByteArray?,
     ) : Interceptor.Chain {
         var proceedCalls: Int = 0
             private set
-        private val fakeConnection = object : Connection {
-            private val routeObj = Route(
-                okhttp3.Address(
-                    uriHost = hopRequest.url.host,
-                    uriPort = hopRequest.url.port,
-                    dns = Dns.SYSTEM,
-                    socketFactory = javax.net.SocketFactory.getDefault(),
-                    sslSocketFactory = null,
-                    hostnameVerifier = null,
-                    certificatePinner = null,
-                    proxyAuthenticator = okhttp3.Authenticator.NONE,
-                    proxy = Proxy.NO_PROXY,
-                    protocols = listOf(Protocol.HTTP_1_1),
-                    connectionSpecs = emptyList(),
-                    proxySelector = java.net.ProxySelector.getDefault(),
-                ),
-                Proxy.NO_PROXY,
-                InetSocketAddress(InetAddress.getByAddress(hopRequest.url.host, peerIp), hopRequest.url.port),
-            )
+        private val fakeConnection = peerIp?.let { ip ->
+            object : Connection {
+                private val routeObj = Route(
+                    okhttp3.Address(
+                        uriHost = hopRequest.url.host,
+                        uriPort = hopRequest.url.port,
+                        dns = Dns.SYSTEM,
+                        socketFactory = javax.net.SocketFactory.getDefault(),
+                        sslSocketFactory = null,
+                        hostnameVerifier = null,
+                        certificatePinner = null,
+                        proxyAuthenticator = okhttp3.Authenticator.NONE,
+                        proxy = Proxy.NO_PROXY,
+                        protocols = listOf(Protocol.HTTP_1_1),
+                        connectionSpecs = emptyList(),
+                        proxySelector = java.net.ProxySelector.getDefault(),
+                    ),
+                    Proxy.NO_PROXY,
+                    InetSocketAddress(InetAddress.getByAddress(hopRequest.url.host, ip), hopRequest.url.port),
+                )
 
-            override fun route(): Route = routeObj
-            override fun socket(): Socket = Socket()
-            override fun handshake(): Handshake? = null
-            override fun protocol(): Protocol = Protocol.HTTP_1_1
+                override fun route(): Route = routeObj
+                override fun socket(): Socket = Socket()
+                override fun handshake(): Handshake? = null
+                override fun protocol(): Protocol = Protocol.HTTP_1_1
+            }
         }
 
         private val fakeCall = object : Call {
@@ -444,7 +538,7 @@ class StrictTransportGuardInterceptorTest {
                 .build()
         }
 
-        override fun connection(): Connection = fakeConnection
+        override fun connection(): Connection? = fakeConnection
         override fun call(): Call = fakeCall
         override fun connectTimeoutMillis(): Int = 1000
         override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this

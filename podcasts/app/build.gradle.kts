@@ -124,16 +124,16 @@ android {
                 test.doFirst { tmpDirFile.mkdirs() }
                 test.systemProperty("java.io.tmpdir", tmpDirFile.absolutePath)
                 test.environment("TMPDIR", tmpDirFile.absolutePath)
+                test.dependsOn(syncRobolectricSdkJars)
+                test.maxHeapSize = "1536m"
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
                 if (isRoborazziRun) {
-                    test.dependsOn(syncRobolectricSdkJars)
                     test.filter {
                         includeTestsMatching("com.epod.*.screenshot.*")
                         isFailOnNoMatchingTests = false
                     }
                     test.maxParallelForks = 1
-                    test.maxHeapSize = "1536m"
-                    test.systemProperty("robolectric.offline", "true")
-                    test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
                 } else {
                     test.filter {
                         excludeTestsMatching("com.epod.*.screenshot.*")

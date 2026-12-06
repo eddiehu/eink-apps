@@ -51,42 +51,63 @@ internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
     @Volatile var borderColorArgb: Int = 0
     @Volatile var pillStrokeWidthPx: Float = 0f
 
-    private class PillMetrics(
-        val pillPaint: TextPaint,
-        val pillHeight: Float,
-        val pillWidth: Float,
-        val leadingGap: Float,
-        val trailingGap: Float,
-    )
+    private val pillPaint = TextPaint().apply {
+        isAntiAlias = true
+        textAlign = Paint.Align.CENTER
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private var hasCachedMetrics = false
+    private var cachedSourceTypeface: Typeface? = null
+    private var cachedSourceTextSize: Float = Float.NaN
+    private var cachedBoldTypeface: Typeface? = null
+    private var cachedPillHeight: Float = 0f
+    private var cachedPillWidth: Float = 0f
+    private var cachedLeadingGap: Float = 0f
+    private var cachedTrailingGap: Float = 0f
+    internal var metricsComputationCount: Int = 0
+        private set
 
-    private fun computePillMetrics(sourcePaint: Paint): PillMetrics {
-        val pillPaint = TextPaint().apply {
-            set(sourcePaint)
-            isAntiAlias = true
-            val baseSize = sourcePaint.textSize.coerceAtLeast(10f)
-            textSize = (baseSize * PILL_TEXT_SCALE).coerceAtLeast(9f)
-            val baseTf = sourcePaint.typeface
-            typeface = if (baseTf != null) {
-                Typeface.create(baseTf, Typeface.BOLD)
-            } else {
-                Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            textAlign = Paint.Align.CENTER
+    private fun ensurePillMetrics(sourcePaint: Paint) {
+        val srcTf = sourcePaint.typeface
+        val srcSize = sourcePaint.textSize
+        if (hasCachedMetrics && cachedSourceTypeface === srcTf && cachedSourceTextSize == srcSize) {
+            return
         }
-        val baseSize = sourcePaint.textSize.coerceAtLeast(10f)
+        metricsComputationCount++
+        val boldTf = if (hasCachedMetrics && cachedSourceTypeface === srcTf && cachedBoldTypeface != null) {
+            cachedBoldTypeface
+        } else if (srcTf != null) {
+            Typeface.create(srcTf, Typeface.BOLD)
+        } else {
+            Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        pillPaint.set(sourcePaint)
+        pillPaint.isAntiAlias = true
+        val baseSize = srcSize.coerceAtLeast(10f)
+        pillPaint.textSize = (baseSize * PILL_TEXT_SCALE).coerceAtLeast(9f)
+        pillPaint.typeface = boldTf
+        pillPaint.textAlign = Paint.Align.CENTER
+
         val pillHeight = (baseSize * PILL_HEIGHT_SCALE).coerceAtLeast(12f)
         val innerHPad = (baseSize * PILL_INNER_HPAD_SCALE).coerceAtLeast(4f)
         val leadingGap = (baseSize * PILL_LEADING_GAP_SCALE).coerceAtLeast(2f)
         val trailingGap = (baseSize * PILL_TRAILING_GAP_SCALE).coerceAtLeast(1f)
         val labelWidth = pillPaint.measureText(label)
         val pillWidth = maxOf(labelWidth + 2f * innerHPad, pillHeight)
-        return PillMetrics(
-            pillPaint = pillPaint,
-            pillHeight = pillHeight,
-            pillWidth = pillWidth,
-            leadingGap = leadingGap,
-            trailingGap = trailingGap,
-        )
+
+        cachedSourceTypeface = srcTf
+        cachedSourceTextSize = srcSize
+        cachedBoldTypeface = boldTf
+        cachedPillHeight = pillHeight
+        cachedPillWidth = pillWidth
+        cachedLeadingGap = leadingGap
+        cachedTrailingGap = trailingGap
+        hasCachedMetrics = true
     }
 
     override fun getSize(
@@ -97,8 +118,8 @@ internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
         fm: Paint.FontMetricsInt?,
     ): Int {
         // Leave fm untouched so lines keep uniform vertical rhythm around inline pills.
-        val m = computePillMetrics(paint)
-        return (m.leadingGap + m.pillWidth + m.trailingGap).roundToInt().coerceAtLeast(1)
+        ensurePillMetrics(paint)
+        return (cachedLeadingGap + cachedPillWidth + cachedTrailingGap).roundToInt().coerceAtLeast(1)
     }
 
     override fun draw(
@@ -112,31 +133,25 @@ internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
         bottom: Int,
         paint: Paint,
     ) {
-        val m = computePillMetrics(paint)
+        ensurePillMetrics(paint)
         val baseFm = paint.fontMetrics
         val pillTop = y + baseFm.ascent * 0.92f
-        val pillBottom = pillTop + m.pillHeight
-        val pillLeft = x + m.leadingGap
-        val pillRight = pillLeft + m.pillWidth
-        val radius = m.pillHeight * 0.5f
+        val pillBottom = pillTop + cachedPillHeight
+        val pillLeft = x + cachedLeadingGap
+        val pillRight = pillLeft + cachedPillWidth
+        val radius = cachedPillHeight * 0.5f
 
         val resolvedTextArgb = textColorArgb.takeIf { it != 0 } ?: paint.color
         val resolvedBorderArgb = borderColorArgb.takeIf { it != 0 } ?: resolvedTextArgb
         val strokePx = pillStrokeWidthPx.takeIf { it > 0f } ?: if (isTonal) 1f else 1.5f
 
         if (fillColorArgb != 0) {
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-                color = fillColorArgb
-            }
+            fillPaint.color = fillColorArgb
             canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBottom, radius, radius, fillPaint)
         }
 
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = resolvedBorderArgb
-            strokeWidth = strokePx
-        }
+        borderPaint.color = resolvedBorderArgb
+        borderPaint.strokeWidth = strokePx
         val halfStroke = strokePx * 0.5f
         canvas.drawRoundRect(
             pillLeft + halfStroke,
@@ -148,11 +163,11 @@ internal class FootnotePillSpan(val label: String) : ReplacementSpan() {
             borderPaint,
         )
 
-        val pillFm = m.pillPaint.fontMetrics
+        val pillFm = pillPaint.fontMetrics
         val centerX = (pillLeft + pillRight) * 0.5f
         val centerY = (pillTop + pillBottom) * 0.5f - (pillFm.ascent + pillFm.descent) * 0.5f
-        m.pillPaint.color = resolvedTextArgb
-        canvas.drawText(label, centerX, centerY, m.pillPaint)
+        pillPaint.color = resolvedTextArgb
+        canvas.drawText(label, centerX, centerY, pillPaint)
     }
 
     companion object {

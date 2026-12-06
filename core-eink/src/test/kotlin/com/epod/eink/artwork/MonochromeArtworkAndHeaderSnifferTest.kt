@@ -2,6 +2,11 @@ package com.epod.eink.artwork
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -195,5 +200,90 @@ class MonochromeArtworkAndHeaderSnifferTest {
         assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(byteArrayOf(), 640, 960))
         assertNull(MonochromeLuminanceConverter.decodeSampledRgb565(byteArrayOf(), 480, 800))
         assertNull(MonochromeLuminanceConverter.decodeSampledRgb565(byteArrayOf(1, 2, 3), 480, 800))
+    }
+
+    @Test
+    fun `MonochromeArtworkCache fetches distinct keys concurrently, coalesces same-key callers, and respects clearCache generation`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = Files.createTempDirectory("artwork_cache_concurrency_test").toFile()
+        try {
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { null },
+            )
+
+            // 1. Distinct keys must run concurrently without serializing on a global lock
+            val keyAEntered = CompletableDeferred<Unit>()
+            val keyBEntered = CompletableDeferred<Unit>()
+            val releaseBoth = CompletableDeferred<Unit>()
+
+            val fetchA = async {
+                cache.getOrFetchBytesWithModeMatch("key-alpha") { _, _ ->
+                    keyAEntered.complete(Unit)
+                    releaseBoth.await()
+                    byteArrayOf(1, 2, 3)
+                }
+            }
+            val fetchB = async {
+                cache.getOrFetchBytesWithModeMatch("key-beta") { _, _ ->
+                    keyBEntered.complete(Unit)
+                    releaseBoth.await()
+                    byteArrayOf(4, 5, 6)
+                }
+            }
+            testScheduler.runCurrent()
+            assertTrue("key-alpha should enter fetch concurrently", keyAEntered.isCompleted)
+            assertTrue("key-beta should enter fetch concurrently without waiting for key-alpha", keyBEntered.isCompleted)
+            releaseBoth.complete(Unit)
+            assertArrayEquals(byteArrayOf(1, 2, 3), fetchA.await()?.first)
+            assertArrayEquals(byteArrayOf(4, 5, 6), fetchB.await()?.first)
+
+            // 2. Same-key callers coalesce so only one network/transcode runs
+            val sameKeyCalls = AtomicInteger(0)
+            val sameKeyEntered = CompletableDeferred<Unit>()
+            val releaseSameKey = CompletableDeferred<Unit>()
+            val firstSame = async {
+                cache.getOrFetchFile("key-same") { _, _ ->
+                    sameKeyCalls.incrementAndGet()
+                    sameKeyEntered.complete(Unit)
+                    releaseSameKey.await()
+                    byteArrayOf(7, 8, 9)
+                }
+            }
+            val secondSame = async {
+                sameKeyEntered.await()
+                cache.getOrFetchFile("key-same") { _, _ ->
+                    sameKeyCalls.incrementAndGet()
+                    byteArrayOf(9, 9, 9)
+                }
+            }
+            testScheduler.runCurrent()
+            releaseSameKey.complete(Unit)
+            val file1 = firstSame.await()
+            val file2 = secondSame.await()
+            assertNotNull(file1)
+            assertEquals(file1, file2)
+            assertEquals(1, sameKeyCalls.get())
+
+            // 3. clearCache() invalidates in-flight fetch via artworkGeneration so nothing is written to disk
+            val staleEntered = CompletableDeferred<Unit>()
+            val releaseStale = CompletableDeferred<Unit>()
+            val staleFetch = async {
+                cache.getOrFetchFile("key-stale") { _, _ ->
+                    staleEntered.complete(Unit)
+                    releaseStale.await()
+                    byteArrayOf(10, 11, 12)
+                }
+            }
+            testScheduler.runCurrent()
+            assertTrue(staleEntered.isCompleted)
+            cache.clearCache()
+            releaseStale.complete(Unit)
+            assertNull(staleFetch.await())
+            assertFalse(cache.cachedFileFor("key-stale").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

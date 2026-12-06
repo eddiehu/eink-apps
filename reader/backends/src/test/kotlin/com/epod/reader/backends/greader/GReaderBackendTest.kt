@@ -1233,4 +1233,53 @@ class GReaderBackendTest {
         val incEmptyReqs = List(serverRequestCount() - bootReqCount - incKnownReqs.size) { server.takeRequest().path!! }
         assertTrue(incEmptyReqs.none { it.contains("stream/items/contents") })
     }
+
+    @Test
+    fun `ClientLogin and edit-tag abort cross-origin 307 and 308 redirects before second host receives request`() = runTest {
+        val evilServer = MockWebServer()
+        evilServer.start()
+        try {
+            val api = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> })
+            val account = testAccount(token = "valid_tok")
+
+            // 1. ClientLogin 307 redirect to different origin (different port on loopback)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", evilServer.url("/steal-login").toString()),
+            )
+            val loginErr = runCatching {
+                api.clientLogin(
+                    baseUrl = baseUrl(),
+                    username = "alice",
+                    password = "super-secret-password",
+                )
+            }.exceptionOrNull()
+            assertNotNull(loginErr)
+            assertEquals(0, evilServer.requestCount)
+
+            // 2. edit-tag 308 redirect to different origin after token fetch
+            server.enqueue(MockResponse().setResponseCode(200).setBody("write_tok_xyz"))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(308)
+                    .addHeader("Location", evilServer.url("/steal-edit-tag").toString()),
+            )
+            val cid = "tag:google.com,2005:reader/item/0000000000000001"
+            val editOutcome = runCatching {
+                api.editTag(
+                    account = account,
+                    canonicalToOriginalIds = mapOf(cid to listOf(cid)),
+                    addTag = "user/-/state/com.google/read",
+                    removeTag = null,
+                )
+            }
+            assertTrue(
+                editOutcome.isFailure || editOutcome.getOrNull()?.succeededRemoteIds.orEmpty().isEmpty(),
+            )
+            assertEquals(0, evilServer.requestCount)
+        } finally {
+            evilServer.shutdown()
+        }
+    }
 }

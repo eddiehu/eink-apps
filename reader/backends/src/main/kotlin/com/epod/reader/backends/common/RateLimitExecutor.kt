@@ -7,7 +7,12 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import okhttp3.Call
 import okhttp3.Request
 import okhttp3.Response
@@ -64,44 +69,62 @@ internal class RateLimitExecutor(
                 }
             }
 
+            currentCoroutineContext().ensureActive()
             val request = buildRequest()
-            val response = try {
-                callFactory.newCall(request).execute()
-            } catch (io: IOException) {
-                throw BackendException.Network(io.message ?: "Network error", io)
+            val call = callFactory.newCall(request)
+            @OptIn(InternalCoroutinesApi::class)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
+                if (cause != null) {
+                    call.cancel()
+                }
             }
+            try {
+                val response = try {
+                    call.execute()
+                } catch (io: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    throw BackendException.Network(io.message ?: "Network error", io)
+                }
 
-            val code = response.code
-            val shouldBackoff503 = retryOn503 && code == 503
-            if (code != 429 && !shouldBackoff503) {
-                return response.use(onResponse)
-            }
+                val code = response.code
+                val shouldBackoff503 = retryOn503 && code == 503
+                if (code != 429 && !shouldBackoff503) {
+                    return try {
+                        response.use(onResponse)
+                    } catch (io: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        throw io
+                    }
+                }
 
-            val retryAfterHeader = response.header("Retry-After")?.trim()
-            response.close()
-            val retryAfterMs = computeRetryAfterMs(retryAfterHeader, attempt)
+                val retryAfterHeader = response.header("Retry-After")?.trim()
+                response.close()
+                val retryAfterMs = computeRetryAfterMs(retryAfterHeader, attempt)
 
-            if (code == 429 && key != null) {
-                val targetUntil = clockMs() + retryAfterMs
-                val slot = cooldownUntilByKey.computeIfAbsent(key) { AtomicLong(0L) }
-                slot.updateAndGet { prev -> maxOf(prev, targetUntil) }
-            }
+                if (code == 429 && key != null) {
+                    val targetUntil = clockMs() + retryAfterMs
+                    val slot = cooldownUntilByKey.computeIfAbsent(key) { AtomicLong(0L) }
+                    slot.updateAndGet { prev -> maxOf(prev, targetUntil) }
+                }
 
-            if (attempt >= maxRateLimitRetries || retryAfterMs > maxAutoWaitMs) {
-                if (code == 503) {
-                    throw BackendException.TransientServer(
-                        statusCode = 503,
-                        message = "Service unavailable (HTTP 503; retry after ${retryAfterMs}ms)",
+                if (attempt >= maxRateLimitRetries || retryAfterMs > maxAutoWaitMs) {
+                    if (code == 503) {
+                        throw BackendException.TransientServer(
+                            statusCode = 503,
+                            message = "Service unavailable (HTTP 503; retry after ${retryAfterMs}ms)",
+                        )
+                    }
+                    throw BackendException.RateLimited(
+                        retryAfterMs = retryAfterMs,
+                        message = "Rate limited (HTTP 429; retry after ${retryAfterMs}ms)",
                     )
                 }
-                throw BackendException.RateLimited(
-                    retryAfterMs = retryAfterMs,
-                    message = "Rate limited (HTTP 429; retry after ${retryAfterMs}ms)",
-                )
-            }
 
-            attempt++
-            sleepFn(retryAfterMs)
+                attempt++
+                sleepFn(retryAfterMs)
+            } finally {
+                cancelHandle?.dispose()
+            }
         }
     }
 
@@ -144,6 +167,7 @@ internal suspend fun <T> RateLimitExecutor.executeMapped(
     } catch (err: ResponseTooLargeException) {
         throw BackendException.PermanentProtocol(413, err.message ?: tooLargeMessage)
     } catch (err: IOException) {
+        currentCoroutineContext().ensureActive()
         throw BackendException.Network(err.message ?: networkErrorMessage, err)
     }
 }

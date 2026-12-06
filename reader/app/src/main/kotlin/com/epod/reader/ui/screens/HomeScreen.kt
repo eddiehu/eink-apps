@@ -129,6 +129,9 @@ fun HomeScreen(
         HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },
     accountSnapshot: AccountStoreSnapshot = AccountStoreSnapshot(),
     tabStatusBySlot: Map<TabSlot, TabSyncStatus> = emptyMap(),
+    currentTabSyncProgress: (TabSlot) -> SyncProgress = { slot ->
+        tabStatusBySlot[slot]?.syncProgress ?: SyncProgress()
+    },
     laterCapabilities: BackendCapabilities = BackendCapabilities(supportsArchive = true, supportsFavorites = true),
     allDescriptors: List<BackendDescriptor> = emptyList(),
     homeToastMessage: String? = null,
@@ -220,22 +223,34 @@ fun HomeScreen(
         "Syncing ${activeTabSlot.label.lowercase()}\u2026"
     }
 
-    // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle, screen-off, or off-RESUMED)
+    // Sync/download progress cadence: 5s in E-Ink mode, 1s in non-E-Ink mode (0 Hz when idle, screen-off, or off-RESUMED).
+    // Reads live completed/total counts via non-reactive snapshot getter so per-item sync ticks do not recompose HomeScreen.
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestActiveSyncProgress by rememberUpdatedState(activeSyncProgress)
-    var displayedSyncProgress by remember(activeTabSlot) { mutableStateOf(activeSyncProgress) }
-    LaunchedEffect(activeTabSlot, isTabSyncing, isScreenInteractive, nonEInkMode, lifecycleOwner) {
-        displayedSyncProgress = latestActiveSyncProgress
-        if (!isTabSyncing || !isScreenInteractive) return@LaunchedEffect
+    val latestReadSyncProgress by rememberUpdatedState(currentTabSyncProgress)
+    val readActiveSyncProgress: () -> SyncProgress = {
+        if (isTabConfigured) latestReadSyncProgress(activeTabSlot) else SyncProgress()
+    }
+    var displayedSyncProgress by remember(activeTabSlot) { mutableStateOf(readActiveSyncProgress()) }
+    LaunchedEffect(
+        activeTabSlot,
+        isTabSyncing,
+        activeSyncProgress.active,
+        activeSyncProgress.message,
+        isScreenInteractive,
+        nonEInkMode,
+        lifecycleOwner,
+    ) {
+        displayedSyncProgress = readActiveSyncProgress()
+        if ((!isTabSyncing && !activeSyncProgress.active) || !isScreenInteractive) return@LaunchedEffect
         val pollIntervalMs = eInkPollIntervalMs(
             nonEInkMode = nonEInkMode,
             eInkIntervalMs = SYNC_PROGRESS_POLL_INTERVAL_MS,
         )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            displayedSyncProgress = latestActiveSyncProgress
+            displayedSyncProgress = readActiveSyncProgress()
             while (isActive) {
                 delay(pollIntervalMs)
-                displayedSyncProgress = latestActiveSyncProgress
+                displayedSyncProgress = readActiveSyncProgress()
             }
         }
     }
@@ -253,7 +268,7 @@ fun HomeScreen(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (!routineDelayElapsed) {
                 delay(ROUTINE_SYNC_BANNER_DELAY_MS)
-                displayedSyncProgress = latestActiveSyncProgress
+                displayedSyncProgress = readActiveSyncProgress()
                 routineDelayElapsed = true
             }
         }

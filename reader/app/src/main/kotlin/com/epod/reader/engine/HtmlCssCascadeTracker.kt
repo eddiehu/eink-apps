@@ -280,7 +280,7 @@ internal class HtmlCssCascadeTracker(
         }
 
         val parent = containerCssStack.lastOrNull()
-        val prevSibling = parent?.lastChildBlockTag ?: rootLastBlockTag
+        val prevSibling = if (parent != null) parent.lastChildBlockTag else rootLastBlockTag
         val classes = if (cssStylesheet.ruleCount > 0) splitClassTokens(attrs["class"]) else emptySet()
         val id = attrs["id"]
         val computed = cssStylesheet.resolve(

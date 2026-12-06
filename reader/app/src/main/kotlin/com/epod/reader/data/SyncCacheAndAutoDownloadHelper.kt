@@ -502,7 +502,12 @@ internal class SyncCacheAndAutoDownloadHelper(
                 } catch (_: BackendException.RateLimited) {
                     if (preloadedHtml == null) shouldAbortRemoteArticleDownloads = true
                 } catch (_: BackendException.Unauthorized) {
-                    if (preloadedHtml == null) shouldAbortRemoteArticleDownloads = true
+                    if (preloadedHtml == null) {
+                        if (isTabValid(tab, callerEpoch, accountId)) {
+                            accountStore.markNeedsReauth(accountId, true)
+                        }
+                        shouldAbortRemoteArticleDownloads = true
+                    }
                 } catch (_: Throwable) {
                     // Skip individual article failure (e.g., 413/404) and continue remaining items.
                 }
@@ -522,6 +527,7 @@ internal class SyncCacheAndAutoDownloadHelper(
             }
 
             val pendingCoverUpdates = ArrayList<LocalCoverUpdate>()
+            var abortedBookRemoteCalls = false
             suspend fun flushPendingCoverUpdates() {
                 if (pendingCoverUpdates.isEmpty()) return
                 val snapshot = pendingCoverUpdates.toList()
@@ -564,6 +570,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                     if (pendingCoverUpdates.size >= METADATA_BATCH_SIZE) {
                         flushPendingCoverUpdates()
                     }
+                    var shouldAbortRemoteBookDownloads = false
                     if (willDownloadEpub) {
                         val downloaded = try {
                             downloadManager.downloadDocument(
@@ -572,6 +579,15 @@ internal class SyncCacheAndAutoDownloadHelper(
                             )
                         } catch (err: CancellationException) {
                             throw err
+                        } catch (_: BackendException.Unauthorized) {
+                            if (isTabValid(tab, callerEpoch, accountId)) {
+                                accountStore.markNeedsReauth(accountId, true)
+                            }
+                            shouldAbortRemoteBookDownloads = true
+                            null
+                        } catch (_: BackendException.RateLimited) {
+                            shouldAbortRemoteBookDownloads = true
+                            null
                         } catch (_: BackendException.Deleted) {
                             purgeRemoteDeletedDocument(book.id, TabSlot.BOOKS, callerEpoch, accountId)
                             purgedBookIds.add(book.id)
@@ -579,6 +595,10 @@ internal class SyncCacheAndAutoDownloadHelper(
                             null
                         } catch (_: Throwable) {
                             null
+                        }
+                        if (shouldAbortRemoteBookDownloads) {
+                            abortedBookRemoteCalls = true
+                            break
                         }
                         if (!bookPurged && downloaded?.seriesMetadataScanned == true) {
                             downloadedBookIds.add(book.id)
@@ -602,6 +622,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                     flushPendingCoverUpdates()
                 }
             }
+            if (abortedBookRemoteCalls) return
         }
 
         if (tab == TabSlot.BOOKS) {
@@ -652,6 +673,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                             return
                         }
                         val current = liveById[book.id]
+                        var shouldAbortRemoteSeriesScans = false
                         if (current != null && !current.seriesMetadataScanned) {
                             val seriesUpdate = if (downloadManager.hasValidLocalContent(current)) {
                                 runCatching {
@@ -665,6 +687,15 @@ internal class SyncCacheAndAutoDownloadHelper(
                                     )
                                 } catch (err: CancellationException) {
                                     throw err
+                                } catch (_: BackendException.Unauthorized) {
+                                    if (isTabValid(tab, callerEpoch, accountId)) {
+                                        accountStore.markNeedsReauth(accountId, true)
+                                    }
+                                    shouldAbortRemoteSeriesScans = true
+                                    null
+                                } catch (_: BackendException.RateLimited) {
+                                    shouldAbortRemoteSeriesScans = true
+                                    null
                                 } catch (_: BackendException.Deleted) {
                                     purgeRemoteDeletedDocument(current.id, TabSlot.BOOKS, callerEpoch, accountId)
                                     null
@@ -672,6 +703,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                                     null
                                 }
                             }
+                            if (shouldAbortRemoteSeriesScans) break
                             if (seriesUpdate != null) {
                                 pendingSeriesUpdates.add(seriesUpdate)
                             }

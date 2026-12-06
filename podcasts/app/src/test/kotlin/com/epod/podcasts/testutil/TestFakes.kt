@@ -430,18 +430,44 @@ fun makeFeedEpisode(
 
 class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
     private val _sessionFlow = MutableStateFlow(initial)
+    @Volatile
+    private var _sessionEpoch: Long = if (initial != null) 1L else 0L
+
     override val sessionFlow: StateFlow<AuthSession?> = _sessionFlow.asStateFlow()
 
     override val currentSession: AuthSession?
         get() = _sessionFlow.value
 
+    override val sessionEpoch: Long
+        get() = _sessionEpoch
+
+    @Synchronized
+    override fun currentSessionWithEpoch(): Pair<AuthSession?, Long> =
+        _sessionFlow.value to _sessionEpoch
+
     @Synchronized
     override fun saveSession(session: AuthSession) {
+        _sessionEpoch++
         _sessionFlow.value = session
     }
 
     @Synchronized
+    override fun updateRefreshedSession(expectedEpoch: Long, session: AuthSession): Boolean {
+        if (_sessionEpoch != expectedEpoch || _sessionFlow.value == null) return false
+        _sessionFlow.value = session
+        return true
+    }
+
+    @Synchronized
+    override fun clearIfEpochMatches(expectedEpoch: Long): Boolean {
+        if (_sessionEpoch != expectedEpoch) return false
+        clear()
+        return true
+    }
+
+    @Synchronized
     override fun clear() {
+        _sessionEpoch++
         _sessionFlow.value = null
     }
 }

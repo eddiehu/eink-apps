@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -54,6 +55,9 @@ class EpisodeDownloadManager(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onEpisodeDownloaded: (suspend (episodeUuid: String, audioFile: File) -> Unit)? = null,
     internal val maxEpisodeAudioBytes: Long = MAX_EPISODE_AUDIO_BYTES,
+    internal val maxTotalAudioCacheBytes: Long = MAX_TOTAL_AUDIO_CACHE_BYTES,
+    internal val minFreeSpaceBytes: Long = MIN_FREE_SPACE_BYTES,
+    private val usableSpaceBytesProvider: () -> Long = { episodesDir.apply { mkdirs() }.usableSpace },
 ) : EpisodeDownloadController {
 
     constructor(
@@ -66,6 +70,9 @@ class EpisodeDownloadManager(
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         onEpisodeDownloaded: (suspend (episodeUuid: String, audioFile: File) -> Unit)? = null,
         maxEpisodeAudioBytes: Long = MAX_EPISODE_AUDIO_BYTES,
+        maxTotalAudioCacheBytes: Long = MAX_TOTAL_AUDIO_CACHE_BYTES,
+        minFreeSpaceBytes: Long = MIN_FREE_SPACE_BYTES,
+        usableSpaceBytesProvider: () -> Long = { episodesDir.apply { mkdirs() }.usableSpace },
     ) : this(
         episodesDir = episodesDir,
         localStore = localStore,
@@ -76,6 +83,9 @@ class EpisodeDownloadManager(
         ioDispatcher = ioDispatcher,
         onEpisodeDownloaded = onEpisodeDownloaded,
         maxEpisodeAudioBytes = maxEpisodeAudioBytes,
+        maxTotalAudioCacheBytes = maxTotalAudioCacheBytes,
+        minFreeSpaceBytes = minFreeSpaceBytes,
+        usableSpaceBytesProvider = usableSpaceBytesProvider,
     )
 
     private val httpClient: OkHttpClient by lazy { httpClientProvider() }
@@ -234,6 +244,15 @@ class EpisodeDownloadManager(
                     ep.downloadStatus != DownloadStatus.FAILED
             } ?: break
 
+            val usableBytes = usableSpaceBytesProvider()
+            if (usableBytes < minFreeSpaceBytes) {
+                break
+            }
+            val isTopEpisode = queue.firstOrNull()?.uuid == nextTarget.uuid
+            if (!isTopEpisode && computeStorageStats().totalBytes >= maxTotalAudioCacheBytes) {
+                break
+            }
+
             attemptedThisPass.add(nextTarget.uuid)
             downloadSingleEpisode(nextTarget)
         }
@@ -300,84 +319,98 @@ class EpisodeDownloadManager(
                     requestBuilder.header("Range", "bytes=$existingBytes-")
                 }
 
-                val outcome = httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                    if (response.code == 416 && existingBytes > 0L && attempt == 0) {
-                        // Stale/complete .part offset rejected -> delete .part and immediately retry once from byte 0
-                        partFile.delete()
-                        return@use StreamAttemptOutcome.RETRY_WITHOUT_RANGE
+                val call = httpClient.newCall(requestBuilder.build())
+                @OptIn(InternalCoroutinesApi::class)
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
+                    if (cause != null) {
+                        call.cancel()
                     }
-                    if (!response.isSuccessful) {
-                        throw IOException("Download HTTP ${response.code}")
-                    }
+                }
+                val outcome = try {
+                    call.execute().use { response ->
+                        if (response.code == 416 && existingBytes > 0L && attempt == 0) {
+                            // Stale/complete .part offset rejected -> delete .part and immediately retry once from byte 0
+                            partFile.delete()
+                            return@use StreamAttemptOutcome.RETRY_WITHOUT_RANGE
+                        }
+                        if (!response.isSuccessful) {
+                            throw IOException("Download HTTP ${response.code}")
+                        }
 
-                    val isPartial = response.code == 206 && existingBytes > 0L
-                    val body = response.body ?: throw IOException("Empty enclosure body")
-                    val contentLength = body.contentLength()
-                    if (contentLength > maxEpisodeAudioBytes) {
-                        return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
-                    }
-                    val totalBytes = if (contentLength > 0L) {
-                        if (isPartial) existingBytes + contentLength else contentLength
-                    } else {
-                        -1L
-                    }
-                    if (totalBytes > maxEpisodeAudioBytes) {
-                        return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
-                    }
+                        val isPartial = response.code == 206 && existingBytes > 0L
+                        val body = response.body ?: throw IOException("Empty enclosure body")
+                        val contentLength = body.contentLength()
+                        if (contentLength > maxEpisodeAudioBytes) {
+                            return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
+                        }
+                        val totalBytes = if (contentLength > 0L) {
+                            if (isPartial) existingBytes + contentLength else contentLength
+                        } else {
+                            -1L
+                        }
+                        if (totalBytes > maxEpisodeAudioBytes) {
+                            return@use StreamAttemptOutcome.EXCEEDED_MAX_BYTES
+                        }
 
-                    var bytesWritten = if (isPartial) existingBytes else 0L
-                    var lastReportedStep = 0
-                    var streamOutcome = StreamAttemptOutcome.COMPLETED
+                        var bytesWritten = if (isPartial) existingBytes else 0L
+                        var lastReportedStep = 0
+                        var streamOutcome = StreamAttemptOutcome.COMPLETED
 
-                    FileOutputStream(partFile, isPartial).use { out ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE_BYTES)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                if (uuid in cancelledUuids) {
-                                    streamOutcome = StreamAttemptOutcome.CANCELLED_EPISODE
-                                    break
-                                }
-                                if (!networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
-                                    streamOutcome = StreamAttemptOutcome.PAUSED_BY_NETWORK
-                                    break
-                                }
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                if (bytesWritten + read > maxEpisodeAudioBytes) {
-                                    streamOutcome = StreamAttemptOutcome.EXCEEDED_MAX_BYTES
-                                    break
-                                }
-                                out.write(buffer, 0, read)
-                                bytesWritten += read
+                        FileOutputStream(partFile, isPartial).use { out ->
+                            body.byteStream().use { input ->
+                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE_BYTES)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (uuid in cancelledUuids) {
+                                        streamOutcome = StreamAttemptOutcome.CANCELLED_EPISODE
+                                        break
+                                    }
+                                    if (!networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
+                                        streamOutcome = StreamAttemptOutcome.PAUSED_BY_NETWORK
+                                        break
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    if (bytesWritten + read > maxEpisodeAudioBytes) {
+                                        streamOutcome = StreamAttemptOutcome.EXCEEDED_MAX_BYTES
+                                        break
+                                    }
+                                    out.write(buffer, 0, read)
+                                    bytesWritten += read
 
-                                if (totalBytes > 0L && bytesWritten < totalBytes) {
-                                    val pct = ((bytesWritten * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                    val coarseStep = pct / PROGRESS_STEP_PCT
-                                    if (coarseStep != lastReportedStep) {
-                                        lastReportedStep = coarseStep
-                                        localStore.updateDownloadState(
-                                            uuid = uuid,
-                                            status = DownloadStatus.DOWNLOADING,
-                                            progressPct = coarseStep * PROGRESS_STEP_PCT,
-                                            localAudioPath = null,
-                                        )
+                                    if (totalBytes > 0L && bytesWritten < totalBytes) {
+                                        val pct = ((bytesWritten * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                        val coarseStep = pct / PROGRESS_STEP_PCT
+                                        if (coarseStep != lastReportedStep) {
+                                            lastReportedStep = coarseStep
+                                            localStore.updateDownloadState(
+                                                uuid = uuid,
+                                                status = DownloadStatus.DOWNLOADING,
+                                                progressPct = coarseStep * PROGRESS_STEP_PCT,
+                                                localAudioPath = null,
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (streamOutcome == StreamAttemptOutcome.COMPLETED) {
-                                out.flush()
-                                runCatching { out.fd.sync() }
+                                if (streamOutcome == StreamAttemptOutcome.COMPLETED) {
+                                    out.flush()
+                                    runCatching { out.fd.sync() }
+                                }
                             }
                         }
+                        if (streamOutcome == StreamAttemptOutcome.COMPLETED &&
+                            (bytesWritten <= 0L || partFile.length() <= 0L)
+                        ) {
+                            partFile.delete()
+                            throw IOException("Downloaded enclosure is empty")
+                        }
+                        streamOutcome
                     }
-                    if (streamOutcome == StreamAttemptOutcome.COMPLETED &&
-                        (bytesWritten <= 0L || partFile.length() <= 0L)
-                    ) {
-                        partFile.delete()
-                        throw IOException("Downloaded enclosure is empty")
-                    }
-                    streamOutcome
+                } catch (io: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    throw io
+                } finally {
+                    cancelHandle?.dispose()
                 }
 
                 when (outcome) {
@@ -528,6 +561,8 @@ class EpisodeDownloadManager(
         const val AUDIO_SUFFIX = ".audio"
         const val PART_SUFFIX = ".part"
         const val MAX_EPISODE_AUDIO_BYTES = 1_536L * 1024L * 1024L
+        const val MAX_TOTAL_AUDIO_CACHE_BYTES = 2L * 1024L * 1024L * 1024L
+        const val MIN_FREE_SPACE_BYTES = 512L * 1024L * 1024L
         private const val PROGRESS_STEP_PCT = 25
         private const val DEFAULT_BUFFER_SIZE_BYTES = 32 * 1024
     }

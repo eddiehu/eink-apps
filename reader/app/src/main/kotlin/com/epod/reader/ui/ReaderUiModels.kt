@@ -11,7 +11,11 @@ import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.api.BackendRegistry
+import com.epod.reader.backends.api.capabilitiesFor
+import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendCapabilities
@@ -270,6 +274,57 @@ data class ReaderUiState(
     fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
             ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
+
+    internal fun clearReaderOverlays(
+        showOverlay: Boolean = false,
+        showFormattingSheet: Boolean = false,
+        confirmAction: ConfirmAction = ConfirmAction.NONE,
+        clearSelectedLink: Boolean = true,
+        clearFootnoteReturnAnchor: Boolean = false,
+    ): ReaderUiState = copy(
+        showOverlay = showOverlay,
+        showFormattingSheet = showFormattingSheet,
+        confirmAction = confirmAction,
+        selectedLinkUrl = if (clearSelectedLink) null else selectedLinkUrl,
+        activeFootnoteId = null,
+        activeFootnotePage = 0,
+        activeFootnoteTotalPages = 1,
+        activeTableBlockIndex = null,
+        activeTableColPage = 0,
+        activeTableTotalColPages = 1,
+        activeTableRowPage = 0,
+        activeTableTotalRowPages = 1,
+        activeTableTitle = null,
+        footnoteReturnAnchor = if (clearFootnoteReturnAnchor) null else footnoteReturnAnchor,
+    )
+}
+
+internal sealed interface FeedToLaterPlan {
+    data object UnconfiguredLater : FeedToLaterPlan
+    data class SameAccountInPlace(val laterAccount: AccountRecord) : FeedToLaterPlan
+    data class UnsupportedSaveUrl(val providerDisplayName: String) : FeedToLaterPlan
+    data object MissingSourceUrl : FeedToLaterPlan
+    data class SaveExternalUrl(val targetUrl: String) : FeedToLaterPlan
+}
+
+internal fun resolveFeedToLaterPlan(
+    doc: ReaderDocumentEntity,
+    accountStore: AccountStore,
+    backendRegistry: BackendRegistry,
+): FeedToLaterPlan {
+    val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
+    val laterAccount = laterAccountId?.let(accountStore::accountFor)
+        ?: return FeedToLaterPlan.UnconfiguredLater
+    val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
+    if (doc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace) {
+        return FeedToLaterPlan.SameAccountInPlace(laterAccount)
+    }
+    if (!laterCaps.supportsSaveUrl) {
+        return FeedToLaterPlan.UnsupportedSaveUrl(laterAccount.provider.displayName)
+    }
+    val targetUrl = resolveExternalHttpUrl(doc.sourceUrl)
+        ?: return FeedToLaterPlan.MissingSourceUrl
+    return FeedToLaterPlan.SaveExternalUrl(targetUrl)
 }
 
 internal data class FeedPartitionSnapshot(

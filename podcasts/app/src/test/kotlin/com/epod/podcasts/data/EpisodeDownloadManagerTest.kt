@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -27,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
@@ -892,4 +894,142 @@ class EpisodeDownloadManagerTest {
             assertFalse(File(tempDir, "ep-stale.audio").exists())
             assertFalse(File(tempDir, "ep-pause.part").exists())
         }
+
+    @Test
+    fun `enforces total audio cache budget for non-index-0 episodes and free-space floor for all episodes`() = runTest {
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences().apply { setWifiOnlyDownloads(false) }
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val payload = ByteArray(1_000) { 0x42 }
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("audio/mpeg".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        var simulatedFreeBytes = 10_000L
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val manager = EpisodeDownloadManager(
+            episodesDir = tempDir,
+            localStore = localStore,
+            appPreferences = prefs,
+            networkMonitor = network,
+            httpClient = client,
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+            maxTotalAudioCacheBytes = 1_000L,
+            minFreeSpaceBytes = 2_000L,
+            usableSpaceBytesProvider = { simulatedFreeBytes },
+        )
+
+        val ep0 = QueuedEpisodeEntity(
+            uuid = "ep-0",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            enclosureUrl = "https://cdn.example.com/ep0.mp3",
+        )
+        val ep1 = QueuedEpisodeEntity(
+            uuid = "ep-1",
+            queuePosition = 1,
+            podcastUuid = "pod-1",
+            enclosureUrl = "https://cdn.example.com/ep1.mp3",
+        )
+        localStore.replaceQueue(listOf(ep0, ep1))
+
+        // 1. Index-0 downloads (1000 bytes), hitting maxTotalAudioCacheBytes=1000 -> ep-1 stays PENDING
+        manager.downloadPendingNow()
+        assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-0")?.downloadStatus)
+        assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-1")?.downloadStatus)
+        assertTrue(File(tempDir, "ep-0.audio").exists())
+        assertFalse(File(tempDir, "ep-1.audio").exists())
+
+        // 2. Even if cache already exceeds budget, index-0 is still permitted when free space >= minFreeSpaceBytes
+        val epTop = QueuedEpisodeEntity(
+            uuid = "ep-top",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            enclosureUrl = "https://cdn.example.com/ep-top.mp3",
+        )
+        localStore.replaceQueue(listOf(epTop, ep0.copy(queuePosition = 1), ep1.copy(queuePosition = 2)))
+        manager.downloadPendingNow()
+        assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-top")?.downloadStatus)
+        assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-1")?.downloadStatus)
+
+        // 3. When free space drops below minFreeSpaceBytes, even index-0 is skipped
+        simulatedFreeBytes = 1_000L
+        val epBlocked = QueuedEpisodeEntity(
+            uuid = "ep-blocked",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            enclosureUrl = "https://cdn.example.com/ep-blocked.mp3",
+        )
+        localStore.replaceQueue(listOf(epBlocked))
+        manager.downloadPendingNow()
+        assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-blocked")?.downloadStatus)
+        assertFalse(File(tempDir, "ep-blocked.audio").exists())
+    }
+
+    @Test
+    fun `cancelling download coroutine immediately cancels underlying OkHttp Call`() = runTest {
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences().apply { setWifiOnlyDownloads(false) }
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val callStarted = CountDownLatch(1)
+        val callCanceled = CountDownLatch(1)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                callStarted.countDown()
+                val call = chain.call()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (!call.isCanceled() && System.nanoTime() < deadline) {
+                    Thread.sleep(5)
+                }
+                if (call.isCanceled()) {
+                    callCanceled.countDown()
+                }
+                throw IOException("Canceled")
+            }
+            .build()
+
+        val idleScope = CoroutineScope(Job().apply { cancel() })
+        val manager = EpisodeDownloadManager(
+            episodesDir = tempDir,
+            localStore = localStore,
+            appPreferences = prefs,
+            networkMonitor = network,
+            httpClient = client,
+            scope = idleScope,
+            ioDispatcher = Dispatchers.IO,
+            usableSpaceBytesProvider = { 10L * 1024L * 1024L * 1024L },
+        )
+        val ep = QueuedEpisodeEntity(
+            uuid = "ep-cancel-call",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            enclosureUrl = "https://cdn.example.com/slow.mp3",
+        )
+        localStore.replaceQueue(listOf(ep))
+
+        val dlJob = launch(Dispatchers.IO) {
+            manager.downloadPendingNow()
+        }
+        try {
+            assertTrue(callStarted.await(5, TimeUnit.SECONDS))
+            dlJob.cancel()
+            assertTrue(
+                "Expected OkHttp call.cancel() to fire on coroutine cancel (dlJob.isCancelled=${dlJob.isCancelled}, isActive=${dlJob.isActive})",
+                callCanceled.await(2, TimeUnit.SECONDS),
+            )
+            dlJob.join()
+        } finally {
+            dlJob.cancel()
+        }
+    }
 }

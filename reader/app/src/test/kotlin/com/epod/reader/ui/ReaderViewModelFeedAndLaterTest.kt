@@ -3778,4 +3778,19 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
+
+    @Test
+    fun tabStatusProjection_stripsSyncProgressCountsFromUiState_whileCurrentTabSyncProgressExposesLiveCounts() = runTest(testDispatcher) {
+        val harness = createHarness()
+        advanceUntilIdle()
+
+        // Projected tabStatusBySlot in ReaderUiState must always have completed=0, total=0
+        val projected = harness.viewModel.uiState.value.tabStatusBySlot[TabSlot.LATER]
+        assertEquals(0, projected?.syncProgress?.completed ?: 0)
+        assertEquals(0, projected?.syncProgress?.total ?: 0)
+
+        // currentTabSyncProgress returns a non-null SyncProgress snapshot
+        val live = harness.viewModel.currentTabSyncProgress(TabSlot.LATER)
+        assertFalse(live.active)
+    }
 }

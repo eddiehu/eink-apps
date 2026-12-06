@@ -16,6 +16,12 @@ internal data class LocalOriginAuthProbeTag(
     val port: Int,
 )
 
+internal data class SameOriginOnlyTag(
+    val scheme: String,
+    val host: String,
+    val port: Int,
+)
+
 /**
  * Runtime network-level transport and SSRF guard. Must be registered via `.addNetworkInterceptor(...)`
  * so every hop (including redirects) is validated against the initial request URL, hop URL, and
@@ -29,13 +35,30 @@ class StrictTransportGuardInterceptor(
         val initialRequest = chain.call().request()
         val initialUrl = initialRequest.url
         val hopUrl = chain.request().url
-        val peerAddress = (chain.connection()?.route()?.socketAddress as? InetSocketAddress)?.address
+        val socketAddress = chain.connection()?.socket()?.remoteSocketAddress
+            ?: chain.connection()?.route()?.socketAddress
+        val peerAddress = (socketAddress as? InetSocketAddress)?.address
 
         // 1. Unconditionally block https -> http downgrade redirects.
         if (initialUrl.isHttps && !hopUrl.isHttps) {
             throw IOException(
                 "Blocked HTTPS to HTTP downgrade redirect: ${initialUrl.host} -> ${hopUrl.host}",
             )
+        }
+
+        // 1b. Pre-flight same-origin guard for credentialed requests (prevents 307/308 POST body/token leaks).
+        val sameOriginTag = initialRequest.tag(SameOriginOnlyTag::class.java)
+        if (sameOriginTag != null) {
+            val matchesOrigin = sameOriginTag.scheme.equals(hopUrl.scheme, ignoreCase = true) &&
+                sameOriginTag.host.equals(hopUrl.host, ignoreCase = true) &&
+                sameOriginTag.port == hopUrl.port
+            if (!matchesOrigin) {
+                throw IOException(
+                    "Blocked off-origin redirect for credentialed request: " +
+                        "${sameOriginTag.scheme}://${sameOriginTag.host}:${sameOriginTag.port} -> " +
+                        "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
+                )
+            }
         }
 
         val isAllowedTestLoopback = allowLoopbackHttpForTest &&
@@ -92,6 +115,11 @@ class StrictTransportGuardInterceptor(
         }
 
         // 3. SSRF / DNS-rebinding / untrusted local-HTTPS defense for HTTPS requests and redirects.
+        if (!isAllowedTestLoopback && peerAddress == null) {
+            throw IOException(
+                "Blocked HTTPS request with unresolved peer address: ${hopUrl.host}",
+            )
+        }
         val touchesLocalOrPrivate = isLocalOrPrivateHost(initialUrl.host) ||
             isLocalOrPrivateHost(hopUrl.host) ||
             (peerAddress != null && isLocalOrPrivateInetAddress(peerAddress))
@@ -113,9 +141,9 @@ class StrictTransportGuardInterceptor(
                     "Blocked unauthorized local HTTPS origin: https://${hopUrl.host}:${hopUrl.port}",
                 )
             }
-            if (peerAddress == null ||
-                peerAddress.isAnyLocalAddress ||
-                !isLocalOrPrivateInetAddress(peerAddress)
+            val resolvedPeer = peerAddress!!
+            if (resolvedPeer.isAnyLocalAddress ||
+                !isLocalOrPrivateInetAddress(resolvedPeer)
             ) {
                 throw IOException(
                     "Blocked local HTTPS host resolving to non-local address: ${hopUrl.host}",

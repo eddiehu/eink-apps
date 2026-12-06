@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class MonochromeArtworkRepository(
@@ -112,7 +111,7 @@ class MonochromeArtworkRepository(
                     cache.isValidDiskFile(sibling) -> sibling
                     cache.isValidDiskFile(previewSibling) -> previewSibling
                     cache.isValidDiskFile(requestedFile, maxBytes = MAX_LOCAL_SOURCE_IMAGE_BYTES) -> {
-                        cache.fetchMutex.withLock {
+                        cache.withKeyLock("local:${requestedFile.absolutePath}") {
                             currentCoroutineContext().ensureActive()
                             if (!cache.isGenerationCurrent(expectedGen)) {
                                 null

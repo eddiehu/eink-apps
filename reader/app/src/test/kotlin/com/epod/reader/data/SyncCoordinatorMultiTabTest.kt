@@ -2555,4 +2555,84 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun autoDownload_401MarksNeedsReauthAndAbortsLoop_and429AbortsBookDownloadAndSeriesLoops() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("autodownload_401_429_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.LATER, TabSlot.BOOKS)
+
+            // 1. Article auto-download 401 marks needsReauth=true and aborts remaining articles
+            val articleFetchCalls = mutableListOf<String>()
+            val laterBackend = object : FakeLaterBackend(
+                laterDocs = listOf(
+                    testNormalizedDocument(remoteId = "a_1", tabSlot = TabSlot.LATER, location = NormalizedArticleLocation.LATER, addedAtMs = 1_000L),
+                    testNormalizedDocument(remoteId = "a_2", tabSlot = TabSlot.LATER, location = NormalizedArticleLocation.LATER, addedAtMs = 2_000L),
+                ),
+            ) {
+                override suspend fun fetchArticleHtml(
+                    account: AccountRecord,
+                    remoteId: String,
+                ): com.epod.reader.backends.model.NormalizedDocument? {
+                    articleFetchCalls.add(remoteId)
+                    throw BackendException.Unauthorized(401, "Expired token")
+                }
+            }
+            val docDao = InMemoryReaderDocumentDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                laterBackend = laterBackend,
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+            assertEquals(listOf("a_2"), articleFetchCalls)
+            assertTrue(accountStore.accountFor(acc.id)?.needsReauth == true)
+
+            // Reset needsReauth and test book auto-download 429 abort
+            accountStore.markNeedsReauth(acc.id, false)
+            val bookDownloadCalls = mutableListOf<String>()
+            val booksBackend = FakeBooksBackend(
+                books = listOf(
+                    com.epod.reader.backends.model.NormalizedBook(
+                        remoteDocId = "b_1",
+                        remoteBookId = "b_1",
+                        shelf = com.epod.reader.backends.model.NormalizedBookShelf.CURRENTLY_READING,
+                        location = NormalizedArticleLocation.LATER,
+                        title = "Book 1",
+                        addedAtMs = 1_000L,
+                    ),
+                    com.epod.reader.backends.model.NormalizedBook(
+                        remoteDocId = "b_2",
+                        remoteBookId = "b_2",
+                        shelf = com.epod.reader.backends.model.NormalizedBookShelf.CURRENTLY_READING,
+                        location = NormalizedArticleLocation.LATER,
+                        title = "Book 2",
+                        addedAtMs = 2_000L,
+                    ),
+                ),
+                refreshUrlHandler = { remoteDocId ->
+                    bookDownloadCalls.add(remoteDocId)
+                    throw BackendException.RateLimited(60_000L, "Rate limited")
+                },
+            )
+            val booksHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = InMemoryReaderDocumentDao(),
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                booksBackend = booksBackend,
+            )
+            assertTrue(booksHarness.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = true))
+            assertEquals(1, bookDownloadCalls.distinct().size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

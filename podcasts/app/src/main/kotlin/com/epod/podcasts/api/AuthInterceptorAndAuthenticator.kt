@@ -10,6 +10,11 @@ fun interface TokenRefresher {
     fun refreshTokensBlocking(refreshToken: String): LoginTokenResponse
 }
 
+internal data class AuthRequestSessionTag(
+    val userUuid: String,
+    val sessionEpoch: Long,
+)
+
 class BearerAuthInterceptor(
     private val authStore: AuthStore,
 ) : Interceptor {
@@ -24,10 +29,12 @@ class BearerAuthInterceptor(
             return chain.proceed(original)
         }
 
-        val token = authStore.currentSession?.accessToken
-        val request = if (!token.isNullOrBlank()) {
+        val (session, epoch) = authStore.currentSessionWithEpoch()
+        val token = session?.accessToken
+        val request = if (session != null && !token.isNullOrBlank()) {
             original.newBuilder()
                 .header(HEADER_AUTHORIZATION, "Bearer $token")
+                .tag(AuthRequestSessionTag::class.java, AuthRequestSessionTag(session.uuid, epoch))
                 .build()
         } else {
             original
@@ -59,11 +66,23 @@ class TokenRefreshAuthenticator(
             .header(BearerAuthInterceptor.HEADER_AUTHORIZATION)
             ?.removePrefix("Bearer ")
             ?.trim()
+        val requestSessionTag = response.request.tag(AuthRequestSessionTag::class.java)
 
         synchronized(refreshLock) {
-            val currentSession = authStore.currentSession ?: return null
+            val (currentSession, currentEpoch) = authStore.currentSessionWithEpoch()
+            if (currentSession == null) return null
 
-            // Another concurrent request already refreshed the access token; reuse it without calling /user/token again.
+            if (requestSessionTag != null) {
+                val epochMismatch = requestSessionTag.sessionEpoch != currentEpoch
+                val userMismatch = requestSessionTag.userUuid.isNotBlank() &&
+                    currentSession.uuid.isNotBlank() &&
+                    requestSessionTag.userUuid != currentSession.uuid
+                if (epochMismatch || userMismatch) {
+                    return null
+                }
+            }
+
+            // Another concurrent request in the same session already refreshed the access token; reuse it.
             if (!failedRequestToken.isNullOrBlank() && currentSession.accessToken != failedRequestToken) {
                 return response.request.newBuilder()
                     .header(BearerAuthInterceptor.HEADER_AUTHORIZATION, "Bearer ${currentSession.accessToken}")
@@ -71,20 +90,21 @@ class TokenRefreshAuthenticator(
             }
 
             val refreshSnapshot = currentSession
+            val refreshEpoch = currentEpoch
             return try {
                 val refreshed = tokenRefresher.refreshTokensBlocking(refreshSnapshot.refreshToken)
-                val latestSession = authStore.currentSession
-                if (latestSession == null || latestSession.refreshToken != refreshSnapshot.refreshToken) {
-                    return null
-                }
-                authStore.saveSession(
-                    AuthSession(
+                val updated = authStore.updateRefreshedSession(
+                    expectedEpoch = refreshEpoch,
+                    session = AuthSession(
                         accessToken = refreshed.accessToken,
                         refreshToken = refreshed.refreshToken.ifBlank { refreshSnapshot.refreshToken },
                         email = refreshed.email.ifBlank { refreshSnapshot.email },
                         uuid = refreshed.uuid.ifBlank { refreshSnapshot.uuid },
                     ),
                 )
+                if (!updated) {
+                    return null
+                }
                 response.request.newBuilder()
                     .header(BearerAuthInterceptor.HEADER_AUTHORIZATION, "Bearer ${refreshed.accessToken}")
                     .build()
@@ -92,8 +112,8 @@ class TokenRefreshAuthenticator(
                 if (e.statusCode in PERMANENT_AUTH_FAILURE_CODES &&
                     authStore.currentSession?.refreshToken == refreshSnapshot.refreshToken
                 ) {
-                    // Refresh token expired/revoked -> sign out cleanly
-                    authStore.clear()
+                    // Refresh token expired/revoked -> sign out cleanly only if still on same session epoch
+                    authStore.clearIfEpochMatches(refreshEpoch)
                 }
                 null
             } catch (_: Exception) {

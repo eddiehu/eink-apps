@@ -2,6 +2,7 @@ package com.epod.reader.backends.greader
 
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.LocalOriginAuthProbeTag
+import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
@@ -725,7 +726,15 @@ internal class GReaderApiClient(
         onResponse: (Response) -> T,
     ): T = rateLimitExecutor.executeMapped(
         key = key,
-        buildRequest = buildRequest,
+        buildRequest = {
+            val req = buildRequest()
+            req.newBuilder()
+                .tag(
+                    SameOriginOnlyTag::class.java,
+                    SameOriginOnlyTag(expectedOrigin.scheme, expectedOrigin.host, expectedOrigin.port),
+                )
+                .build()
+        },
         callFactory = callFactory,
         tooLargeMessage = "Google Reader response too large",
         networkErrorMessage = "Network error contacting Google Reader",

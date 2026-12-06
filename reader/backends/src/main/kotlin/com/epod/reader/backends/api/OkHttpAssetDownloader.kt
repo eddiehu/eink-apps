@@ -16,6 +16,8 @@ import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Credentials
@@ -225,6 +227,7 @@ class OkHttpAssetDownloader internal constructor(
             )
         }
 
+        val streamContext = currentCoroutineContext()
         val retryClean = executeAssetRequest(
             key = rateLimitKey,
             buildRequest = {
@@ -267,6 +270,7 @@ class OkHttpAssetDownloader internal constructor(
                     val buffer = ByteArray(16_384)
                     var written = 0L
                     while (true) {
+                        streamContext.ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         written += read
@@ -332,6 +336,7 @@ class OkHttpAssetDownloader internal constructor(
         } catch (err: ResponseTooLargeException) {
             throw BackendException.PermanentProtocol(413, err.message ?: "Asset exceeds maximum allowed size")
         } catch (err: IOException) {
+            currentCoroutineContext().ensureActive()
             throw BackendException.Network(err.message ?: "Network error while fetching asset", err)
         }
     }

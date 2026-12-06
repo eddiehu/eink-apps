@@ -666,43 +666,17 @@ internal class ReaderDocumentOpenHelper(
     fun toggleReaderOverlay() {
         uiState.update { cur ->
             val next = !cur.showOverlay
-            cur.copy(
+            cur.clearReaderOverlays(
                 showOverlay = next,
                 showFormattingSheet = if (next) cur.showFormattingSheet else false,
                 confirmAction = if (next) cur.confirmAction else ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
 
     fun hideReaderOverlay() {
-        uiState.update {
-            it.copy(
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-            )
-        }
+        uiState.update { it.clearReaderOverlays() }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
 
@@ -711,18 +685,10 @@ internal class ReaderDocumentOpenHelper(
         if (cur.showOverlay == visible) return
         if (visible) {
             uiState.update { state ->
-                if (state.showOverlay) state else state.copy(
+                if (state.showOverlay) state else state.clearReaderOverlays(
                     showOverlay = true,
-                    selectedLinkUrl = null,
-                    activeFootnoteId = null,
-                    activeFootnotePage = 0,
-                    activeFootnoteTotalPages = 1,
-                    activeTableBlockIndex = null,
-                    activeTableColPage = 0,
-                    activeTableTotalColPages = 1,
-                    activeTableRowPage = 0,
-                    activeTableTotalRowPages = 1,
-                    activeTableTitle = null,
+                    showFormattingSheet = state.showFormattingSheet,
+                    confirmAction = state.confirmAction,
                 )
             }
             sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -733,20 +699,9 @@ internal class ReaderDocumentOpenHelper(
 
     fun toggleFormattingSheet() {
         uiState.update { cur ->
-            cur.copy(
+            cur.clearReaderOverlays(
                 showOverlay = true,
                 showFormattingSheet = !cur.showFormattingSheet,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1197,25 +1152,11 @@ internal class ReaderDocumentOpenHelper(
                 cur
             } else {
                 resolveReaderModes(
-                    cur.copy(
+                    cur.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
                         activeDoc = restartedDoc,
                         lastReadBookId = doc.id,
                         currentReaderPage = 0,
                         anchoredProgress = 0f,
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        selectedLinkUrl = null,
-                        activeFootnoteId = null,
-                        activeFootnotePage = 0,
-                        activeFootnoteTotalPages = 1,
-                        activeTableBlockIndex = null,
-                        activeTableColPage = 0,
-                        activeTableTotalColPages = 1,
-                        activeTableRowPage = 0,
-                        activeTableTotalRowPages = 1,
-                        activeTableTitle = null,
-                        footnoteReturnAnchor = null,
                     ).withOrganizedBooks(),
                 )
             }
@@ -1269,117 +1210,76 @@ internal class ReaderDocumentOpenHelper(
     fun saveActiveFeedArticleToLater() {
         val doc = uiState.value.activeDoc ?: return
         if (!doc.isFeed) return
-        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
-        val laterAccount = laterAccountId?.let(accountStore::accountFor)
-        if (laterAccount == null) {
-            uiState.update {
-                it.copy(
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    selectedLinkUrl = null,
-                )
+        when (val plan = resolveFeedToLaterPlan(doc, accountStore, backendRegistry)) {
+            FeedToLaterPlan.UnconfiguredLater -> {
+                uiState.update { it.clearReaderOverlays() }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                showReaderToast(ReaderViewModel.UNCONFIGURED_LATER_TOAST)
             }
-            sessionController.notifyReaderVisibilityChanged(uiState.value)
-            showReaderToast(ReaderViewModel.UNCONFIGURED_LATER_TOAST)
-            return
-        }
-
-        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
-        val sameAccountInPlace = doc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
-        if (sameAccountInPlace) {
-            preferences.setLastReadLaterArticleId(doc.id)
-            val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
-            uiState.update { cur ->
-                if (cur.activeDoc?.id != doc.id) {
-                    cur.copy(
-                        sessionSeenIds = sessionSeen,
-                        lastReadLaterArticleId = doc.id,
-                    )
-                } else {
-                    val updatedDoc = doc.copy(
-                        tabSlot = TabSlot.LATER.name,
-                        providerId = laterAccount.provider.id,
-                        accountId = laterAccount.id.value,
-                        location = DocumentLocations.LATER,
-                        isSeen = true,
-                    )
-                    resolveReaderModes(
+            is FeedToLaterPlan.SameAccountInPlace -> {
+                preferences.setLastReadLaterArticleId(doc.id)
+                val sessionSeen = feedSeenController.removeFromSessionSeen(doc.id, alsoUnsuppress = false)
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) {
                         cur.copy(
-                            activeDoc = updatedDoc,
-                            lastReadLaterArticleId = doc.id,
-                            showOverlay = false,
-                            showFormattingSheet = false,
-                            confirmAction = ConfirmAction.NONE,
-                            selectedLinkUrl = null,
                             sessionSeenIds = sessionSeen,
-                        ),
-                    )
-                }
-            }
-            sessionController.notifyReaderVisibilityChanged(uiState.value)
-            showReaderToast("Saved to Later")
-            (appScope ?: scope).launch {
-                syncCoordinator.moveArticleToLater(doc.id)
-            }
-        } else {
-            if (!laterCaps.supportsSaveUrl) {
-                uiState.update {
-                    it.copy(
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        selectedLinkUrl = null,
-                    )
+                            lastReadLaterArticleId = doc.id,
+                        )
+                    } else {
+                        val updatedDoc = doc.copy(
+                            tabSlot = TabSlot.LATER.name,
+                            providerId = plan.laterAccount.provider.id,
+                            accountId = plan.laterAccount.id.value,
+                            location = DocumentLocations.LATER,
+                            isSeen = true,
+                        )
+                        resolveReaderModes(
+                            cur.clearReaderOverlays().copy(
+                                activeDoc = updatedDoc,
+                                lastReadLaterArticleId = doc.id,
+                                sessionSeenIds = sessionSeen,
+                            ),
+                        )
+                    }
                 }
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
-                showReaderToast("${laterAccount.provider.displayName} does not support saving URLs.")
-                return
-            }
-            val targetUrl = resolveExternalHttpUrl(doc.sourceUrl)
-            if (targetUrl == null) {
-                uiState.update {
-                    it.copy(
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        selectedLinkUrl = null,
-                    )
+                showReaderToast("Saved to Later")
+                (appScope ?: scope).launch {
+                    syncCoordinator.moveArticleToLater(doc.id)
                 }
+            }
+            is FeedToLaterPlan.UnsupportedSaveUrl -> {
+                uiState.update { it.clearReaderOverlays() }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                showReaderToast("${plan.providerDisplayName} does not support saving URLs.")
+            }
+            FeedToLaterPlan.MissingSourceUrl -> {
+                uiState.update { it.clearReaderOverlays() }
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
                 showReaderToast("No article URL available to save.")
-                return
             }
-            val sessionSeen = if (!doc.isSeen) {
-                feedSeenController.markSingleArticleSeenOnOpen(doc.id)
-            } else {
-                feedSeenController.sessionSeenIdsFlow.value
-            }
-            uiState.update { cur ->
-                if (cur.activeDoc?.id != doc.id) {
-                    cur.copy(sessionSeenIds = sessionSeen)
+            is FeedToLaterPlan.SaveExternalUrl -> {
+                val sessionSeen = if (!doc.isSeen) {
+                    feedSeenController.markSingleArticleSeenOnOpen(doc.id)
                 } else {
-                    val updatedDoc = if (!doc.isSeen) doc.copy(isSeen = true) else doc
-                    cur.copy(
-                        activeDoc = updatedDoc,
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        selectedLinkUrl = null,
-                        activeTableBlockIndex = null,
-                        activeTableColPage = 0,
-                        activeTableTotalColPages = 1,
-                        activeTableRowPage = 0,
-                        activeTableTotalRowPages = 1,
-                        activeTableTitle = null,
-                        sessionSeenIds = sessionSeen,
-                    )
+                    feedSeenController.sessionSeenIdsFlow.value
                 }
-            }
-            sessionController.notifyReaderVisibilityChanged(uiState.value)
-            showReaderToast("Saved to Later")
-            (appScope ?: scope).launch {
-                syncCoordinator.saveExternalUrlToLater(targetUrl)
+                uiState.update { cur ->
+                    if (cur.activeDoc?.id != doc.id) {
+                        cur.copy(sessionSeenIds = sessionSeen)
+                    } else {
+                        val updatedDoc = if (!doc.isSeen) doc.copy(isSeen = true) else doc
+                        cur.clearReaderOverlays().copy(
+                            activeDoc = updatedDoc,
+                            sessionSeenIds = sessionSeen,
+                        )
+                    }
+                }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                showReaderToast("Saved to Later")
+                (appScope ?: scope).launch {
+                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
+                }
             }
         }
     }
@@ -1533,25 +1433,11 @@ internal class ReaderDocumentOpenHelper(
         val pendingSnap = consumeDeferredLibrarySnapshot()
         uiState.update { cur ->
             val reset = resolveReaderModes(
-                cur.copy(
+                cur.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
                     route = AppRoute.Home,
                     activeDoc = null,
                     parsedDocument = null,
                     paginatedDocument = null,
-                    showOverlay = false,
-                    showFormattingSheet = false,
-                    confirmAction = ConfirmAction.NONE,
-                    selectedLinkUrl = null,
-                    activeFootnoteId = null,
-                    activeFootnotePage = 0,
-                    activeFootnoteTotalPages = 1,
-                    activeTableBlockIndex = null,
-                    activeTableColPage = 0,
-                    activeTableTotalColPages = 1,
-                    activeTableRowPage = 0,
-                    activeTableTotalRowPages = 1,
-                    activeTableTitle = null,
-                    footnoteReturnAnchor = null,
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
                     documentLoadError = null,
@@ -1584,20 +1470,8 @@ internal class ReaderDocumentOpenHelper(
         val doc = uiState.value.activeDoc ?: return
         if (!doc.isBook) return
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays(showOverlay = it.showOverlay).copy(
                 route = AppRoute.Toc(doc.id),
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1629,21 +1503,8 @@ internal class ReaderDocumentOpenHelper(
         anchoredCharOffset = globalOffset
         val targetPage = paginated?.pageIndexForCharOffset(globalOffset) ?: 0
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays(clearSelectedLink = false, clearFootnoteReturnAnchor = true).copy(
                 route = AppRoute.Reader(docId),
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-                footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
         }

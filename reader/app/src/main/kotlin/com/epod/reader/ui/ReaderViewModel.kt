@@ -328,11 +328,23 @@ class ReaderViewModel(
             }
         }
         viewModelScope.launch {
-            syncCoordinator.tabStatusFlow.collect { tabStatus ->
-                _uiState.update { cur ->
-                    cur.copy(tabStatusBySlot = tabStatus)
+            syncCoordinator.tabStatusFlow
+                .map { tabStatus ->
+                    tabStatus.mapValues { (_, status) ->
+                        status.copy(
+                            syncProgress = status.syncProgress.copy(
+                                completed = 0,
+                                total = 0,
+                            ),
+                        )
+                    }
                 }
-            }
+                .distinctUntilChanged()
+                .collect { projectedStatus ->
+                    _uiState.update { cur ->
+                        cur.copy(tabStatusBySlot = projectedStatus)
+                    }
+                }
         }
         viewModelScope.launch {
             outboxDao.countByTab().collect { rows ->
@@ -1664,6 +1676,9 @@ class ReaderViewModel(
         }
     }
 
+    fun currentTabSyncProgress(slot: TabSlot): SyncProgress =
+        syncCoordinator.tabStatusFlow.value[slot]?.syncProgress ?: SyncProgress()
+
     fun saveFeedArticleToLater(doc: ReaderDocumentEntity) {
         if (!doc.isFeed) return
         dismissHomeToast()
@@ -1671,50 +1686,45 @@ class ReaderViewModel(
         val currentDoc = curState.feedUnseenArticles.firstOrNull { it.id == doc.id }
             ?: curState.feedSeenArticles.firstOrNull { it.id == doc.id }
             ?: return
-        val laterAccountId = accountStore.bindingFor(TabSlot.LATER)
-        val laterAccount = laterAccountId?.let(accountStore::accountFor)
-        if (laterAccount == null) {
-            showHomeToast(UNCONFIGURED_LATER_TOAST, READER_TOAST_DURATION_MS)
-            return
-        }
-        val laterCaps = backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER)
-        val sameAccountInPlace = currentDoc.accountId == laterAccount.id.value && laterCaps.canMoveFromFeedInPlace
-        if (sameAccountInPlace) {
-            val sessionSeen = feedSeenController.removeFromSessionSeen(currentDoc.id, alsoUnsuppress = true)
-            _uiState.update { cur ->
-                val updatedUnseen = cur.feedUnseenArticles.filterNot { it.id == currentDoc.id }
-                val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
-                val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-                cur.copy(
-                    feedUnseenArticles = updatedUnseen,
-                    feedSeenArticles = updatedSeen,
-                    sessionSeenIds = sessionSeen,
-                    feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
-                    feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
-                )
+        when (val plan = resolveFeedToLaterPlan(currentDoc, accountStore, backendRegistry)) {
+            FeedToLaterPlan.UnconfiguredLater -> {
+                showHomeToast(UNCONFIGURED_LATER_TOAST, READER_TOAST_DURATION_MS)
             }
-            showHomeToast("Saved to Later")
-            (appScope ?: viewModelScope).launch {
-                syncCoordinator.moveArticleToLater(currentDoc.id)
+            is FeedToLaterPlan.SameAccountInPlace -> {
+                val sessionSeen = feedSeenController.removeFromSessionSeen(currentDoc.id, alsoUnsuppress = true)
+                _uiState.update { cur ->
+                    val updatedUnseen = cur.feedUnseenArticles.filterNot { it.id == currentDoc.id }
+                    val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
+                    val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+                    cur.copy(
+                        feedUnseenArticles = updatedUnseen,
+                        feedSeenArticles = updatedSeen,
+                        sessionSeenIds = sessionSeen,
+                        feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
+                        feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
+                    )
+                }
+                showHomeToast("Saved to Later")
+                (appScope ?: viewModelScope).launch {
+                    syncCoordinator.moveArticleToLater(currentDoc.id)
+                }
             }
-        } else {
-            if (!laterCaps.supportsSaveUrl) {
-                showHomeToast("${laterAccount.provider.displayName} does not support saving URLs.", READER_TOAST_DURATION_MS)
-                return
+            is FeedToLaterPlan.UnsupportedSaveUrl -> {
+                showHomeToast("${plan.providerDisplayName} does not support saving URLs.", READER_TOAST_DURATION_MS)
             }
-            val targetUrl = resolveExternalHttpUrl(currentDoc.sourceUrl)
-            if (targetUrl == null) {
+            FeedToLaterPlan.MissingSourceUrl -> {
                 showHomeToast("No article URL available to save.", READER_TOAST_DURATION_MS)
-                return
             }
-            val alreadySessionSeen = currentDoc.id in feedSeenController.sessionSeenIdsFlow.value
-            if (!currentDoc.isSeen && !alreadySessionSeen) {
-                val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
-                _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
-            }
-            showHomeToast("Saved to Later")
-            (appScope ?: viewModelScope).launch {
-                syncCoordinator.saveExternalUrlToLater(targetUrl)
+            is FeedToLaterPlan.SaveExternalUrl -> {
+                val alreadySessionSeen = currentDoc.id in feedSeenController.sessionSeenIdsFlow.value
+                if (!currentDoc.isSeen && !alreadySessionSeen) {
+                    val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
+                    _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
+                }
+                showHomeToast("Saved to Later")
+                (appScope ?: viewModelScope).launch {
+                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
+                }
             }
         }
     }

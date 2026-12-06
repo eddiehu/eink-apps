@@ -17,7 +17,13 @@ import java.io.File
 import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.buffer
+import okio.source
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -297,6 +303,127 @@ class AssetDownloaderAndCommonTest {
             assertTrue(dlErr is BackendException)
             assertFalse(dlErr?.message.orEmpty().contains("SECRET_TOK"))
             assertFalse(dlErr?.message.orEmpty().contains("p4ssw0rd"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `RateLimitExecutor cancels underlying OkHttp Call and throws CancellationException on coroutine cancel`() = runTest {
+        val executeEntered = java.util.concurrent.CountDownLatch(1)
+        val callCancelled = java.util.concurrent.CountDownLatch(1)
+        val fakeCallFactory = okhttp3.Call.Factory { request ->
+            object : okhttp3.Call {
+                @Volatile private var canceled = false
+                override fun request(): okhttp3.Request = request
+                override fun execute(): okhttp3.Response {
+                    executeEntered.countDown()
+                    callCancelled.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    throw java.io.IOException("Canceled")
+                }
+                override fun enqueue(responseCallback: okhttp3.Callback) = Unit
+                override fun cancel() {
+                    canceled = true
+                    callCancelled.countDown()
+                }
+                override fun isExecuted(): Boolean = true
+                override fun isCanceled(): Boolean = canceled
+                override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                override fun clone(): okhttp3.Call = this
+            }
+        }
+        val executor = com.epod.reader.backends.common.RateLimitExecutor()
+        var caught: Throwable? = null
+        val job = launch(Dispatchers.IO) {
+            try {
+                executor.execute(
+                    key = null,
+                    buildRequest = { okhttp3.Request.Builder().url("https://example.com/slow").build() },
+                    callFactory = fakeCallFactory,
+                ) { it.code }
+            } catch (t: Throwable) {
+                caught = t
+            }
+        }
+        assertTrue(executeEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        job.cancel()
+        assertTrue("Expected OkHttp call.cancel() to fire on coroutine cancel", callCancelled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        job.join()
+        assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+    }
+
+    @Test
+    fun `OkHttpAssetDownloader aborts stream copy on coroutine cancellation`() = runTest {
+        val firstChunkRead = java.util.concurrent.CountDownLatch(1)
+        val releaseSecondChunk = java.util.concurrent.CountDownLatch(1)
+        val fakeCallFactory = okhttp3.Call.Factory { request ->
+            object : okhttp3.Call {
+                @Volatile private var canceled = false
+                override fun request(): okhttp3.Request = request
+                override fun execute(): okhttp3.Response {
+                    val blockingStream = object : java.io.InputStream() {
+                        private var reads = 0
+                        override fun read(): Int = -1
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            reads++
+                            if (reads == 1) {
+                                b[off] = 'A'.code.toByte()
+                                firstChunkRead.countDown()
+                                return 1
+                            }
+                            releaseSecondChunk.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            b[off] = 'B'.code.toByte()
+                            return 1
+                        }
+                    }
+                    return okhttp3.Response.Builder()
+                        .request(request)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(blockingStream.source().buffer().asResponseBody(null, -1L))
+                        .build()
+                }
+                override fun enqueue(responseCallback: okhttp3.Callback) = Unit
+                override fun cancel() {
+                    canceled = true
+                    releaseSecondChunk.countDown()
+                }
+                override fun isExecuted(): Boolean = true
+                override fun isCanceled(): Boolean = canceled
+                override fun timeout(): okio.Timeout = okio.Timeout.NONE
+                override fun clone(): okhttp3.Call = this
+            }
+        }
+        val tempDir = Files.createTempDirectory("epod-dl-cancel").toFile()
+        try {
+            val downloader = OkHttpAssetDownloader(
+                callFactory = fakeCallFactory,
+                ioDispatcher = Dispatchers.IO,
+            )
+            val dest = File(tempDir, "out.bin")
+            val part = File(tempDir, "out.part")
+            var caught: Throwable? = null
+            val job = launch(Dispatchers.IO) {
+                try {
+                    downloader.downloadToFile(
+                        url = "https://example.com/large.epub",
+                        destFile = dest,
+                        resumePartFile = part,
+                        maxBytes = 1024 * 1024,
+                        account = null,
+                        includeAccountAuthIfSameOrigin = false,
+                    )
+                } catch (t: Throwable) {
+                    caught = t
+                }
+            }
+            assertTrue(firstChunkRead.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            job.cancel()
+            releaseSecondChunk.countDown()
+            job.join()
+            assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+            assertFalse(dest.exists())
         } finally {
             tempDir.deleteRecursively()
         }

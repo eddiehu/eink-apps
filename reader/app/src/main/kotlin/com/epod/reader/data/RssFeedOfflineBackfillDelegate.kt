@@ -83,6 +83,10 @@ internal class RssFeedOfflineBackfillDelegate(
         return acc.provider != ProviderType.READWISE && !acc.needsReauth
     }
 
+    internal fun bumpFeedBackfillGenerationForTest() {
+        feedBackfillGeneration.incrementAndGet()
+    }
+
     fun invalidateFeedBackfill(): List<Job> {
         feedBackfillGeneration.incrementAndGet()
         val jobsToCancel = synchronized(activeFeedBackfillLock) {
@@ -297,8 +301,7 @@ internal class RssFeedOfflineBackfillDelegate(
                                 charCountSelector = { live, item -> maxOf(item.charCount, live.charCount) },
                             )
                             cacheHelper.rollbackRejectedInlineHtmlFiles(commitOutcome.rejectedDocIds) { live ->
-                                isBackfillValid() &&
-                                    isTabBoundToAccount(TabSlot.FEED, startEpoch, accountId) &&
+                                isTabBoundToAccount(TabSlot.FEED, startEpoch, accountId) &&
                                     (live == null || !live.isDownloaded)
                             }
                         }
