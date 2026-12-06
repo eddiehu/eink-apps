@@ -840,4 +840,207 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun prefetchFeedArticleImages_enforcesConcurrent4WayByteBudgetAndSeparatesBudgetFromHttpOrCorruptFailures() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_concurrent_budget_fail").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val smallPng = ReaderTestFixtures.makeValidPngHeader(800, 600)
+            // 4 * 900 KB = 3.6 MB; 5th image is 900 KB (> remaining ~594 KB under 4 MiB)
+            val chunk900Kb = smallPng + ByteArray(900_000)
+            val assets = HashMap<String, ByteArray>()
+            val urls = (1..5).map { "https://cdn.test/conc_$it.png" }
+            for (u in urls) assets[u] = chunk900Kb
+
+            val assetDownloader = FakeAssetDownloader(binaryAssets = assets)
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                compressedMonoTranscoder = { raw, _, _, _ -> raw },
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(1080, 2400) },
+            )
+
+            // 1. Concurrent 4-way prefetch strictly obeys 4 MiB raw budget without writing .fail for budget cut
+            val docId = "fb_1:conc_budget"
+            val html = dm.articleHtmlFile(docId).apply {
+                parentFile?.mkdirs()
+                writeText(urls.joinToString("\n") { """<img src="$it" width="800" height="600">""" })
+            }
+            val doc = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "conc_budget",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Concurrent Budget",
+                isDownloaded = true,
+                localContentPath = html.absolutePath,
+            )
+            assertTrue(dm.prefetchFeedArticleImages(doc, colorMode = false, concurrency = 4))
+            val savedCount = urls.count { dm.articleInlinePreviewImageFile(docId, it, colorMode = false).exists() }
+            assertEquals(4, savedCount)
+            assertTrue(assetDownloader.streamedBytesReadByUrl.values.sum() <= ContentDownloadManager.DEFAULT_FEED_PREFETCH_MAX_RAW_BYTES)
+            for (u in urls) {
+                assertFalse("Budget exhaustion must never write .fail marker", dm.articleInlineFailMarkerFile(docId, u).exists())
+            }
+
+            // 2. Non-budget HTTP 404 & corrupt image on image #2 MUST write .fail even when budgetBefore < maxRawBytes
+            val okUrl = "https://cdn.test/ok_first.png"
+            val missing404Url = "https://cdn.test/missing_404.png"
+            val corruptUrl = "https://cdn.test/corrupt_bytes.png"
+            assets[okUrl] = smallPng
+            assets[corruptUrl] = byteArrayOf(1, 2, 3, 4) // non-image corrupt payload
+            val failAwareRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers2").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                compressedMonoTranscoder = { raw, _, _, _ ->
+                    if (raw.size <= 16) null else raw
+                },
+            )
+            val dmFail = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = failAwareRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(1080, 2400) },
+            )
+            val docErrId = "fb_1:err_markers"
+            val htmlErr = dmFail.articleHtmlFile(docErrId).apply {
+                writeText("""<img src="$okUrl"><img src="$missing404Url"><img src="$corruptUrl">""")
+            }
+            assertTrue(
+                dmFail.prefetchFeedArticleImages(
+                    doc.copy(id = docErrId, remoteId = "err_markers", localContentPath = htmlErr.absolutePath),
+                    colorMode = false,
+                    concurrency = 1,
+                ),
+            )
+            assertFalse(dmFail.articleInlineFailMarkerFile(docErrId, okUrl).exists())
+            assertTrue(dmFail.articleInlineFailMarkerFile(docErrId, missing404Url).exists())
+            assertTrue(dmFail.articleInlineFailMarkerFile(docErrId, corruptUrl).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeFullTextArticle_usesDeviceTargetDimsDeletesRssPreview_andBackfillLocksOnlyDiskMutations() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_ft_dims_and_backfill_lock").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val imgUrl = "https://cdn.test/upgrade_me.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
+            val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
+            val recordedDims = ArrayList<Pair<Int, Int>>()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { false },
+                imageTranscoder = { raw, w, h -> recordedDims.add(w to h); raw },
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(824, 1648) }, // full-res 824x1236
+                canAutoBackfill = { true },
+                canUpgradeFeedImagesOnWifi = { true },
+            )
+
+            val docId = "fb_1:ft_dims"
+            val previewFile = dm.articleInlinePreviewImageFile(docId, imgUrl, colorMode = false).apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(7, 7))
+            }
+            val htmlFile = dm.articleHtmlFile(docId).apply {
+                parentFile?.mkdirs()
+                writeText("""<p>Excerpt</p><img src="$imgUrl">""")
+            }
+            val doc = ReaderDocumentEntity(
+                id = docId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "ft_dims",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "FT Dims",
+                isDownloaded = true,
+                localContentPath = htmlFile.absolutePath,
+            )
+            docDao.upsert(doc)
+
+            // 1. writeFullTextArticle uses 824x1236 screen dims & deletes .sm.* preview on success
+            val upgraded = dm.writeFullTextArticle(
+                doc = doc,
+                extracted = ExtractedArticleContent(htmlContent = """<article><img src="$imgUrl"></article>"""),
+            )
+            assertNotNull(upgraded)
+            assertTrue(recordedDims.contains(824 to 1236))
+            assertTrue(dm.articleInlineImageFile(docId, imgUrl, colorMode = false).exists())
+            assertFalse("writeFullTextArticle must delete .sm.* preview on RSS feed upgrade", previewFile.exists())
+
+            // 2. backfillMissingInlineImages aborts cleanly if contentFile disappears before locked disk commit
+            val doc2Id = "fb_1:backfill_race"
+            val html2 = dm.articleHtmlFile(doc2Id).apply { writeText("""<img src="$imgUrl">""") }
+            val raceDownloader = object : FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png)) {
+                override suspend fun <T> streamRemoteAsset(
+                    url: String,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                    block: (java.io.InputStream) -> T,
+                ): T {
+                    // Simulate deleteDocumentLocalFiles deleting the HTML mid-network
+                    html2.delete()
+                    return super.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
+                }
+            }
+            val dmRace = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = raceDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                screenMetricsProvider = { DeviceScreenMetricsPx(824, 1648) },
+            )
+            val doc2 = doc.copy(id = doc2Id, remoteId = "backfill_race", localContentPath = html2.absolutePath)
+            assertFalse(dmRace.backfillMissingInlineImages(doc2))
+            assertFalse(dmRace.articleInlineImageFile(doc2Id, imgUrl, colorMode = false).exists())
+            assertFalse(dmRace.articleInlineFailMarkerFile(doc2Id, imgUrl).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

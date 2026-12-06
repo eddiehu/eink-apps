@@ -1,6 +1,5 @@
 package com.epod.reader.data
 
-import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.BooksBackend
@@ -11,11 +10,8 @@ import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
-import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
-import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubSeriesMetadata
-import com.epod.reader.engine.GifFirstFrameExtractor
 import com.epod.reader.engine.HtmlBlockParser
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ResolvedImageAsset
@@ -23,15 +19,11 @@ import com.epod.reader.engine.charLength
 import com.epod.reader.ui.components.EInkFormatters
 import java.io.File
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +32,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 data class ResolvedTabBackend(
@@ -115,6 +106,29 @@ class ContentDownloadManager(
         )
     }
 
+    private val inlineImageDownloader by lazy {
+        ArticleInlineImageDownloader(
+            assetDownloader = assetDownloader,
+            documentDao = documentDao,
+            artworkRepository = artworkRepository,
+            ioDispatcher = ioDispatcher,
+            animatedMediaCacheDir = animatedMediaCacheDir,
+            maxAnimatedCacheTotalBytes = maxAnimatedCacheTotalBytes,
+            nowMs = nowMs,
+            canAutoBackfill = canAutoBackfill,
+            screenMetricsProvider = screenMetricsProvider,
+            canUpgradeFeedImagesOnWifi = canUpgradeFeedImagesOnWifi,
+            articleHtmlFile = ::articleHtmlFile,
+            articleImagesDir = ::articleImagesDir,
+            hasValidLocalContent = ::hasValidLocalContent,
+            isGenerationValid = ::isGenerationValid,
+            mutexFor = ::mutexFor,
+            animatedMutexFor = ::animatedMutexFor,
+            animatedCachePruneMutex = animatedCachePruneMutex,
+            currentDownloadGeneration = { downloadGeneration.get() },
+            currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+        )
+    }
     private val _activeDownloadsFlow = MutableStateFlow<Set<String>>(emptySet())
     val activeDownloadsFlow: StateFlow<Set<String>> = _activeDownloadsFlow.asStateFlow()
 
@@ -160,15 +174,10 @@ class ContentDownloadManager(
         )
 
     fun feedImagePrefetchMarkerFile(docId: String, colorMode: Boolean): File =
-        File(
-            articleImagesDir(docId),
-            if (colorMode) FEED_PREFETCH_MARKER_COLOR else FEED_PREFETCH_MARKER_MONO,
-        )
+        inlineImageDownloader.feedImagePrefetchMarkerFile(docId, colorMode)
 
-    fun hasFeedImagePrefetchMarker(docId: String, colorMode: Boolean): Boolean {
-        val marker = feedImagePrefetchMarkerFile(docId, colorMode)
-        return marker.exists() && marker.length() > 0L
-    }
+    fun hasFeedImagePrefetchMarker(docId: String, colorMode: Boolean): Boolean =
+        inlineImageDownloader.hasFeedImagePrefetchMarker(docId, colorMode)
 
     internal fun existingArticleImageDirStems(): Set<String> {
         val dirs = articleImagesRootDir.listFiles() ?: return emptySet()
@@ -179,35 +188,14 @@ class ContentDownloadManager(
         return stems
     }
 
-    fun resolveCachedInlineImageFile(docId: String, imageUrl: String): File? {
-        val colorMode = artworkRepository.isColorMode
-        val candidates = arrayOf(
-            runCatching { articleInlineImageFile(docId, imageUrl, colorMode) }.getOrNull(),
-            runCatching { articleInlinePreviewImageFile(docId, imageUrl, colorMode) }.getOrNull(),
-            runCatching { articleInlineImageFile(docId, imageUrl, !colorMode) }.getOrNull(),
-            runCatching { articleInlinePreviewImageFile(docId, imageUrl, !colorMode) }.getOrNull(),
-        )
-        for (candidate in candidates) {
-            if (candidate != null && candidate.exists() && candidate.length() > 0L) {
-                return candidate
-            }
-        }
-        return null
-    }
+    fun resolveCachedInlineImageFile(docId: String, imageUrl: String): File? =
+        inlineImageDownloader.resolveCachedInlineImageFile(docId, imageUrl)
 
     private fun isRssFeedArticle(doc: ReaderDocumentEntity): Boolean =
-        doc.resolvedTabSlot == TabSlot.FEED &&
-            doc.kind == DocumentKinds.ARTICLE &&
-            doc.providerId != ProviderType.READWISE.id
+        inlineImageDownloader.isRssFeedArticle(doc)
 
-    private fun targetFullResInlineDims(doc: ReaderDocumentEntity?): Pair<Int, Int> {
-        return if (doc != null && isRssFeedArticle(doc)) {
-            val metrics = screenMetricsProvider()
-            metrics.fullResInlineWidthPx to metrics.fullResInlineHeightPx
-        } else {
-            MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX to MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX
-        }
-    }
+    private fun targetFullResInlineDims(doc: ReaderDocumentEntity?): Pair<Int, Int> =
+        inlineImageDownloader.targetFullResInlineDims(doc)
 
     fun articleInlineAnimatedMarkerFile(docId: String, imageUrl: String): File =
         SafeKey.resolveChildFile(articleImagesDir(docId), imageUrl, ANIMATED_MARKER_SUFFIX)
@@ -221,9 +209,12 @@ class ContentDownloadManager(
     fun bookEpubPartFile(docId: String): File =
         SafeKey.resolveChildFile(booksDir, docId, ".epub.part")
 
-    fun hasValidLocalContent(doc: ReaderDocumentEntity): Boolean {
-        val path = doc.localContentPath ?: return false
-        val f = File(path)
+    fun hasValidLocalContent(doc: ReaderDocumentEntity): Boolean =
+        hasValidLocalContentPath(doc.localContentPath)
+
+    internal fun hasValidLocalContentPath(path: String?): Boolean {
+        val cleanPath = path?.takeIf { it.isNotBlank() } ?: return false
+        val f = File(cleanPath)
         return f.exists() && f.isFile && f.length() > 0L
     }
 
@@ -292,10 +283,10 @@ class ContentDownloadManager(
 
                     val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
                     val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                    val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
 
                     val (targetW, targetH) = targetFullResInlineDims(current)
-                    fetchAndCacheInlineImages(
+                    inlineImageDownloader.fetchAndCacheInlineImages(
                         docId = doc.id,
                         imageUrls = remoteImageUrls,
                         expectedGen = expectedGen,
@@ -311,7 +302,7 @@ class ContentDownloadManager(
                         return@withLock null
                     }
 
-                    SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
+                    SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
 
                     if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         runCatching { destHtmlFile.delete() }
@@ -342,121 +333,6 @@ class ContentDownloadManager(
                 }
             }
         }
-    }
-
-    /** Inline images + embed-card thumbnails (http(s) only), deduped and capped per article. */
-    private fun collectRemoteInlineImageUrls(blocks: List<DocBlock>): List<String> =
-        blocks.asSequence()
-            .mapNotNull { block ->
-                when (block) {
-                    is DocBlock.ImageBlock -> block.src
-                    is DocBlock.EmbedBlock -> block.thumbnailSrc
-                    else -> null
-                }
-            }
-            .map { it.trim() }
-            .filter { isSupportedHttpImageUrl(it) }
-            .distinct()
-            .take(MAX_INLINE_IMAGES_PER_ARTICLE)
-            .toList()
-
-    private suspend fun fetchAndCacheInlineImages(
-        docId: String,
-        imageUrls: List<String>,
-        expectedGen: Long,
-        expectedTab: TabSlot? = null,
-        expectedTabGen: Long = 0L,
-        abortIfMissingContentFile: File? = null,
-        maxWidthPx: Int = MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX,
-        maxHeightPx: Int = MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX,
-        deletePreviewOnSuccess: Boolean = false,
-    ): Int {
-        if (imageUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return 0
-        val imgDir = articleImagesDir(docId).apply { mkdirs() }
-        val colorMode = artworkRepository.isColorMode
-        val targetSuffix = artworkRepository.pngSuffixFor(colorMode)
-        var newlyCached = 0
-        for (rawUrl in imageUrls) {
-            currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return newlyCached
-            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
-            val imgUrl = rawUrl.trim()
-            if (!isSupportedHttpImageUrl(imgUrl)) continue
-            val targetImgFile = runCatching {
-                SafeKey.resolveChildFile(imgDir, imgUrl, targetSuffix)
-            }.getOrNull() ?: continue
-            if (targetImgFile.exists() && targetImgFile.length() > 0L) continue
-
-            val failMarkerFile = runCatching {
-                SafeKey.resolveChildFile(imgDir, imgUrl, INLINE_FAIL_MARKER_SUFFIX)
-            }.getOrNull() ?: continue
-            if (hasFreshFailureMarker(failMarkerFile)) continue
-
-            val extracted = try {
-                assetDownloader.streamRemoteAsset(
-                    url = imgUrl,
-                    account = null,
-                    includeAccountAuthIfSameOrigin = false,
-                    acceptHeader = INLINE_IMAGE_ACCEPT_HEADER,
-                ) { stream ->
-                    GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(stream)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            if (extracted == null) {
-                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                    (abortIfMissingContentFile == null || abortIfMissingContentFile.exists())
-                ) {
-                    writeFailureMarker(failMarkerFile)
-                }
-                continue
-            }
-
-            currentCoroutineContext().ensureActive()
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return newlyCached
-            if (abortIfMissingContentFile != null && !abortIfMissingContentFile.exists()) break
-
-            val written = runCatching {
-                artworkRepository.transcodeBytesToCachedFile(
-                    rawBytes = extracted.firstFrameBytes,
-                    destFile = targetImgFile,
-                    maxWidthPx = maxWidthPx,
-                    maxHeightPx = maxHeightPx,
-                    colorMode = colorMode,
-                )
-            }.getOrNull()
-            if (written == null || !written.exists() || written.length() <= 0L) {
-                if (isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                    (abortIfMissingContentFile == null || abortIfMissingContentFile.exists())
-                ) {
-                    writeFailureMarker(failMarkerFile)
-                }
-                continue
-            }
-
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                runCatching { written.delete() }
-                return newlyCached
-            }
-
-            if (deletePreviewOnSuccess) {
-                runCatching { articleInlinePreviewImageFile(docId, imgUrl, colorMode).delete() }
-            }
-            runCatching { failMarkerFile.delete() }
-            newlyCached++
-            if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
-                val markerFile = runCatching {
-                    articleInlineAnimatedMarkerFile(docId, imgUrl)
-                }.getOrNull()
-                if (markerFile != null && isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { SafeKey.writeTextAtomically(markerFile, "1") }
-                }
-            }
-        }
-        return newlyCached
     }
 
     suspend fun downloadBookEpub(
@@ -550,68 +426,8 @@ class ContentDownloadManager(
      * articles, plus unmetered Wi-Fi full-res upgrades for RSS `.sm.*` previews.
      * Never holds `mutexFor(doc.id)` across network I/O and respects [canAutoBackfill], [canUpgradeFeedImagesOnWifi], and 24h `.fail` markers.
      */
-    suspend fun backfillMissingInlineImages(doc: ReaderDocumentEntity): Boolean {
-        val expectedGen = downloadGeneration.get()
-        val expectedTab = doc.resolvedTabSlot
-        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
-        return withContext(ioDispatcher) {
-            if (doc.kind == DocumentKinds.BOOK) return@withContext false
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext false
-            val metrics = screenMetricsProvider()
-            val colorMode = artworkRepository.isColorMode
-            val allowMissingDownload = canAutoBackfill()
-            val allowPreviewUpgrade = isRssFeedArticle(doc) &&
-                canUpgradeFeedImagesOnWifi() &&
-                metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
-            if (!allowMissingDownload && !allowPreviewUpgrade) return@withContext false
-
-            val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
-                ?: articleHtmlFile(doc.id)
-            if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
-                return@withContext false
-            }
-            val html = runCatching { readBoundedHtmlFile(contentFile, MAX_HTML_BYTES) }.getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: return@withContext false
-            val parsed = HtmlBlockParser.parseBlocks(html)
-            val now = nowMs()
-            val targetUrls = collectRemoteInlineImageUrls(parsed.blocks).filter { imgUrl ->
-                val fullRes = runCatching { articleInlineImageFile(doc.id, imgUrl, colorMode) }.getOrNull()
-                if (fullRes != null && fullRes.exists() && fullRes.length() > 0L) {
-                    false
-                } else {
-                    val preview = runCatching { articleInlinePreviewImageFile(doc.id, imgUrl, colorMode) }.getOrNull()
-                    val hasPreview = preview != null && preview.exists() && preview.length() > 0L
-                    val allowed = if (hasPreview) allowPreviewUpgrade else allowMissingDownload
-                    if (!allowed) {
-                        false
-                    } else {
-                        val failFile = runCatching { articleInlineFailMarkerFile(doc.id, imgUrl) }.getOrNull()
-                        failFile == null || !hasFreshFailureMarker(failFile, now)
-                    }
-                }
-            }
-            if (targetUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                return@withContext false
-            }
-            val (maxW, maxH) = if (isRssFeedArticle(doc)) {
-                metrics.fullResInlineWidthPx to metrics.fullResInlineHeightPx
-            } else {
-                MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX to MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX
-            }
-            fetchAndCacheInlineImages(
-                docId = doc.id,
-                imageUrls = targetUrls,
-                expectedGen = expectedGen,
-                expectedTab = expectedTab,
-                expectedTabGen = expectedTabGen,
-                abortIfMissingContentFile = contentFile,
-                maxWidthPx = maxW,
-                maxHeightPx = maxH,
-                deletePreviewOnSuccess = isRssFeedArticle(doc),
-            ) > 0
-        }
-    }
+    suspend fun backfillMissingInlineImages(doc: ReaderDocumentEntity): Boolean =
+        inlineImageDownloader.backfillMissingInlineImages(doc)
 
     /**
      * Bounded parallel background image prefetch for RSS Feed articles using mode-matched Q80 JPEG
@@ -624,254 +440,17 @@ class ContentDownloadManager(
         maxImages: Int = DEFAULT_FEED_PREFETCH_MAX_IMAGES,
         maxRawBytes: Long = DEFAULT_FEED_PREFETCH_MAX_RAW_BYTES,
         concurrency: Int = DEFAULT_FEED_PREFETCH_CONCURRENCY,
+        sharedPermitSemaphore: Semaphore? = null,
         shouldContinue: () -> Boolean = { true },
-    ): Boolean {
-        if (!isRssFeedArticle(doc)) return false
-        val expectedGen = downloadGeneration.get()
-        val expectedTab = doc.resolvedTabSlot
-        val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
-        return withContext(ioDispatcher) {
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !shouldContinue()) {
-                return@withContext false
-            }
-            val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
-                ?: articleHtmlFile(doc.id)
-            if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
-                return@withContext false
-            }
-            if (hasFeedImagePrefetchMarker(doc.id, colorMode)) {
-                return@withContext true
-            }
-
-            val html = runCatching { readBoundedHtmlFile(contentFile, MAX_HTML_BYTES) }.getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: return@withContext false
-            val parsed = HtmlBlockParser.parseBlocks(html)
-            val imageUrls = collectRemoteInlineImageUrls(parsed.blocks)
-                .take(maxImages.coerceAtLeast(1))
-            val imgDir = articleImagesDir(doc.id)
-            if (imageUrls.isEmpty()) {
-                return@withContext mutexFor(doc.id).withLock {
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                        !shouldContinue() ||
-                        !contentFile.exists()
-                    ) {
-                        false
-                    } else {
-                        imgDir.mkdirs()
-                        runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
-                        SafeKey.writeTextAtomically(feedImagePrefetchMarkerFile(doc.id, colorMode), "1")
-                        true
-                    }
-                }
-            }
-
-            val metrics = screenMetricsProvider()
-            val previewMaxW = metrics.feedPreviewMaxWidthPx(colorMode)
-            val previewMaxH = metrics.feedPreviewMaxHeightPx(colorMode)
-            val upgradeOnOpenNeeded = metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
-            val fullResW = metrics.fullResInlineWidthPx
-            val fullResH = metrics.fullResInlineHeightPx
-            val remainingRawBytes = AtomicLong(maxRawBytes.coerceAtLeast(1L))
-            val aborted = AtomicBoolean(false)
-            val semaphore = Semaphore(concurrency.coerceAtLeast(1))
-            val now = nowMs()
-
-            coroutineScope {
-                imageUrls.map { rawUrl ->
-                    async {
-                        semaphore.withPermit {
-                            currentCoroutineContext().ensureActive()
-                            if (aborted.get() ||
-                                !shouldContinue() ||
-                                !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                                !contentFile.exists()
-                            ) {
-                                aborted.set(true)
-                                return@withPermit
-                            }
-                            val imgUrl = rawUrl.trim()
-                            if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
-                            val fullResFile = runCatching {
-                                articleInlineImageFile(doc.id, imgUrl, colorMode)
-                            }.getOrNull() ?: return@withPermit
-                            val previewFile = runCatching {
-                                articleInlinePreviewImageFile(doc.id, imgUrl, colorMode)
-                            }.getOrNull() ?: return@withPermit
-                            val oppositeFull = runCatching {
-                                articleInlineImageFile(doc.id, imgUrl, !colorMode)
-                            }.getOrNull()
-                            val oppositePreview = runCatching {
-                                articleInlinePreviewImageFile(doc.id, imgUrl, !colorMode)
-                            }.getOrNull()
-
-                            if (fullResFile.exists() && fullResFile.length() > 0L) {
-                                mutexFor(doc.id).withLock {
-                                    runCatching { previewFile.delete() }
-                                    oppositeFull?.let { runCatching { it.delete() } }
-                                    oppositePreview?.let { runCatching { it.delete() } }
-                                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
-                                }
-                                return@withPermit
-                            }
-                            if (upgradeOnOpenNeeded && previewFile.exists() && previewFile.length() > 0L) {
-                                mutexFor(doc.id).withLock {
-                                    oppositeFull?.let { runCatching { it.delete() } }
-                                    oppositePreview?.let { runCatching { it.delete() } }
-                                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
-                                }
-                                return@withPermit
-                            }
-
-                            val failMarkerFile = runCatching {
-                                articleInlineFailMarkerFile(doc.id, imgUrl)
-                            }.getOrNull() ?: return@withPermit
-                            if (hasFreshFailureMarker(failMarkerFile, now)) return@withPermit
-
-                            val budgetBefore = remainingRawBytes.get()
-                            if (budgetBefore <= 0L) return@withPermit
-
-                            val extracted = try {
-                                assetDownloader.streamRemoteAsset(
-                                    url = imgUrl,
-                                    account = null,
-                                    includeAccountAuthIfSameOrigin = false,
-                                    acceptHeader = INLINE_IMAGE_ACCEPT_HEADER,
-                                ) { stream ->
-                                    GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
-                                        input = stream,
-                                        maxNonGifBytes = budgetBefore.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                        maxGifFrameBytes = budgetBefore.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                    )
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                null
-                            }
-
-                            if (!shouldContinue() ||
-                                !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                                !contentFile.exists()
-                            ) {
-                                aborted.set(true)
-                                return@withPermit
-                            }
-                            if (extracted == null) {
-                                if (budgetBefore >= maxRawBytes) {
-                                    mutexFor(doc.id).withLock {
-                                        if (!aborted.get() &&
-                                            shouldContinue() &&
-                                            isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                                            contentFile.exists()
-                                        ) {
-                                            writeFailureMarker(failMarkerFile, now)
-                                        }
-                                    }
-                                }
-                                return@withPermit
-                            }
-                            if (!tryConsumeByteBudget(remainingRawBytes, extracted.firstFrameBytes.size.toLong())) {
-                                return@withPermit
-                            }
-
-                            val sniffedDims = ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes)
-                            val naturallySmall = sniffedDims != null &&
-                                sniffedDims.first in 1..previewMaxW &&
-                                sniffedDims.second in 1..previewMaxH
-                            val saveAsFinal = !upgradeOnOpenNeeded || naturallySmall
-                            val destFile = if (saveAsFinal) fullResFile else previewFile
-                            val targetW = if (saveAsFinal) fullResW else previewMaxW
-                            val targetH = if (saveAsFinal) fullResH else previewMaxH
-
-                            currentCoroutineContext().ensureActive()
-                            val written = mutexFor(doc.id).withLock {
-                                if (aborted.get() ||
-                                    !shouldContinue() ||
-                                    !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                                    !contentFile.exists()
-                                ) {
-                                    aborted.set(true)
-                                    null
-                                } else {
-                                    imgDir.mkdirs()
-                                    val result = runCatching {
-                                        artworkRepository.transcodeCompressedBytesToCachedFile(
-                                            rawBytes = extracted.firstFrameBytes,
-                                            destFile = destFile,
-                                            maxWidthPx = targetW,
-                                            maxHeightPx = targetH,
-                                            colorMode = colorMode,
-                                            quality = MonochromeArtworkRepository.PREVIEW_IMAGE_JPEG_QUALITY,
-                                        )
-                                    }.getOrNull()
-                                    if (result != null && result.exists() && result.length() > 0L) {
-                                        if (saveAsFinal) {
-                                            runCatching { previewFile.delete() }
-                                        }
-                                        oppositeFull?.let { runCatching { it.delete() } }
-                                        oppositePreview?.let { runCatching { it.delete() } }
-                                        runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
-                                        runCatching { failMarkerFile.delete() }
-                                        if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
-                                            runCatching { articleInlineAnimatedMarkerFile(doc.id, imgUrl) }.getOrNull()
-                                                ?.let { markerFile -> runCatching { SafeKey.writeTextAtomically(markerFile, "1") } }
-                                        }
-                                    }
-                                    result
-                                }
-                            }
-                            if (written == null && !aborted.get() && shouldContinue() &&
-                                isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                                contentFile.exists()
-                            ) {
-                                mutexFor(doc.id).withLock {
-                                    if (!aborted.get() &&
-                                        shouldContinue() &&
-                                        isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
-                                        contentFile.exists()
-                                    ) {
-                                        writeFailureMarker(failMarkerFile, now)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-
-            if (aborted.get() ||
-                !shouldContinue() ||
-                !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                !contentFile.exists()
-            ) {
-                return@withContext false
-            }
-
-            mutexFor(doc.id).withLock {
-                if (aborted.get() ||
-                    !shouldContinue() ||
-                    !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                    !contentFile.exists()
-                ) {
-                    false
-                } else {
-                    imgDir.mkdirs()
-                    runCatching { feedImagePrefetchMarkerFile(doc.id, !colorMode).delete() }
-                    SafeKey.writeTextAtomically(feedImagePrefetchMarkerFile(doc.id, colorMode), "1")
-                    true
-                }
-            }
-        }
-    }
-
-    private fun tryConsumeByteBudget(remainingAtomic: AtomicLong, bytes: Long): Boolean {
-        while (true) {
-            val cur = remainingAtomic.get()
-            if (bytes > cur) return false
-            if (remainingAtomic.compareAndSet(cur, cur - bytes)) return true
-        }
-    }
+    ): Boolean = inlineImageDownloader.prefetchFeedArticleImages(
+        doc = doc,
+        colorMode = colorMode,
+        maxImages = maxImages,
+        maxRawBytes = maxRawBytes,
+        concurrency = concurrency,
+        sharedPermitSemaphore = sharedPermitSemaphore,
+        shouldContinue = shouldContinue,
+    )
 
     /**
      * Best-effort backfill of [ReaderDocumentEntity.sourceUrl] for already-downloaded legacy
@@ -916,263 +495,14 @@ class ContentDownloadManager(
         }
     }
 
-    fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? {
-        val trimmed = rawSrc.trim()
-        if (!isSupportedHttpImageUrl(trimmed)) return null
-        val imgFile = resolveCachedInlineImageFile(docId, trimmed) ?: return null
-        val dims = ImageHeaderSniffer.sniffFile(imgFile)
-        val hasAnimatedMarker = runCatching {
-            articleInlineAnimatedMarkerFile(docId, trimmed).exists()
-        }.getOrDefault(false)
-        return ResolvedImageAsset(
-            resolvedSrc = trimmed,
-            localPath = imgFile.absolutePath,
-            intrinsicWidth = dims?.first ?: 0,
-            intrinsicHeight = dims?.second ?: 0,
-            isAnimated = hasAnimatedMarker || GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmed),
-        )
-    }
+    fun resolveCachedArticleImage(docId: String, rawSrc: String): ResolvedImageAsset? =
+        inlineImageDownloader.resolveCachedArticleImage(docId, rawSrc)
 
     suspend fun getOrFetchAnimatedMediaFile(
         src: String,
         localPath: String?,
         fallbackAnimatedUrl: String? = null,
-    ): File? {
-        val expectedGen = downloadGeneration.get()
-        return withContext(ioDispatcher) {
-            if (downloadGeneration.get() != expectedGen) return@withContext null
-            if (!localPath.isNullOrBlank()) {
-                val localFile = File(localPath)
-                if (localFile.exists() && localFile.isFile &&
-                    !MonochromeArtworkRepository.isTranscodedPngName(localFile.name) &&
-                    GifFirstFrameExtractor.isAnimatedFile(localFile)
-                ) {
-                    return@withContext localFile
-                }
-                val parent = localFile.parentFile
-                if (parent != null && parent.exists()) {
-                    val stem = MonochromeArtworkRepository.stripTranscodedPngSuffix(localFile.name)
-                        ?: localFile.nameWithoutExtension
-                    val siblingAnimated = parent.listFiles()?.firstOrNull { candidate ->
-                        candidate.isFile &&
-                            candidate != localFile &&
-                            !MonochromeArtworkRepository.isTranscodedPngName(candidate.name) &&
-                            !candidate.name.endsWith(ANIMATED_MARKER_SUFFIX) &&
-                            !candidate.name.endsWith(INLINE_FAIL_MARKER_SUFFIX) &&
-                            candidate.nameWithoutExtension == stem &&
-                            GifFirstFrameExtractor.isAnimatedFile(candidate)
-                    }
-                    if (siblingAnimated != null) {
-                        return@withContext siblingAnimated
-                    }
-                }
-            }
-
-            val candidates = GifFirstFrameExtractor.buildAnimatedMediaCandidateUrls(
-                src = src,
-                fallbackAnimatedUrl = fallbackAnimatedUrl,
-            )
-            if (candidates.isEmpty()) {
-                return@withContext null
-            }
-            val trimmedSrc = src.trim()
-            val trimmedFallback = fallbackAnimatedUrl?.trim()?.takeIf {
-                isSupportedHttpImageUrl(it) && GifFirstFrameExtractor.isLikelyAnimatedUrl(it)
-            }
-            val cacheKeyUrl = when {
-                isSupportedHttpImageUrl(trimmedSrc) &&
-                    (trimmedFallback == null || GifFirstFrameExtractor.isLikelyAnimatedUrl(trimmedSrc)) -> trimmedSrc
-                trimmedFallback != null -> trimmedFallback
-                else -> candidates.first()
-            }
-
-            animatedMediaCacheDir.mkdirs()
-            val dest = runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, ANIMATED_MEDIA_SUFFIX)
-            }.getOrNull() ?: return@withContext null
-            val failMarker = runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, ANIMATED_FAIL_MARKER_SUFFIX)
-            }.getOrNull() ?: return@withContext null
-            deleteLegacyAnimatedFailMarkers(cacheKeyUrl, trimmedSrc)
-            if (hasFreshFailureMarker(failMarker)) {
-                return@withContext null
-            }
-            val stemKey = SafeKey.toSafeFileStem(cacheKeyUrl)
-
-            animatedMutexFor(stemKey).withLock {
-                currentCoroutineContext().ensureActive()
-                if (downloadGeneration.get() != expectedGen) return@withLock null
-                deleteLegacyAnimatedFailMarkers(cacheKeyUrl, trimmedSrc)
-                if (dest.exists() && dest.length() > 0L) {
-                    if (GifFirstFrameExtractor.isAnimatedFile(dest)) {
-                        runCatching { failMarker.delete() }
-                        runCatching { dest.setLastModified(nowMs()) }
-                        return@withLock dest
-                    } else {
-                        dest.delete()
-                    }
-                }
-                if (hasFreshFailureMarker(failMarker)) {
-                    return@withLock null
-                }
-
-                var sawTransientFailure = false
-                for (candidateUrl in candidates) {
-                    currentCoroutineContext().ensureActive()
-                    if (downloadGeneration.get() != expectedGen) return@withLock null
-                    val candidatePart = runCatching {
-                        SafeKey.resolveChildFile(animatedMediaCacheDir, candidateUrl, ANIMATED_MEDIA_PART_SUFFIX)
-                    }.getOrNull() ?: continue
-
-                    var attempt = 0
-                    while (attempt < 2) {
-                        currentCoroutineContext().ensureActive()
-                        if (downloadGeneration.get() != expectedGen) return@withLock null
-                        val hadExistingPart = candidatePart.exists() && candidatePart.length() > 0L
-                        var errorForCandidate: Throwable? = null
-                        val downloaded = try {
-                            assetDownloader.downloadToFile(
-                                url = candidateUrl,
-                                destFile = dest,
-                                resumePartFile = candidatePart,
-                                maxBytes = MAX_ANIMATED_MEDIA_BYTES,
-                                account = null,
-                                includeAccountAuthIfSameOrigin = false,
-                                acceptHeader = ANIMATED_MEDIA_ACCEPT_HEADER,
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            errorForCandidate = t
-                            null
-                        }
-
-                        if (downloaded == null) {
-                            dest.delete()
-                            if (downloadGeneration.get() != expectedGen) {
-                                candidatePart.delete()
-                                return@withLock null
-                            }
-                            val err = errorForCandidate
-                            if (err == null || isPermanentAssetFailure(err)) {
-                                candidatePart.delete()
-                            } else {
-                                sawTransientFailure = true
-                            }
-                            break
-                        }
-
-                        if (downloadGeneration.get() != expectedGen) {
-                            downloaded.delete()
-                            dest.delete()
-                            candidatePart.delete()
-                            return@withLock null
-                        }
-                        currentCoroutineContext().ensureActive()
-
-                        if (GifFirstFrameExtractor.isAnimatedFile(downloaded)) {
-                            runCatching { failMarker.delete() }
-                            runCatching { downloaded.setLastModified(nowMs()) }
-                            pruneAnimatedMediaCacheIfNeeded(keepFile = downloaded)
-                            return@withLock downloaded
-                        }
-
-                        downloaded.delete()
-                        dest.delete()
-                        candidatePart.delete()
-                        if (hadExistingPart && attempt == 0) {
-                            attempt++
-                            continue
-                        }
-                        break
-                    }
-                }
-
-                val shouldPersistFailureMarker = !sawTransientFailure && downloadGeneration.get() == expectedGen
-                if (shouldPersistFailureMarker) {
-                    writeFailureMarker(failMarker)
-                    pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = failMarker)
-                } else {
-                    pruneAnimatedMediaCacheIfNeeded(keepFile = null, keepMarkerFile = null)
-                }
-                null
-            }
-        }
-    }
-
-    private fun isPermanentAssetFailure(error: Throwable): Boolean = when (error) {
-        is BackendException.PermanentProtocol,
-        is BackendException.Unauthorized,
-        -> true
-        else -> false
-    }
-
-    private fun deleteLegacyAnimatedFailMarkers(cacheKeyUrl: String, rawSrc: String) {
-        runCatching {
-            SafeKey.resolveChildFile(animatedMediaCacheDir, cacheKeyUrl, LEGACY_ANIMATED_FAIL_MARKER_SUFFIX).delete()
-        }
-        if (rawSrc.isNotEmpty() && rawSrc != cacheKeyUrl && isSupportedHttpImageUrl(rawSrc)) {
-            runCatching {
-                SafeKey.resolveChildFile(animatedMediaCacheDir, rawSrc, LEGACY_ANIMATED_FAIL_MARKER_SUFFIX).delete()
-            }
-        }
-    }
-
-    private suspend fun pruneAnimatedMediaCacheIfNeeded(
-        keepFile: File?,
-        keepMarkerFile: File? = null,
-    ) {
-        animatedCachePruneMutex.withLock {
-            val now = nowMs()
-            val allFiles = animatedMediaCacheDir.listFiles()?.filter { it.isFile }.orEmpty()
-            val remainingFiles = ArrayList<File>(allFiles.size)
-            for (file in allFiles) {
-                val name = file.name
-                if (name.endsWith(ANIMATED_MEDIA_PART_SUFFIX)) {
-                    if (now - file.lastModified() > STALE_ANIMATED_PART_TTL_MS) {
-                        file.delete()
-                        continue
-                    }
-                } else if (name.endsWith(LEGACY_ANIMATED_FAIL_MARKER_SUFFIX)) {
-                    file.delete()
-                    continue
-                } else if (name.endsWith(ANIMATED_FAIL_MARKER_SUFFIX)) {
-                    if (!hasFreshFailureMarker(file, now)) {
-                        file.delete()
-                        continue
-                    }
-                }
-                remainingFiles.add(file)
-            }
-
-            var totalBytes = remainingFiles.sumOf { it.length() }
-            if (totalBytes <= maxAnimatedCacheTotalBytes) return@withLock
-
-            val evictionOrder = remainingFiles
-                .filter { it != keepFile && it != keepMarkerFile && !it.name.endsWith(ANIMATED_MEDIA_PART_SUFFIX) }
-                .sortedWith(
-                    compareBy<File> { !it.name.endsWith(ANIMATED_MEDIA_SUFFIX) }
-                        .thenBy { it.lastModified() }
-                        .thenBy { it.name },
-                )
-            for (victim in evictionOrder) {
-                if (totalBytes <= maxAnimatedCacheTotalBytes) break
-                val victimBytes = victim.length()
-                if (victim.delete()) {
-                    totalBytes -= victimBytes
-                }
-            }
-        }
-    }
-
-    private fun hasFreshFailureMarker(markerFile: File, currentMs: Long = nowMs()): Boolean =
-        CacheFailureMarkers.isFresh(markerFile, currentMs, FAILURE_MARKER_TTL_MS)
-
-    private fun writeFailureMarker(markerFile: File, currentMs: Long = nowMs()) {
-        runCatching {
-            CacheFailureMarkers.writeTimestampAtomically(markerFile, currentMs)
-        }
-    }
+    ): File? = inlineImageDownloader.getOrFetchAnimatedMediaFile(src, localPath, fallbackAnimatedUrl)
 
     suspend fun pruneDocumentContent(docId: String, clearCover: Boolean = false) = withContext(ioDispatcher) {
         mutexFor(docId).withLock {
@@ -1195,13 +525,13 @@ class ContentDownloadManager(
         }
     }
 
-    internal suspend fun deleteDocumentLocalFilesIfMissing(
+    internal suspend fun deleteDocumentLocalFilesIf(
         docId: String,
-        isMissingInDb: suspend () -> Boolean,
+        shouldDelete: suspend () -> Boolean,
     ) {
         withContext(ioDispatcher) {
             mutexFor(docId).withLock {
-                if (isMissingInDb()) {
+                if (shouldDelete()) {
                     deleteDocumentLocalFilesUnlocked(docId)
                 }
             }
@@ -1295,12 +625,7 @@ class ContentDownloadManager(
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
                 val liveRow = documentDao.getById(doc.id)
-                if (liveRow != null && (
-                        liveRow.location == DocumentLocations.ARCHIVE ||
-                            (doc.resolvedTabSlot == TabSlot.FEED && liveRow.tabSlot == TabSlot.LATER.name) ||
-                            (liveRow.isFullTextFetched && !isFullText)
-                        )
-                ) {
+                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, liveRow, isFullText)) {
                     return@withLock null
                 }
                 val destHtmlFile = articleHtmlFile(doc.id)
@@ -1309,8 +634,8 @@ class ContentDownloadManager(
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 val (targetW, targetH) = targetFullResInlineDims(doc)
                 if (downloadInlineImages) {
-                    val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
-                    fetchAndCacheInlineImages(
+                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    inlineImageDownloader.fetchAndCacheInlineImages(
                         docId = doc.id,
                         imageUrls = remoteImageUrls,
                         expectedGen = expectedGen,
@@ -1325,24 +650,18 @@ class ContentDownloadManager(
                     return@withLock null
                 }
                 val postFetchLive = documentDao.getById(doc.id)
-                if (postFetchLive != null && (
-                        postFetchLive.location == DocumentLocations.ARCHIVE ||
-                            (doc.resolvedTabSlot == TabSlot.FEED && postFetchLive.tabSlot == TabSlot.LATER.name) ||
-                            (postFetchLive.isFullTextFetched && !isFullText)
-                        )
-                ) {
+                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, postFetchLive, isFullText)) {
                     return@withLock null
                 }
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { destHtmlFile.delete() }
-                    return@withLock null
-                }
-                PreparedInlineArticleFiles(
+                inlineImageDownloader.writePreparedInlineHtmlAtomicallyLocked(
                     docId = doc.id,
+                    destHtmlFile = destHtmlFile,
+                    htmlContent = htmlContent,
                     isFullText = isFullText,
-                    htmlFile = destHtmlFile,
                     charCount = parsedCharCount,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
                 )
             }
         }
@@ -1354,6 +673,8 @@ class ContentDownloadManager(
         isFullText: Boolean,
         skipIfAlreadyDownloaded: Boolean = false,
         requireExistingRow: Boolean = false,
+        precheckedExisting: ReaderDocumentEntity? = null,
+        usePrecheckedExisting: Boolean = false,
     ): PreparedInlineArticleFiles? {
         if (rawHtmlContent.isBlank()) return null
         val expectedGen = downloadGeneration.get()
@@ -1364,28 +685,28 @@ class ContentDownloadManager(
             mutexFor(doc.id).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
-                val liveRow = documentDao.getById(doc.id)
-                if ((requireExistingRow && liveRow == null) ||
-                    liveRow?.location == DocumentLocations.ARCHIVE ||
-                    (liveRow != null && doc.resolvedTabSlot == TabSlot.FEED && liveRow.tabSlot == TabSlot.LATER.name) ||
-                    (liveRow != null && liveRow.isFullTextFetched && !isFullText) ||
-                    (skipIfAlreadyDownloaded && liveRow != null && liveRow.isDownloaded && hasValidLocalContent(liveRow))
+                val liveRow = if (usePrecheckedExisting) precheckedExisting else documentDao.getById(doc.id)
+                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(
+                        doc = doc,
+                        liveRow = liveRow,
+                        isFullText = isFullText,
+                        requireExistingRow = requireExistingRow,
+                        skipIfAlreadyDownloaded = skipIfAlreadyDownloaded,
+                    )
                 ) {
                     return@withLock null
                 }
                 val destHtmlFile = articleHtmlFile(doc.id)
                 val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-                currentCoroutineContext().ensureActive()
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { destHtmlFile.delete() }
-                    return@withLock null
-                }
-                PreparedInlineArticleFiles(
+                inlineImageDownloader.writePreparedInlineHtmlAtomicallyLocked(
                     docId = doc.id,
+                    destHtmlFile = destHtmlFile,
+                    htmlContent = htmlContent,
                     isFullText = isFullText,
-                    htmlFile = destHtmlFile,
                     charCount = doc.charCount,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
                 )
             }
         }
@@ -1415,14 +736,20 @@ class ContentDownloadManager(
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
                 if (downloadInlineImages) {
-                    val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
-                    fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
+                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    inlineImageDownloader.fetchAndCacheInlineImages(
+                        docId = doc.id,
+                        imageUrls = remoteImageUrls,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                    )
                 }
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     return@withLock null
                 }
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
+                SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     runCatching { destHtmlFile.delete() }
                     return@withLock null
@@ -1464,16 +791,31 @@ class ContentDownloadManager(
                 val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
                 val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
                 val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-                val remoteImageUrls = collectRemoteInlineImageUrls(parsedPreview.blocks)
+                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
                 val imgDir = articleImagesDir(doc.id)
+                val imgDirCanonical = imgDir.canonicalFile
                 for (rawImgUrl in remoteImageUrls) {
                     val trimmed = rawImgUrl.trim()
                     if (!isSupportedHttpImageUrl(trimmed)) continue
                     runCatching {
-                        SafeKey.resolveChildFile(imgDir, trimmed, INLINE_FAIL_MARKER_SUFFIX).delete()
+                        val stem = SafeKey.toSafeFileStem(trimmed)
+                        val candidateCanonical = File(imgDir, stem).canonicalFile
+                        if (candidateCanonical.parentFile == imgDirCanonical) {
+                            File(imgDir, "$stem$INLINE_FAIL_MARKER_SUFFIX").delete()
+                        }
                     }
                 }
-                fetchAndCacheInlineImages(doc.id, remoteImageUrls, expectedGen, expectedTab, expectedTabGen)
+                val (targetW, targetH) = targetFullResInlineDims(doc)
+                inlineImageDownloader.fetchAndCacheInlineImages(
+                    docId = doc.id,
+                    imageUrls = remoteImageUrls,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    maxWidthPx = targetW,
+                    maxHeightPx = targetH,
+                    deletePreviewOnSuccess = isRssFeedArticle(doc),
+                )
                 currentCoroutineContext().ensureActive()
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
                     documentDao.getById(doc.id) == null
@@ -1482,7 +824,7 @@ class ContentDownloadManager(
                     return@withLock null
                 }
 
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent)
+                SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
                 if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                     runCatching { destHtmlFile.delete() }
                     return@withLock null
@@ -1572,43 +914,6 @@ class ContentDownloadManager(
         url.length in 8..MAX_IMAGE_URL_CHARS &&
             (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
 
-    private fun readBoundedHtmlFile(file: File, maxBytes: Int): String {
-        if (!file.exists() || !file.isFile) return ""
-        val length = file.length()
-        if (length <= 0L) return ""
-        if (length <= maxBytes.toLong()) {
-            return file.readText(StandardCharsets.UTF_8)
-        }
-        val cappedBytes = ByteArray(maxBytes)
-        val actual = file.inputStream().use { input ->
-            var offset = 0
-            while (offset < maxBytes) {
-                val r = input.read(cappedBytes, offset, maxBytes - offset)
-                if (r < 0) break
-                offset += r
-            }
-            offset
-        }
-        // Trim any trailing incomplete UTF-8 multi-byte sequence
-        var validLen = actual
-        while (validLen > 0 && (cappedBytes[validLen - 1].toInt() and 0xC0) == 0x80 && actual - validLen < 4) {
-            validLen--
-        }
-        if (validLen > 0 && (cappedBytes[validLen - 1].toInt() and 0x80) != 0) {
-            val lead = cappedBytes[validLen - 1].toInt() and 0xFF
-            val expectedSeqLen = when {
-                (lead and 0xE0) == 0xC0 -> 2
-                (lead and 0xF0) == 0xE0 -> 3
-                (lead and 0xF8) == 0xF0 -> 4
-                else -> 1
-            }
-            if (actual - (validLen - 1) < expectedSeqLen) {
-                validLen--
-            }
-        }
-        return String(cappedBytes, 0, validLen.coerceAtLeast(0), StandardCharsets.UTF_8)
-    }
-
     internal fun capHtmlUtf8Bytes(html: String, maxBytes: Int = MAX_HTML_BYTES): String {
         if (maxBytes <= 0 || html.isEmpty()) return ""
         if (html.length <= maxBytes / 4) return html
@@ -1662,15 +967,52 @@ class ContentDownloadManager(
         const val FEED_PREFETCH_MARKER_MONO = ".prefetch_mono_v1"
         const val FEED_PREFETCH_MARKER_COLOR = ".prefetch_color_v1"
 
-        private const val INLINE_IMAGE_ACCEPT_HEADER =
+        internal const val INLINE_IMAGE_ACCEPT_HEADER =
             "image/gif,image/webp,image/png,image/jpeg,*/*;q=0.8"
-        private const val ANIMATED_MEDIA_ACCEPT_HEADER =
+        internal const val ANIMATED_MEDIA_ACCEPT_HEADER =
             "image/webp,image/gif,*/*;q=0.8"
-        private const val ANIMATED_MARKER_SUFFIX = ".anim"
-        private const val INLINE_FAIL_MARKER_SUFFIX = ".fail"
-        private const val ANIMATED_MEDIA_SUFFIX = ".animbin"
-        private const val ANIMATED_MEDIA_PART_SUFFIX = ".animbin.part"
-        private const val LEGACY_ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"
-        private const val ANIMATED_FAIL_MARKER_SUFFIX = ".animfail2"
+        internal const val ANIMATED_MARKER_SUFFIX = ".anim"
+        internal const val INLINE_FAIL_MARKER_SUFFIX = ".fail"
+        internal const val ANIMATED_MEDIA_SUFFIX = ".animbin"
+        internal const val ANIMATED_MEDIA_PART_SUFFIX = ".animbin.part"
+        internal const val LEGACY_ANIMATED_FAIL_MARKER_SUFFIX = ".animfail"
+        internal const val ANIMATED_FAIL_MARKER_SUFFIX = ".animfail2"
+
+        internal fun readBoundedHtmlFile(file: File, maxBytes: Int): String {
+            if (!file.exists() || !file.isFile) return ""
+            val length = file.length()
+            if (length <= 0L) return ""
+            if (length <= maxBytes.toLong()) {
+                return file.readText(StandardCharsets.UTF_8)
+            }
+            val cappedBytes = ByteArray(maxBytes)
+            val actual = file.inputStream().use { input ->
+                var offset = 0
+                while (offset < maxBytes) {
+                    val r = input.read(cappedBytes, offset, maxBytes - offset)
+                    if (r < 0) break
+                    offset += r
+                }
+                offset
+            }
+            // Trim any trailing incomplete UTF-8 multi-byte sequence
+            var validLen = actual
+            while (validLen > 0 && (cappedBytes[validLen - 1].toInt() and 0xC0) == 0x80 && actual - validLen < 4) {
+                validLen--
+            }
+            if (validLen > 0 && (cappedBytes[validLen - 1].toInt() and 0x80) != 0) {
+                val lead = cappedBytes[validLen - 1].toInt() and 0xFF
+                val expectedSeqLen = when {
+                    (lead and 0xE0) == 0xC0 -> 2
+                    (lead and 0xF0) == 0xE0 -> 3
+                    (lead and 0xF8) == 0xF0 -> 4
+                    else -> 1
+                }
+                if (actual - (validLen - 1) < expectedSeqLen) {
+                    validLen--
+                }
+            }
+            return String(cappedBytes, 0, validLen.coerceAtLeast(0), StandardCharsets.UTF_8)
+        }
     }
 }

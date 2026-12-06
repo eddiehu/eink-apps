@@ -23,6 +23,8 @@ import kotlinx.serialization.encodeToString
 internal class GReaderBackend(
     private val apiClient: GReaderApiClient,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val maxUnreadIdPages: Int = MAX_UNREAD_ID_PAGES,
+    private val maxStoredExtraIds: Int = MAX_STORED_EXTRA_IDS,
 ) {
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
 
@@ -115,7 +117,7 @@ internal class GReaderBackend(
             account = account,
             streamId = STREAM_READING_LIST,
             excludeStreamId = STATE_READ,
-            maxPages = MAX_UNREAD_ID_PAGES,
+            maxPages = maxUnreadIdPages,
             oldestFirst = true,
         )
         val unreadOrderedRefs = unreadStream.ids.sortedWith(
@@ -555,12 +557,12 @@ internal class GReaderBackend(
     private fun encodeTabSyncExtras(unreadIds: Set<String>, starredIds: Set<String>): String {
         val cappedUnread = unreadIds
             .asSequence()
-            .take(MAX_STORED_EXTRA_IDS)
+            .take(maxStoredExtraIds)
             .map { it.removePrefix(GReaderIdCodec.ITEM_PREFIX) }
             .toSet()
         val cappedStarred = starredIds
             .asSequence()
-            .take(MAX_STORED_EXTRA_IDS)
+            .take(maxStoredExtraIds)
             .map { it.removePrefix(GReaderIdCodec.ITEM_PREFIX) }
             .toSet()
         return SharedJson.json.encodeToString(
@@ -581,12 +583,12 @@ internal class GReaderBackend(
         private const val THIRTY_DAYS_MS = 30L * 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_SEC = 120L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
-        private const val MAX_UNREAD_ID_PAGES = 20
+        internal const val MAX_UNREAD_ID_PAGES = 20
         private const val MAX_STARRED_ID_PAGES = 5
         private const val MAX_READ_ID_PAGES = 3
         private const val MAX_HISTORY_CATCHUP_PAGES = 5
         private const val LOAD_MORE_PAGE_SIZE = 100
-        private const val MAX_STORED_EXTRA_IDS = 20_000
+        internal const val MAX_STORED_EXTRA_IDS = 20_000
         private val CANONICAL_HEX_BODY_REGEX = Regex("^(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{24})$")
 
         val FEED_CAPABILITIES = BackendCapabilities(

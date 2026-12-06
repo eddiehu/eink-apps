@@ -163,6 +163,7 @@ internal class FeedbinApiClient(
         feedId: Long? = null,
         maxPages: Int = DEFAULT_MAX_ENTRY_PAGES,
         onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)? = null,
+        onPage: (suspend (List<FeedbinEntryDto>) -> Unit)? = null,
     ): FeedbinEntriesPageResult = withContext(ioDispatcher) {
         val startUrlBuilder = if (feedId != null) {
             "$normalizedBaseUrl/v2/feeds/$feedId/entries.json"
@@ -179,6 +180,7 @@ internal class FeedbinApiClient(
             initialUrl = startUrlBuilder.build(),
             maxPages = maxPages,
             onProgress = onProgress,
+            onPage = onPage,
         )
     }
 
@@ -385,11 +387,13 @@ internal class FeedbinApiClient(
         initialUrl: HttpUrl,
         maxPages: Int,
         onProgress: ((loadedCount: Int, totalCount: Int) -> Unit)?,
+        onPage: (suspend (List<FeedbinEntryDto>) -> Unit)? = null,
     ): FeedbinEntriesPageResult {
         if (maxPages <= 0) {
             return FeedbinEntriesPageResult(entries = emptyList(), nextPageUrl = initialUrl.toString())
         }
-        val collected = ArrayList<FeedbinEntryDto>()
+        val collected = if (onPage == null) ArrayList<FeedbinEntryDto>() else null
+        var loadedCount = 0
         val seenUrls = HashSet<String>()
         var currentUrl: HttpUrl? = initialUrl
         var pageCount = 0
@@ -413,18 +417,23 @@ internal class FeedbinApiClient(
                 )
                 entries to parsedNext
             }
-            collected.addAll(pageEntries)
+            if (onPage != null) {
+                onPage(pageEntries)
+            } else {
+                collected!!.addAll(pageEntries)
+            }
+            loadedCount += pageEntries.size
             pageCount++
             currentUrl = nextUrl?.takeUnless { it.toString() in seenUrls }
             val progressTotal = if (currentUrl == null) {
-                collected.size
+                loadedCount
             } else {
-                maxOf(collected.size + DEFAULT_PER_PAGE, collected.size)
+                maxOf(loadedCount + DEFAULT_PER_PAGE, loadedCount)
             }
-            onProgress?.invoke(collected.size, progressTotal)
+            onProgress?.invoke(loadedCount, progressTotal)
         }
         return FeedbinEntriesPageResult(
-            entries = collected,
+            entries = collected ?: emptyList(),
             nextPageUrl = currentUrl?.toString(),
         )
     }

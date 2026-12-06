@@ -211,6 +211,33 @@ class MonochromeArtworkRepository(
         }
     }
 
+    fun transcodeBytesToByteArray(
+        rawBytes: ByteArray,
+        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
+        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
+        colorMode: Boolean = isColorMode,
+    ): ByteArray? {
+        if (rawBytes.isEmpty()) return null
+        return transcodeForMode(rawBytes, maxWidthPx, maxHeightPx, colorMode)
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun transcodeCompressedBytesToByteArray(
+        rawBytes: ByteArray,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+        colorMode: Boolean = isColorMode,
+        quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
+    ): ByteArray? {
+        if (rawBytes.isEmpty()) return null
+        val transcoded = if (colorMode) {
+            compressedColorTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
+        } else {
+            compressedMonoTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
+        }
+        return transcoded?.takeIf { it.isNotEmpty() }
+    }
+
     fun transcodeBytesToCachedFile(
         rawBytes: ByteArray,
         destFile: File,
@@ -218,10 +245,9 @@ class MonochromeArtworkRepository(
         maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
         colorMode: Boolean = isColorMode,
     ): File? {
-        if (rawBytes.isEmpty()) return null
-        val transcoded = transcodeForMode(rawBytes, maxWidthPx, maxHeightPx, colorMode) ?: return null
-        if (transcoded.isEmpty()) return null
-        SafeKey.writeBytesAtomically(destFile, transcoded)
+        val transcoded = transcodeBytesToByteArray(rawBytes, maxWidthPx, maxHeightPx, colorMode)
+            ?: return null
+        SafeKey.writeBytesAtomically(destFile, transcoded, syncFd = false)
         return destFile
     }
 
@@ -233,14 +259,14 @@ class MonochromeArtworkRepository(
         colorMode: Boolean = isColorMode,
         quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
     ): File? {
-        if (rawBytes.isEmpty()) return null
-        val transcoded = if (colorMode) {
-            compressedColorTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
-        } else {
-            compressedMonoTranscoder(rawBytes, maxWidthPx, maxHeightPx, quality)
-        } ?: return null
-        if (transcoded.isEmpty()) return null
-        SafeKey.writeBytesAtomically(destFile, transcoded)
+        val transcoded = transcodeCompressedBytesToByteArray(
+            rawBytes = rawBytes,
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx,
+            colorMode = colorMode,
+            quality = quality,
+        ) ?: return null
+        SafeKey.writeBytesAtomically(destFile, transcoded, syncFd = false)
         return destFile
     }
 

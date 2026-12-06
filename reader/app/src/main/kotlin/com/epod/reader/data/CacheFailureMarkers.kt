@@ -32,8 +32,9 @@ internal object CacheFailureMarkers {
     fun writeTimestampAtomically(
         markerFile: File,
         currentMs: Long,
+        syncFd: Boolean = false,
     ) {
-        SafeKey.writeTextAtomically(markerFile, currentMs.toString())
+        SafeKey.writeTextAtomically(markerFile, currentMs.toString(), syncFd = syncFd)
         runCatching { markerFile.setLastModified(currentMs) }
     }
 }

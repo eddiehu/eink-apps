@@ -240,4 +240,33 @@ class FeedSyncSchedulerTest {
         assertEquals(1, finishedCalls)
         assertFalse(service.onStopJob(null))
     }
+
+    @Test
+    fun launchSyncJobWithOutcome_passesCompletedWithinDeadlineFlagForJobFinishedReschedule() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val service = FeedSyncJobService()
+        val outcomes = ArrayList<Boolean>()
+
+        service.launchSyncJobWithOutcome(
+            scope = this,
+            dispatcher = dispatcher,
+            hasConfiguredTab = { true },
+            cancelJob = {},
+            syncFn = { false },
+            onFinished = { completedWithinDeadline -> outcomes.add(completedWithinDeadline) },
+        )
+        runCurrent()
+        assertEquals(listOf(false), outcomes)
+
+        service.launchSyncJobWithOutcome(
+            scope = this,
+            dispatcher = dispatcher,
+            hasConfiguredTab = { true },
+            cancelJob = {},
+            syncFn = { true },
+            onFinished = { completedWithinDeadline -> outcomes.add(completedWithinDeadline) },
+        )
+        runCurrent()
+        assertEquals(listOf(false, true), outcomes)
+    }
 }

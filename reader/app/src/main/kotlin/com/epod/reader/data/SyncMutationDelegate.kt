@@ -59,7 +59,7 @@ internal class SyncMutationDelegate(
     private val faviconCacheRepository: FaviconCacheRepository? = null,
     private val activeFaviconPrefetchJobs: ConcurrentHashMap<TabSlot, Job> = ConcurrentHashMap(),
     private val onFeedUnseenConsumed: (() -> Unit)? = null,
-    private val onFeedBackfillInvalidate: (() -> Unit)? = null,
+    private val onFeedBackfillInvalidateAndJoin: (suspend () -> Unit)? = null,
 ) {
     suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
         val callerEpoch = tabEpochs.getValue(tab).get()
@@ -840,7 +840,7 @@ internal class SyncMutationDelegate(
         val prevAccountId = accountStore.bindingFor(tab)
         tabEpochs.getValue(tab).incrementAndGet()
         if (tab == TabSlot.FEED) {
-            onFeedBackfillInvalidate?.invoke()
+            onFeedBackfillInvalidateAndJoin?.invoke()
         }
         downloadManager.invalidateTabDownloads(tab)
         activeTabJobs.remove(tab)?.cancel()
@@ -881,8 +881,8 @@ internal class SyncMutationDelegate(
                     }
 
                     for (id in idsToDelete) {
-                        if (documentDao.getById(id) == null) {
-                            downloadManager.deleteDocumentLocalFiles(id)
+                        downloadManager.deleteDocumentLocalFilesIf(id) {
+                            outboxDbMutex.withLock { documentDao.getById(id) == null }
                         }
                     }
                     if (tab == TabSlot.BOOKS) {
@@ -920,8 +920,8 @@ internal class SyncMutationDelegate(
             true
         }
         if (!purged || !isTabBoundToAccount(tab, callerEpoch, accountId)) return
-        if (documentDao.getById(docId) == null) {
-            downloadManager.deleteDocumentLocalFiles(docId)
+        downloadManager.deleteDocumentLocalFilesIf(docId) {
+            outboxDbMutex.withLock { documentDao.getById(docId) == null }
         }
         if (tab == TabSlot.BOOKS) {
             artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())

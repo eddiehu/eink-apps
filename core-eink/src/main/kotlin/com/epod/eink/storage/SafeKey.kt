@@ -52,13 +52,19 @@ object SafeKey {
         return candidate
     }
 
-    fun writeBytesAtomically(dest: File, bytes: ByteArray) {
+    fun writeBytesAtomically(
+        dest: File,
+        bytes: ByteArray,
+        syncFd: Boolean = true,
+    ) {
         dest.parentFile?.mkdirs()
         val temp = File(dest.parentFile, "${dest.name}.tmp")
         FileOutputStream(temp).use { fos ->
             fos.write(bytes)
             fos.flush()
-            runCatching { fos.fd.sync() }
+            if (syncFd) {
+                runCatching { fos.fd.sync() }
+            }
         }
         if (dest.exists()) dest.delete()
         if (!temp.renameTo(dest)) {
@@ -67,7 +73,11 @@ object SafeKey {
         }
     }
 
-    fun writeTextAtomically(dest: File, content: String) {
-        writeBytesAtomically(dest, content.toByteArray(StandardCharsets.UTF_8))
+    fun writeTextAtomically(
+        dest: File,
+        content: String,
+        syncFd: Boolean = true,
+    ) {
+        writeBytesAtomically(dest, content.toByteArray(StandardCharsets.UTF_8), syncFd = syncFd)
     }
 }

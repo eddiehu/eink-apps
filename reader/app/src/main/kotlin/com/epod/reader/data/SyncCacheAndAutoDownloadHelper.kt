@@ -39,7 +39,13 @@ internal class SyncCacheAndAutoDownloadHelper(
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
     private val updateTabStatus: (TabSlot, (TabSyncStatus) -> TabSyncStatus) -> Unit,
     private val purgeRemoteDeletedDocument: suspend (String, TabSlot, Long, AccountId) -> Unit,
+    private val cacheConfig: RssOfflineCacheConfig = RssOfflineCacheConfig.DEFAULT,
 ) {
+    internal data class InlineHtmlCommitOutcome(
+        val committedIds: List<String>,
+        val rejectedDocIds: List<String>,
+    )
+
     private data class InlineHtmlWorkItem(
         val entity: ReaderDocumentEntity,
         val rawHtml: String,
@@ -68,7 +74,7 @@ internal class SyncCacheAndAutoDownloadHelper(
         preloadedIds: Set<String>,
         syncStartedMs: Long,
     ): Set<String> {
-        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+        val rssTtlCutoffMs = syncStartedMs - cacheConfig.seenTtlMs
         val removedSet = removedIds.toHashSet()
         val upsertIds = upserts.mapTo(HashSet(upserts.size)) { it.id }
         val unseenCandidates = ArrayList<ReaderDocumentEntity>()
@@ -99,9 +105,87 @@ internal class SyncCacheAndAutoDownloadHelper(
 
         val allowedUnseenIds = unseenCandidates
             .sortedWith(RSS_UNSEEN_ORDER_COMPARATOR)
-            .take(MAX_CACHED_RSS_FEED_HTML_DOCS)
+            .take(cacheConfig.maxHtmlDocs)
             .mapTo(HashSet()) { it.id }
         return allowedUnseenIds + allowedSeenIds
+    }
+
+    internal suspend fun commitPreparedInlineHtmlBatchLocked(
+        prepared: List<PreparedInlineArticleFiles>,
+        stillValid: () -> Boolean,
+        allowCommit: (live: ReaderDocumentEntity, item: PreparedInlineArticleFiles) -> Boolean,
+        shouldRejectForDelete: (live: ReaderDocumentEntity?) -> Boolean,
+        charCountSelector: (live: ReaderDocumentEntity, item: PreparedInlineArticleFiles) -> Int,
+    ): InlineHtmlCommitOutcome {
+        if (prepared.isEmpty()) {
+            return InlineHtmlCommitOutcome(emptyList(), emptyList())
+        }
+        if (!stillValid()) {
+            return InlineHtmlCommitOutcome(emptyList(), prepared.map { it.docId })
+        }
+        val liveById = documentDao.getByIds(prepared.map { it.docId }).associateBy { it.id }
+        val batchUpdates = ArrayList<InlineHtmlUpdate>(prepared.size)
+        val rejectedIds = ArrayList<String>()
+        for (item in prepared) {
+            val liveRow = liveById[item.docId]
+            if (liveRow != null && allowCommit(liveRow, item)) {
+                batchUpdates.add(
+                    InlineHtmlUpdate(
+                        id = item.docId,
+                        isFullText = liveRow.isFullTextFetched || item.isFullText,
+                        localContentPath = item.htmlFile.absolutePath,
+                        charCount = charCountSelector(liveRow, item),
+                    ),
+                )
+            } else if (shouldRejectForDelete(liveRow)) {
+                rejectedIds.add(item.docId)
+            }
+        }
+        if (batchUpdates.isNotEmpty()) {
+            documentDao.updateFullTextBatch(batchUpdates)
+        }
+        return InlineHtmlCommitOutcome(
+            committedIds = batchUpdates.map { it.id },
+            rejectedDocIds = rejectedIds,
+        )
+    }
+
+    internal suspend fun commitPreparedInlineHtmlBatch(
+        prepared: List<PreparedInlineArticleFiles>,
+        stillValid: () -> Boolean,
+        allowCommit: (live: ReaderDocumentEntity, item: PreparedInlineArticleFiles) -> Boolean,
+        shouldRejectForDelete: (live: ReaderDocumentEntity?) -> Boolean,
+        charCountSelector: (live: ReaderDocumentEntity, item: PreparedInlineArticleFiles) -> Int,
+    ): InlineHtmlCommitOutcome {
+        if (prepared.isEmpty()) {
+            return InlineHtmlCommitOutcome(emptyList(), emptyList())
+        }
+        return outboxDbMutex.withLock {
+            var outcome = InlineHtmlCommitOutcome(emptyList(), emptyList())
+            runInTransaction {
+                outcome = commitPreparedInlineHtmlBatchLocked(
+                    prepared = prepared,
+                    stillValid = stillValid,
+                    allowCommit = allowCommit,
+                    shouldRejectForDelete = shouldRejectForDelete,
+                    charCountSelector = charCountSelector,
+                )
+            }
+            outcome
+        }
+    }
+
+    internal suspend fun rollbackRejectedInlineHtmlFiles(
+        rejectedIds: Collection<String>,
+        shouldDeleteLive: suspend (ReaderDocumentEntity?) -> Boolean,
+    ) {
+        for (rejectedId in rejectedIds) {
+            downloadManager.deleteDocumentLocalFilesIf(rejectedId) {
+                outboxDbMutex.withLock {
+                    shouldDeleteLive(documentDao.getById(rejectedId))
+                }
+            }
+        }
     }
 
     suspend fun persistPreloadedInlineHtmlBatch(
@@ -119,7 +203,7 @@ internal class SyncCacheAndAutoDownloadHelper(
     ): Set<String> {
         if (preloadedHtmlById.isEmpty() || entities.isEmpty()) return emptySet()
 
-        val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+        val rssTtlCutoffMs = syncStartedMs - cacheConfig.seenTtlMs
         val allowedRssFeedIds: Set<String>? = if (tab == TabSlot.FEED && applyRssFeedBudgetSlice) {
             computeAllowedRssFeedHtmlIds(
                 upserts = entities,
@@ -216,49 +300,24 @@ internal class SyncCacheAndAutoDownloadHelper(
             }
             if (prepared.isEmpty()) continue
 
-            val rejectedIdsToDeleteFiles = ArrayList<String>()
-            val committedIds = outboxDbMutex.withLock {
-                var validIds = emptyList<String>()
-                runInTransaction {
-                    val stillValid = isTabValid(tab, callerEpoch, accountId) &&
+            val commitOutcome = commitPreparedInlineHtmlBatch(
+                prepared = prepared,
+                stillValid = {
+                    isTabValid(tab, callerEpoch, accountId) &&
                         downloadManager.isTabGenerationValid(tab, expectedTabGen)
-                    if (!stillValid) {
-                        rejectedIdsToDeleteFiles.addAll(prepared.map { it.docId })
-                        return@runInTransaction
-                    }
-                    val liveById = documentDao.getByIds(prepared.map { it.docId }).associateBy { it.id }
-                    val batchUpdates = ArrayList<InlineHtmlUpdate>(prepared.size)
-                    for (item in prepared) {
-                        val liveRow = liveById[item.docId]
-                        val allowCommit = liveRow != null &&
-                            liveRow.location != DocumentLocations.ARCHIVE &&
-                            !(liveRow.isFullTextFetched && !item.isFullText)
-                        if (allowCommit) {
-                            batchUpdates.add(
-                                InlineHtmlUpdate(
-                                    id = item.docId,
-                                    isFullText = item.isFullText,
-                                    localContentPath = item.htmlFile.absolutePath,
-                                    charCount = item.charCount,
-                                ),
-                            )
-                        } else if (liveRow == null || liveRow.location == DocumentLocations.ARCHIVE) {
-                            rejectedIdsToDeleteFiles.add(item.docId)
-                        }
-                    }
-                    if (batchUpdates.isNotEmpty()) {
-                        documentDao.updateFullTextBatch(batchUpdates)
-                        validIds = batchUpdates.map { it.id }
-                    }
-                }
-                validIds
-            }
-            persistedIds.addAll(committedIds)
-            for (rejectedId in rejectedIdsToDeleteFiles) {
-                val cur = documentDao.getById(rejectedId)
-                if (cur == null || cur.location == DocumentLocations.ARCHIVE || !cur.isDownloaded) {
-                    downloadManager.deleteDocumentLocalFiles(rejectedId)
-                }
+                },
+                allowCommit = { liveRow, item ->
+                    liveRow.location != DocumentLocations.ARCHIVE &&
+                        !(liveRow.isFullTextFetched && !item.isFullText)
+                },
+                shouldRejectForDelete = { liveRow ->
+                    liveRow == null || liveRow.location == DocumentLocations.ARCHIVE
+                },
+                charCountSelector = { _, item -> item.charCount },
+            )
+            persistedIds.addAll(commitOutcome.committedIds)
+            rollbackRejectedInlineHtmlFiles(commitOutcome.rejectedDocIds) { cur ->
+                cur == null || cur.location == DocumentLocations.ARCHIVE || !cur.isDownloaded
             }
         }
         return persistedIds
@@ -276,13 +335,13 @@ internal class SyncCacheAndAutoDownloadHelper(
             // Partition 1: RSS-inline FEED articles (Feedbin / GReader):
             //  - Unseen docs: indefinite TTL, ordered oldest-first (isFullTextFetched DESC, feedPublishedAtMs ASC, id ASC), capped at 1,000 HTML (+ ~300 images)
             //  - Seen docs: 3d TTL from seenAtMs independently of the 1,000 unseen slots
-            val rssTtlCutoffMs = syncStartedMs - RSS_FEED_CACHE_TTL_MS
+            val rssTtlCutoffMs = syncStartedMs - cacheConfig.seenTtlMs
             val rssDocs = unpinned.filter(::isRssFeedHtmlBudgetDoc)
             val rssUnseenDocs = rssDocs
                 .filter { !it.isSeen }
                 .sortedWith(RSS_UNSEEN_ORDER_COMPARATOR)
             for ((index, doc) in rssUnseenDocs.withIndex()) {
-                if (index >= MAX_CACHED_RSS_FEED_HTML_DOCS) {
+                if (index >= cacheConfig.maxHtmlDocs) {
                     candidatesToPrune.add(doc.id)
                 }
             }
@@ -310,9 +369,9 @@ internal class SyncCacheAndAutoDownloadHelper(
             val survivingUnseenRss = rssUnseenDocs.filter { it.id !in prunedSet }
             val imageOnlyToPrune = ArrayList<String>()
             val existingImageStems = downloadManager.existingArticleImageDirStems()
-            if (existingImageStems.isNotEmpty() && survivingUnseenRss.size > MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS) {
+            if (existingImageStems.isNotEmpty() && survivingUnseenRss.size > cacheConfig.maxImageDocs) {
                 for ((index, doc) in survivingUnseenRss.withIndex()) {
-                    if (index >= MAX_PREFETCHED_RSS_FEED_IMAGE_DOCS &&
+                    if (index >= cacheConfig.maxImageDocs &&
                         doc.lastReadAtMs == 0L &&
                         SafeKey.toSafeFileStem(doc.id) in existingImageStems
                     ) {
@@ -329,7 +388,12 @@ internal class SyncCacheAndAutoDownloadHelper(
                 }
                 if (stillUnpinnedIds.isEmpty()) continue
                 for (docId in stillUnpinnedIds) {
-                    downloadManager.deleteDocumentLocalFiles(docId)
+                    downloadManager.deleteDocumentLocalFilesIf(docId) {
+                        outboxDbMutex.withLock {
+                            val live = documentDao.getById(docId)
+                            live == null || !isPinnedDocument(live)
+                        }
+                    }
                 }
                 outboxDbMutex.withLock {
                     val recheckedIds = documentDao.getByIds(stillUnpinnedIds)

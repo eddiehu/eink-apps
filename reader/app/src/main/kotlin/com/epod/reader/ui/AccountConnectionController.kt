@@ -477,6 +477,9 @@ internal class AccountConnectionController(
         }
         finishConnectSourceNavigation(connectState, sessionId)
         val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == updated.id }
+        for (tab in boundTabs) {
+            syncCoordinator.onAccountReauthenticated(tab, updated.id)
+        }
         scope.launch {
             for (tab in boundTabs) {
                 syncCoordinator.syncTab(tab)

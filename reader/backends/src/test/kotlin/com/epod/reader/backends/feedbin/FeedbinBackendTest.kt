@@ -1200,4 +1200,138 @@ class FeedbinBackendTest {
         assertFalse(idsReq.contains("101"))
         assertFalse(idsReq.contains("102"))
     }
+
+    @Test
+    fun `syncFeed unreadFloorId and processedUnreadIds close middle gap without refetched old IDs below floor`() = runTest {
+        val account = testAccount()
+        var fakeNow = 1_704_067_200_000L
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { fakeNow },
+            maxFeedUnreadIds = 4,
+            maxMissingUnreadIds = 5,
+            maxStoredExtraIds = 5,
+        )
+
+        // Bootstrap: unread IDs = 1..10; entries?since= returns 8..10 (newest 3), missingUnread fetches 1..4 (cap 4),
+        // leaving middle gap 5, 6, 7 unfetched!
+        val allUnread = (1L..10L).toList()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(allUnread.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (8L..10L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"Recent $id","content":"<p>$id</p>"}"""
+                },
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (1L..4L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"Old $id","content":"<p>$id</p>"}"""
+                },
+            ),
+        )
+
+        val initial = backend.syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+        )
+        val initialExtras = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            FeedbinTabSyncExtras.serializer(),
+            initial.updatedExtrasJson!!,
+        )
+        // Processed unread = {1,2,3,4,8,9,10}; top 5 stored = {3,4,8,9,10} -> unreadFloorId = 3; gap 5,6,7 NOT recorded!
+        assertEquals(3L, initialExtras.unreadFloorId)
+        assertEquals(setOf(3L, 4L, 8L, 9L, 10L), initialExtras.lastUnreadIds)
+        repeat(6) { server.takeRequest() }
+
+        // Next incremental sync: known local only has 3,4,8,9,10 (and 1,2 below floor are NOT even passed in knownLocal!)
+        // Middle gap 5,6,7 ARE >= unreadFloorId(3) and not in lastUnreadIds -> must be fetched; 1,2 < unreadFloorId(3) -> skipped!
+        fakeNow += 60_000L
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(allUnread.joinToString(",", "[", "]")))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                (5L..7L).joinToString(",", "[", "]") { id ->
+                    """{"id":$id,"feed_id":10,"title":"Gap $id","content":"<p>$id</p>"}"""
+                },
+            ),
+        )
+
+        val delta = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                lastSyncWatermark = initial.syncWatermarkIsoOrMs,
+                backfillCompleted = true,
+                providerExtrasJson = initial.updatedExtrasJson!!,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            knownLocalFeedRemoteIds = setOf("3", "4", "8", "9", "10"),
+        )
+        assertEquals(setOf("5", "6", "7"), delta.items.map { it.remoteId }.toSet())
+        val deltaExtras = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            FeedbinTabSyncExtras.serializer(),
+            delta.updatedExtrasJson!!,
+        )
+        assertEquals(setOf(6L, 7L, 8L, 9L, 10L), deltaExtras.lastUnreadIds)
+        assertEquals(6L, deltaExtras.unreadFloorId)
+    }
+
+    @Test
+    fun `syncFeed streams paginated entries_since pages directly to onHtmlChunk before entries_ids`() = runTest {
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_200_000L },
+        )
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[1,2,3]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Link", """<${baseUrl()}/v2/entries.json?page=2>; rel="next"""")
+                .setBody("""[{"id":1,"feed_id":10,"title":"P1","content":"<p>1</p>"}]"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""[{"id":2,"feed_id":10,"title":"P2","content":"<p>2</p>"}]"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""[{"id":3,"feed_id":10,"title":"Missing","content":"<p>3</p>"}]"""),
+        )
+
+        val chunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
+        val res = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = null,
+            forceFullSync = true,
+            feedWindowCutoffMs = 1_703_900_000_000L,
+            onHtmlChunk = { chunks.add(it) },
+        )
+
+        assertEquals(listOf(listOf("1"), listOf("2"), listOf("3")), chunks.map { c -> c.map { it.remoteId } })
+        assertTrue(res.items.all { it.htmlContent == null })
+        val reqPaths = List(serverRequestCount()) { server.takeRequest().path!! }
+        val sinceIdx = reqPaths.indexOfFirst { it.contains("since=") }
+        val idsIdx = reqPaths.indexOfFirst { it.contains("ids=") }
+        assertTrue(sinceIdx >= 0 && idsIdx > sinceIdx)
+    }
 }

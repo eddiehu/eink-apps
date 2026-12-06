@@ -956,4 +956,85 @@ class AppPreferencesFormattingTest {
         assertFalse(lruPrefs.hasBookPublisherStyleOverride("cap_1"))
         assertTrue(lruPrefs.hasBookPublisherStyleOverride("cap_$maxEntries"))
     }
+
+    @Test
+    fun externalTabSyncStateFiles_storeLargeExtrasOutOfSharedPrefsMigrateLegacyAndKeepWarmStartupScalarOnly() {
+        val tempDir = java.nio.file.Files.createTempDirectory("tab_sync_state_prefs").toFile()
+        try {
+            val stateDir = File(tempDir, "tab_sync_state")
+            val rawPrefs = EphemeralMemorySharedPreferences()
+
+            // 1. Legacy keys in SharedPreferences migrate to <TAB>.json on first read and delete legacy keys
+            val legacyFeedState = com.epod.reader.backends.model.TabSyncState(
+                accountId = "fb_1",
+                lastSyncWatermark = "2025-01-01T00:00:00Z",
+                backfillCompleted = true,
+                historyExhausted = false,
+                providerExtrasJson = """{"initialized":true,"lastUnreadIds":[1,2,3]}""",
+            )
+            val legacyLaterState = com.epod.reader.backends.model.TabSyncState(
+                accountId = "rw_1",
+                historyPaginationInitialized = true,
+                historyExhausted = false,
+            )
+            rawPrefs.edit()
+                .putString(
+                    "tab_sync_state_FEED",
+                    com.epod.reader.backends.common.SharedJson.json.encodeToString(
+                        com.epod.reader.backends.model.TabSyncState.serializer(),
+                        legacyFeedState,
+                    ),
+                )
+                .putString(
+                    "tab_sync_state_LATER",
+                    com.epod.reader.backends.common.SharedJson.json.encodeToString(
+                        com.epod.reader.backends.model.TabSyncState.serializer(),
+                        legacyLaterState,
+                    ),
+                )
+                .apply()
+
+            val prefs = SharedPrefsAppPreferences(rawPrefs, tabSyncStateDir = stateDir)
+            assertEquals(legacyFeedState, prefs.get(com.epod.reader.backends.model.TabSlot.FEED))
+            assertFalse(rawPrefs.contains("tab_sync_state_FEED"))
+            assertTrue(File(stateDir, "FEED.json").isFile)
+
+            prefs.warmForStartup()
+            assertFalse(rawPrefs.contains("tab_sync_state_LATER"))
+            assertTrue(File(stateDir, "LATER.json").isFile)
+            assertTrue(prefs.canLoadMoreArchiveFlow.value)
+            assertTrue(prefs.canLoadMoreFeedFlow.value)
+
+            // 2. Saving a large TabSyncState writes ONLY scalar flag to SharedPreferences, never full JSON
+            val largeExtras = (1..2_000).joinToString(",")
+            val updatedFeedState = legacyFeedState.copy(
+                historyExhausted = true,
+                providerExtrasJson = """{"initialized":true,"lastUnreadIds":[$largeExtras]}""",
+            )
+            prefs.save(com.epod.reader.backends.model.TabSlot.FEED, updatedFeedState)
+            assertFalse(rawPrefs.contains("tab_sync_state_FEED"))
+            assertFalse(rawPrefs.getBoolean("can_load_more_FEED", true))
+            assertEquals(updatedFeedState, prefs.get(com.epod.reader.backends.model.TabSlot.FEED))
+
+            // 3. warmForStartup reads scalar flags ONLY and never deserializes TabSyncState JSON files
+            File(stateDir, "FEED.json").writeText("{corrupt-json-that-warm-must-not-parse")
+            File(stateDir, "LATER.json").writeText("{corrupt-json-that-warm-must-not-parse")
+            val coldStartPrefs = SharedPrefsAppPreferences(rawPrefs, tabSyncStateDir = stateDir)
+            coldStartPrefs.warmForStartup()
+            assertFalse(coldStartPrefs.canLoadMoreFeedFlow.value)
+            assertTrue(coldStartPrefs.canLoadMoreArchiveFlow.value)
+
+            // 4. clear / clearAll delete external JSON files and scalar flags
+            coldStartPrefs.clear(com.epod.reader.backends.model.TabSlot.FEED)
+            assertFalse(File(stateDir, "FEED.json").exists())
+            assertFalse(rawPrefs.contains("can_load_more_FEED"))
+            assertTrue(File(stateDir, "LATER.json").exists())
+
+            coldStartPrefs.clearAll()
+            assertFalse(File(stateDir, "LATER.json").exists())
+            assertFalse(rawPrefs.contains("can_load_more_LATER"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

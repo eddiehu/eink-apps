@@ -226,7 +226,9 @@ class ReaderViewModel(
     private var lastForegroundSyncAttemptMs: Long = 0L
     private var isForegroundActive: Boolean = false
     private var hasPendingDeferredSync: Boolean = false
+    private var hasPendingWifiReconnectBackfill: Boolean = false
     private var reconnectSyncJob: Job? = null
+    private var wifiReconnectJob: Job? = null
 
     private val documentOpenHelper: ReaderDocumentOpenHelper by lazy {
         ReaderDocumentOpenHelper(
@@ -369,9 +371,37 @@ class ReaderViewModel(
                     val wifiNow = netState.isConnected && netState.isUnmeteredWifi
                     if (wifiNow && !wasUnmeteredWifi) {
                         wasUnmeteredWifi = true
-                        syncCoordinator.onWifiReconnected()
+                        wifiReconnectJob?.cancel()
+                        wifiReconnectJob = null
+                        if (!isForegroundActive ||
+                            !_uiState.value.isScreenInteractive ||
+                            !accountStore.hasAnyConfiguredTab()
+                        ) {
+                            if (accountStore.hasAnyConfiguredTab()) {
+                                hasPendingWifiReconnectBackfill = true
+                            }
+                        } else {
+                            wifiReconnectJob = viewModelScope.launch {
+                                delay(RECONNECT_SYNC_DEBOUNCE_MS)
+                                val currentNet = monitor.networkStateFlow.value
+                                if (isForegroundActive &&
+                                    _uiState.value.isScreenInteractive &&
+                                    currentNet.isConnected &&
+                                    currentNet.isUnmeteredWifi &&
+                                    accountStore.hasAnyConfiguredTab()
+                                ) {
+                                    hasPendingWifiReconnectBackfill = false
+                                    if (!syncCoordinator.isSyncingFlow.value) {
+                                        syncCoordinator.onWifiReconnected()
+                                    }
+                                }
+                            }
+                        }
                     } else if (!wifiNow) {
                         wasUnmeteredWifi = false
+                        wifiReconnectJob?.cancel()
+                        wifiReconnectJob = null
+                        hasPendingWifiReconnectBackfill = false
                     }
 
                     val connected = netState.isConnected
@@ -1355,6 +1385,9 @@ class ReaderViewModel(
                 }
             }
         }
+        hasPendingWifiReconnectBackfill = false
+        wifiReconnectJob?.cancel()
+        wifiReconnectJob = null
         viewModelScope.launch {
             val syncedOk = syncCoordinator.syncAll(
                 forceFullSync = forceFull,
@@ -1993,22 +2026,58 @@ class ReaderViewModel(
     fun onScreenInteractiveChanged(interactive: Boolean) {
         _uiState.update { it.copy(isScreenInteractive = interactive) }
         sessionController.onScreenInteractiveChanged(interactive) { _uiState.value }
+        if (!interactive) {
+            if (wifiReconnectJob?.isActive == true) {
+                hasPendingWifiReconnectBackfill = true
+            }
+            wifiReconnectJob?.cancel()
+            wifiReconnectJob = null
+        } else if (isForegroundActive && hasPendingWifiReconnectBackfill) {
+            val net = networkMonitor?.networkStateFlow?.value
+            if (net != null &&
+                net.isConnected &&
+                net.isUnmeteredWifi &&
+                accountStore.hasAnyConfiguredTab()
+            ) {
+                hasPendingWifiReconnectBackfill = false
+                if (!syncCoordinator.isSyncingFlow.value) {
+                    syncCoordinator.onWifiReconnected()
+                }
+            }
+        }
     }
 
     fun onForegroundStart() {
         isForegroundActive = true
         sessionController.onForegroundStart(_uiState.value)
-        syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
+        val firedSync = syncIfCooldownElapsed(flushOutboxWhenSkipped = true)
+        if (hasPendingWifiReconnectBackfill && _uiState.value.isScreenInteractive) {
+            val net = networkMonitor?.networkStateFlow?.value
+            if (firedSync) {
+                hasPendingWifiReconnectBackfill = false
+            } else if (net != null &&
+                net.isConnected &&
+                net.isUnmeteredWifi &&
+                accountStore.hasAnyConfiguredTab()
+            ) {
+                hasPendingWifiReconnectBackfill = false
+                if (!syncCoordinator.isSyncingFlow.value) {
+                    syncCoordinator.onWifiReconnected()
+                }
+            } else if (net == null || !net.isConnected || !net.isUnmeteredWifi) {
+                hasPendingWifiReconnectBackfill = false
+            }
+        }
     }
 
-    private fun syncIfCooldownElapsed(flushOutboxWhenSkipped: Boolean) {
-        if (!accountStore.hasAnyConfiguredTab()) return
+    private fun syncIfCooldownElapsed(flushOutboxWhenSkipped: Boolean): Boolean {
+        if (!accountStore.hasAnyConfiguredTab()) return false
         val online = networkMonitor?.isOnline ?: syncCoordinator.isOnline
         if (!online) {
             hasPendingDeferredSync = true
-            return
+            return false
         }
-        if (syncCoordinator.isSyncingFlow.value) return
+        if (syncCoordinator.isSyncingFlow.value) return false
         val now = nowMs()
         if (hasPendingDeferredSync ||
             lastForegroundSyncAttemptMs == 0L ||
@@ -2018,17 +2087,24 @@ class ReaderViewModel(
                 forceFull = false,
                 reconcileBooksCatalog = _uiState.value.selectedTab == HomeTab.BOOKS,
             )
+            return true
         } else if (flushOutboxWhenSkipped) {
             viewModelScope.launch {
                 syncCoordinator.flushOutbox()
             }
         }
+        return false
     }
 
     fun onBackgroundStop() {
         isForegroundActive = false
         reconnectSyncJob?.cancel()
         reconnectSyncJob = null
+        if (wifiReconnectJob?.isActive == true) {
+            hasPendingWifiReconnectBackfill = true
+        }
+        wifiReconnectJob?.cancel()
+        wifiReconnectJob = null
         val flushedBySession = sessionController.onBackgroundStop(_uiState.value)
         feedSeenController.cancelFlushTimerAndFlushPendingIfNeeded(alreadyFlushingOutbox = flushedBySession)
     }

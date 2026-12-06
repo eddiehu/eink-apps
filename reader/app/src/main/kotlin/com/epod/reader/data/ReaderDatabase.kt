@@ -74,6 +74,16 @@ data class BookSeriesMetadataUpdate(
     val seriesMetadataScanned: Boolean,
 )
 
+data class RssFeedBackfillRow(
+    val id: String,
+    val remoteId: String,
+    val sourceUrl: String?,
+    val feedPublishedAtMs: Long,
+    val isFullTextFetched: Boolean,
+    val isDownloaded: Boolean,
+    val localContentPath: String?,
+)
+
 @Entity(
     tableName = "reader_documents",
     indices = [
@@ -283,6 +293,100 @@ interface ReaderDocumentDao {
         """,
     )
     suspend fun getRssFeedUnseenOrdered(tabSlot: String = "FEED"): List<ReaderDocumentEntity>
+
+    @Query(
+        """
+        SELECT id, remoteId, sourceUrl, feedPublishedAtMs, isFullTextFetched, isDownloaded, localContentPath
+        FROM reader_documents
+        WHERE tabSlot = :tabSlot
+          AND kind = 'ARTICLE'
+          AND location = 'feed'
+          AND accountId = :accountId
+          AND providerId != 'readwise'
+          AND isSeen = 0
+          AND isFullTextFetched = :isFullTextFetched
+        ORDER BY feedPublishedAtMs ASC, id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRssFeedUnseenCandidatesByFullText(
+        tabSlot: String,
+        accountId: String,
+        isFullTextFetched: Boolean,
+        limit: Int,
+    ): List<RssFeedBackfillRow>
+
+    @Transaction
+    suspend fun getRssFeedUnseenCandidates(
+        tabSlot: String,
+        accountId: String,
+        limit: Int,
+    ): List<RssFeedBackfillRow> {
+        if (limit <= 0) return emptyList()
+        val fullText = getRssFeedUnseenCandidatesByFullText(
+            tabSlot = tabSlot,
+            accountId = accountId,
+            isFullTextFetched = true,
+            limit = limit,
+        )
+        val remaining = limit - fullText.size
+        if (remaining <= 0) return fullText
+        val nonFullText = getRssFeedUnseenCandidatesByFullText(
+            tabSlot = tabSlot,
+            accountId = accountId,
+            isFullTextFetched = false,
+            limit = remaining,
+        )
+        return fullText + nonFullText
+    }
+
+    @Query(
+        """
+        SELECT id, remoteId, sourceUrl, feedPublishedAtMs, isFullTextFetched, isDownloaded, localContentPath
+        FROM reader_documents
+        WHERE tabSlot = :tabSlot
+          AND kind = 'ARTICLE'
+          AND location = 'feed'
+          AND accountId = :accountId
+          AND providerId != 'readwise'
+          AND isSeen = 0
+          AND isDownloaded = 1
+          AND localContentPath IS NOT NULL
+          AND isFullTextFetched = :isFullTextFetched
+        ORDER BY feedPublishedAtMs ASC, id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRssFeedDownloadedUnseenCandidatesByFullText(
+        tabSlot: String,
+        accountId: String,
+        isFullTextFetched: Boolean,
+        limit: Int,
+    ): List<RssFeedBackfillRow>
+
+    @Transaction
+    suspend fun getRssFeedDownloadedUnseenCandidates(
+        tabSlot: String,
+        accountId: String,
+        limit: Int,
+    ): List<RssFeedBackfillRow> {
+        if (limit <= 0) return emptyList()
+        val fullText = getRssFeedDownloadedUnseenCandidatesByFullText(
+            tabSlot = tabSlot,
+            accountId = accountId,
+            isFullTextFetched = true,
+            limit = limit,
+        )
+        val remaining = limit - fullText.size
+        if (remaining <= 0) return fullText
+        val nonFullText = getRssFeedDownloadedUnseenCandidatesByFullText(
+            tabSlot = tabSlot,
+            accountId = accountId,
+            isFullTextFetched = false,
+            limit = remaining,
+        )
+        return fullText + nonFullText
+    }
 
     @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot")
     suspend fun getIdsByTab(tabSlot: String): List<String>

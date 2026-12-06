@@ -1003,6 +1003,32 @@ class ReaderDatabaseSqliteTest {
                 listOf("v8_unseen_old_ft", "v8_unseen_new"),
                 docDao.getRssFeedUnseenOrdered().map { it.id },
             )
+            // Bounded account-scoped RSS backfill queries reuse Index #2, split isFullTextFetched, and filter Stage B downloads
+            assertEquals(
+                listOf("v8_unseen_new"),
+                docDao.getRssFeedUnseenCandidates(TabSlot.FEED.name, "fb_1", limit = 10).map { it.id },
+            )
+            assertEquals(
+                listOf("v8_unseen_old_ft"),
+                docDao.getRssFeedUnseenCandidates(TabSlot.FEED.name, "gr_1", limit = 10).map { it.id },
+            )
+            assertEquals(
+                emptyList<String>(),
+                docDao.getRssFeedDownloadedUnseenCandidates(TabSlot.FEED.name, "fb_1", limit = 10).map { it.id },
+            )
+            docDao.updateFullTextState(
+                id = "v8_unseen_new",
+                isFullTextFetched = false,
+                isDownloaded = true,
+                localContentPath = "/tmp/v8_unseen_new.html",
+                charCount = 120,
+                wordCount = 20,
+                readingMinutes = 1,
+            )
+            assertEquals(
+                listOf("v8_unseen_new"),
+                docDao.getRssFeedDownloadedUnseenCandidates(TabSlot.FEED.name, "fb_1", limit = 10).map { it.id },
+            )
             assertEquals(
                 listOf("1", "2"),
                 docDao.getRemoteIdsForTabAndAccount("FEED", "fb_1").sorted(),

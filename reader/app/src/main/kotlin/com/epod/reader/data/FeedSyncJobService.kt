@@ -131,19 +131,23 @@ class FeedSyncJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val jobParams = params ?: return false
         val container = (application as? ReaderApplication)?.container ?: return false
-        launchSyncJob(
+        val deadlineEpochMs = System.currentTimeMillis() + SOFT_DEADLINE_MS
+        launchSyncJobWithOutcome(
             scope = container.appScope,
             dispatcher = Dispatchers.IO,
             awaitCoreReady = { container.isCoreReadyFlow.first { it } },
             hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() },
             cancelJob = { FeedSyncScheduler.cancel(applicationContext) },
             syncFn = {
-                container.syncCoordinator.syncAll(
+                container.syncCoordinator.syncAllWithDeadline(
                     forceFullSync = false,
                     awaitFeedPrefetch = true,
-                )
+                    deadlineEpochMs = deadlineEpochMs,
+                ).completedWithinDeadline
             },
-            onFinished = { runCatching { jobFinished(jobParams, false) } },
+            onFinished = { completedWithinDeadline ->
+                runCatching { jobFinished(jobParams, !completedWithinDeadline) }
+            },
         )
         return true
     }
@@ -156,18 +160,37 @@ class FeedSyncJobService : JobService() {
         cancelJob: () -> Unit,
         syncFn: suspend () -> Boolean,
         onFinished: () -> Unit,
+    ): Job = launchSyncJobWithOutcome(
+        scope = scope,
+        dispatcher = dispatcher,
+        awaitCoreReady = awaitCoreReady,
+        hasConfiguredTab = hasConfiguredTab,
+        cancelJob = cancelJob,
+        syncFn = syncFn,
+        onFinished = { onFinished() },
+    )
+
+    internal fun launchSyncJobWithOutcome(
+        scope: CoroutineScope,
+        dispatcher: CoroutineDispatcher,
+        awaitCoreReady: suspend () -> Unit = {},
+        hasConfiguredTab: () -> Boolean,
+        cancelJob: () -> Unit,
+        syncFn: suspend () -> Boolean,
+        onFinished: (Boolean) -> Unit,
     ): Job {
         activeSyncJob?.cancel()
         val job = scope.launch(dispatcher) {
+            var completedWithinDeadline = true
             try {
                 awaitCoreReady()
-                runFeedSyncJob(
-                    hasConfiguredTab = hasConfiguredTab(),
-                    cancelJob = cancelJob,
-                    syncFn = syncFn,
-                )
+                if (!hasConfiguredTab()) {
+                    cancelJob()
+                } else {
+                    completedWithinDeadline = syncFn()
+                }
             } finally {
-                onFinished()
+                onFinished(completedWithinDeadline)
             }
         }
         activeSyncJob = job
@@ -185,5 +208,9 @@ class FeedSyncJobService : JobService() {
         activeSyncJob?.cancel()
         activeSyncJob = null
         super.onDestroy()
+    }
+
+    companion object {
+        internal const val SOFT_DEADLINE_MS = 8L * 60_000L
     }
 }

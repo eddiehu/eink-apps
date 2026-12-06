@@ -31,6 +31,9 @@ internal class FeedbinBackend(
     private val apiClient: FeedbinApiClient,
     private val accountExtrasStore: AccountExtrasReader,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val maxFeedUnreadIds: Int = MAX_FEED_UNREAD_IDS,
+    private val maxMissingUnreadIds: Int = MAX_MISSING_UNREAD_IDS,
+    private val maxStoredExtraIds: Int = MAX_STORED_EXTRA_IDS,
 ) {
     private data class CycleCacheKey(
         val accountId: AccountId,
@@ -287,6 +290,11 @@ internal class FeedbinBackend(
         }
 
         var feedBatchNextPageUrl: String? = null
+        val pageConsumer: (suspend (List<FeedbinEntryDto>) -> Unit)? = if (onHtmlChunk != null) {
+            { page -> mapAndEmitEntries(page) }
+        } else {
+            null
+        }
         if (isBootstrapOrFull) {
             val cutoffMs = feedWindowCutoffMs.takeIf { it > 0L }
                 ?: (syncStartedMs - THIRTY_DAYS_MS).coerceAtLeast(0L)
@@ -295,9 +303,12 @@ internal class FeedbinBackend(
                 sinceIso = IsoTimestamps.formatEpochMs(cutoffMs),
                 maxPages = MAX_FEED_ENTRY_PAGES,
                 onProgress = onProgress,
+                onPage = pageConsumer,
             )
             feedBatchNextPageUrl = batch.nextPageUrl
-            mapAndEmitEntries(batch.entries)
+            if (pageConsumer == null) {
+                mapAndEmitEntries(batch.entries)
+            }
         } else {
             val prevWatermarkMs = IsoTimestamps.parseEpochMs(syncState.lastSyncWatermark)
             val sinceMs = if (prevWatermarkMs > 0L) {
@@ -310,27 +321,37 @@ internal class FeedbinBackend(
                 sinceIso = IsoTimestamps.formatEpochMs(sinceMs),
                 maxPages = MAX_FEED_ENTRY_PAGES,
                 onProgress = onProgress,
+                onPage = pageConsumer,
             )
-            mapAndEmitEntries(batch.entries)
+            if (pageConsumer == null) {
+                mapAndEmitEntries(batch.entries)
+            }
         }
 
         val prevExtras = if (!isBootstrapOrFull) decodeTabSyncExtras(syncState.providerExtrasJson) else null
         val allMissingUnread = unreadIds.filter { id ->
             id !in fetchedEntryIds &&
                 id !in knownLocalIdsLong &&
-                (prevExtras == null || !prevExtras.initialized || id !in prevExtras.lastUnreadIds)
+                (
+                    prevExtras == null ||
+                        !prevExtras.initialized ||
+                        (
+                            id !in prevExtras.lastUnreadIds &&
+                                (prevExtras.unreadFloorId == null || id >= prevExtras.unreadFloorId)
+                            )
+                    )
         }
-        val missingUnreadTruncated = isBootstrapOrFull && allMissingUnread.size > MAX_FEED_UNREAD_IDS
+        val missingUnreadTruncated = isBootstrapOrFull && allMissingUnread.size > maxFeedUnreadIds
         val missingUnread = allMissingUnread
             .sorted()
-            .take(MAX_FEED_UNREAD_IDS)
+            .take(maxFeedUnreadIds)
 
         val missingStarred = if (!isBootstrapOrFull) {
             if (prevExtras == null || !prevExtras.initialized) {
                 starredIds.asSequence()
                     .filter { it !in fetchedEntryIds && it !in unreadIds && it !in knownLocalIdsLong }
                     .sortedDescending()
-                    .take(MAX_MISSING_UNREAD_IDS)
+                    .take(maxMissingUnreadIds)
                     .toList()
             } else {
                 starredIds.asSequence()
@@ -342,7 +363,7 @@ internal class FeedbinBackend(
                             (prevExtras.starredFloorId == null || it >= prevExtras.starredFloorId)
                     }
                     .sortedDescending()
-                    .take(MAX_MISSING_UNREAD_IDS)
+                    .take(maxMissingUnreadIds)
                     .toList()
             }
         } else {
@@ -361,6 +382,17 @@ internal class FeedbinBackend(
             }
         }
 
+        val processedUnreadIds = unreadIds.filterTo(HashSet(unreadIds.size)) { id ->
+            id in fetchedEntryIds ||
+                id in knownLocalIdsLong ||
+                (
+                    prevExtras?.initialized == true &&
+                        (
+                            id in prevExtras.lastUnreadIds ||
+                                (prevExtras.unreadFloorId != null && id < prevExtras.unreadFloorId)
+                            )
+                    )
+        }
         val feedTruncated = isBootstrapOrFull && (feedBatchNextPageUrl != null || missingUnreadTruncated)
         return BackendSyncResult(
             items = normalized,
@@ -374,7 +406,7 @@ internal class FeedbinBackend(
             } else {
                 emptySet()
             },
-            updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
+            updatedExtrasJson = encodeTabSyncExtras(processedUnreadIds, starredIds),
             syncWatermarkIsoOrMs = watermarkIso,
             authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
             authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
@@ -495,10 +527,10 @@ internal class FeedbinBackend(
         if (hasMoreArchive) {
             val allMissingUnread = unreadIds
                 .filter { it !in entriesById }
-            missingUnreadTruncated = allMissingUnread.size > MAX_MISSING_UNREAD_IDS
+            missingUnreadTruncated = allMissingUnread.size > maxMissingUnreadIds
             val missingUnread = allMissingUnread
                 .sortedDescending()
-                .take(MAX_MISSING_UNREAD_IDS)
+                .take(maxMissingUnreadIds)
             if (missingUnread.isNotEmpty()) {
                 for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
                     if (entry.feedId == pagesFeedId) {
@@ -563,7 +595,7 @@ internal class FeedbinBackend(
         val missingUnread = unreadIds
             .filter { it !in entriesById }
             .sortedDescending()
-            .take(MAX_MISSING_UNREAD_IDS)
+            .take(maxMissingUnreadIds)
         if (missingUnread.isNotEmpty()) {
             for (entry in apiClient.fetchEntriesByIds(account, missingUnread)) {
                 entriesById[entry.id] = entry
@@ -986,7 +1018,7 @@ internal class FeedbinBackend(
             return base.asSequence()
                 .filter { it !in alreadyFetchedIds }
                 .sortedDescending()
-                .take(MAX_MISSING_UNREAD_IDS)
+                .take(maxMissingUnreadIds)
                 .toList()
         }
         val candidates = LinkedHashSet<Long>()
@@ -1008,7 +1040,7 @@ internal class FeedbinBackend(
         }
         return candidates
             .sortedDescending()
-            .take(MAX_MISSING_UNREAD_IDS)
+            .take(maxMissingUnreadIds)
     }
 
     private fun readAccountExtras(accountId: AccountId): FeedbinAccountExtras {
@@ -1045,8 +1077,8 @@ internal class FeedbinBackend(
     private fun encodeTabSyncExtras(unreadIds: Set<Long>, starredIds: Set<Long>): String {
         val cappedUnread: Set<Long>
         val unreadFloorId: Long?
-        if (unreadIds.size > MAX_STORED_EXTRA_IDS) {
-            val sorted = unreadIds.sortedDescending().take(MAX_STORED_EXTRA_IDS)
+        if (unreadIds.size > maxStoredExtraIds) {
+            val sorted = unreadIds.sortedDescending().take(maxStoredExtraIds)
             cappedUnread = sorted.toHashSet()
             unreadFloorId = sorted.minOrNull()
         } else {
@@ -1055,8 +1087,8 @@ internal class FeedbinBackend(
         }
         val cappedStarred: Set<Long>
         val starredFloorId: Long?
-        if (starredIds.size > MAX_STORED_EXTRA_IDS) {
-            val sorted = starredIds.sortedDescending().take(MAX_STORED_EXTRA_IDS)
+        if (starredIds.size > maxStoredExtraIds) {
+            val sorted = starredIds.sortedDescending().take(maxStoredExtraIds)
             cappedStarred = sorted.toHashSet()
             starredFloorId = sorted.minOrNull()
         } else {
@@ -1142,9 +1174,9 @@ internal class FeedbinBackend(
         private const val MAX_PAGES_INITIAL_ARCHIVE_PAGES = 5
         private const val MAX_PAGES_DISCOVERY_PAGES = 5
         private const val MAX_PAGES_DISCOVERY_FEED_PROBES = 5
-        private const val MAX_MISSING_UNREAD_IDS = 500
-        private const val MAX_FEED_UNREAD_IDS = 10_000
-        private const val MAX_STORED_EXTRA_IDS = 10_000
+        internal const val MAX_MISSING_UNREAD_IDS = 500
+        internal const val MAX_FEED_UNREAD_IDS = 10_000
+        internal const val MAX_STORED_EXTRA_IDS = 10_000
         private const val MAX_CYCLE_CACHE_ENTRIES = 8
 
         val FEED_CAPABILITIES = BackendCapabilities(

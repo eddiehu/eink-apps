@@ -3,6 +3,7 @@ package com.epod.reader.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
@@ -29,6 +30,8 @@ import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import java.io.File
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -199,6 +202,7 @@ interface AppPreferences : TabSyncStateStore {
 
 class SharedPrefsAppPreferences internal constructor(
     private val prefs: SharedPreferences,
+    private val tabSyncStateDir: File? = null,
     private val onApplyLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
 ) : AppPreferences {
     constructor(context: Context) : this(
@@ -206,7 +210,10 @@ class SharedPrefsAppPreferences internal constructor(
         onApplyLauncherIconStyle = { style ->
             LauncherIconManager.scheduleApply(context.applicationContext, style)
         },
+        tabSyncStateDir = File(context.applicationContext.filesDir, TAB_SYNC_STATE_DIR_NAME),
     )
+
+    private val tabSyncStateLock = Any()
 
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _launcherIconStyleFlow = MutableStateFlow(LauncherIconStyle.readFromPrefs(prefs))
@@ -364,7 +371,41 @@ class SharedPrefsAppPreferences internal constructor(
             }
         }
 
-    override fun get(tab: TabSlot): TabSyncState? {
+    override fun get(tab: TabSlot): TabSyncState? = synchronized(tabSyncStateLock) {
+        val stateFile = tabSyncStateFile(tab)
+        if (stateFile != null) {
+            if (stateFile.exists() && stateFile.isFile) {
+                val rawFile = runCatching { stateFile.readText(StandardCharsets.UTF_8).trim() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                if (rawFile != null) {
+                    val decoded = runCatching {
+                        SharedJson.json.decodeFromString(TabSyncState.serializer(), rawFile)
+                    }.getOrNull()
+                    if (prefs.contains(tabSyncStateKey(tab))) {
+                        prefs.edit().remove(tabSyncStateKey(tab)).apply()
+                    }
+                    return decoded
+                }
+            }
+            val legacyRaw = prefs.getString(tabSyncStateKey(tab), null)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+            val decoded = runCatching {
+                SharedJson.json.decodeFromString(TabSyncState.serializer(), legacyRaw)
+            }.getOrNull()
+            if (decoded != null) {
+                val encoded = SharedJson.json.encodeToString(TabSyncState.serializer(), decoded)
+                runCatching {
+                    SafeKey.writeTextAtomically(stateFile, encoded, syncFd = false)
+                }.onSuccess {
+                    val editor = prefs.edit().remove(tabSyncStateKey(tab))
+                    persistCanLoadMoreFlag(editor, tab, decoded)
+                    editor.apply()
+                }
+            } else {
+                prefs.edit().remove(tabSyncStateKey(tab)).apply()
+            }
+            return decoded
+        }
         val raw = prefs.getString(tabSyncStateKey(tab), null)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
         return runCatching {
@@ -372,21 +413,42 @@ class SharedPrefsAppPreferences internal constructor(
         }.getOrNull()
     }
 
-    override fun save(tab: TabSlot, state: TabSyncState) {
+    override fun save(tab: TabSlot, state: TabSyncState) = synchronized(tabSyncStateLock) {
         val encoded = SharedJson.json.encodeToString(TabSyncState.serializer(), state)
-        prefs.edit().putString(tabSyncStateKey(tab), encoded).apply()
+        val stateFile = tabSyncStateFile(tab)
+        val editor = prefs.edit()
+        if (stateFile != null) {
+            SafeKey.writeTextAtomically(stateFile, encoded, syncFd = false)
+            editor.remove(tabSyncStateKey(tab))
+        } else {
+            editor.putString(tabSyncStateKey(tab), encoded)
+        }
+        persistCanLoadMoreFlag(editor, tab, state)
+        editor.apply()
         updatePaginationFlow(tab, state)
     }
 
-    override fun clear(tab: TabSlot) {
-        prefs.edit().remove(tabSyncStateKey(tab)).apply()
+    override fun clear(tab: TabSlot) = synchronized(tabSyncStateLock) {
+        tabSyncStateFile(tab)?.let { file ->
+            runCatching { file.delete() }
+            runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
+        }
+        prefs.edit()
+            .remove(tabSyncStateKey(tab))
+            .remove(canLoadMoreKey(tab))
+            .apply()
         updatePaginationFlow(tab, null)
     }
 
-    override fun clearAll() {
+    override fun clearAll() = synchronized(tabSyncStateLock) {
         val editor = prefs.edit()
         for (tab in TabSlot.entries) {
+            tabSyncStateFile(tab)?.let { file ->
+                runCatching { file.delete() }
+                runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
+            }
             editor.remove(tabSyncStateKey(tab))
+            editor.remove(canLoadMoreKey(tab))
         }
         editor.apply()
         synchronized(paginationFlowLock) {
@@ -693,28 +755,35 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     override fun resetSyncState() {
-        val editor = prefs.edit()
-            .remove(KEY_POST_SESSIONS_TO_FEED)
-            .remove(KEY_LAST_SYNC_MS)
-            .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
-            .remove(KEY_LAST_READ_BOOK_ID)
-            .remove(KEY_LAST_READ_LATER_ARTICLE_ID)
-        for (tab in TabSlot.entries) {
-            editor.remove(tabSyncStateKey(tab))
-        }
-        for (legacyKey in ALL_LEGACY_READWISE_PREF_KEYS) {
-            editor.remove(legacyKey)
-        }
-        editor.apply()
-        _postSessionsToFeedFlow.value = false
-        _lastSyncEpochMsFlow.value = null
-        _lastReadBookIdFlow.value = null
-        _lastReadLaterArticleIdFlow.value = null
-        synchronized(paginationFlowLock) {
-            _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
-            _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
-            archiveCanLoadMoreInitialized = true
-            feedCanLoadMoreInitialized = true
+        synchronized(tabSyncStateLock) {
+            val editor = prefs.edit()
+                .remove(KEY_POST_SESSIONS_TO_FEED)
+                .remove(KEY_LAST_SYNC_MS)
+                .remove(KEY_PERSISTED_BOOK_SESSION_JSON)
+                .remove(KEY_LAST_READ_BOOK_ID)
+                .remove(KEY_LAST_READ_LATER_ARTICLE_ID)
+            for (tab in TabSlot.entries) {
+                tabSyncStateFile(tab)?.let { file ->
+                    runCatching { file.delete() }
+                    runCatching { File(file.parentFile, "${file.name}.tmp").delete() }
+                }
+                editor.remove(tabSyncStateKey(tab))
+                editor.remove(canLoadMoreKey(tab))
+            }
+            for (legacyKey in ALL_LEGACY_READWISE_PREF_KEYS) {
+                editor.remove(legacyKey)
+            }
+            editor.apply()
+            _postSessionsToFeedFlow.value = false
+            _lastSyncEpochMsFlow.value = null
+            _lastReadBookIdFlow.value = null
+            _lastReadLaterArticleIdFlow.value = null
+            synchronized(paginationFlowLock) {
+                _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(null)
+                _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(null)
+                archiveCanLoadMoreInitialized = true
+                feedCanLoadMoreInitialized = true
+            }
         }
     }
 
@@ -734,7 +803,22 @@ class SharedPrefsAppPreferences internal constructor(
         if (archiveCanLoadMoreInitialized) return
         synchronized(paginationFlowLock) {
             if (!archiveCanLoadMoreInitialized) {
-                _canLoadMoreArchiveFlow.value = computeCanLoadMoreArchive(get(TabSlot.LATER))
+                val key = canLoadMoreKey(TabSlot.LATER)
+                val resolved = if (prefs.contains(key)) {
+                    prefs.getBoolean(key, false)
+                } else {
+                    val stateFile = tabSyncStateFile(TabSlot.LATER)
+                    val hasStoredState = (stateFile != null && stateFile.exists()) ||
+                        prefs.contains(tabSyncStateKey(TabSlot.LATER))
+                    if (hasStoredState) {
+                        val computed = computeCanLoadMoreArchive(get(TabSlot.LATER))
+                        prefs.edit().putBoolean(key, computed).apply()
+                        computed
+                    } else {
+                        computeCanLoadMoreArchive(null)
+                    }
+                }
+                _canLoadMoreArchiveFlow.value = resolved
                 archiveCanLoadMoreInitialized = true
             }
         }
@@ -744,7 +828,22 @@ class SharedPrefsAppPreferences internal constructor(
         if (feedCanLoadMoreInitialized) return
         synchronized(paginationFlowLock) {
             if (!feedCanLoadMoreInitialized) {
-                _canLoadMoreFeedFlow.value = computeCanLoadMoreFeed(get(TabSlot.FEED))
+                val key = canLoadMoreKey(TabSlot.FEED)
+                val resolved = if (prefs.contains(key)) {
+                    prefs.getBoolean(key, true)
+                } else {
+                    val stateFile = tabSyncStateFile(TabSlot.FEED)
+                    val hasStoredState = (stateFile != null && stateFile.exists()) ||
+                        prefs.contains(tabSyncStateKey(TabSlot.FEED))
+                    if (hasStoredState) {
+                        val computed = computeCanLoadMoreFeed(get(TabSlot.FEED))
+                        prefs.edit().putBoolean(key, computed).apply()
+                        computed
+                    } else {
+                        computeCanLoadMoreFeed(null)
+                    }
+                }
+                _canLoadMoreFeedFlow.value = resolved
                 feedCanLoadMoreInitialized = true
             }
         }
@@ -779,6 +878,23 @@ class SharedPrefsAppPreferences internal constructor(
     }
 
     private fun tabSyncStateKey(tab: TabSlot): String = "tab_sync_state_${tab.name}"
+
+    private fun canLoadMoreKey(tab: TabSlot): String = "can_load_more_${tab.name}"
+
+    private fun tabSyncStateFile(tab: TabSlot): File? =
+        tabSyncStateDir?.let { dir -> File(dir, "${tab.name}.json") }
+
+    private fun persistCanLoadMoreFlag(
+        editor: SharedPreferences.Editor,
+        tab: TabSlot,
+        state: TabSyncState?,
+    ) {
+        when (tab) {
+            TabSlot.LATER -> editor.putBoolean(canLoadMoreKey(tab), computeCanLoadMoreArchive(state))
+            TabSlot.FEED -> editor.putBoolean(canLoadMoreKey(tab), computeCanLoadMoreFeed(state))
+            TabSlot.BOOKS -> Unit
+        }
+    }
 
     private fun loadReadingFontSelections(
         legacyFontFamily: ReaderFontFamily,
@@ -1034,6 +1150,7 @@ class SharedPrefsAppPreferences internal constructor(
 
     companion object {
         const val PREFS_NAME = "epod_reader_preferences"
+        const val TAB_SYNC_STATE_DIR_NAME = "tab_sync_state"
         const val MAX_BOOK_PUBLISHER_STYLE_OVERRIDES = AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES
         private const val KEY_DEFAULT_BOOK_PUBLISHER_STYLES = "default_book_publisher_styles"
         private const val KEY_BOOK_PUBLISHER_STYLE_OVERRIDES = "book_publisher_style_overrides"

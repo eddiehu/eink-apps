@@ -3605,7 +3605,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
         val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
         val prefs = InMemoryAppPreferences(nonEInkMode = false, wifiOnlyDownloads = false)
-        val feedBackend = FakeFeedBackend()
+        val feedBackend = FakeFeedBackend(authoritativeFeedInResult = false)
         val provider = FakeBackendProvider(
             descriptor = BackendDescriptor(
                 provider = ProviderType.FEEDBIN,
@@ -3671,19 +3671,106 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
             ioDispatcher = testDispatcher,
             defaultDispatcher = testDispatcher,
-            nowMs = { DEFAULT_TEST_NOW_MS },
+            nowMs = { DEFAULT_TEST_NOW_MS + testScheduler.currentTime },
             networkMonitor = netMonitor,
         )
         try {
             advanceUntilIdle()
             assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
 
-            // 1. Unmetered Wi-Fi transitions false -> true -> triggers WIFI_RECONNECT mono image prefetch
+            // 1. Backgrounded unmetered Wi-Fi reconnect MUST NOT start prefetch immediately; deferred until foreground
             netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            advanceTimeBy(60_000L)
+            advanceUntilIdle()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
+
+            // Switch back to cellular and start foreground (consumes initial foreground cooldown sync on cellular)
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
+            runCurrent()
+            vm.onForegroundStart()
+            advanceUntilIdle()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
+
+            // 2. Screen-off unmetered Wi-Fi reconnect defers until screen becomes interactive again
+            vm.onScreenInteractiveChanged(false)
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            advanceTimeBy(60_000L)
+            advanceUntilIdle()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
+
+            vm.onScreenInteractiveChanged(true)
             advanceUntilIdle()
             assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
 
-            // 2. setNonEInkMode(true) -> triggers MODE_SWITCH color image prefetch
+            // 3. Foreground + interactive cellular -> unmetered Wi-Fi debounces for RECONNECT_SYNC_DEBOUNCE_MS,
+            //    and cancelling mid-debounce onBackgroundStop defers until next onForegroundStart()
+            val doc2Id = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_2")
+            val html2 = File(tempDir, "vm_2.html").apply {
+                writeText("""<p>Hero 2</p><img src="$imgUrl" width="1080" height="720">""")
+            }
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = doc2Id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "vm_2",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "VM Trigger 2",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = html2.absolutePath,
+                ),
+            )
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
+            runCurrent()
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS - 1L)
+            runCurrent()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
+
+            // Stopping mid-debounce cancels timer and defers until next onForegroundStart() within cooldown
+            vm.onBackgroundStop()
+            advanceTimeBy(60_000L)
+            advanceUntilIdle()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
+
+            vm.onForegroundStart()
+            advanceUntilIdle()
+            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
+
+            // 4. Foreground + interactive unmetered Wi-Fi debounce completes cleanly after full RECONNECT_SYNC_DEBOUNCE_MS
+            val doc3Id = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_3")
+            val html3 = File(tempDir, "vm_3.html").apply {
+                writeText("""<p>Hero 3</p><img src="$imgUrl" width="1080" height="720">""")
+            }
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = doc3Id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = acc.id.value,
+                    remoteId = "vm_3",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "VM Trigger 3",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = html3.absolutePath,
+                ),
+            )
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
+            runCurrent()
+            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
+            advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS - 1L)
+            runCurrent()
+            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc3Id, colorMode = false))
+            advanceTimeBy(1L)
+            advanceUntilIdle()
+            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc3Id, colorMode = false))
+
+            // 5. setNonEInkMode(true) -> triggers MODE_SWITCH color image prefetch
             vm.setNonEInkMode(true)
             advanceUntilIdle()
             assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = true))

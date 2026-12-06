@@ -795,4 +795,324 @@ class SyncCoordinatorRssOfflineCacheTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun onHtmlChunk_boundsUnseenSlotWritesAndEvictsDisplacedTentativeFile() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_bounded_stream_slots").toFile()
+        try {
+            val now = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_bound")
+            // Config maxHtmlDocs = 3:
+            // Chunk 1 delivers 4 newer unseen items (ts 4000, 3000, 2000, 5000): first 3 fill heap (2000, 3000, 4000), 5000 is skipped BEFORE disk write!
+            // Chunk 2 delivers an OLDER unseen item (ts 1000): evicts tentative ts=4000 from disk & writes ts=1000!
+            val chunk1 = listOf(4000L, 3000L, 2000L, 5000L).map { ts ->
+                testNormalizedDocument(
+                    remoteId = "doc_$ts",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    htmlContent = "<p>Body $ts</p>",
+                    isFullTextContent = false,
+                    publishedAtMs = now + ts,
+                    addedAtMs = now + ts,
+                )
+            }
+            val chunk2 = listOf(
+                testNormalizedDocument(
+                    remoteId = "doc_1000",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    htmlContent = "<p>Body 1000</p>",
+                    isFullTextContent = false,
+                    publishedAtMs = now + 1000L,
+                    addedAtMs = now + 1000L,
+                ),
+            )
+            val streamingBackend = object : FakeFeedBackend() {
+                override suspend fun syncFeed(
+                    account: AccountRecord,
+                    syncState: TabSyncState?,
+                    forceFullSync: Boolean,
+                    feedWindowCutoffMs: Long,
+                    syncCycleId: String?,
+                    sharedMinWatermark: String?,
+                    includeRawBookUrlsInDelta: Boolean,
+                    onProgress: ((loaded: Int, total: Int) -> Unit)?,
+                    knownLocalFeedRemoteIds: Set<String>,
+                    onHtmlChunk: (suspend (List<NormalizedDocument>) -> Unit)?,
+                ): BackendSyncResult<NormalizedDocument> {
+                    onHtmlChunk?.invoke(chunk1)
+                    // Immediately verify 5000 was skipped before write!
+                    val id5000 = buildLocalDocId(account, "doc_5000")
+                    assertFalse("5000 should never touch disk", java.io.File(tempDir, "files/articles/$id5000.html").exists())
+                    onHtmlChunk?.invoke(chunk2)
+                    return BackendSyncResult(
+                        items = (chunk1 + chunk2).map { it.copy(htmlContent = null) },
+                        authoritativeLocations = setOf(NormalizedArticleLocation.FEED),
+                    )
+                }
+            }
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(acc),
+                        tabBindings = mapOf(TabSlot.FEED to acc.id),
+                    ),
+                ),
+                feedBackend = streamingBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(streamingBackend))),
+                nowMs = { now },
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 3,
+                    htmlLowWater = 2,
+                    maxImageDocs = 2,
+                    imageLowWater = 1,
+                ),
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true))
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "doc_1000")).exists())
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "doc_2000")).exists())
+            assertTrue(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "doc_3000")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "doc_4000")).exists())
+            assertFalse(harness.downloadManager.articleHtmlFile(buildLocalDocId(acc, "doc_5000")).exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun backfill_coalescesRapidThresholdsDisconnectJoinsActiveJobDeadlineStopsStageBAndReauthGuards401() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_coalesce_reauth_deadline").toFile()
+        val bgScope = this + SupervisorJob()
+        try {
+            var fakeNow = 1_760_500_000_000L
+            val acc = feedbinAccount("fb_ops")
+            val feedBackend = FakeFeedBackend(
+                docById = (1..3).associate { idx ->
+                    "d_$idx" to testNormalizedDocument(
+                        remoteId = "d_$idx",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        htmlContent = "<p>D$idx</p>",
+                        isFullTextContent = false,
+                    )
+                }.toMutableMap(),
+            )
+            val docDao = InMemoryReaderDocumentDao(
+                (1..3).map { idx ->
+                    ReaderDocumentEntity(
+                        id = buildLocalDocId(acc, "d_$idx"),
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "d_$idx",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Doc $idx",
+                        isSeen = false,
+                        isDownloaded = false,
+                        feedPublishedAtMs = fakeNow + idx * 1_000L,
+                    )
+                },
+            )
+            val gateEntered = CompletableDeferred<Unit>()
+            val releaseGate = CompletableDeferred<Unit>()
+            var fetchCalls = 0
+            val gatingBackend = object : FakeFeedBackend() {
+                override suspend fun fetchArticlesHtmlByIds(
+                    account: AccountRecord,
+                    remoteIds: List<String>,
+                ): List<NormalizedDocument> {
+                    fetchCalls++
+                    if (fetchCalls == 1) {
+                        gateEntered.complete(Unit)
+                        releaseGate.await()
+                    }
+                    return remoteIds.map { rid ->
+                        testNormalizedDocument(
+                            remoteId = rid,
+                            tabSlot = TabSlot.FEED,
+                            location = NormalizedArticleLocation.FEED,
+                            htmlContent = "<p>Fetched $rid</p>",
+                        )
+                    }
+                }
+            }
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(acc),
+                    tabBindings = mapOf(TabSlot.FEED to acc.id),
+                ),
+            )
+            val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = prefs,
+                networkMonitor = netMonitor,
+                feedBackend = gatingBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(gatingBackend))),
+                nowMs = { fakeNow },
+                prefetchScope = bgScope,
+                rssCacheConfig = RssOfflineCacheConfig(
+                    maxHtmlDocs = 3,
+                    htmlLowWater = 2,
+                    maxImageDocs = 3,
+                    imageLowWater = 2,
+                ),
+            )
+
+            // 1. Rapid THRESHOLD calls while backfill is running coalesce into at most 1 queued rerun
+            repeat(5) {
+                harness.syncCoordinator.onFeedUnseenConsumed()
+            }
+            runCurrent()
+            gateEntered.await()
+            // Re-fire while active
+            repeat(5) {
+                harness.syncCoordinator.onFeedUnseenConsumed()
+            }
+            releaseGate.complete(Unit)
+            advanceUntilIdle()
+            assertTrue("Expected coalesced fetchCalls <= 2, got $fetchCalls", fetchCalls <= 2)
+
+            // 2. Stage A Unauthorized must NOT set needsReauth if account was reauthenticated with new credentials
+            val reauthGate = CompletableDeferred<Unit>()
+            val reauthRelease = CompletableDeferred<Unit>()
+            val unauthBackend = object : FakeFeedBackend() {
+                override suspend fun fetchArticlesHtmlByIds(
+                    account: AccountRecord,
+                    remoteIds: List<String>,
+                ): List<NormalizedDocument> {
+                    reauthGate.complete(Unit)
+                    reauthRelease.await()
+                    throw BackendException.Unauthorized(401, "Old creds expired")
+                }
+            }
+            val reauthDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = buildLocalDocId(acc, "reauth_1"),
+                        tabSlot = TabSlot.FEED.name,
+                        providerId = ProviderType.FEEDBIN.id,
+                        accountId = acc.id.value,
+                        remoteId = "reauth_1",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Reauth 1",
+                        isSeen = false,
+                        isDownloaded = false,
+                    ),
+                ),
+            )
+            val reauthStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(acc),
+                    tabBindings = mapOf(TabSlot.FEED to acc.id),
+                ),
+            )
+            val reauthHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = reauthStore,
+                documentDao = reauthDao,
+                preferences = prefs,
+                networkMonitor = netMonitor,
+                feedBackend = unauthBackend,
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(unauthBackend))),
+                prefetchScope = bgScope,
+            )
+            val job = launch {
+                reauthHarness.syncCoordinator.runRssFeedOfflineBackfill(SyncCoordinator.FeedBackfillTrigger.THRESHOLD)
+            }
+            reauthGate.await()
+            reauthStore.upsertAndBindAccount(
+                acc.copy(credentials = AuthCredentials.FeedbinBasic("u@e.com", "new_pw"), needsReauth = false),
+                bindToTab = null,
+            )
+            reauthHarness.syncCoordinator.onAccountReauthenticated(TabSlot.FEED, acc.id)
+            reauthRelease.complete(Unit)
+            job.join()
+            assertFalse(reauthStore.accountFor(acc.id)!!.needsReauth)
+
+            // 3. syncAllWithDeadline stops Stage B cleanly when deadline expires
+            val imgUrl = "https://cdn.test/deadline.png"
+            val png = ReaderTestFixtures.makeValidPngHeader(800, 600)
+            var imgFetches = 0
+            val deadlineDownloader = object : FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png)) {
+                override suspend fun <T> streamRemoteAsset(
+                    url: String,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                    block: (java.io.InputStream) -> T,
+                ): T {
+                    imgFetches++
+                    // Advance fakeNow past deadline after 1st image fetch!
+                    fakeNow += 10_000L
+                    return super.streamRemoteAsset(url, account, includeAccountAuthIfSameOrigin, acceptHeader, block)
+                }
+            }
+            val dlAcc = feedbinAccount("fb_deadline")
+            val dlDocs = (1..3).map { idx ->
+                val id = buildLocalDocId(dlAcc, "dl_$idx")
+                val f = harness.downloadManager.articleHtmlFile(id).apply {
+                    parentFile?.mkdirs()
+                    writeText("""<img src="$imgUrl">""")
+                }
+                ReaderDocumentEntity(
+                    id = id,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = dlAcc.id.value,
+                    remoteId = "dl_$idx",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "DL $idx",
+                    isSeen = false,
+                    isDownloaded = true,
+                    localContentPath = f.absolutePath,
+                )
+            }
+            val dlHarness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore(
+                    AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(dlAcc),
+                        tabBindings = mapOf(TabSlot.FEED to dlAcc.id),
+                    ),
+                ),
+                documentDao = InMemoryReaderDocumentDao(dlDocs),
+                preferences = prefs,
+                networkMonitor = netMonitor,
+                assetDownloader = deadlineDownloader,
+                feedBackend = FakeFeedBackend(authoritativeFeedInResult = false),
+                backendRegistry = FakeBackendRegistry(listOf(feedbinProvider(FakeFeedBackend(authoritativeFeedInResult = false)))),
+                nowMs = { fakeNow },
+            )
+            val outcome = dlHarness.syncCoordinator.syncAllWithDeadline(
+                forceFullSync = false,
+                awaitFeedPrefetch = true,
+                deadlineEpochMs = fakeNow + 5_000L,
+            )
+            assertTrue(outcome.allTabsSucceeded)
+            assertFalse("Expired deadline must signal completedWithinDeadline = false", outcome.completedWithinDeadline)
+            assertTrue(imgFetches >= 1)
+        } finally {
+            bgScope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
 }

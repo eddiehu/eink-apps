@@ -53,6 +53,11 @@ class SafeKeyAndBoundedMemoryCacheTest {
             assertEquals("<p>Hello E-Ink</p>", textFile.readText())
             SafeKey.writeTextAtomically(textFile, "<p>Updated</p>")
             assertEquals("<p>Updated</p>", textFile.readText())
+
+            val noSyncFile = SafeKey.resolveChildFile(tempDir, "doc-nosync", ".html")
+            SafeKey.writeTextAtomically(noSyncFile, "<p>No fsync</p>", syncFd = false)
+            assertEquals("<p>No fsync</p>", noSyncFile.readText())
+            assertFalse(File(tempDir, "${noSyncFile.name}.tmp").exists())
         } finally {
             tempDir.deleteRecursively()
         }

@@ -74,6 +74,8 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.data.RssFeedBackfillRow
+import com.epod.reader.data.RssOfflineCacheConfig
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.TabAccountPair
 import com.epod.reader.data.TabOutboxCount
@@ -662,6 +664,76 @@ open class InMemoryReaderDocumentDao(
                     .thenBy { it.feedPublishedAtMs }
                     .thenBy { it.id },
             )
+
+    override suspend fun getRssFeedUnseenCandidatesByFullText(
+        tabSlot: String,
+        accountId: String,
+        isFullTextFetched: Boolean,
+        limit: Int,
+    ): List<RssFeedBackfillRow> {
+        if (limit <= 0) return emptyList()
+        return state.value.values
+            .asSequence()
+            .filter {
+                it.tabSlot == tabSlot &&
+                    it.kind == DocumentKinds.ARTICLE &&
+                    it.location == DocumentLocations.FEED &&
+                    it.accountId == accountId &&
+                    it.providerId != ProviderType.READWISE.id &&
+                    !it.isSeen &&
+                    it.isFullTextFetched == isFullTextFetched
+            }
+            .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+            .take(limit)
+            .map {
+                RssFeedBackfillRow(
+                    id = it.id,
+                    remoteId = it.remoteId,
+                    sourceUrl = it.sourceUrl,
+                    feedPublishedAtMs = it.feedPublishedAtMs,
+                    isFullTextFetched = it.isFullTextFetched,
+                    isDownloaded = it.isDownloaded,
+                    localContentPath = it.localContentPath,
+                )
+            }
+            .toList()
+    }
+
+    override suspend fun getRssFeedDownloadedUnseenCandidatesByFullText(
+        tabSlot: String,
+        accountId: String,
+        isFullTextFetched: Boolean,
+        limit: Int,
+    ): List<RssFeedBackfillRow> {
+        if (limit <= 0) return emptyList()
+        return state.value.values
+            .asSequence()
+            .filter {
+                it.tabSlot == tabSlot &&
+                    it.kind == DocumentKinds.ARTICLE &&
+                    it.location == DocumentLocations.FEED &&
+                    it.accountId == accountId &&
+                    it.providerId != ProviderType.READWISE.id &&
+                    !it.isSeen &&
+                    it.isDownloaded &&
+                    it.localContentPath != null &&
+                    it.isFullTextFetched == isFullTextFetched
+            }
+            .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
+            .take(limit)
+            .map {
+                RssFeedBackfillRow(
+                    id = it.id,
+                    remoteId = it.remoteId,
+                    sourceUrl = it.sourceUrl,
+                    feedPublishedAtMs = it.feedPublishedAtMs,
+                    isFullTextFetched = it.isFullTextFetched,
+                    isDownloaded = it.isDownloaded,
+                    localContentPath = it.localContentPath,
+                )
+            }
+            .toList()
+    }
 
     override suspend fun getIdsByTab(tabSlot: String): List<String> =
         state.value.values.filter { it.tabSlot == tabSlot }.map { it.id }
@@ -1589,7 +1661,7 @@ val KOMPAKT_TEST_VIEWPORTS = listOf(
     365.33f,  // 3-button nav
 )
 
-class TestSyncHarness(
+internal class TestSyncHarness(
     tempDir: File,
     ioDispatcher: CoroutineDispatcher,
     val accountStore: InMemoryAccountStore = InMemoryAccountStore.readwiseLegacy("valid_token"),
@@ -1619,6 +1691,7 @@ class TestSyncHarness(
     canUpgradeFeedImagesOnWifi: () -> Boolean = {
         networkMonitor.networkStateFlow.value.let { it.isConnected && it.isUnmeteredWifi }
     },
+    rssCacheConfig: RssOfflineCacheConfig = RssOfflineCacheConfig.DEFAULT,
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -1671,5 +1744,6 @@ class TestSyncHarness(
         orphanCleanupScope = orphanCleanupScope,
         faviconCacheRepository = faviconCacheRepository,
         prefetchScope = prefetchScope,
+        rssCacheConfig = rssCacheConfig,
     )
 }
