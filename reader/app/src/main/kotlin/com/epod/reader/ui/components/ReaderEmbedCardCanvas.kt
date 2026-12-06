@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -207,24 +208,35 @@ internal fun DrawScope.drawEmbedSlice(
             }
 
             EmbedKind.TWITTER -> {
-                val iconH = metrics.smallTextSizePx * 0.76f
-                val iconW = iconH * 0.88f
+                val iconH = metrics.smallTextSizePx * 0.86f
+                val iconW = iconH * 0.98f
                 val leftX = innerLeft.toFloat()
                 val topY = row1MidY - iconH * 0.5f
-                val strokePx = 2.25.dp.toPx()
-                drawLine(
+                val outlinePx = (iconH * 0.095f).coerceAtLeast(1.1.dp.toPx())
+                val slashPath = Path().apply {
+                    moveTo(leftX + iconW * 0.82f, topY)
+                    lineTo(leftX + iconW * 0.96f, topY)
+                    lineTo(leftX + iconW * 0.16f, topY + iconH)
+                    lineTo(leftX + iconW * 0.02f, topY + iconH)
+                    close()
+                }
+                drawPath(path = slashPath, color = inkColor)
+
+                val halfStroke = outlinePx * 0.5f
+                val ribbonTop = topY + halfStroke
+                val ribbonBottom = topY + iconH - halfStroke
+                val ribbonPath = Path().apply {
+                    moveTo(leftX + halfStroke, ribbonTop)
+                    lineTo(leftX + iconW * 0.34f, ribbonTop)
+                    lineTo(leftX + iconW - halfStroke, ribbonBottom)
+                    lineTo(leftX + iconW * 0.66f, ribbonBottom)
+                    close()
+                }
+                drawPath(path = ribbonPath, color = surfaceColor)
+                drawPath(
+                    path = ribbonPath,
                     color = inkColor,
-                    start = Offset(leftX, topY),
-                    end = Offset(leftX + iconW, topY + iconH),
-                    strokeWidth = strokePx,
-                    cap = StrokeCap.Butt,
-                )
-                drawLine(
-                    color = inkColor,
-                    start = Offset(leftX + iconW, topY),
-                    end = Offset(leftX, topY + iconH),
-                    strokeWidth = strokePx,
-                    cap = StrokeCap.Butt,
+                    style = Stroke(width = outlinePx, join = StrokeJoin.Miter),
                 )
                 iconAdvance = iconW + 4.dp.toPx()
             }
