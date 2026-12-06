@@ -207,25 +207,26 @@ internal fun DrawScope.drawEmbedSlice(
             }
 
             EmbedKind.TWITTER -> {
-                val iconS = metrics.smallTextSizePx * 0.72f
+                val iconH = metrics.smallTextSizePx * 0.76f
+                val iconW = iconH * 0.88f
                 val leftX = innerLeft.toFloat()
-                val topY = row1MidY - iconS * 0.5f
-                val strokePx = 1.5.dp.toPx()
+                val topY = row1MidY - iconH * 0.5f
+                val strokePx = 2.25.dp.toPx()
                 drawLine(
                     color = inkColor,
                     start = Offset(leftX, topY),
-                    end = Offset(leftX + iconS, topY + iconS),
+                    end = Offset(leftX + iconW, topY + iconH),
                     strokeWidth = strokePx,
                     cap = StrokeCap.Butt,
                 )
                 drawLine(
                     color = inkColor,
-                    start = Offset(leftX + iconS, topY),
-                    end = Offset(leftX, topY + iconS),
+                    start = Offset(leftX + iconW, topY),
+                    end = Offset(leftX, topY + iconH),
                     strokeWidth = strokePx,
                     cap = StrokeCap.Butt,
                 )
-                iconAdvance = iconS + 4.dp.toPx()
+                iconAdvance = iconW + 4.dp.toPx()
             }
 
             EmbedKind.SOCIAL -> {
@@ -289,29 +290,30 @@ internal fun DrawScope.drawEmbedSlice(
             )
         }
 
-        val authorText = slice.authorLabel?.trim()?.takeIf { it.isNotEmpty() }
-        val headerText = if (authorText != null) {
-            "${slice.providerLabel.uppercase(Locale.US)} \u00B7 $authorText"
-        } else {
-            slice.providerLabel.uppercase(Locale.US)
+        val headerText = buildEmbedHeaderText(
+            kind = slice.kind,
+            providerLabel = slice.providerLabel,
+            authorLabel = slice.authorLabel,
+        )
+        if (headerText.isNotEmpty()) {
+            val providerAvailW = (innerW.toFloat() - iconAdvance - arrowReserve).coerceAtLeast(12f)
+            val providerLabel = TextUtils.ellipsize(
+                headerText,
+                providerPaint,
+                providerAvailW,
+                TextUtils.TruncateAt.END,
+            )
+            val pFm = providerPaint.fontMetrics
+            val pBaseline = rowY + (metrics.smallLinePx - (pFm.descent - pFm.ascent)) * 0.5f - pFm.ascent
+            nativeCanvas.drawText(
+                providerLabel,
+                0,
+                providerLabel.length,
+                innerLeft + iconAdvance,
+                pBaseline,
+                providerPaint,
+            )
         }
-        val providerAvailW = (innerW.toFloat() - iconAdvance - arrowReserve).coerceAtLeast(12f)
-        val providerLabel = TextUtils.ellipsize(
-            headerText,
-            providerPaint,
-            providerAvailW,
-            TextUtils.TruncateAt.END,
-        )
-        val pFm = providerPaint.fontMetrics
-        val pBaseline = rowY + (metrics.smallLinePx - (pFm.descent - pFm.ascent)) * 0.5f - pFm.ascent
-        nativeCanvas.drawText(
-            providerLabel,
-            0,
-            providerLabel.length,
-            innerLeft + iconAdvance,
-            pBaseline,
-            providerPaint,
-        )
         rowY += metrics.smallLinePx
 
         // Row 2: Rich social quote body OR optional bold title
@@ -403,6 +405,22 @@ internal fun DrawScope.drawEmbedSlice(
         ),
         style = Stroke(width = borderPx),
     )
+}
+
+internal fun buildEmbedHeaderText(
+    kind: EmbedKind,
+    providerLabel: String,
+    authorLabel: String?,
+): String {
+    val authorText = authorLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val trimmedProvider = providerLabel.trim()
+    val omitDuplicateX = kind == EmbedKind.TWITTER && trimmedProvider.equals("X", ignoreCase = true)
+    return when {
+        omitDuplicateX && authorText != null -> "\u00B7 $authorText"
+        omitDuplicateX -> ""
+        authorText != null -> "${trimmedProvider.uppercase(Locale.US)} \u00B7 $authorText"
+        else -> trimmedProvider.uppercase(Locale.US)
+    }
 }
 
 internal fun canResolveHttpViewIntent(context: Context): Boolean = runCatching {

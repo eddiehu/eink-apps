@@ -279,4 +279,40 @@ class EmbedClassifierTest {
         assertNull(EmbedClassifier.cleanPlayLabel("  "))
         assertNull(EmbedClassifier.cleanPlayLabel(null))
     }
+
+    @Test
+    fun buildEmbedHeaderText_omitsDuplicateXForTwitterCardsOnly() {
+        assertEquals(
+            "\u00B7 Devin Olsen (@DevinOlsenn)",
+            com.epod.reader.ui.components.buildEmbedHeaderText(
+                kind = EmbedKind.TWITTER,
+                providerLabel = "X",
+                authorLabel = "Devin Olsen (@DevinOlsenn)",
+            ),
+        )
+        assertEquals(
+            "",
+            com.epod.reader.ui.components.buildEmbedHeaderText(
+                kind = EmbedKind.TWITTER,
+                providerLabel = "X",
+                authorLabel = null,
+            ),
+        )
+        assertEquals(
+            "BLUESKY \u00B7 @alice.bsky.social",
+            com.epod.reader.ui.components.buildEmbedHeaderText(
+                kind = EmbedKind.SOCIAL,
+                providerLabel = "Bluesky",
+                authorLabel = "@alice.bsky.social",
+            ),
+        )
+        assertEquals(
+            "YOUTUBE",
+            com.epod.reader.ui.components.buildEmbedHeaderText(
+                kind = EmbedKind.YOUTUBE,
+                providerLabel = "YouTube",
+                authorLabel = null,
+            ),
+        )
+    }
 }
