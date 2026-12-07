@@ -590,10 +590,17 @@ internal fun ReaderTopOverlayBar(
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),
                     ) { fgColor ->
-                        CheckmarkGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (doc?.isArchived == true) {
+                            BookmarkGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            CheckmarkGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
                 if (showShareButton) {
