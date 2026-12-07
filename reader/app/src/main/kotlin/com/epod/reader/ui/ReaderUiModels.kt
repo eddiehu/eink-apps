@@ -34,6 +34,7 @@ import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -220,6 +221,7 @@ data class ReaderUiState(
     val activeTableTotalRowPages: Int = 1,
     val activeTablePinFirstColumn: Boolean = true,
     val activeTableTitle: String? = null,
+    val activeImageAlt: ImageAltText? = null,
     val footnoteReturnAnchor: ReaderReturnAnchor? = null,
     val readerJumpSeq: Long = 0L,
     val tocPage: Int = 0,
@@ -295,6 +297,7 @@ data class ReaderUiState(
         activeTableRowPage = 0,
         activeTableTotalRowPages = 1,
         activeTableTitle = null,
+        activeImageAlt = null,
         footnoteReturnAnchor = if (clearFootnoteReturnAnchor) null else footnoteReturnAnchor,
     )
 }

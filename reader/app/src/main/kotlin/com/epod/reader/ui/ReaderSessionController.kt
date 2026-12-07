@@ -54,6 +54,7 @@ internal class ReaderSessionController(
             state.selectedLinkUrl == null &&
             state.activeFootnoteId == null &&
             state.activeTableBlockIndex == null &&
+            state.activeImageAlt == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null

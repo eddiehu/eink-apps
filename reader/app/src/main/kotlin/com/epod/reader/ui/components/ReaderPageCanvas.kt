@@ -731,7 +731,8 @@ internal fun ReaderPageView(
                                     dstOffset = IntOffset(slice.xPx, slice.yPx),
                                     dstSize = IntSize(slice.widthPx, slice.heightPx),
                                 )
-                                if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                val showGifBadge = slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40
+                                if (showGifBadge) {
                                     drawImageCornerBadge(
                                         label = "GIF",
                                         sliceX = slice.xPx.toFloat(),
@@ -744,7 +745,20 @@ internal fun ReaderPageView(
                                         textPaint = paints.badgeTextPaint,
                                     )
                                 }
-                                if (slice.showAltBadge && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                val showAltCornerBadge = slice.showAltBadge &&
+                                    slice.widthPx >= 64 &&
+                                    slice.heightPx >= 40 &&
+                                    (
+                                        !showGifBadge ||
+                                            canFitAltBadgeAlongsideGifBadge(
+                                                sliceWidthPx = slice.widthPx.toFloat(),
+                                                insetPx = CORNER_BADGE_INSET_DP.dp.toPx(),
+                                                hPadPx = CORNER_BADGE_H_PAD_DP.dp.toPx(),
+                                                minGapPx = CORNER_BADGE_MIN_GAP_DP.dp.toPx(),
+                                                textPaint = paints.badgeTextPaint,
+                                            )
+                                        )
+                                if (showAltCornerBadge) {
                                     drawImageCornerBadge(
                                         label = "ALT",
                                         sliceX = slice.xPx.toFloat(),
@@ -1016,6 +1030,35 @@ private fun AnimatedGifSliceOverlay(
     }
 }
 
+private const val CORNER_BADGE_INSET_DP = 6
+private const val CORNER_BADGE_H_PAD_DP = 5
+private const val CORNER_BADGE_V_PAD_DP = 3
+private const val CORNER_BADGE_MIN_GAP_DP = 4
+
+internal fun measureCornerBadgeWidthPx(
+    label: String,
+    sliceWidthPx: Float,
+    insetPx: Float,
+    hPadPx: Float,
+    textPaint: Paint,
+): Float {
+    val textWidth = textPaint.measureText(label)
+    return (textWidth + hPadPx * 2f)
+        .coerceAtMost((sliceWidthPx - insetPx * 2f).coerceAtLeast(1f))
+}
+
+internal fun canFitAltBadgeAlongsideGifBadge(
+    sliceWidthPx: Float,
+    insetPx: Float,
+    hPadPx: Float,
+    minGapPx: Float,
+    textPaint: Paint,
+): Boolean {
+    val gifBadgeW = measureCornerBadgeWidthPx("GIF", sliceWidthPx, insetPx, hPadPx, textPaint)
+    val altBadgeW = measureCornerBadgeWidthPx("ALT", sliceWidthPx, insetPx, hPadPx, textPaint)
+    return insetPx * 2f + altBadgeW + gifBadgeW + minGapPx <= sliceWidthPx
+}
+
 private fun DrawScope.drawImageCornerBadge(
     label: String,
     sliceX: Float,
@@ -1027,15 +1070,14 @@ private fun DrawScope.drawImageCornerBadge(
     borderColor: Color,
     textPaint: Paint,
 ) {
-    val insetPx = 6.dp.toPx()
+    val insetPx = CORNER_BADGE_INSET_DP.dp.toPx()
     val borderPx = 1.dp.toPx()
-    val hPadPx = 5.dp.toPx()
-    val vPadPx = 3.dp.toPx()
+    val hPadPx = CORNER_BADGE_H_PAD_DP.dp.toPx()
+    val vPadPx = CORNER_BADGE_V_PAD_DP.dp.toPx()
     val textWidth = textPaint.measureText(label)
     val fm = textPaint.fontMetrics
     val textHeight = fm.descent - fm.ascent
-    val badgeW = (textWidth + hPadPx * 2f)
-        .coerceAtMost((sliceWidth - insetPx * 2f).coerceAtLeast(1f))
+    val badgeW = measureCornerBadgeWidthPx(label, sliceWidth, insetPx, hPadPx, textPaint)
     val badgeH = (textHeight + vPadPx * 2f)
         .coerceAtMost((sliceHeight - insetPx * 2f).coerceAtLeast(1f))
     val left = if (alignRight) {

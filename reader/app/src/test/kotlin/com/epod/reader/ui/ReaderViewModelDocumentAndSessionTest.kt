@@ -2782,4 +2782,72 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
     }
+
+    @Test
+    fun activeImageAlt_blocksVolumeKeyPageTurnsAndNavBackClosesPopupWithoutLeavingReader() = runTest(testDispatcher) {
+        val body = (1..16).joinToString("") { pIdx ->
+            val sentences = (1..12).joinToString(" ") { sIdx ->
+                "Section $pIdx sentence $sIdx with enough words to span multiple paginated pages cleanly."
+            }
+            "<p>$sentences</p>"
+        }
+        val htmlFile = File(tempDir, "img_alt_vm.html").apply {
+            writeText("<html><body><h1>Image Alt VM</h1>$body</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "art_img_alt_vm",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Image Alt VM",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(initialDocs = listOf(doc))
+        advanceUntilIdle()
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        val altText = com.epod.reader.engine.ImageAltText(
+            primary = "Hover title",
+            secondary = "Visual alt description",
+        )
+
+        // 1. Volume Down dismisses activeImageAlt without advancing page
+        harness.viewModel.openImageAlt(altText)
+        assertEquals(altText, harness.viewModel.uiState.value.activeImageAlt)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertNull(harness.viewModel.uiState.value.activeImageAlt)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 2. Volume Up dismisses activeImageAlt without retreating page
+        harness.viewModel.goToReaderPage(1)
+        advanceUntilIdle()
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.openImageAlt(altText)
+        assertEquals(altText, harness.viewModel.uiState.value.activeImageAlt)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertNull(harness.viewModel.uiState.value.activeImageAlt)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+
+        // 3. navigateBack dismisses activeImageAlt without exiting AppRoute.Reader
+        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.navigateBack()
+        assertNull(harness.viewModel.uiState.value.activeImageAlt)
+        assertTrue(harness.viewModel.uiState.value.route is AppRoute.Reader)
+
+        // 4. Opening link action sheet or changing page clears activeImageAlt
+        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.openLinkActionSheet("https://example.com/link")
+        assertNull(harness.viewModel.uiState.value.activeImageAlt)
+        harness.viewModel.dismissLinkActionSheet()
+
+        harness.viewModel.openImageAlt(altText)
+        harness.viewModel.goToReaderPage(0)
+        advanceUntilIdle()
+        assertNull(harness.viewModel.uiState.value.activeImageAlt)
+    }
 }

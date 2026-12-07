@@ -1175,4 +1175,39 @@ class ReaderPageCanvasTapTest {
             ),
         )
     }
+
+    @Test
+    fun canFitAltBadgeAlongsideGifBadge_suppressesAltBadgeWhenTooNarrowToAvoidOverlap() {
+        val fakePaint = object : android.graphics.Paint() {
+            override fun measureText(text: String?): Float = (text?.length ?: 0) * 10f
+        }
+        // inset=9px*2 + hPad=7.5px*2 => GIF=45px, ALT=45px; minGap=6px => needs 18 + 45 + 45 + 6 = 114px
+        assertFalse(
+            canFitAltBadgeAlongsideGifBadge(
+                sliceWidthPx = 70f,
+                insetPx = 9f,
+                hPadPx = 7.5f,
+                minGapPx = 6f,
+                textPaint = fakePaint,
+            ),
+        )
+        assertFalse(
+            canFitAltBadgeAlongsideGifBadge(
+                sliceWidthPx = 100f,
+                insetPx = 9f,
+                hPadPx = 7.5f,
+                minGapPx = 6f,
+                textPaint = fakePaint,
+            ),
+        )
+        assertTrue(
+            canFitAltBadgeAlongsideGifBadge(
+                sliceWidthPx = 140f,
+                insetPx = 9f,
+                hPadPx = 7.5f,
+                minGapPx = 6f,
+                textPaint = fakePaint,
+            ),
+        )
+    }
 }

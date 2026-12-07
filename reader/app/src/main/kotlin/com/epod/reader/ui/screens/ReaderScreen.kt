@@ -117,6 +117,7 @@ fun ReaderScreen(
     activeTableColPage: Int = 0,
     activeTableRowPage: Int = 0,
     activeTablePinFirstColumn: Boolean = true,
+    activeImageAlt: ImageAltText? = null,
     footnoteReturnAnchor: ReaderReturnAnchor? = null,
     readerJumpSeq: Long = 0L,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
@@ -151,6 +152,8 @@ fun ReaderScreen(
     onSetTableRowPage: (Int) -> Unit = {},
     onToggleTablePinFirstColumn: () -> Unit = {},
     onSetTableViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
+    onOpenImageAlt: ((ImageAltText) -> Unit)? = null,
+    onDismissImageAlt: (() -> Unit)? = null,
     onReturnFromFootnoteJump: () -> Unit = {},
     onDismissFootnoteReturnAnchor: () -> Unit = {},
     onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
@@ -235,8 +238,27 @@ fun ReaderScreen(
     )
 
     val pickerState = rememberEInkPickerState()
-    var activeImageAlt by remember(doc?.id) { mutableStateOf<ImageAltText?>(null) }
-    val latestActiveImageAlt by rememberUpdatedState(activeImageAlt)
+    var localActiveImageAlt by remember(doc?.id) { mutableStateOf<ImageAltText?>(null) }
+    val effectiveActiveImageAlt = if (onOpenImageAlt != null) activeImageAlt else localActiveImageAlt
+    val latestActiveImageAlt by rememberUpdatedState(effectiveActiveImageAlt)
+    val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
+    val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
+    val openImageAltHandler: (ImageAltText) -> Unit = { alt ->
+        val callback = latestOnOpenImageAlt
+        if (callback != null) {
+            callback(alt)
+        } else {
+            localActiveImageAlt = alt
+        }
+    }
+    val dismissImageAltHandler: () -> Unit = {
+        val callback = latestOnDismissImageAlt
+        if (callback != null) {
+            callback()
+        } else {
+            localActiveImageAlt = null
+        }
+    }
     LaunchedEffect(showOverlay) {
         if (!showOverlay) {
             pickerState.dismiss()
@@ -254,8 +276,8 @@ fun ReaderScreen(
     LaunchedEffect(activeTableBlockIndex) {
         pickerState.dismiss()
     }
-    LaunchedEffect(activeImageAlt) {
-        if (activeImageAlt != null) {
+    LaunchedEffect(effectiveActiveImageAlt) {
+        if (effectiveActiveImageAlt != null) {
             pickerState.dismiss()
         }
     }
@@ -268,7 +290,9 @@ fun ReaderScreen(
         activeFootnote?.id,
         activeTableBlockIndex,
     ) {
-        activeImageAlt = null
+        if (latestOnOpenImageAlt == null) {
+            localActiveImageAlt = null
+        }
     }
 
     val activeContinuousPaginated = if (
@@ -702,7 +726,7 @@ fun ReaderScreen(
                                     threshold = 64.dp,
                                     onSwipeLeft = {
                                         when {
-                                            latestActiveImageAlt != null -> activeImageAlt = null
+                                            latestActiveImageAlt != null -> dismissImageAltHandler()
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -712,7 +736,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeRight = {
                                         when {
-                                            latestActiveImageAlt != null -> activeImageAlt = null
+                                            latestActiveImageAlt != null -> dismissImageAltHandler()
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -725,7 +749,7 @@ fun ReaderScreen(
                                     threshold = 56.dp,
                                     onSwipeUp = {
                                         when {
-                                            latestActiveImageAlt != null -> activeImageAlt = null
+                                            latestActiveImageAlt != null -> dismissImageAltHandler()
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -734,7 +758,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeDown = {
                                         when {
-                                            latestActiveImageAlt != null -> activeImageAlt = null
+                                            latestActiveImageAlt != null -> dismissImageAltHandler()
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -757,7 +781,7 @@ fun ReaderScreen(
                                                 showFootnoteBox = latestActiveFootnote != null,
                                                 showTableViewer = latestActiveTableBlockIndex != null,
                                                 showImageAltBox = latestActiveImageAlt != null,
-                                            )?.let { activeImageAlt = it }
+                                            )?.let(openImageAltHandler)
                                         },
                                         onTap = { offset ->
                                             val decision = resolvePaginatedReaderTapDecision(
@@ -782,7 +806,7 @@ fun ReaderScreen(
                                                 density = density.density,
                                             )
                                             if (latestActiveImageAlt != null) {
-                                                activeImageAlt = null
+                                                dismissImageAltHandler()
                                                 return@detectTapGestures
                                             }
                                             if (latestActiveTableBlockIndex != null) {
@@ -1104,7 +1128,7 @@ fun ReaderScreen(
                                 .pointerInput(Unit) {
                                     detectTapGestures {
                                         if (latestActiveImageAlt != null) {
-                                            activeImageAlt = null
+                                            dismissImageAltHandler()
                                         } else {
                                             toggleOverlayUnlessDockedCollapsed()
                                         }
@@ -1161,12 +1185,12 @@ fun ReaderScreen(
                                                                         page = page,
                                                                         tapX = offset.x,
                                                                         tapY = offset.y + trimTopPx,
-                                                                    )?.let { activeImageAlt = it }
+                                                                    )?.let(openImageAltHandler)
                                                                 }
                                                             },
                                                             onTap = { offset ->
                                                                 if (latestActiveImageAlt != null) {
-                                                                    activeImageAlt = null
+                                                                    dismissImageAltHandler()
                                                                     return@detectTapGestures
                                                                 }
                                                                 if (!latestShowOverlay) {
@@ -1410,7 +1434,7 @@ fun ReaderScreen(
             activeFootnote == null &&
             activeTableBlockIndex == null &&
             selectedLinkUrl == null &&
-            activeImageAlt == null &&
+            effectiveActiveImageAlt == null &&
             !showFormattingSheet
         ) {
             val returnPillBottomPad = when {
@@ -1455,7 +1479,7 @@ fun ReaderScreen(
             )
         }
 
-        val shownImageAlt = activeImageAlt
+        val shownImageAlt = effectiveActiveImageAlt
         if (shownImageAlt != null) {
             ReaderImageAltBox(
                 imageAlt = shownImageAlt,
@@ -1463,7 +1487,7 @@ fun ReaderScreen(
                 readingFontSelection = readingFontSelection,
                 userFonts = userFonts,
                 horizontalCutoutInset = symHorizontalCutoutDp,
-                onDismiss = { activeImageAlt = null },
+                onDismiss = dismissImageAltHandler,
             )
         }
 

@@ -17,6 +17,7 @@ import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -188,6 +189,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
                 footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
@@ -563,6 +565,7 @@ internal class ReaderDocumentOpenHelper(
                 } else {
                     cur.confirmAction
                 },
+                activeImageAlt = null,
             )
         }
 
@@ -714,6 +717,7 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeImageAlt = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -741,6 +745,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -788,6 +793,7 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnoteId = null,
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
+                activeImageAlt = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -805,6 +811,34 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTitle = null,
             )
         }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun openImageAlt(alt: ImageAltText) {
+        uiState.update {
+            it.copy(
+                activeImageAlt = alt,
+                activeFootnoteId = null,
+                activeFootnotePage = 0,
+                activeFootnoteTotalPages = 1,
+                activeTableBlockIndex = null,
+                activeTableColPage = 0,
+                activeTableTotalColPages = 1,
+                activeTableRowPage = 0,
+                activeTableTotalRowPages = 1,
+                activeTableTitle = null,
+                showOverlay = false,
+                showFormattingSheet = false,
+                confirmAction = ConfirmAction.NONE,
+                selectedLinkUrl = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissImageAlt() {
+        if (uiState.value.activeImageAlt == null) return
+        uiState.update { it.copy(activeImageAlt = null) }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
 
@@ -905,6 +939,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
                 footnoteReturnAnchor = anchor,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -934,6 +969,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -982,6 +1018,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -1043,6 +1080,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageAlt = null,
             )
         }
     }
@@ -1335,6 +1373,7 @@ internal class ReaderDocumentOpenHelper(
                                     activeTableRowPage = 0,
                                     activeTableTotalRowPages = 1,
                                     activeTableTitle = null,
+                                    activeImageAlt = null,
                                     footnoteReturnAnchor = null,
                                 )
                             }

@@ -54,6 +54,7 @@ import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -1557,6 +1558,12 @@ class ReaderViewModel(
     fun dismissTableViewer() =
         documentOpenHelper.dismissTableViewer()
 
+    fun openImageAlt(alt: ImageAltText) =
+        documentOpenHelper.openImageAlt(alt)
+
+    fun dismissImageAlt() =
+        documentOpenHelper.dismissImageAlt()
+
     fun setActiveTableColPage(page: Int) =
         documentOpenHelper.setActiveTableColPage(page)
 
@@ -1936,6 +1943,7 @@ class ReaderViewModel(
             }
             is AppRoute.Reader -> {
                 when {
+                    state.activeImageAlt != null -> dismissImageAlt()
                     state.activeFootnoteId != null -> dismissFootnote()
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
                     state.activeTableBlockIndex != null -> dismissTableViewer()
@@ -1962,6 +1970,7 @@ class ReaderViewModel(
             }
             is AppRoute.Reader -> {
                 when {
+                    state.activeImageAlt != null -> dismissImageAlt()
                     state.activeFootnoteId != null -> {
                         if (state.activeFootnoteTotalPages > 1) {
                             setActiveFootnotePage(state.activeFootnotePage - 1)
@@ -2003,6 +2012,7 @@ class ReaderViewModel(
             }
             is AppRoute.Reader -> {
                 when {
+                    state.activeImageAlt != null -> dismissImageAlt()
                     state.activeFootnoteId != null -> {
                         if (state.activeFootnoteTotalPages > 1) {
                             setActiveFootnotePage(state.activeFootnotePage + 1)
@@ -2174,6 +2184,7 @@ class ReaderViewModel(
                     activeTableRowPage = 0,
                     activeTableTotalRowPages = 1,
                     activeTableTitle = null,
+                    activeImageAlt = null,
                 )
             }
             sessionController.notifyReaderVisibilityChanged(_uiState.value)

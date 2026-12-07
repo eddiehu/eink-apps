@@ -15,11 +15,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -480,13 +484,17 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    fun `ReaderImageAltBox isolates reading scale from uiFontScalePercent`() {
+    fun `ReaderImageAltBox isolates reading scale from uiFontScalePercent, consumes inside taps, scrolls long text, and dismisses on scrim tap`() {
         var dismissed = 0
+        val longPrimary = (1..30).joinToString("\n") { idx ->
+            "Line $idx explaining a subtle detail inside the comic panel."
+        } + "\nEND_MARKER"
+
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 ReaderImageAltBox(
                     imageAlt = ImageAltText(
-                        primary = "Primary hover caption",
+                        primary = longPrimary,
                         secondary = "Secondary alt text",
                     ),
                     formatting = ReaderFormatting(fontSizeSp = 18),
@@ -498,9 +506,32 @@ class ReaderUiInteractionTest {
         }
 
         composeRule.onNodeWithText("Alt text").assertIsDisplayed()
-        composeRule.onNodeWithText("Primary hover caption").assertIsDisplayed()
+        composeRule.onNodeWithText("Secondary alt text", useUnmergedTree = true).assertExists()
+
+        // 1. Tapping inside the card body does NOT dismiss
+        composeRule.onNodeWithText("Alt text").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, dismissed)
+
+        // 2. Long alt text scrolls vertically inside the body
+        val scrollableNode = composeRule.onNode(hasScrollAction())
+        val initialRange = scrollableNode.fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("Expected scrollable maxValue > 0, got ${initialRange.maxValue()}", initialRange.maxValue() > 0f)
+        assertEquals(0f, initialRange.value(), 0.01f)
+        scrollableNode.performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        val afterScroll = scrollableNode.fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        assertTrue("Expected vertical scroll > 0 on long alt text, got $afterScroll", afterScroll > 0f)
         composeRule.onNodeWithText("Secondary alt text").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Close alt text").performClick()
+
+        // 3. Tapping the outside scrim area (top of root, above card) dismisses the box
+        composeRule.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(centerX, 20f))
+        }
+        composeRule.waitForIdle()
         assertEquals(1, dismissed)
     }
 }

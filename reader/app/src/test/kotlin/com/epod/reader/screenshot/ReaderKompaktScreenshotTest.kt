@@ -446,6 +446,28 @@ class ReaderKompaktScreenshotTest {
         ReaderImageAltBoxTonalSepiaKompaktPreview()
     }
 
+    @Test
+    fun readerImageAltBox_einkDay_140Scale() = captureFullScreen {
+        EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                ReaderImageAltBox(
+                    imageAlt = ImageAltText(
+                        primary = "Actually, the orbital mechanics diagram uses logarithmic scale.",
+                        secondary = "Orbital velocity chart",
+                    ),
+                    formatting = ReaderFormatting(),
+                    readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+                    userFonts = emptyList(),
+                    onDismiss = {},
+                )
+            }
+        }
+    }
+
     @Composable
     private fun RenderImageAltBadgePreview(
         nightMode: Boolean,
