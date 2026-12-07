@@ -54,6 +54,7 @@ import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.PodcastsHomeTab
@@ -104,6 +105,7 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
+    pinnedBarModifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
     var feedPage by remember { mutableIntStateOf(0) }
@@ -294,6 +296,7 @@ fun QueueScreen(
                     )
                 },
             ) { chromePadding, visibleTopBarBottomPx ->
+                val animationsEnabled = LocalEInkAnimationsEnabled.current
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -302,7 +305,7 @@ fun QueueScreen(
                                 Modifier
                             } else {
                                 Modifier.eInkVerticalSwipe(
-                                    onSwipeUp = if (nowPlaying != null) onOpenNowPlaying else null,
+                                    onSwipeUp = if (nowPlaying != null && !animationsEnabled) onOpenNowPlaying else null,
                                     onSwipeDown = {
                                         if (!nonEInkMode) {
                                             toastMessage = "Refreshing…"
@@ -475,6 +478,7 @@ fun QueueScreen(
                     horizontalPadding = rowHorizPadDp,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
+                    modifier = pinnedBarModifier,
                 )
             }
 

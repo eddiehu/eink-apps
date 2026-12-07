@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,13 +23,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -53,6 +60,7 @@ import com.epod.eink.ui.components.eInkDirectionalSwipe
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
@@ -86,6 +94,8 @@ fun NowPlayingScreen(
     onCancelMarkPlayed: () -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    enableDiscreteSwipes: Boolean = !LocalEInkAnimationsEnabled.current,
+    onSeekInteractionChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
 
@@ -141,6 +151,7 @@ fun NowPlayingScreen(
                 onMarkPlayedClicked = onMarkPlayedClicked,
                 onConfirmMarkPlayed = onConfirmMarkPlayed,
                 onCancelMarkPlayed = onCancelMarkPlayed,
+                enableDiscreteSwipes = enableDiscreteSwipes,
             )
 
             val statusOverride = when {
@@ -203,6 +214,7 @@ fun NowPlayingScreen(
                     onOpenDescription = onOpenDescription,
                     onPreviousChapter = onPreviousChapter,
                     onNextChapter = onNextChapter,
+                    enableDiscreteSwipes = enableDiscreteSwipes,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -216,6 +228,7 @@ fun NowPlayingScreen(
                     rightSlotWidthDp = rightSlotWidthDp,
                     enabled = hasEpisode && durationMs > 0L,
                     onSeekTo = onSeekTo,
+                    onSeekInteractionChanged = onSeekInteractionChanged,
                     modifier = Modifier
                         .padding(horizontal = expandedOuterPadDp)
                         .widthIn(max = 520.dp),
@@ -274,6 +287,7 @@ private fun NowPlayingSeekRow(
     rightSlotWidthDp: Dp,
     enabled: Boolean,
     onSeekTo: (Long) -> Unit,
+    onSeekInteractionChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -286,10 +300,48 @@ private fun NowPlayingSeekRow(
             fontFeatureSettings = "tnum",
         )
     }
+    val latestOnSeekInteractionChanged by rememberUpdatedState(onSeekInteractionChanged)
+    val pagerLockoutModifier = if (onSeekInteractionChanged != null) {
+        Modifier
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    latestOnSeekInteractionChanged?.invoke(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    } finally {
+                        latestOnSeekInteractionChanged?.invoke(false)
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        if (!change.isConsumed && abs(delta.x) > abs(delta.y)) {
+                            change.consume()
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(pagerLockoutModifier)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -333,6 +385,7 @@ private fun NowPlayingTopBar(
     onMarkPlayedClicked: () -> Unit,
     onConfirmMarkPlayed: () -> Unit,
     onCancelMarkPlayed: () -> Unit,
+    enableDiscreteSwipes: Boolean = true,
 ) {
     val colors = EInkTheme.colors
     val compactLabelStyle = EInkTypography.caption.copy(
@@ -347,11 +400,17 @@ private fun NowPlayingTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.background)
-            .eInkDirectionalSwipe(
-                verticalThreshold = 36.dp,
-                onSwipeDown = if (isDefaultMode) onOpenQueue else null,
-                onSwipeLeft = if (isDefaultMode && hasEpisode) onOpenDescription else null,
-                onSwipeRight = if (isDefaultMode && hasEpisode) onOpenChapters else null,
+            .then(
+                if (enableDiscreteSwipes) {
+                    Modifier.eInkDirectionalSwipe(
+                        verticalThreshold = 36.dp,
+                        onSwipeDown = if (isDefaultMode) onOpenQueue else null,
+                        onSwipeLeft = if (isDefaultMode && hasEpisode) onOpenDescription else null,
+                        onSwipeRight = if (isDefaultMode && hasEpisode) onOpenChapters else null,
+                    )
+                } else {
+                    Modifier
+                },
             ),
     ) {
         val wrapSpeedStrip = shouldWrapSpeedStrip(
@@ -532,6 +591,7 @@ private fun ArtworkAndMetadataSection(
     onOpenDescription: () -> Unit,
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
+    enableDiscreteSwipes: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -540,10 +600,16 @@ private fun ArtworkAndMetadataSection(
 
     // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
-        modifier = modifier.eInkDirectionalSwipe(
-            onSwipeDown = onOpenQueue,
-            onSwipeLeft = if (hasEpisode) onOpenDescription else null,
-            onSwipeRight = if (hasEpisode) onOpenChapters else null,
+        modifier = modifier.then(
+            if (enableDiscreteSwipes) {
+                Modifier.eInkDirectionalSwipe(
+                    onSwipeDown = onOpenQueue,
+                    onSwipeLeft = if (hasEpisode) onOpenDescription else null,
+                    onSwipeRight = if (hasEpisode) onOpenChapters else null,
+                )
+            } else {
+                Modifier
+            },
         ),
         content = {
             // Child 0: Metadata block (eyebrow + 1-2 line episode title or active chapter title with chevrons)

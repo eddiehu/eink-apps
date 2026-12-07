@@ -6,14 +6,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +53,7 @@ import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.ShowNotesBlock
 import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.ui.NotesChaptersUiState
@@ -66,6 +72,8 @@ fun DescriptionScreen(
     onTimestampClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    nonEInkMode: Boolean = false,
+    enableDiscreteSwipes: Boolean = !LocalEInkAnimationsEnabled.current,
 ) {
     val colors = EInkTheme.colors
     var notesPage by remember(notesState.episodeUuid) { mutableIntStateOf(0) }
@@ -94,15 +102,22 @@ fun DescriptionScreen(
                 title = "Description",
                 collapseContentDescription = "Collapse Description to Up Next",
                 onCollapse = onCollapseToQueue,
-                onSwipeRight = onSwipeToNowPlaying,
+                onSwipeRight = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
                 horizontalPadding = topBarHorizPadDp,
+                enableSwipeGestures = enableDiscreteSwipes,
             )
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
+                    .then(
+                        if (enableDiscreteSwipes) {
+                            Modifier.eInkVerticalSwipe(onSwipeDown = onCollapseToQueue)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 DescriptionContent(
                     notesState = notesState,
@@ -110,6 +125,8 @@ fun DescriptionScreen(
                     episodeTitle = resolvedEpisodeTitle,
                     currentPage = notesPage,
                     horizontalPadding = rowHorizPadDp,
+                    nonEInkMode = nonEInkMode,
+                    enableDiscreteSwipes = enableDiscreteSwipes,
                     onPageChange = { notesPage = it },
                     onSwipeToNowPlaying = onSwipeToNowPlaying,
                     onTimestampClick = onTimestampClick,
@@ -127,6 +144,8 @@ private fun DescriptionContent(
     episodeTitle: String,
     currentPage: Int,
     horizontalPadding: Dp,
+    nonEInkMode: Boolean,
+    enableDiscreteSwipes: Boolean,
     onPageChange: (Int) -> Unit,
     onSwipeToNowPlaying: () -> Unit,
     onTimestampClick: (Long) -> Unit,
@@ -143,7 +162,13 @@ private fun DescriptionContent(
             "No description available for this episode."
         }
         Box(
-            modifier = modifier.eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying),
+            modifier = modifier.then(
+                if (enableDiscreteSwipes) {
+                    Modifier.eInkHorizontalSwipe(onSwipeRight = onSwipeToNowPlaying)
+                } else {
+                    Modifier
+                },
+            ),
             contentAlignment = Alignment.TopCenter,
         ) {
             Column(
@@ -176,19 +201,65 @@ private fun DescriptionContent(
         return
     }
 
+    val headingStyle = EInkTypography.heading.copy(color = colors.ink)
+    val bodyStyle = EInkTypography.body.copy(color = colors.ink)
+
+    if (nonEInkMode) {
+        val listState = rememberLazyListState()
+        LaunchedEffect(notesState.episodeUuid) {
+            listState.scrollToItem(0)
+        }
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier.fillMaxSize(),
+        ) {
+            if (hasEpisodeHeader) {
+                item(key = "__description_header__") {
+                    DescriptionEpisodeHeader(
+                        podcastTitle = podcastTitle,
+                        episodeTitle = episodeTitle,
+                        modifier = Modifier
+                            .padding(horizontal = horizontalPadding)
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth(),
+                    )
+                }
+            }
+            itemsIndexed(
+                items = blocks,
+                key = { idx, _ -> idx },
+            ) { _, block ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = horizontalPadding)
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth(),
+                ) {
+                    ShowNotesBlockText(
+                        block = block,
+                        style = if (block.isHeading) headingStyle else bodyStyle,
+                        onTimestampClick = onTimestampClick,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     val density = LocalDensity.current
     val sectionLabelStyle = EInkTypography.sectionLabel
     val episodeTitleStyle = EInkTypography.episodeTitle
-    val headingStyle = EInkTypography.heading.copy(color = colors.ink)
-    val bodyStyle = EInkTypography.body.copy(color = colors.ink)
 
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
         contentKey = listOf(blocks, podcastTitle, episodeTitle, sectionLabelStyle, episodeTitleStyle, headingStyle, bodyStyle, horizontalPadding),
-        onSwipePastStart = onSwipeToNowPlaying,
+        onSwipePastStart = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val innerWidthDp = (availableWidth - horizontalPadding * 2)
                 .coerceAtMost(680.dp)

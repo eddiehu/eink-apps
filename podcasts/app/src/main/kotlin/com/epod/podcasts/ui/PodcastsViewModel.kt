@@ -647,6 +647,17 @@ class PodcastsViewModel(
         ensureNotesAndChaptersLoaded(targetEpisode)
     }
 
+    fun preloadNotesAndChaptersForActiveEpisode() {
+        val targetEpisode = currentActiveEpisode() ?: return
+        ensureNotesAndChaptersLoaded(targetEpisode)
+    }
+
+    fun resetTopBarMode() {
+        if (_topBarMode.value != NowPlayingTopBarMode.Default) {
+            _topBarMode.value = NowPlayingTopBarMode.Default
+        }
+    }
+
     private fun ensureNotesAndChaptersLoaded(episode: QueuedEpisodeEntity) {
         val current = _notesState.value
         if (current.episodeUuid != episode.uuid || (!current.isLoading && current.hasTransientFailure)) {
