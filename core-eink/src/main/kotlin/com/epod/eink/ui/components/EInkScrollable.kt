@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
@@ -526,8 +527,9 @@ private fun NearEndPaginationEffect(
 }
 
 /**
- * Reusable zero-animation scrollable list with optional 1.dp dividers, pull-to-refresh,
- * debounced near-end pagination callback, and optional footer item.
+ * Reusable scrollable list with optional 1.dp dividers, pull-to-refresh,
+ * debounced near-end pagination callback, optional item placement animations in Non-E-Ink mode,
+ * and optional footer item.
  */
 @Composable
 fun <T> EInkScrollableList(
@@ -536,6 +538,7 @@ fun <T> EInkScrollableList(
     state: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues = PaddingValues(0.dp),
     showDividers: Boolean = true,
+    animateItems: Boolean = false,
     key: ((index: Int, item: T) -> Any)? = null,
     onPullToRefresh: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
@@ -546,6 +549,7 @@ fun <T> EInkScrollableList(
     footerContent: (@Composable () -> Unit)? = null,
     itemContent: @Composable (index: Int, item: T) -> Unit,
 ) {
+    val shouldAnimateItems = animateItems && LocalEInkAnimationsEnabled.current
     NearEndPaginationEffect(
         scrollStateKey = state,
         itemCount = items.size,
@@ -570,7 +574,11 @@ fun <T> EInkScrollableList(
                 items = items,
                 key = key,
             ) { index, item ->
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (shouldAnimateItems) Modifier.animateItem() else Modifier),
+                ) {
                     if (showDividers && index > 0) {
                         EInkDivider(thickness = 1.dp)
                     }

@@ -1,7 +1,7 @@
 # Reader (`com.epod.reader`)
 
 ## Map (`reader/app/src/`)
-- `:core-eink`: `EInkTheme,EInkPrimitives,EInkInlineActionRow,EInkResponsivePadding,EInkSettingsScaffold,KompaktPreview,MonochromeArtworkCache` (`core-eink/AGENTS.md`)
+- `:core-eink`: `EInkTheme,EInkPrimitives,EInkInlineActionRow,EInkSwipeActionRow,EInkResponsivePadding,EInkSettingsScaffold,KompaktPreview,MonochromeArtworkCache` (`core-eink/AGENTS.md`)
 - `:reader-backends`: `AccountStore,BackendRegistry,Feed/Later/BooksBackend,AssetDownloader,StrictTransportGuardInterceptor`, Readwise/Feedbin/GReader (`reader/backends/AGENTS.md`)
 - Root: `baseline-prof.txt,ReaderApplication,AppContainer,MainActivity`
 - `data/`: `AndroidCredentialKeyValueStore,AndroidLegacyReadwiseMigrationSource,ReaderDatabase,BookLibraryModels,BookLibraryOrganizer,SyncCoordinator,SyncCacheAndAutoDownloadHelper,SyncMutationDelegate,SyncHistoryPaginationHelper,RssFeedOfflineBackfillDelegate,RssUnseenHtmlSlotTracker,CatalogReconciler,SyncOutboxProcessor,CacheFailureMarkers,ContentDownloadManager,ArticleInlineImageDownloader,FeedImageCachePolicy,BookEpubAndSeriesDownloader,ReadingPaceTracker,ReadingSessionTracker,MonochromeArtworkRepository,FaviconKeyResolver,IcoDecoder,FaviconImageTranscoder,FaviconCacheRepository,AppPreferences,FeedSyncJobService`
@@ -22,4 +22,4 @@
 ## UI
 - **Pace/Sessions**:Later/Books EWMA(400..4k,2.5..180s,120ch;Feed=Later).JSON(3m/10m/<60s);`anchoredProgress`(`footnoteReturnAnchor` locks),15s SQLite,defer Home.
 - **Start/Keys**:Splash->VM+`reportFullyDrawn`,Autofill(`connectSourceAuthCommitSeq`).Cutout(+6/4dp,`readerOverlayTopInset`);Vol `isPaginated`(!Non-E-Ink Toc,+Footnote/Table);Back:footnote/link/table->sheets->returnAnchor.
-- **UI**:680dp Main/TOC,600dp Settings/Accts,36dp gutter,2-4col Books.`EInkPushNavigationHost`+`resolveReaderPushParent`(swipe-back unless paginated Reader;Home SeriesStack).`Toc` Non-E-Ink:`EInkAnimatedBottomSheet`+scrollable `LazyColumn`+`isImmersiveReader`.Home:Onboard,SyncBanners,ArticleRowPage/Scroll,FaviconBadge,Continue,Sort/Details sheets,`EInkToastHost`.Reader:CollapsibleChrome,TopBar,`findPageTapHit`,FootnoteBox/ReturnPill(exit-gated),LinkSheet,TableViewer(`EInkAnimatedFullScreenModal`),FormattingSheet(transparent scrim),Settings.
+- **UI**:680dp Main/TOC,600dp Settings/Accts,36dp gutter,2-4col Books.`EInkPushNavigationHost`+`resolveReaderPushParent`(swipe-back unless paginated Reader;Home SeriesStack).`Toc` Non-E-Ink:`EInkAnimatedBottomSheet`+scrollable `LazyColumn`+`isImmersiveReader`.Home:Onboard,SyncBanners,ArticleRowPage/Scroll(`EInkSwipeActionRow`+`animateItems` Feed/Later/Archive in Non-E-Ink;Books details only),FaviconBadge,Continue,Sort/Details sheets,`EInkToastHost`.Reader:CollapsibleChrome,TopBar,`findPageTapHit`,FootnoteBox/ReturnPill(exit-gated),LinkSheet,TableViewer(`EInkAnimatedFullScreenModal`),FormattingSheet(transparent scrim),Settings.

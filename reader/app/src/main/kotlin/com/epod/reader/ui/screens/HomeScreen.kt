@@ -822,6 +822,7 @@ fun HomeScreen(
                                                     items = activeFeedItems,
                                                     state = listState,
                                                     contentPadding = chromePadding,
+                                                    animateItems = true,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = {
                                                         inlineActionState.dismiss()
@@ -835,9 +836,8 @@ fun HomeScreen(
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
                                                     val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
-                                                    val inlineActions = remember(doc, isEffectivelySeen) {
-                                                        buildFeedInlineActions(
-                                                            doc = doc,
+                                                    val swipeActions = remember(doc, isEffectivelySeen) {
+                                                        buildFeedSwipeActions(
                                                             isEffectivelySeen = isEffectivelySeen,
                                                             onToggleSeen = { latestOnToggleFeedSeen(doc) },
                                                             onSaveToLater = { latestOnSaveFeedToLater(doc) },
@@ -862,8 +862,7 @@ fun HomeScreen(
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
                                                         onOpenDocument = onOpenDocClick,
-                                                        inlineActionState = inlineActionState,
-                                                        inlineActions = inlineActions,
+                                                        swipeActions = swipeActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -956,6 +955,7 @@ fun HomeScreen(
                                                     items = activeArticles,
                                                     state = listState,
                                                     contentPadding = chromePadding,
+                                                    animateItems = true,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = {
                                                         inlineActionState.dismiss()
@@ -967,12 +967,12 @@ fun HomeScreen(
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
-                                                    val inlineActions = remember(
+                                                    val swipeActions = remember(
                                                         doc,
                                                         laterCapabilities.supportsArchive,
                                                         laterCapabilities.supportsFavorites,
                                                     ) {
-                                                        buildLaterInlineActions(
+                                                        buildLaterSwipeActions(
                                                             doc = doc,
                                                             supportsArchive = laterCapabilities.supportsArchive,
                                                             supportsFavorites = laterCapabilities.supportsFavorites,
@@ -1001,8 +1001,7 @@ fun HomeScreen(
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
                                                         onOpenDocument = onOpenDocClick,
-                                                        inlineActionState = inlineActionState,
-                                                        inlineActions = inlineActions,
+                                                        swipeActions = swipeActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }

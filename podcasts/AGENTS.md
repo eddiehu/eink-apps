@@ -1,7 +1,7 @@
 # Podcasts (`com.epod.podcasts`)
 
 ## Map (`podcasts/app/src/`)
-- `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkBottomTabBar`, `EInkInlineActionRow`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
+- `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkBottomTabBar`, `EInkInlineActionRow`, `EInkSwipeActionRow`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
 - Root (`main/`): `baseline-prof.txt`, `PodcastsApplication`, `AppContainer`, `MainActivity`.
 - `api/`: `AuthStore`, `AuthInterceptorAndAuthenticator`, `HostGuardUtils`, `PocketCastsApiClient`, `PocketCastsModels`, `PodcastsTransportGuardInterceptor`.
 - `data/`: `PodcastsDatabase`, `PodcastsEntities`, `PodcastLocalStore`, `SyncCoordinator`, `UpNextReconciler`, `PodcastFeedSyncHelper`, `EpisodeDownloadManager`, `ChapterExtractor`, `BinaryMediaChapterParser`, `ChapterTextDecoding`, `ShowNotesParser`, `MonochromeArtworkRepository`, `AppPreferences`.
@@ -23,5 +23,5 @@
 - **Downloads & Chapters (`EpisodeDownloadManager`, `ChapterExtractor`)**: Sequential `filesDir/episodes/{uuid}.audio` (.part+Range, 416 resets, 1.5/2 GB cap, 512 MB floor, 25% DB updates), scans chapters+`onEpisodeDownloaded`. Tiers: JSON->`BinaryMediaChapterParser`->`ShowNotesParser`(`ChapterTextDecoding`).
 
 ## Navigation & Artwork
-- **Nav & Home Tabs**: `MainActivity` (`EInkPushNavigationHost`: `Login` root, `Settings(returnTo)`->`sanitizePodcastsReturnRoute`, `UiFontPicker`/`DevSettings`->`Settings`; Non-E-Ink mounts `QueueScreen` under `PodcastPlayerSheet` 3-pane `HorizontalPager` w/ 3-dot indicator, seek-bar lockout, scrollable `Chapters`/`Description`), `QueueScreen` (`Feed`|`Up Next`, `EInkBottomTabBar`, `EInkInlineActionRow`, `EInkToastHost`, PTR `isSyncing`, `lockExpanded`, 5 rows/p, `680.dp`, `shouldUseExpandedMiniPlayerBar`), `NowPlayingScreen` (`520.dp`).
-- **Settings & Art (`SettingsScreen`, `MonochromeArtworkRepository`)**: `EInkSettingsScaffold` (8 aliases, `UiFontPicker`, `FONT FOLDER`), `MonochromeArtworkCache` (`.v2.png`/`.color.png`, `artworkGeneration`, `podcastArtworkJpegUrl` 400.jpg fallback, `getMediaMetadataArtworkBytes` <=256KB, reconnect/sync retries).
+- **Nav & Home Tabs**: `MainActivity` (`EInkPushNavigationHost`:`Login` root,`Settings(returnTo)`->`sanitizePodcastsReturnRoute`,`UiFontPicker`/`DevSettings`->`Settings`;Non-E-Ink mounts `QueueScreen` under `PodcastPlayerSheet` 3-pane `HorizontalPager`,3-dot indicator,seek lockout,scrollable `Chapters`/`Description`),`QueueScreen`(`Feed`|`Up Next`,`EInkBottomTabBar`,E-Ink `EInkInlineActionRow`,Non-E-Ink `EInkSwipeActionRow`+`animateItems`,`EInkToastHost`,PTR `isSyncing`,5 rows/p,`680.dp`,`shouldUseExpandedMiniPlayerBar`),`NowPlayingScreen`(`520.dp`).
+- **Settings & Art (`SettingsScreen`, `MonochromeArtworkRepository`)**: `EInkSettingsScaffold`(8 aliases,`UiFontPicker`,`FONT FOLDER`),`MonochromeArtworkCache`(`.v2.png`/`.color.png`,`artworkGeneration`,`podcastArtworkJpegUrl` 400.jpg fallback,`getMediaMetadataArtworkBytes` <=256KB,reconnect/sync retries).

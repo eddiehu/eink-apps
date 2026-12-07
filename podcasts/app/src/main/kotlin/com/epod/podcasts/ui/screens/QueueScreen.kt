@@ -36,9 +36,10 @@ import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkInlineAction
-import com.epod.eink.ui.components.EInkInlineActionRow
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkScrollableList
+import com.epod.eink.ui.components.EInkSwipeActionRow
+import com.epod.eink.ui.components.EInkSwipeActionSpec
 import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
@@ -343,21 +344,21 @@ fun QueueScreen(
                                     itemKey = { it.uuid },
                                     actionsFor = { episode ->
                                         remember(episode, onPlayFeedNext, onPlayFeedLast) {
-                                            listOf(
-                                                EInkInlineAction(
-                                                    id = "play_next",
-                                                    label = "Play Next",
-                                                    tone = EInkButtonTone.NEUTRAL,
-                                                    icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
-                                                    onClick = { onPlayFeedNext(episode) },
-                                                ),
-                                                EInkInlineAction(
-                                                    id = "play_last",
-                                                    label = "Play Last",
-                                                    tone = EInkButtonTone.NEUTRAL,
-                                                    icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
-                                                    onClick = { onPlayFeedLast(episode) },
-                                                ),
+                                            buildFeedEpisodeActions(
+                                                onPlayNext = { onPlayFeedNext(episode) },
+                                                onPlayLast = { onPlayFeedLast(episode) },
+                                            )
+                                        }
+                                    },
+                                    swipeActionsFor = { episode ->
+                                        remember(episode, onPlayFeedNext, onPlayFeedLast) {
+                                            val actions = buildFeedEpisodeActions(
+                                                onPlayNext = { onPlayFeedNext(episode) },
+                                                onPlayLast = { onPlayFeedLast(episode) },
+                                            )
+                                            EInkSwipeActionSpec(
+                                                startPrimary = actions[0],
+                                                startSecondary = actions[1],
                                             )
                                         }
                                     },
@@ -407,28 +408,29 @@ fun QueueScreen(
                                             onPlayUpNextLast,
                                             onRemoveFromUpNext,
                                         ) {
-                                            listOf(
-                                                EInkInlineAction(
-                                                    id = "play_next",
-                                                    label = "Play Next",
-                                                    tone = EInkButtonTone.NEUTRAL,
-                                                    icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
-                                                    onClick = { onPlayUpNextNext(episode) },
-                                                ),
-                                                EInkInlineAction(
-                                                    id = "play_last",
-                                                    label = "Play Last",
-                                                    tone = EInkButtonTone.NEUTRAL,
-                                                    icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
-                                                    onClick = { onPlayUpNextLast(episode) },
-                                                ),
-                                                EInkInlineAction(
-                                                    id = "remove",
-                                                    label = "Remove",
-                                                    tone = EInkButtonTone.DESTRUCTIVE,
-                                                    icon = { color, mod -> TrashGlyph(color = color, modifier = mod) },
-                                                    onClick = { onRemoveFromUpNext(episode) },
-                                                ),
+                                            buildUpNextEpisodeActions(
+                                                onPlayNext = { onPlayUpNextNext(episode) },
+                                                onPlayLast = { onPlayUpNextLast(episode) },
+                                                onRemove = { onRemoveFromUpNext(episode) },
+                                            )
+                                        }
+                                    },
+                                    swipeActionsFor = { episode ->
+                                        remember(
+                                            episode,
+                                            onPlayUpNextNext,
+                                            onPlayUpNextLast,
+                                            onRemoveFromUpNext,
+                                        ) {
+                                            val actions = buildUpNextEpisodeActions(
+                                                onPlayNext = { onPlayUpNextNext(episode) },
+                                                onPlayLast = { onPlayUpNextLast(episode) },
+                                                onRemove = { onRemoveFromUpNext(episode) },
+                                            )
+                                            EInkSwipeActionSpec(
+                                                startPrimary = actions[0],
+                                                startSecondary = actions[1],
+                                                endPrimary = actions[2],
                                             )
                                         }
                                     },
@@ -494,6 +496,41 @@ fun QueueScreen(
     }
 }
 
+private fun buildFeedEpisodeActions(
+    onPlayNext: () -> Unit,
+    onPlayLast: () -> Unit,
+): List<EInkInlineAction> = listOf(
+    EInkInlineAction(
+        id = "play_next",
+        label = "Play Next",
+        tone = EInkButtonTone.NEUTRAL,
+        icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
+        onClick = onPlayNext,
+    ),
+    EInkInlineAction(
+        id = "play_last",
+        label = "Play Last",
+        tone = EInkButtonTone.NEUTRAL,
+        icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
+        onClick = onPlayLast,
+    ),
+)
+
+private fun buildUpNextEpisodeActions(
+    onPlayNext: () -> Unit,
+    onPlayLast: () -> Unit,
+    onRemove: () -> Unit,
+): List<EInkInlineAction> = buildFeedEpisodeActions(
+    onPlayNext = onPlayNext,
+    onPlayLast = onPlayLast,
+) + EInkInlineAction(
+    id = "remove",
+    label = "Remove",
+    tone = EInkButtonTone.DESTRUCTIVE,
+    icon = { color, mod -> TrashGlyph(color = color, modifier = mod) },
+    onClick = onRemove,
+)
+
 @Composable
 private fun <T> HomeEpisodeTabList(
     items: List<T>,
@@ -509,6 +546,7 @@ private fun <T> HomeEpisodeTabList(
     onSyncNow: () -> Unit,
     itemKey: (T) -> Any,
     actionsFor: @Composable (T) -> List<EInkInlineAction>,
+    swipeActionsFor: @Composable (T) -> EInkSwipeActionSpec,
     onClickItem: (T) -> Unit,
     rowContent: @Composable (
         item: T,
@@ -524,18 +562,17 @@ private fun <T> HomeEpisodeTabList(
             items = items,
             state = listState,
             contentPadding = chromePadding,
+            animateItems = true,
             key = { _, item -> itemKey(item) },
             onPullToRefresh = onSyncNow,
             isRefreshing = isRefreshing,
             refreshBarTopOffsetPx = visibleTopBarBottomPx,
             modifier = Modifier.fillMaxSize(),
         ) { index, item ->
-            val actions = actionsFor(item)
+            val swipeActions = swipeActionsFor(item)
             val onClick = remember(item, onClickItem) { { onClickItem(item) } }
-            EInkInlineActionRow(
-                itemKey = itemKey(item),
-                state = inlineActionState,
-                actions = actions,
+            EInkSwipeActionRow(
+                actions = swipeActions,
                 onClick = onClick,
                 modifier = Modifier.fillMaxWidth(),
             ) {
