@@ -1,0 +1,326 @@
+package com.epod.eink.ui.components
+
+import android.app.Application
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
+import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
+import com.epod.eink.ui.theme.StrictEInkStyle
+import com.epod.eink.ui.theme.TonalNonEInkStyle
+import com.epod.eink.ui.theme.resolveEInkAnimationsEnabled
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
+class EInkMotionHostTest {
+
+    private val composeRule = createComposeRule()
+
+    @get:Rule
+    val ruleChain: RuleChain = RuleChain
+        .outerRule(ComponentActivityTestWatcher())
+        .around(composeRule)
+
+    @Test
+    fun `EInkStyle useAnimations and LocalEInkAnimationsEnabled resolve E-Ink vs Non-E-Ink and animator scale`() {
+        assertFalse(StrictEInkStyle.useAnimations)
+        assertTrue(TonalNonEInkStyle.useAnimations)
+        assertFalse(resolveEInkAnimationsEnabled(useAnimations = false, animatorDurationScale = 1f))
+        assertFalse(resolveEInkAnimationsEnabled(useAnimations = true, animatorDurationScale = 0f))
+        assertTrue(resolveEInkAnimationsEnabled(useAnimations = true, animatorDurationScale = 1f))
+
+        val context = RuntimeEnvironment.getApplication()
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        var nonEInkMode by mutableStateOf(false)
+        var observedAnimationsEnabled = true
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                observedAnimationsEnabled = LocalEInkAnimationsEnabled.current
+            }
+        }
+        composeRule.waitForIdle()
+        // E-Ink mode always resolves false regardless of system scale
+        assertFalse(observedAnimationsEnabled)
+
+        // Non-E-Ink with ANIMATOR_DURATION_SCALE=0 resolves false
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertFalse(observedAnimationsEnabled)
+
+        // With ANIMATOR_DURATION_SCALE=1 and fresh composition in Non-E-Ink, resolves true
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        nonEInkMode = false
+        composeRule.waitForIdle()
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertTrue(observedAnimationsEnabled)
+    }
+
+    @Test
+    fun `EInkPushNavigationHost zero background composition in E-Ink mode and Frame 1 settled in Non-E-Ink`() {
+        var route by mutableStateOf("child")
+        var nonEInkMode by mutableStateOf(false)
+        var rootCompositions = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = { route = "root" },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        rootCompositions++
+                        BasicText("Root Screen")
+                    } else {
+                        BasicText("Child Screen")
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, rootCompositions)
+        composeRule.onNodeWithText("Child Screen").assertIsDisplayed()
+
+        // Switching to Non-E-Ink while settled on "child" still composes Frame 1 settled without enter animation
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertEquals(0, rootCompositions)
+        composeRule.onNodeWithText("Child Screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkPushNavigationHost swipe-back commits past threshold, cancels below threshold, and yields to horizontal scroll`() {
+        var route by mutableStateOf("child")
+        var backCount = 0
+        var withHorizontalScroll by mutableStateOf(false)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = {
+                        backCount++
+                        route = "root"
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText("Root Screen")
+                        }
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            if (withHorizontalScroll) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    Box(modifier = Modifier.width(800.dp).height(200.dp)) {
+                                        BasicText("Wide Scrollable Content")
+                                    }
+                                }
+                            } else {
+                                BasicText("Child Screen")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Short drag below threshold should cancel and keep child active
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = 70f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, backCount)
+        assertEquals("child", route)
+
+        // Horizontal scroll child consumes pointer and prevents swipe-back even from scroll edge 0
+        withHorizontalScroll = true
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 250)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, backCount)
+        assertEquals("child", route)
+
+        // Full left-to-right swipe-back on non-scrolling child commits pop
+        withHorizontalScroll = false
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, backCount)
+        assertEquals("root", route)
+        composeRule.onNodeWithText("Root Screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkAnimatedBottomSheet supports swipe-down dismiss, transparent scrim passthrough, and Frame-1 settled`() {
+        var visible by mutableStateOf(true)
+        var dismissCount = 0
+        var backgroundClicks by mutableIntStateOf(0)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                            .align(Alignment.TopCenter)
+                            .eInkClickable { backgroundClicks++ },
+                    ) {
+                        BasicText("Background Action")
+                    }
+
+                    EInkAnimatedBottomSheet(
+                        visible = visible,
+                        onDismiss = {
+                            dismissCount++
+                            visible = false
+                        },
+                        scrimColor = Color.Transparent,
+                        dismissOnScrimTap = false,
+                        fullScreenOverlay = false,
+                        applyWindowInsets = false,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .background(Color.White)
+                                .padding(16.dp),
+                        ) {
+                            BasicText("Bottom Sheet Body")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Frame 1 starts settled and visible; background remains clickable with transparent scrim
+        composeRule.onNodeWithText("Bottom Sheet Body").assertIsDisplayed()
+        composeRule.onNodeWithText("Background Action").performClick()
+        assertEquals(1, backgroundClicks)
+
+        // Swipe down dismisses sheet
+        composeRule.onNodeWithText("Bottom Sheet Body").performTouchInput {
+            swipeDown(startY = 10f, endY = 160f, durationMillis = 120)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissCount)
+        assertFalse(visible)
+        composeRule.onNodeWithText("Bottom Sheet Body").assertDoesNotExist()
+    }
+
+    @Test
+    fun `EInkToastHost starts settled when non-null and retains text during exit animation`() {
+        var message by mutableStateOf<String?>("Initial Toast")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkToastHost(
+                        message = message,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+        }
+
+        // Settled immediately on Frame 1
+        composeRule.onNodeWithText("Initial Toast").assertIsDisplayed()
+
+        composeRule.mainClock.autoAdvance = false
+        message = null
+        composeRule.mainClock.advanceTimeByFrame()
+        // Retained during exit animation (~150ms)
+        composeRule.onNodeWithText("Initial Toast").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Initial Toast").assertDoesNotExist()
+    }
+
+    @Test
+    fun `EInkPickerHost animates in Non-E-Ink mode and dismisses on option selection`() {
+        var selected by mutableStateOf("One")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPickerHost {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        EInkDropdownSettingRow(
+                            pickerId = "anim_picker",
+                            title = "CHOICE",
+                            pickerTitle = "Choice",
+                            options = listOf("One", "Two", "Three"),
+                            selectedOption = selected,
+                            optionLabel = { it },
+                            onSelectOption = { selected = it },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("CHOICE: One").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Two").assertIsDisplayed()
+        composeRule.onNodeWithText("Two").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Two", selected)
+        composeRule.onNodeWithText("Three").assertDoesNotExist()
+    }
+}

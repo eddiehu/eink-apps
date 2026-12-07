@@ -37,6 +37,7 @@ import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
@@ -56,6 +57,8 @@ import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.EInkFormatters
+import com.epod.podcasts.ui.isPodcastsRootRoute
+import com.epod.podcasts.ui.resolvePodcastsPushParent
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.LoginScreen
@@ -279,7 +282,21 @@ private fun PodcastsAppShell(
                     mode = state.kompaktPreviewMode,
                     onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
                 ) {
-                when (val route = state.route) {
+                if (state.route == AppRoute.Login) {
+                    LoginScreen(
+                        loginState = state.loginState,
+                        onSignIn = viewModel::signIn,
+                        onInputChanged = viewModel::clearLoginError,
+                    )
+                } else {
+                EInkPushNavigationHost(
+                    currentKey = state.route,
+                    parentKey = ::resolvePodcastsPushParent,
+                    isRootKey = ::isPodcastsRootRoute,
+                    onBack = { viewModel.navigateBack() },
+                    modifier = Modifier.fillMaxSize(),
+                ) { route ->
+                when (route) {
                     AppRoute.Login -> {
                         LoginScreen(
                             loginState = state.loginState,
@@ -459,6 +476,8 @@ private fun PodcastsAppShell(
                             onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                         )
                     }
+                }
+                }
                 }
             }
             }

@@ -7,12 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,20 +59,31 @@ fun TocScreen(
     onSelectEntry: (TocEntry) -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    nonEInkMode: Boolean = EInkTheme.style.isTonal,
+    hostedInSheet: Boolean = false,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val density = LocalDensity.current
-    val fontScale = density.fontScale
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
     val activeTocIndex = remember(toc, parsedDocument, currentCharOffset) {
         resolveActiveTocIndex(toc, parsedDocument, currentCharOffset)
     }
 
-    BoxWithConstraints(
-        modifier = modifier
+    val rootModifier = if (hostedInSheet) {
+        modifier
+            .widthIn(max = 680.dp)
+            .fillMaxWidth()
+            .fillMaxHeight(0.86f)
+    } else {
+        modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.background)
+    }
+
+    BoxWithConstraints(
+        modifier = rootModifier,
     ) {
         val screenPadding = rememberResponsiveScreenPadding(
             viewportWidthDp = maxWidth,
@@ -77,7 +93,20 @@ fun TocScreen(
         val topBarHorizPadDp = screenPadding.topBarHorizontalDp
         val tocRowHorizPadDp = screenPadding.rowHorizontalDp
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        val columnModifier = if (hostedInSheet) {
+            Modifier
+                .fillMaxSize()
+                .background(if (style.isTonal) colors.surface else colors.background)
+        } else {
+            Modifier.fillMaxSize()
+        }
+
+        Column(
+            modifier = columnModifier,
+        ) {
+        if (hostedInSheet) {
+            EInkDivider(thickness = style.barDividerWidth)
+        }
         EInkTopBar(
             horizontalPadding = topBarHorizPadDp,
             leftContent = {
@@ -90,7 +119,7 @@ fun TocScreen(
                 )
             },
             rightContent = {
-                if (toc.isNotEmpty() && tocTotalPages > 1) {
+                if (!nonEInkMode && toc.isNotEmpty() && tocTotalPages > 1) {
                     val safePage = tocPage.coerceIn(0, tocTotalPages - 1)
                     EInkButton(
                         text = "${safePage + 1} / $tocTotalPages",
@@ -126,6 +155,38 @@ fun TocScreen(
                             textAlign = TextAlign.Center,
                         ),
                     )
+                }
+            } else if (nonEInkMode) {
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = activeTocIndex.coerceAtLeast(0),
+                )
+                LaunchedEffect(toc, activeTocIndex) {
+                    if (activeTocIndex in toc.indices) {
+                        val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == activeTocIndex }
+                        if (!isVisible) {
+                            listState.scrollToItem(activeTocIndex)
+                        }
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    itemsIndexed(
+                        items = toc,
+                        key = { idx, entry -> "${idx}_${entry.blockIndex}_${entry.charOffset}_${entry.title}" },
+                    ) { index, entry ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            TocEntryRow(
+                                entry = entry,
+                                index = index,
+                                isActive = index == activeTocIndex,
+                                horizontalPadding = tocRowHorizPadDp,
+                                onClick = { onSelectEntry(entry) },
+                            )
+                            EInkDivider(thickness = 1.dp)
+                        }
+                    }
                 }
             } else {
                 val rowTitleStyle = EInkTypography.rowTitle
@@ -179,44 +240,60 @@ fun TocScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         pageItems.forEach { indexed ->
                             val entry = indexed.value
-                            val isActive = indexed.index == activeTocIndex
-                            val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
-                            val rowColors = rememberEInkSelectionRowColors(selected = isActive)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 46.dp)
-                                    .background(rowColors.background)
-                                    .semantics { selected = isActive }
-                                    .eInkClickable(onClick = { onSelectEntry(entry) })
-                                    .padding(horizontal = tocRowHorizPadDp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .widthIn(max = 680.dp)
-                                        .fillMaxWidth()
-                                        .padding(start = indentDp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    BasicText(
-                                        text = entry.title.ifBlank { "Chapter ${indexed.index + 1}" },
-                                        style = EInkTypography.rowTitle.copy(
-                                            color = rowColors.foreground,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
+                            TocEntryRow(
+                                entry = entry,
+                                index = indexed.index,
+                                isActive = indexed.index == activeTocIndex,
+                                horizontalPadding = tocRowHorizPadDp,
+                                onClick = { onSelectEntry(entry) },
+                            )
                             EInkDivider(thickness = 1.dp)
                         }
                     }
                 }
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun TocEntryRow(
+    entry: TocEntry,
+    index: Int,
+    isActive: Boolean,
+    horizontalPadding: Dp,
+    onClick: () -> Unit,
+) {
+    val indentDp = (entry.depth.coerceIn(0, 3) * 12).dp
+    val rowColors = rememberEInkSelectionRowColors(selected = isActive)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .background(rowColors.background)
+            .semantics { selected = isActive }
+            .eInkClickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .padding(start = indentDp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = entry.title.ifBlank { "Chapter ${index + 1}" },
+                style = EInkTypography.rowTitle.copy(
+                    color = rowColors.foreground,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

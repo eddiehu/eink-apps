@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -102,19 +104,27 @@ fun FormattingSheet(
     onResetPublisherStyles: () -> Unit = {},
     fontPickerMaxSheetHeight: Dp? = null,
     modifier: Modifier = Modifier,
+    onSwipeDismissAllowedChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val pickerState = LocalEInkPickerState.current
+    val isRouteActive = LocalEInkRouteActive.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
     var showFontPicker by remember { mutableStateOf(false) }
     var showPublisherStyles by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
 
     LaunchedEffect(isBook) {
         if (!isBook) showPublisherStyles = false
     }
 
-    BackHandler(enabled = showFontPicker || (showPublisherStyles && isBook)) {
+    val isSubSheetOpen = showFontPicker || (showPublisherStyles && isBook)
+    SideEffect {
+        onSwipeDismissAllowedChanged?.invoke(!isSubSheetOpen && scrollState.value == 0)
+    }
+
+    BackHandler(enabled = isRouteActive && isSubSheetOpen) {
         if (showFontPicker) {
             showFontPicker = false
         } else {
@@ -156,7 +166,7 @@ fun FormattingSheet(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = horizontalCutoutInset),
                 contentAlignment = Alignment.Center,
             ) {

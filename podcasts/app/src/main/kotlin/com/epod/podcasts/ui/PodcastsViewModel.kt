@@ -86,6 +86,39 @@ sealed interface AppRoute {
     ) : AppRoute
 }
 
+internal fun sanitizePodcastsReturnRoute(route: AppRoute): AppRoute =
+    if (route is AppRoute.Settings ||
+        route is AppRoute.UiFontPicker ||
+        route is AppRoute.DevSettings ||
+        route == AppRoute.Login
+    ) {
+        AppRoute.Queue
+    } else {
+        route
+    }
+
+internal fun resolvePodcastsPushParent(route: AppRoute): AppRoute? = when (route) {
+    is AppRoute.Settings -> sanitizePodcastsReturnRoute(route.returnTo)
+    is AppRoute.UiFontPicker -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
+    is AppRoute.DevSettings -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
+    AppRoute.Login,
+    AppRoute.Queue,
+    AppRoute.NowPlaying,
+    is AppRoute.Chapters,
+    is AppRoute.Description -> null
+}
+
+internal fun isPodcastsRootRoute(route: AppRoute): Boolean = when (route) {
+    AppRoute.Login,
+    AppRoute.Queue,
+    AppRoute.NowPlaying,
+    is AppRoute.Chapters,
+    is AppRoute.Description -> true
+    is AppRoute.Settings,
+    is AppRoute.UiFontPicker,
+    is AppRoute.DevSettings -> false
+}
+
 data class LoginUiState(
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
@@ -578,15 +611,7 @@ class PodcastsViewModel(
     }
 
     private fun sanitizeReturnRoute(route: AppRoute): AppRoute =
-        if (route is AppRoute.Settings ||
-            route is AppRoute.UiFontPicker ||
-            route is AppRoute.DevSettings ||
-            route == AppRoute.Login
-        ) {
-            AppRoute.Queue
-        } else {
-            route
-        }
+        sanitizePodcastsReturnRoute(route)
 
     fun openSettings() {
         hasUserNavigated = true

@@ -248,7 +248,7 @@ fun EInkInlineActionRow(
             val hasBoundedHeight = constraints.hasBoundedHeight
             val colors = EInkTheme.colors
             val style = EInkTheme.style
-            BackHandler(enabled = true) { state.dismiss() }
+            BackHandler(enabled = LocalEInkRouteActive.current) { state.dismiss() }
 
             val density = LocalDensity.current
             val layoutDirection = LocalLayoutDirection.current

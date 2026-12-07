@@ -39,6 +39,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,9 +50,11 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkAnimatedBottomSheet
+import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkPickerHost
-import com.epod.eink.ui.components.EInkToastBanner
+import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
@@ -231,6 +234,14 @@ fun ReaderScreen(
         pageCount = paginatedDocument?.pageCount ?: 0,
         dualPane = effectiveDualPane,
     )
+
+    var isFormattingSheetMounted by remember { mutableStateOf(showFormattingSheet) }
+    var isFootnoteSheetMounted by remember { mutableStateOf(activeFootnote != null) }
+    var isTableModalMounted by remember { mutableStateOf(activeTableBlockIndex != null) }
+    var canSwipeDismissFormatting by remember { mutableStateOf(true) }
+    if (showFormattingSheet) isFormattingSheetMounted = true
+    if (activeFootnote != null) isFootnoteSheetMounted = true
+    if (activeTableBlockIndex != null) isTableModalMounted = true
 
     val pickerState = rememberEInkPickerState()
     LaunchedEffect(showOverlay) {
@@ -1232,8 +1243,10 @@ fun ReaderScreen(
                         isPaginated = isPaginated,
                         showTableViewer = activeTableBlockIndex != null,
                     )
-                    if (showMiddleDismissScrim) {
+                    if (showMiddleDismissScrim || isFormattingSheetMounted) {
                         val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
+                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
+                        val latestOnToggleFormattingSheet by rememberUpdatedState(onToggleFormattingSheet)
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1248,11 +1261,10 @@ fun ReaderScreen(
                             )
                             val maxSheetHeight = (maxHeight - minExposedHeightDp.dp).coerceAtLeast(140.dp)
 
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            if (showMiddleDismissScrim) {
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
+                                        .fillMaxSize()
                                         .pointerInput(Unit) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1277,44 +1289,63 @@ fun ReaderScreen(
                                             }
                                         },
                                 )
+                            }
 
-                                if (showFormattingSheet) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = maxSheetHeight)
-                                            .background(colors.surface)
-                                            .pointerInput(Unit) {
-                                                detectTapGestures { /* Consume overlay taps */ }
-                                            },
-                                    ) {
-                                        FormattingSheet(
-                                            formatting = formatting,
-                                            nightModeSetting = nightModeSetting,
-                                            nonEInkMode = nonEInkMode,
-                                            paginationEnabled = paginationEnabled,
-                                            supportsDualPane = supportsDualPane,
-                                            horizontalCutoutInset = symHorizontalCutoutDp,
-                                            readingFontSelection = readingFontSelection,
-                                            userFonts = userFonts,
-                                            readingTabDisplayName = readingTabDisplayName,
-                                            onSetReadingFontSelection = onSetReadingFontSelection,
-                                            onSetFontSizeSp = onSetFontSizeSp,
-                                            onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                                            onSetHorizontalMarginDp = onSetHorizontalMarginDp,
-                                            onSetVerticalMarginDp = onSetVerticalMarginDp,
-                                            onSetJustified = onSetJustified,
-                                            onSetDualPane = onSetDualPane,
-                                            onSetNightModeSetting = onSetNightModeSetting,
-                                            onSetPaginationEnabled = onSetPaginationEnabled,
-                                            isBook = doc?.isBook == true,
-                                            hasBookStyleOverride = hasBookStyleOverride,
-                                            onSetPublisherStyles = onSetPublisherStyles,
-                                            onResetPublisherStyles = onResetPublisherStyles,
-                                            fontPickerMaxSheetHeight = maxSheetHeight,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
+                            EInkAnimatedBottomSheet(
+                                visible = showFormattingSheet,
+                                onDismiss = {
+                                    if (latestShowFormattingSheet) {
+                                        latestOnToggleFormattingSheet()
                                     }
+                                },
+                                scrimColor = Color.Transparent,
+                                dismissOnScrimTap = false,
+                                swipeDismissEnabled = canSwipeDismissFormatting,
+                                canSwipeDismiss = { canSwipeDismissFormatting },
+                                fullScreenOverlay = false,
+                                applyWindowInsets = false,
+                                onMountedChanged = { isFormattingSheetMounted = it },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .heightIn(max = maxSheetHeight),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = maxSheetHeight)
+                                        .background(colors.surface)
+                                        .pointerInput(Unit) {
+                                            detectTapGestures { /* Consume overlay taps */ }
+                                        },
+                                ) {
+                                    FormattingSheet(
+                                        formatting = formatting,
+                                        nightModeSetting = nightModeSetting,
+                                        nonEInkMode = nonEInkMode,
+                                        paginationEnabled = paginationEnabled,
+                                        supportsDualPane = supportsDualPane,
+                                        horizontalCutoutInset = symHorizontalCutoutDp,
+                                        readingFontSelection = readingFontSelection,
+                                        userFonts = userFonts,
+                                        readingTabDisplayName = readingTabDisplayName,
+                                        onSetReadingFontSelection = onSetReadingFontSelection,
+                                        onSetFontSizeSp = onSetFontSizeSp,
+                                        onSetLineHeightMultiplier = onSetLineHeightMultiplier,
+                                        onSetHorizontalMarginDp = onSetHorizontalMarginDp,
+                                        onSetVerticalMarginDp = onSetVerticalMarginDp,
+                                        onSetJustified = onSetJustified,
+                                        onSetDualPane = onSetDualPane,
+                                        onSetNightModeSetting = onSetNightModeSetting,
+                                        onSetPaginationEnabled = onSetPaginationEnabled,
+                                        isBook = doc?.isBook == true,
+                                        hasBookStyleOverride = hasBookStyleOverride,
+                                        onSetPublisherStyles = onSetPublisherStyles,
+                                        onResetPublisherStyles = onResetPublisherStyles,
+                                        fontPickerMaxSheetHeight = maxSheetHeight,
+                                        onSwipeDismissAllowedChanged = { canSwipeDismissFormatting = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                 }
                             }
                         }
@@ -1333,9 +1364,12 @@ fun ReaderScreen(
 
         if (footnoteReturnAnchor != null &&
             activeFootnote == null &&
+            !isFootnoteSheetMounted &&
             activeTableBlockIndex == null &&
+            !isTableModalMounted &&
             selectedLinkUrl == null &&
-            !showFormattingSheet
+            !showFormattingSheet &&
+            !isFormattingSheetMounted
         ) {
             val returnPillBottomPad = when {
                 !toastMessage.isNullOrBlank() -> (if (isFinalPageActionBarVisible) 136.dp else 90.dp) + fetchExtraBottomDp
@@ -1356,9 +1390,13 @@ fun ReaderScreen(
             )
         }
 
-        if (activeFootnote != null) {
+        EInkAnimatedBottomSheet(
+            value = activeFootnote,
+            onDismiss = onDismissFootnote,
+            onMountedChanged = { isFootnoteSheetMounted = it },
+        ) { footnote ->
             ReaderFootnoteBox(
-                footnote = activeFootnote,
+                footnote = footnote,
                 currentPage = activeFootnotePage,
                 nonEInkMode = nonEInkMode,
                 formatting = formatting,
@@ -1376,15 +1414,24 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = onDismissFootnote,
+                hostedInSheet = true,
             )
         }
 
-        val activeTableBlock = activeTableBlockIndex?.let { idx ->
+        val activeTableIdx = activeTableBlockIndex
+        val activeTableBlock = activeTableIdx?.let { idx ->
             parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
         }
-        if (activeTableBlock != null) {
+        val activeTableModalPayload = activeTableBlock?.let { tableBlock ->
+            (activeTableIdx ?: 0) to tableBlock
+        }
+        EInkAnimatedFullScreenModal(
+            value = activeTableModalPayload,
+            onDismiss = onDismissTableViewer,
+            onMountedChanged = { isTableModalMounted = it },
+        ) { (_, tableBlock) ->
             ReaderTableViewerSheet(
-                table = activeTableBlock,
+                table = tableBlock,
                 titleLabel = activeTableTitle,
                 colPage = activeTableColPage,
                 rowPage = activeTableRowPage,
@@ -1411,6 +1458,7 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = onDismissTableViewer,
+                hostedInModal = true,
             )
         }
 
@@ -1432,28 +1480,24 @@ fun ReaderScreen(
             )
         }
 
-        if (!toastMessage.isNullOrBlank()) {
-            val toastBottomPad = if (isFinalPageActionBarVisible) {
-                96.dp + fetchExtraBottomDp
-            } else {
-                44.dp
-            }
-            EInkToastBanner(
-                text = toastMessage,
-                maxLines = 2,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        start = 16.dp + symHorizontalCutoutDp,
-                        end = 16.dp + symHorizontalCutoutDp,
-                        bottom = toastBottomPad,
-                    )
-                    .eInkClickable(
-                        contentDescription = "Dismiss notification",
-                        onClick = onDismissToast,
-                    ),
-            )
+        val toastBottomPad = if (isFinalPageActionBarVisible) {
+            96.dp + fetchExtraBottomDp
+        } else {
+            44.dp
         }
+        EInkToastHost(
+            message = toastMessage,
+            maxLines = 2,
+            onClick = onDismissToast,
+            clickContentDescription = "Dismiss notification",
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp + symHorizontalCutoutDp,
+                    end = 16.dp + symHorizontalCutoutDp,
+                    bottom = toastBottomPad,
+                ),
+        )
     }
     }
 }

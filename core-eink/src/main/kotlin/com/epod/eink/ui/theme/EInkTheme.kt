@@ -2,6 +2,7 @@ package com.epod.eink.ui.theme
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.OverscrollConfiguration
@@ -13,14 +14,20 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -29,6 +36,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -350,6 +360,7 @@ data class EInkStyle(
     val useNativeCursorBlink: Boolean,
     val usePressIndication: Boolean,
     val useOverscroll: Boolean,
+    val useAnimations: Boolean = false,
 )
 
 val StrictEInkStyle = EInkStyle(
@@ -363,6 +374,7 @@ val StrictEInkStyle = EInkStyle(
     useNativeCursorBlink = false,
     usePressIndication = false,
     useOverscroll = false,
+    useAnimations = false,
 )
 
 val TonalNonEInkStyle = EInkStyle(
@@ -376,12 +388,51 @@ val TonalNonEInkStyle = EInkStyle(
     useNativeCursorBlink = true,
     usePressIndication = true,
     useOverscroll = true,
+    useAnimations = true,
 )
 
 fun resolveEInkStyle(nonEInkMode: Boolean): EInkStyle =
     if (nonEInkMode) TonalNonEInkStyle else StrictEInkStyle
 
 val LocalEInkStyle = staticCompositionLocalOf { StrictEInkStyle }
+
+val LocalEInkAnimationsEnabled = staticCompositionLocalOf { false }
+
+internal fun resolveEInkAnimationsEnabled(
+    useAnimations: Boolean,
+    animatorDurationScale: Float,
+): Boolean = useAnimations && animatorDurationScale > 0f
+
+internal fun readAnimatorDurationScale(context: Context): Float =
+    runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+    }.getOrDefault(1f)
+
+@Composable
+private fun rememberEInkAnimationsEnabled(useAnimations: Boolean): Boolean {
+    if (!useAnimations) return false
+    if (LocalInspectionMode.current) return true
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var animatorScaleEnabled by remember(context) {
+        mutableStateOf(readAnimatorDurationScale(context) > 0f)
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        animatorScaleEnabled = readAnimatorDurationScale(context) > 0f
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                animatorScaleEnabled = readAnimatorDurationScale(context) > 0f
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return animatorScaleEnabled
+}
 
 /**
  * High-legibility typography tuned for 217 PPI E Ink Carta 1300 panels.
@@ -549,6 +600,9 @@ object EInkTheme {
     val style: EInkStyle
         @Composable get() = LocalEInkStyle.current
 
+    val animationsEnabled: Boolean
+        @Composable get() = LocalEInkAnimationsEnabled.current
+
     val typography: EInkTypographySpec
         @Composable get() = LocalEInkTypography.current
 
@@ -632,6 +686,7 @@ fun EInkTheme(
     content: @Composable () -> Unit,
 ) {
     val style = resolveEInkStyle(nonEInkMode)
+    val animationsEnabled = rememberEInkAnimationsEnabled(style.useAnimations)
     val palette = resolveEInkColors(
         nightMode = nightMode,
         nonEInkMode = nonEInkMode,
@@ -683,6 +738,7 @@ fun EInkTheme(
     CompositionLocalProvider(
         LocalEInkColors provides palette,
         LocalEInkStyle provides style,
+        LocalEInkAnimationsEnabled provides animationsEnabled,
         LocalEInkTypography provides typographySpec,
         LocalTextSelectionColors provides selectionColors,
         LocalOverscrollConfiguration provides overscrollConfig,

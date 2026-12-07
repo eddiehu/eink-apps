@@ -39,7 +39,7 @@ import com.epod.eink.ui.components.EInkInlineAction
 import com.epod.eink.ui.components.EInkInlineActionRow
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkScrollableList
-import com.epod.eink.ui.components.EInkToastBanner
+import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
@@ -454,15 +454,12 @@ fun QueueScreen(
                         )
                     }
 
-                    val activeToast = toastMessage
-                    if (activeToast != null) {
-                        EInkToastBanner(
-                            text = activeToast,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp),
-                        )
-                    }
+                    EInkToastHost(
+                        message = toastMessage,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp),
+                    )
                 }
             }
 

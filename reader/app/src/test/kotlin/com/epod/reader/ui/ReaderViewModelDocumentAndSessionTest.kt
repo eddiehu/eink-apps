@@ -1160,12 +1160,13 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.isEffectiveReaderPaginated)
         assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
 
-        // Open Book -> false, Toc stays paginated, Book toggle persists independently
+        // Open Book -> false, Toc is scrollable sheet (not paginated) in Non-E-Ink mode, Book toggle persists independently
         harness.viewModel.openDocument(bookDoc)
         advanceUntilIdle()
         assertFalse(harness.viewModel.uiState.value.readerPaginationEnabled)
         harness.viewModel.openToc()
-        assertTrue(harness.viewModel.uiState.value.isPaginatedScreen)
+        assertFalse(harness.viewModel.uiState.value.isPaginatedScreen)
+        assertTrue(harness.viewModel.uiState.value.isImmersiveReader)
         harness.viewModel.navigateBack()
         harness.viewModel.setReaderPaginationEnabled(true)
         assertTrue(harness.preferences.isReaderPaginationEnabled(HomeTabKey.BOOKS))

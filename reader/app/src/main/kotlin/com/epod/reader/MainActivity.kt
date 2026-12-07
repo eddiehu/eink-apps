@@ -47,8 +47,10 @@ import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.system.formatCutoutDiagnosticsSummary
 import com.epod.eink.ui.components.BindMuditaDisplayMode
+import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
 import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
@@ -64,10 +66,16 @@ import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.data.HomeTabKey
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.ui.AppRoute
+import com.epod.reader.ui.ConnectSourceUiState
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
+import com.epod.reader.ui.isReaderRootRoute
+import com.epod.reader.ui.resolveReaderPushParent
 import com.epod.reader.ui.screens.AccountsScreen
 import com.epod.reader.ui.screens.ConnectSourceScreen
 import com.epod.reader.ui.screens.HomeScreen
@@ -265,15 +273,21 @@ private fun ReaderAppShell(
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
         val immersive = state.isImmersiveReader
-        var readerTopBarVisible by remember(state.route) {
+        val currentRoute = state.route
+        val pushNavRoute: AppRoute = if (state.nonEInkMode && currentRoute is AppRoute.Toc) {
+            AppRoute.Reader(currentRoute.docId)
+        } else {
+            currentRoute
+        }
+        var readerTopBarVisible by remember(pushNavRoute) {
             mutableStateOf(
-                state.route is AppRoute.Reader &&
+                pushNavRoute is AppRoute.Reader &&
                     !state.isEffectiveReaderPaginated &&
                     state.anchoredProgress <= 0f,
             )
         }
         val showStatusBar = state.isStatusBarVisible ||
-            (state.route is AppRoute.Reader && readerTopBarVisible)
+            (pushNavRoute is AppRoute.Reader && readerTopBarVisible)
 
         LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
             onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
@@ -343,7 +357,16 @@ private fun ReaderAppShell(
                     mode = state.kompaktPreviewMode,
                     onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
                 ) {
-                when (val route = state.route) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkPushNavigationHost(
+                        currentKey = pushNavRoute,
+                        parentKey = ::resolveReaderPushParent,
+                        isRootKey = ::isReaderRootRoute,
+                        onBack = viewModel::navigateBack,
+                        swipeBackEnabled = pushNavRoute !is AppRoute.Reader || !state.isEffectiveReaderPaginated,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { route ->
+                when (route) {
                     AppRoute.Accounts -> {
                         AccountsScreen(
                             accountSnapshot = state.accountSnapshot,
@@ -360,7 +383,11 @@ private fun ReaderAppShell(
                     }
 
                     is AppRoute.ConnectSource -> {
-                        val connectState = state.connectSourceState
+                        var retainedConnectState by remember(route) { mutableStateOf<ConnectSourceUiState?>(null) }
+                        if (state.connectSourceState != null && state.route == route) {
+                            retainedConnectState = state.connectSourceState
+                        }
+                        val connectState = retainedConnectState ?: state.connectSourceState
                         val descriptor = remember(route.provider) {
                             runCatching { backendRegistry.providerFor(route.provider).descriptor }.getOrNull()
                         }
@@ -498,11 +525,28 @@ private fun ReaderAppShell(
                     }
 
                     is AppRoute.Reader -> {
+                        var retainedReaderSnapshot by remember(route.docId) {
+                            mutableStateOf<RetainedReaderRouteSnapshot?>(null)
+                        }
+                        val isLiveReaderForDoc = (state.route is AppRoute.Reader && (state.route as AppRoute.Reader).docId == route.docId) ||
+                            (state.route is AppRoute.Toc && (state.route as AppRoute.Toc).docId == route.docId)
+                        if (isLiveReaderForDoc && state.activeDoc != null) {
+                            retainedReaderSnapshot = RetainedReaderRouteSnapshot(
+                                doc = state.activeDoc,
+                                parsedDocument = state.parsedDocument,
+                                paginatedDocument = state.paginatedDocument,
+                                currentPage = state.currentReaderPage,
+                            )
+                        }
+                        val effectiveDoc = if (isLiveReaderForDoc) state.activeDoc else retainedReaderSnapshot?.doc
+                        val effectiveParsed = if (isLiveReaderForDoc) state.parsedDocument else retainedReaderSnapshot?.parsedDocument
+                        val effectivePaginated = if (isLiveReaderForDoc) state.paginatedDocument else retainedReaderSnapshot?.paginatedDocument
+                        val effectivePage = if (isLiveReaderForDoc) state.currentReaderPage else (retainedReaderSnapshot?.currentPage ?: state.currentReaderPage)
                         ReaderScreen(
-                            doc = state.activeDoc,
-                            parsedDocument = state.parsedDocument,
-                            paginatedDocument = state.paginatedDocument,
-                            currentPage = state.currentReaderPage,
+                            doc = effectiveDoc,
+                            parsedDocument = effectiveParsed,
+                            paginatedDocument = effectivePaginated,
+                            currentPage = effectivePage,
                             formatting = state.formatting,
                             footerMetricMode = state.footerMetricMode,
                             readingCharsPerMinute = state.readingCharsPerMinute,
@@ -700,6 +744,33 @@ private fun ReaderAppShell(
                         )
                     }
                 }
+                    }
+
+                    EInkAnimatedBottomSheet(
+                        visible = state.nonEInkMode && state.route is AppRoute.Toc,
+                        onDismiss = viewModel::navigateBack,
+                    ) {
+                        val currentCharOffset = resolveActiveReaderCharOffset(
+                            paginatedDocument = state.paginatedDocument,
+                            currentPage = state.currentReaderPage,
+                            dualPane = state.isEffectiveDualPane,
+                        )
+                        TocScreen(
+                            toc = state.parsedDocument?.toc.orEmpty(),
+                            parsedDocument = state.parsedDocument,
+                            currentCharOffset = currentCharOffset,
+                            tocPage = state.tocPage,
+                            tocTotalPages = state.tocTotalPages,
+                            onBack = viewModel::navigateBack,
+                            onTocPageChange = viewModel::setTocPage,
+                            onTocTotalPagesChange = viewModel::setTocTotalPages,
+                            onSelectEntry = viewModel::jumpToTocEntry,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            nonEInkMode = true,
+                            hostedInSheet = true,
+                        )
+                    }
+                }
             }
             }
             if (state.cutoutOverlayMode != CutoutOverlayMode.OFF &&
@@ -713,6 +784,13 @@ private fun ReaderAppShell(
         }
     }
 }
+
+private data class RetainedReaderRouteSnapshot(
+    val doc: ReaderDocumentEntity?,
+    val parsedDocument: ParsedDocument?,
+    val paginatedDocument: PaginatedDocument?,
+    val currentPage: Int,
+)
 
 internal fun resolveReaderMuditaDisplayMode(
     route: AppRoute,

@@ -43,22 +43,17 @@ internal fun BooksSortAndViewSheet(
     onSetStackSeries: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    hostedInSheet: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    BackHandler(enabled = true, onBack = onDismiss)
+    if (!hostedInSheet) {
+        BackHandler(enabled = true, onBack = onDismiss)
+    }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.scrim)
-            .pointerInput(Unit) {
-                detectTapGestures { onDismiss() }
-            },
-        contentAlignment = Alignment.BottomCenter,
-    ) {
+    val sheetColumn: @Composable (Modifier) -> Unit = { colMod ->
         Column(
-            modifier = Modifier
+            modifier = colMod
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .background(colors.surface)
@@ -121,6 +116,22 @@ internal fun BooksSortAndViewSheet(
                     contentDescription = "Stack Series",
                 )
             }
+        }
+    }
+
+    if (hostedInSheet) {
+        sheetColumn(modifier)
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.scrim)
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            sheetColumn(Modifier)
         }
     }
 }

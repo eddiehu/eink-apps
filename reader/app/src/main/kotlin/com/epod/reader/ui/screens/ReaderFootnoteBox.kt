@@ -312,6 +312,7 @@ internal fun ReaderFootnoteBox(
     onClickExternalUrl: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    hostedInSheet: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -329,7 +330,9 @@ internal fun ReaderFootnoteBox(
     val latestOnTotalPagesChanged by rememberUpdatedState(onTotalPagesChanged)
     val latestOnClickExternalUrl by rememberUpdatedState(onClickExternalUrl)
 
-    BackHandler(enabled = true) { latestOnDismiss() }
+    if (!hostedInSheet) {
+        BackHandler(enabled = true) { latestOnDismiss() }
+    }
 
     val resolvedReadingFont = remember(readingFontSelection.fontId, userFonts) {
         EInkFontCatalog.resolveOrFallback(
@@ -404,13 +407,18 @@ internal fun ReaderFootnoteBox(
         )
     }
 
-    BoxWithConstraints(
-        modifier = modifier
+    val containerModifier = if (hostedInSheet) {
+        modifier.fillMaxWidth()
+    } else {
+        modifier
             .fillMaxSize()
             .background(colors.scrim)
             .pointerInput(Unit) {
                 detectTapGestures { latestOnDismiss() }
-            },
+            }
+    }
+    BoxWithConstraints(
+        modifier = containerModifier,
         contentAlignment = Alignment.BottomCenter,
     ) {
         val maxViewportH = maxHeight

@@ -105,6 +105,7 @@ internal fun ReaderTableViewerSheet(
     topCutoutInset: Dp = 0.dp,
     bottomCutoutInset: Dp = 0.dp,
     measurerOverride: ParagraphMeasurer? = null,
+    hostedInModal: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -124,8 +125,10 @@ internal fun ReaderTableViewerSheet(
         canOpenExternalUrls || allowLinkActionSheetWithoutBrowser,
     )
 
-    BackHandler(enabled = true) {
-        latestOnDismiss()
+    if (!hostedInModal) {
+        BackHandler(enabled = true) {
+            latestOnDismiss()
+        }
     }
 
     val measurer = remember<ParagraphMeasurer>(measurerOverride, context) {
