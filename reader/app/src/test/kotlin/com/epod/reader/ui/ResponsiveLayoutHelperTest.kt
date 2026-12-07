@@ -726,36 +726,38 @@ class ResponsiveLayoutHelperTest {
             readingProgress = 0.412f,
         )
 
-        // Short article (5 pages < 50): updates every page cleanly
+        // Short article (5 pages < 50): updates every page cleanly (start-of-page progress, 1f on final page)
         val shortArticlePages = buildEqualPaginatedDoc(article.id, pageCount = 5)
-        assertEquals(0.20f, resolveReaderBottomProgressFraction(article, shortArticlePages, 0), 1e-6f)
-        assertEquals(0.40f, resolveReaderBottomProgressFraction(article, shortArticlePages, 1), 1e-6f)
-        assertEquals(0.60f, resolveReaderBottomProgressFraction(article, shortArticlePages, 2), 1e-6f)
-        assertEquals(0.80f, resolveReaderBottomProgressFraction(article, shortArticlePages, 3), 1e-6f)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(article, shortArticlePages, 0), 1e-6f)
+        assertEquals(0.20f, resolveReaderBottomProgressFraction(article, shortArticlePages, 1), 1e-6f)
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(article, shortArticlePages, 2), 1e-6f)
+        assertEquals(0.60f, resolveReaderBottomProgressFraction(article, shortArticlePages, 3), 1e-6f)
         assertEquals(1.00f, resolveReaderBottomProgressFraction(article, shortArticlePages, 4), 1e-6f)
 
         // Standard book (200 pages >= 25): sparse 2% quantization across pages
         val bookPages = buildEqualPaginatedDoc(book.id, pageCount = 200)
         assertEquals(0.00f, resolveReaderBottomProgressFraction(book, bookPages, 0), 1e-6f)
         assertEquals(0.00f, resolveReaderBottomProgressFraction(book, bookPages, 1), 1e-6f)
-        assertEquals(0.02f, resolveReaderBottomProgressFraction(book, bookPages, 3), 1e-6f)
-        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, bookPages, 79), 1e-6f)
-        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, bookPages, 80), 1e-6f)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(book, bookPages, 3), 1e-6f) // 1.5% -> 0%
+        assertEquals(0.02f, resolveReaderBottomProgressFraction(book, bookPages, 4), 1e-6f) // 2.0% -> 2%
+        assertEquals(0.38f, resolveReaderBottomProgressFraction(book, bookPages, 79), 1e-6f) // 39.5% -> 38%
+        assertEquals(0.40f, resolveReaderBottomProgressFraction(book, bookPages, 80), 1e-6f) // 40.0% -> 40%
         assertEquals(0.98f, resolveReaderBottomProgressFraction(book, bookPages, 198), 1e-6f)
         assertEquals(1.00f, resolveReaderBottomProgressFraction(book, bookPages, 199), 1e-6f)
 
         // Long article (80 pages >= 50): also uses sparse 2% quantization
         val longArticlePages = buildEqualPaginatedDoc(article.id, pageCount = 80)
-        assertEquals(0.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 0), 1e-6f) // 1.25% -> 0%
-        assertEquals(0.02f, resolveReaderBottomProgressFraction(article, longArticlePages, 1), 1e-6f) // 2.5% -> 2%
-        assertEquals(0.98f, resolveReaderBottomProgressFraction(article, longArticlePages, 78), 1e-6f) // 98.75% -> 98%
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 0), 1e-6f) // 0% -> 0%
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 1), 1e-6f) // 1.25% -> 0%
+        assertEquals(0.02f, resolveReaderBottomProgressFraction(article, longArticlePages, 2), 1e-6f) // 2.5% -> 2%
+        assertEquals(0.96f, resolveReaderBottomProgressFraction(article, longArticlePages, 78), 1e-6f) // 97.5% -> 96%
         assertEquals(1.00f, resolveReaderBottomProgressFraction(article, longArticlePages, 79), 1e-6f)
 
         // Short pamphlet EPUB book (10 pages < 25): updates every page
         val pamphletBookPages = buildEqualPaginatedDoc(book.id, pageCount = 10)
-        assertEquals(0.10f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 0), 1e-6f)
-        assertEquals(0.30f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 2), 1e-6f)
-        assertEquals(0.90f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 8), 1e-6f)
+        assertEquals(0.00f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 0), 1e-6f)
+        assertEquals(0.20f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 2), 1e-6f)
+        assertEquals(0.80f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 8), 1e-6f)
         assertEquals(1.00f, resolveReaderBottomProgressFraction(book, pamphletBookPages, 9), 1e-6f)
 
         // Unpaginated fallback uses doc.readingProgress (sparse for books, exact for articles)
@@ -766,16 +768,22 @@ class ResponsiveLayoutHelperTest {
         assertEquals(1.0f, resolveReaderBottomProgressFraction(book.copy(readingProgress = 1.0f), null, 0), 1e-6f)
         assertEquals(0f, resolveReaderBottomProgressFraction(book.copy(readingProgress = Float.NaN), null, 0), 1e-6f)
 
-        // Dual-pane spread reaches 1.0f on both even and odd final spreads
+        // Dual-pane spread uses spread-start progress (0f on first spread, 1.0f on even & odd final spreads)
         val spreadEven = buildEqualPaginatedDoc(article.id, pageCount = 6)
+        val evenFirstStripPage = resolveStatusStripPageIndex(currentPage = 0, pageCount = 6, dualPane = true)
+        assertEquals(1, evenFirstStripPage)
+        assertEquals(0.0f, resolveReaderBottomProgressFraction(article, spreadEven, evenFirstStripPage, dualPane = true), 1e-6f)
+        val evenMidStripPage = resolveStatusStripPageIndex(currentPage = 2, pageCount = 6, dualPane = true)
+        assertEquals(3, evenMidStripPage)
+        assertEquals(2f / 6f, resolveReaderBottomProgressFraction(article, spreadEven, evenMidStripPage, dualPane = true), 1e-5f)
         val evenLastStripPage = resolveStatusStripPageIndex(currentPage = 4, pageCount = 6, dualPane = true)
         assertEquals(5, evenLastStripPage)
-        assertEquals(1.0f, resolveReaderBottomProgressFraction(article, spreadEven, evenLastStripPage), 1e-6f)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(article, spreadEven, evenLastStripPage, dualPane = true), 1e-6f)
 
         val spreadOdd = buildEqualPaginatedDoc(book.id, pageCount = 5)
         val oddLastStripPage = resolveStatusStripPageIndex(currentPage = 4, pageCount = 5, dualPane = true)
         assertEquals(4, oddLastStripPage)
-        assertEquals(1.0f, resolveReaderBottomProgressFraction(book, spreadOdd, oddLastStripPage), 1e-6f)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(book, spreadOdd, oddLastStripPage, dualPane = true), 1e-6f)
     }
 
     @Test

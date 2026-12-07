@@ -11,11 +11,14 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.screens.formatTocHeaderTitle
+import com.epod.reader.ui.screens.resolveReaderBottomProgressFraction
+import com.epod.reader.ui.screens.resolveStatusStripPageIndex
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -1177,5 +1180,55 @@ class EInkFormattersTest {
             ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
             ReaderFooterMetricMode.TIME_LEFT_IN_CHAPTER.next(isBook = true, isPaginated = false),
         )
+    }
+
+    @Test
+    fun formatReaderFooterRightLabel_usesSpreadStartProgressAndMatchesProgressBarInDualPane() {
+        fun fakePaginated(count: Int): PaginatedDocument {
+            val pages = List(count) { idx ->
+                RenderedPage(
+                    pageIndex = idx,
+                    items = emptyList(),
+                    startCharOffset = idx * 100,
+                    endCharOffset = (idx + 1) * 100,
+                    activeChapterTitle = null,
+                    isFinalPage = idx == count - 1,
+                    contentBottomPx = 400,
+                )
+            }
+            return PaginatedDocument("dual_$count", count * 100, pages)
+        }
+        val article = ReaderDocumentEntity(
+            id = "dual_art",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dual Article",
+        )
+        val evenPaginated = fakePaginated(6)
+        for ((currentPage, expectedPct) in listOf(0 to 0, 2 to 33, 4 to 100)) {
+            val stripPage = resolveStatusStripPageIndex(currentPage, evenPaginated.pageCount, dualPane = true)
+            val barFraction = resolveReaderBottomProgressFraction(article, evenPaginated, stripPage, dualPane = true)
+            assertEquals(expectedPct, EInkFormatters.formatProgressPercent(barFraction))
+            val label = EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = evenPaginated,
+                pageIndex = stripPage,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                dualPane = true,
+            )
+            assertTrue("Expected $label to end with '· $expectedPct%'", label.endsWith("· $expectedPct%"))
+        }
+
+        val oddPaginated = fakePaginated(5)
+        val oddLastStrip = resolveStatusStripPageIndex(4, oddPaginated.pageCount, dualPane = true)
+        assertEquals(1.0f, resolveReaderBottomProgressFraction(article, oddPaginated, oddLastStrip, dualPane = true), 1e-6f)
+        val oddLastLabel = EInkFormatters.formatReaderFooterRightLabel(
+            doc = article,
+            paginated = oddPaginated,
+            pageIndex = oddLastStrip,
+            mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+            dualPane = true,
+        )
+        assertEquals("page 5 / 5 · 100%", oddLastLabel)
     }
 }

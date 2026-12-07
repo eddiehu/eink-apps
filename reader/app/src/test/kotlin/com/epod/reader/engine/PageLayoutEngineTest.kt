@@ -3826,6 +3826,125 @@ class PageLayoutEngineTest {
         assertFalse(stamp0 == stamp1)
     }
 
+    @Test
+    fun progressForPage_usesStartCharOffset_supportsDualPaneSpreads_andSyncsFoldChapterStartToKompakt() {
+        val engine = PageLayoutEngine(DeterministicTestMeasurer())
+        fun makeParas(prefix: String, count: Int): List<DocBlock> = (1..count).map { idx ->
+            DocBlock.Paragraph(
+                RichText.plain(
+                    "$prefix paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.",
+                ),
+            )
+        }
+        val ch1Paras = makeParas("Ch1", 9)
+        val ch2Paras = makeParas("Ch2", 14)
+        val ch3Paras = makeParas("Ch3", 10)
+        val blocks = buildList {
+            add(DocBlock.Heading(1, RichText.plain("Chapter One")))
+            addAll(ch1Paras)
+            add(DocBlock.PageBreak)
+            add(DocBlock.Heading(1, RichText.plain("Chapter Two")))
+            addAll(ch2Paras)
+            add(DocBlock.PageBreak)
+            add(DocBlock.Heading(1, RichText.plain("Chapter Three")))
+            addAll(ch3Paras)
+        }
+        val ch2BlockIndex = 1 + ch1Paras.size + 1
+        val ch3BlockIndex = ch2BlockIndex + 1 + ch2Paras.size + 1
+        val toc = listOf(
+            TocEntry("Chapter One", 0, 0),
+            TocEntry("Chapter Two", ch2BlockIndex, 0),
+            TocEntry("Chapter Three", ch3BlockIndex, 0),
+        )
+        val doc = ParsedDocument.create("sync_book", "Sync Book", "Author", blocks, toc)
+        val fmt = ReaderFormatting()
+
+        // 1. Start-of-page progress in single-pane
+        val kompakt = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = fmt,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+            dualPane = false,
+        )
+        assertTrue("Expected >= 6 single-pane pages, got ${kompakt.pageCount}", kompakt.pageCount >= 6)
+        assertEquals(0f, kompakt.progressForPage(0), 0.0001f)
+        for (pIdx in 1 until kompakt.pages.lastIndex) {
+            val expected = kompakt.pages[pIdx].startCharOffset.toFloat() / kompakt.totalChars.toFloat()
+            assertEquals(expected, kompakt.progressForPage(pIdx), 0.0001f)
+        }
+        assertEquals(1f, kompakt.progressForPage(kompakt.pages.lastIndex), 0.0001f)
+
+        // Single-page doc always returns 1f
+        val singlePageDoc = ParsedDocument.create("single", "Single", null, listOf(DocBlock.Paragraph(RichText.plain("Short"))))
+        val singlePaginated = engine.paginate(singlePageDoc, 480, 768, fmt, finalPageFooterReservePx = 0)
+        assertEquals(1, singlePaginated.pageCount)
+        assertEquals(1f, singlePaginated.progressForPage(0), 0.0001f)
+        assertEquals(1f, singlePaginated.progressForPage(0, dualPane = true), 0.0001f)
+
+        // 2. Dual-pane progressForPage for start spread, middle spread, and final spread (even & odd)
+        fun fakePages(count: Int, charsPerPage: Int = 100): PaginatedDocument {
+            val pages = List(count) { idx ->
+                RenderedPage(
+                    pageIndex = idx,
+                    items = emptyList(),
+                    startCharOffset = idx * charsPerPage,
+                    endCharOffset = (idx + 1) * charsPerPage,
+                    activeChapterTitle = null,
+                    isFinalPage = idx == count - 1,
+                    contentBottomPx = 400,
+                )
+            }
+            return PaginatedDocument("fake_$count", count * charsPerPage, pages)
+        }
+
+        val evenDual = fakePages(count = 6)
+        assertEquals(0f, evenDual.progressForPage(0, dualPane = true), 0.0001f)
+        assertEquals(0f, evenDual.progressForPage(1, dualPane = true), 0.0001f)
+        assertEquals(200f / 600f, evenDual.progressForPage(2, dualPane = true), 0.0001f)
+        assertEquals(200f / 600f, evenDual.progressForPage(3, dualPane = true), 0.0001f)
+        assertEquals(1f, evenDual.progressForPage(4, dualPane = true), 0.0001f)
+        assertEquals(1f, evenDual.progressForPage(5, dualPane = true), 0.0001f)
+        for (spreadStart in listOf(0, 2)) {
+            val restored = evenDual.pageIndexForProgress(evenDual.progressForPage(spreadStart, dualPane = true))
+            assertEquals(spreadStart, restored - (restored % 2))
+        }
+
+        val oddDual = fakePages(count = 5)
+        assertEquals(0f, oddDual.progressForPage(0, dualPane = true), 0.0001f)
+        assertEquals(0f, oddDual.progressForPage(1, dualPane = true), 0.0001f)
+        assertEquals(200f / 500f, oddDual.progressForPage(2, dualPane = true), 0.0001f)
+        assertEquals(200f / 500f, oddDual.progressForPage(3, dualPane = true), 0.0001f)
+        assertEquals(1f, oddDual.progressForPage(4, dualPane = true), 0.0001f)
+
+        // 3. Cross-viewport Fold (dual-pane) -> Kompakt (single-pane) chapter-start sync round-trip
+        val fold = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 1680,
+            viewportHeightPx = 1340,
+            formatting = fmt,
+            density = 2f,
+            scaledDensity = 2f,
+            finalPageFooterReservePx = 0,
+            dualPane = true,
+        )
+        val ch2GlobalChar = doc.globalCharOffset(ch2BlockIndex, 0)
+        val foldCh2Page = fold.pageIndexForCharOffset(ch2GlobalChar)
+        assertTrue("Expected Chapter Two on an even spread start >= 2, got $foldCh2Page", foldCh2Page >= 2 && foldCh2Page % 2 == 0)
+        assertFalse("Expected Chapter Two spread to be non-final", fold.pages[minOf(foldCh2Page + 1, fold.pages.lastIndex)].isFinalPage)
+
+        val syncedFromFold = fold.progressForPage(foldCh2Page, dualPane = true)
+        val kompaktCh2Start = kompakt.pageIndexForCharOffset(ch2GlobalChar)
+        assertEquals(
+            "Kompakt must land on exact Chapter Two start page ($kompaktCh2Start) without jumping forward",
+            kompaktCh2Start,
+            kompakt.pageIndexForProgress(syncedFromFold),
+        )
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

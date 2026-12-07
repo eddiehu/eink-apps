@@ -266,12 +266,13 @@ object EInkFormatters {
         charsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
         continuousProgressOverride: Float? = null,
         isPaginated: Boolean = true,
+        dualPane: Boolean = false,
     ): String {
         val safeIdx = pageIndex.coerceIn(0, (paginated.pageCount - 1).coerceAtLeast(0))
         val progressFraction = continuousProgressOverride
             ?.takeIf { it.isFinite() }
             ?.coerceIn(0f, 1f)
-            ?: paginated.progressForPage(safeIdx)
+            ?: paginated.progressForPage(safeIdx, dualPane = dualPane)
         val pct = formatProgressPercent(progressFraction)
         val isBook = doc?.isBook == true
         val effectiveMode = mode.normalized(isBook = isBook, isPaginated = isPaginated)

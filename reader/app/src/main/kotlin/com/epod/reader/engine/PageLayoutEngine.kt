@@ -355,8 +355,8 @@ data class PaginatedDocument(
     val pageCount: Int
         get() = pages.size
 
-    fun progressForPage(pageIndex: Int): Float =
-        progressForPage(pages, totalChars, pageIndex)
+    fun progressForPage(pageIndex: Int, dualPane: Boolean = false): Float =
+        progressForPage(pages, totalChars, pageIndex, dualPane)
 
     fun pageIndexForProgress(progress: Float): Int =
         pageIndexForProgress(pages, totalChars, progress)
@@ -402,12 +402,15 @@ data class PaginatedDocument(
             pages: List<RenderedPage>,
             totalChars: Int,
             pageIndex: Int,
+            dualPane: Boolean = false,
         ): Float {
             if (pages.isEmpty() || pages.size == 1) return 1f
-            val idx = pageIndex.coerceIn(0, pages.lastIndex)
-            if (idx >= pages.lastIndex || pages[idx].isFinalPage) return 1f
+            val rawIdx = pageIndex.coerceIn(0, pages.lastIndex)
+            val idx = if (dualPane) rawIdx - (rawIdx % 2) else rawIdx
+            val lastVisibleIdx = if (dualPane) minOf(idx + 1, pages.lastIndex) else idx
+            if (lastVisibleIdx >= pages.lastIndex || pages[lastVisibleIdx].isFinalPage) return 1f
             val denom = totalChars.coerceAtLeast(1)
-            val raw = pages[idx].endCharOffset.toFloat() / denom.toFloat()
+            val raw = pages[idx].startCharOffset.toFloat() / denom.toFloat()
             val maxBeforeFinal = ((denom - 1).coerceAtLeast(0).toFloat() / denom.toFloat())
                 .coerceAtMost(0.999f)
             return raw.coerceIn(0f, maxBeforeFinal)
@@ -422,9 +425,8 @@ data class PaginatedDocument(
             if (!progress.isFinite() || progress <= 0f) return 0
             if (progress >= 1f) return pages.lastIndex
             val denom = totalChars.coerceAtLeast(1)
-            val targetEndChar = (progress.coerceIn(0f, 1f) * denom).roundToInt().coerceIn(1, denom)
-            val hit = pages.indexOfFirst { it.endCharOffset >= targetEndChar }
-            return if (hit >= 0) hit else pages.lastIndex
+            val targetChar = (progress.coerceIn(0f, 1f) * denom).roundToInt().coerceIn(0, denom)
+            return pageIndexForCharOffset(pages, totalChars, targetChar)
         }
 
         fun pageIndexForCharOffset(

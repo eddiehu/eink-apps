@@ -644,11 +644,12 @@ internal fun resolveReaderBottomProgressFraction(
     doc: ReaderDocumentEntity?,
     paginatedDocument: PaginatedDocument?,
     statusStripPage: Int,
+    dualPane: Boolean = false,
 ): Float {
     val pageCount = paginatedDocument?.pageCount ?: 0
     val isBook = doc?.isBook == true
     val rawProgress = if (paginatedDocument != null && pageCount > 0) {
-        paginatedDocument.progressForPage(statusStripPage)
+        paginatedDocument.progressForPage(statusStripPage, dualPane = dualPane)
     } else {
         doc?.readingProgress ?: 0f
     }
@@ -747,6 +748,7 @@ internal fun ReaderBottomStatusStrip(
     statusClockBatteryLabel: String,
     horizontalCutoutInset: Dp = 0.dp,
     isPaginated: Boolean = true,
+    dualPane: Boolean = false,
     continuousProgressOverride: Float? = null,
     continuousProgressProvider: (() -> Float)? = null,
     onCycleMode: () -> Unit,
@@ -785,6 +787,7 @@ internal fun ReaderBottomStatusStrip(
             charsPerMinute = readingCharsPerMinute,
             continuousProgressOverride = resolvedContinuousOverride,
             isPaginated = isPaginated,
+            dualPane = dualPane,
         )
     } else {
         "—"

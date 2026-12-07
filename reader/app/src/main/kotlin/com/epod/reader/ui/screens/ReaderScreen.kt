@@ -310,6 +310,7 @@ fun ReaderScreen(
         doc = doc,
         paginatedDocument = paginatedDocument,
         statusStripPage = statusStripPage,
+        dualPane = effectiveDualPane,
     )
     val latestFallbackProgressFraction by rememberUpdatedState(fallbackProgressFraction)
     val continuousProgressProvider: (() -> Float)? = remember(
@@ -1198,6 +1199,7 @@ fun ReaderScreen(
                 statusClockBatteryLabel = statusClockBatteryLabel,
                 horizontalCutoutInset = symHorizontalCutoutDp,
                 isPaginated = isPaginated,
+                dualPane = effectiveDualPane,
                 continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
                 onCycleMode = onCycleFooterMetricMode,
             )

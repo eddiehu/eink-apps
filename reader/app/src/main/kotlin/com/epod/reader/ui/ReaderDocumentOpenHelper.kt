@@ -518,12 +518,11 @@ internal class ReaderDocumentOpenHelper(
         val dualPane = state.isEffectiveDualPane
         val clamped = if (dualPane) rawClamped - (rawClamped % 2) else rawClamped
         val previousPage = state.currentReaderPage
-        val progressPage = if (dualPane) minOf(clamped + 1, total - 1) else clamped
         val keepReturnProgress = suppressProgressSync || state.footnoteReturnAnchor != null
         val newProgress = if (keepReturnProgress) {
             state.anchoredProgress
         } else {
-            paginated.progressForPage(progressPage)
+            paginated.progressForPage(clamped, dualPane = dualPane)
         }
         val shouldAutoPromoteWtr = !suppressAutoPromote &&
             state.footnoteReturnAnchor == null &&
@@ -956,9 +955,8 @@ internal class ReaderDocumentOpenHelper(
         if (state.footnoteReturnAnchor == null) return
         val paginated = state.paginatedDocument
         val dualPane = state.isEffectiveDualPane
-        val total = paginated?.pageCount?.coerceAtLeast(1) ?: 1
-        val progressPage = if (dualPane) minOf(state.currentReaderPage + 1, total - 1) else state.currentReaderPage
-        val resolvedProgress = paginated?.progressForPage(progressPage) ?: state.anchoredProgress
+        val resolvedProgress = paginated?.progressForPage(state.currentReaderPage, dualPane = dualPane)
+            ?: state.anchoredProgress
         uiState.update {
             it.copy(
                 footnoteReturnAnchor = null,

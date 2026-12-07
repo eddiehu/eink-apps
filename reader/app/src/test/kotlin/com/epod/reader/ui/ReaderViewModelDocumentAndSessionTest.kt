@@ -1555,6 +1555,62 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
     }
 
     @Test
+    fun dualPaneSpreadNavigation_anchorsProgressToSpreadStartAndOneOnFinalSpread() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "dual_progress_sync.html").apply {
+            val paras = (1..60).joinToString("") { idx ->
+                "<p>Paragraph $idx alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron.</p>"
+            }
+            writeText("<html><body>$paras</body></html>")
+        }
+        val doc = ReaderDocumentEntity(
+            id = "dual_prog_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Dual Progress",
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(initialDocs = listOf(doc))
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(1680, 1340, 2f, 2f, 84)
+        advanceUntilIdle()
+
+        val initial = harness.viewModel.uiState.value
+        assertTrue(initial.isEffectiveDualPane)
+        val dualPaginated = initial.paginatedDocument!!
+        assertTrue("Expected >= 5 pages for multiple spreads, got ${dualPaginated.pageCount}", dualPaginated.pageCount >= 5)
+        assertEquals(0, initial.currentReaderPage)
+        assertEquals(0f, initial.anchoredProgress, 0.0001f)
+
+        // Advance to spread 2..3 -> anchoredProgress uses spread start (page 2), not end of page 3
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val spread2State = harness.viewModel.uiState.value
+        assertEquals(2, spread2State.currentReaderPage)
+        assertEquals(
+            dualPaginated.progressForPage(2, dualPane = true),
+            spread2State.anchoredProgress,
+            0.0001f,
+        )
+        assertEquals(
+            dualPaginated.pages[2].startCharOffset.toFloat() / dualPaginated.totalChars.toFloat(),
+            spread2State.anchoredProgress,
+            0.0001f,
+        )
+
+        // Jump to final spread -> anchoredProgress is 1f
+        val lastSpreadStart = (dualPaginated.pageCount - 1).let { it - (it % 2) }
+        harness.viewModel.goToReaderPage(lastSpreadStart)
+        advanceUntilIdle()
+        assertEquals(lastSpreadStart, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1f, harness.viewModel.uiState.value.anchoredProgress, 0.0001f)
+    }
+
+    @Test
     fun screenWakeWhileInBackground_doesNotResumeBookSessionUntilForegroundReturn() = runTest {
         val epubFile = File(tempDir, "bg_wake_book.epub").apply {
             writeBytes(buildMinimalEpubBytes())
