@@ -83,6 +83,7 @@ import com.epod.reader.ui.components.canResolveHttpViewIntent
 import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.components.tryOpenExternalUrl
+import com.epod.reader.ui.components.tryShareArticleUrl
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -213,9 +214,10 @@ fun ReaderScreen(
             .toDp()
     }
     val canOpenExternalUrls = remember(context, isLifecycleResumed) { canResolveHttpViewIntent(context) }
-    val articleOriginalUrl = remember(doc?.isBook, doc?.sourceUrl, canOpenExternalUrls) {
-        resolveOpenArticleInBrowserUrl(doc = doc, canOpenExternalUrls = canOpenExternalUrls)
+    val shareableArticleUrl = remember(doc?.isBook, doc?.sourceUrl) {
+        resolveShareableArticleUrl(doc = doc)
     }
+    val showFinalFetchFullArticle = showFetchFullArticle && doc != null && !doc.isBook
     val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
     val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
     val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
@@ -513,8 +515,6 @@ fun ReaderScreen(
                             confirmAction = confirmAction,
                             horizontalCutoutInset = symHorizontalCutoutDp,
                             showBottomDivider = showTopBarDivider,
-                            showFetchFullArticle = showFetchFullArticle,
-                            isFetchingFullArticle = isFetchingFullArticle,
                             onBack = onBack,
                             onOpenToc = onOpenToc,
                             onToggleFormatting = onToggleFormattingSheet,
@@ -528,7 +528,6 @@ fun ReaderScreen(
                             onCancel = onCancelConfirmAction,
                             onSaveFeedToLater = onSaveFeedToLater,
                             onMarkFeedUnseen = onMarkFeedUnseen,
-                            onFetchFullArticle = onFetchFullArticle,
                             onToggleFavorite = onToggleFavorite,
                             onOpenBookStatusPicker = {
                                 if (!showOverlay) {
@@ -536,8 +535,14 @@ fun ReaderScreen(
                                 }
                             },
                             onSetBookStatus = onSetBookStatus,
-                            onOpenInBrowser = articleOriginalUrl?.let { url ->
-                                { tryOpenExternalUrl(context, url) }
+                            onShare = shareableArticleUrl?.let { url ->
+                                {
+                                    tryShareArticleUrl(
+                                        context = context,
+                                        title = doc?.title.orEmpty(),
+                                        rawUrl = url,
+                                    )
+                                }
                             },
                         )
                     }
@@ -557,7 +562,9 @@ fun ReaderScreen(
             ) {
                 val viewportWidthPx = constraints.maxWidth
                 val viewportHeightPx = constraints.maxHeight
-                val footerReservePx = with(density) { 56.dp.roundToPx() }
+                val footerReservePx = with(density) {
+                    resolveFinalPageFooterReserveDp(showFinalFetchFullArticle).dp.roundToPx()
+                }
 
                 LaunchedEffect(
                     parsedDocument,
@@ -569,6 +576,7 @@ fun ReaderScreen(
                     isDualPane,
                     density.density,
                     readingFontScale,
+                    footerReservePx,
                 ) {
                     if (parsedDocument != null && viewportWidthPx > 0 && viewportHeightPx > 0) {
                         onViewportMeasured(
@@ -816,6 +824,9 @@ fun ReaderScreen(
                                         onConfirmPendingAction = onConfirmPendingAction,
                                         onMarkFeedUnseen = onMarkFeedUnseen,
                                         onToggleFavorite = onToggleFavorite,
+                                        showFetchFullArticle = showFinalFetchFullArticle,
+                                        isFetchingFullArticle = isFetchingFullArticle,
+                                        onFetchFullArticle = onFetchFullArticle,
                                         horizontalActionBarInset = 0.dp,
                                         modifier = Modifier
                                             .width(paneWidthDp)
@@ -841,6 +852,9 @@ fun ReaderScreen(
                                                 onConfirmPendingAction = onConfirmPendingAction,
                                                 onMarkFeedUnseen = onMarkFeedUnseen,
                                                 onToggleFavorite = onToggleFavorite,
+                                                showFetchFullArticle = showFinalFetchFullArticle,
+                                                isFetchingFullArticle = isFetchingFullArticle,
+                                                onFetchFullArticle = onFetchFullArticle,
                                                 horizontalActionBarInset = 0.dp,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
@@ -861,6 +875,9 @@ fun ReaderScreen(
                                     onConfirmPendingAction = onConfirmPendingAction,
                                     onMarkFeedUnseen = onMarkFeedUnseen,
                                     onToggleFavorite = onToggleFavorite,
+                                    showFetchFullArticle = showFinalFetchFullArticle,
+                                    isFetchingFullArticle = isFetchingFullArticle,
+                                    onFetchFullArticle = onFetchFullArticle,
                                     horizontalActionBarInset = symHorizontalCutoutDp,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -1160,6 +1177,9 @@ fun ReaderScreen(
                                             onCompleteAction = onConfirmPendingAction,
                                             onMarkFeedUnseen = onMarkFeedUnseen,
                                             onToggleFavorite = onToggleFavorite,
+                                            showFetchFullArticle = showFinalFetchFullArticle,
+                                            isFetchingFullArticle = isFetchingFullArticle,
+                                            onFetchFullArticle = onFetchFullArticle,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(
@@ -1302,22 +1322,24 @@ fun ReaderScreen(
                 }
             }
 
+        val isFinalPageActionBarVisible = isPaginated && doc != null && (
+            currentPageData?.isFinalPage == true ||
+                (
+                    effectiveDualPane &&
+                        paginatedDocument?.pages?.getOrNull((currentPage - (currentPage % 2)) + 1)?.isFinalPage == true
+                    )
+            )
+        val fetchExtraBottomDp = if (isFinalPageActionBarVisible && showFinalFetchFullArticle) 48.dp else 0.dp
+
         if (footnoteReturnAnchor != null &&
             activeFootnote == null &&
             activeTableBlockIndex == null &&
             selectedLinkUrl == null &&
             !showFormattingSheet
         ) {
-            val isFinalPageActionBarVisible = isPaginated && doc != null && (
-                currentPageData?.isFinalPage == true ||
-                    (
-                        effectiveDualPane &&
-                            paginatedDocument?.pages?.getOrNull((currentPage - (currentPage % 2)) + 1)?.isFinalPage == true
-                        )
-                )
             val returnPillBottomPad = when {
-                !toastMessage.isNullOrBlank() -> if (isFinalPageActionBarVisible) 136.dp else 90.dp
-                isFinalPageActionBarVisible -> 96.dp
+                !toastMessage.isNullOrBlank() -> (if (isFinalPageActionBarVisible) 136.dp else 90.dp) + fetchExtraBottomDp
+                isFinalPageActionBarVisible -> 96.dp + fetchExtraBottomDp
                 else -> 44.dp
             }
             ReaderFootnoteReturnPill(
@@ -1411,7 +1433,11 @@ fun ReaderScreen(
         }
 
         if (!toastMessage.isNullOrBlank()) {
-            val toastBottomPad = 44.dp
+            val toastBottomPad = if (isFinalPageActionBarVisible) {
+                96.dp + fetchExtraBottomDp
+            } else {
+                44.dp
+            }
             EInkToastBanner(
                 text = toastMessage,
                 maxLines = 2,
@@ -1446,6 +1472,9 @@ private fun ReaderPaneSlot(
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit,
+    showFetchFullArticle: Boolean,
+    isFetchingFullArticle: Boolean,
+    onFetchFullArticle: () -> Unit,
     horizontalActionBarInset: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -1468,10 +1497,13 @@ private fun ReaderPaneSlot(
                 onCompleteAction = onConfirmPendingAction,
                 onMarkFeedUnseen = onMarkFeedUnseen,
                 onToggleFavorite = onToggleFavorite,
+                showFetchFullArticle = showFetchFullArticle,
+                isFetchingFullArticle = isFetchingFullArticle,
+                onFetchFullArticle = onFetchFullArticle,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(resolveFinalPageActionBarHeightDp(showFetchFullArticle).dp)
                     .padding(horizontal = 12.dp + horizontalActionBarInset, vertical = 4.dp),
             )
         }

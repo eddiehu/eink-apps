@@ -247,6 +247,7 @@ class ReaderKompaktScreenshotTest {
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
                 onBack = {},
+                onShare = {},
             )
         }
     }
@@ -388,7 +389,7 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun finalPageInlineActionBarKompakt() = captureSized(heightDp = 320) {
+    fun finalPageInlineActionBarKompakt() = captureSized(heightDp = 440) {
         FinalPageInlineActionBarKompaktPreview()
     }
 

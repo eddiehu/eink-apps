@@ -141,6 +141,25 @@ class ReaderPageCanvasTapTest {
     }
 
     @Test
+    fun tryShareArticleUrl_rejectsUnsafeSchemesMissingHostsAndUnresolvableTargets() {
+        val ctx = object : ContextWrapper(null) {
+            override fun getPackageManager(): PackageManager? = null
+        }
+
+        assertFalse(tryShareArticleUrl(ctx, "Title", ""))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "   "))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "javascript:alert(1)"))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "file:///etc/passwd"))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "content://com.epod.reader/doc"))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "https:///no-host-path"))
+        assertFalse(tryShareArticleUrl(ctx, "Title", "http://"))
+        val shared = runCatching {
+            tryShareArticleUrl(ctx, "Sample Article", "https://example.com/article")
+        }.getOrDefault(false)
+        assertFalse(shared)
+    }
+
+    @Test
     fun findPageLinkOrEmbedUrl_hitsLinkedImageSliceIgnoresPlainImageAndPrefersEmbedSlice() {
         val embed = PageSlice.EmbedSlice(
             blockIndex = 0,

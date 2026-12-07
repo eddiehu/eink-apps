@@ -89,7 +89,7 @@ import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.ArticleCardMeta
-import com.epod.reader.ui.components.ClockGlyph
+import com.epod.reader.ui.components.BookmarkGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.EyeGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
@@ -411,7 +411,7 @@ internal fun buildFeedInlineActions(
         label = "Save to Later",
         contentDescription = "Save to Later",
         tone = EInkButtonTone.PRIMARY,
-        icon = { color, mod -> ClockGlyph(color = color, modifier = mod) },
+        icon = { color, mod -> BookmarkGlyph(color = color, modifier = mod) },
         onClick = onSaveToLater,
     ),
 )
@@ -431,7 +431,7 @@ internal fun buildLaterInlineActions(
         enabled = supportsArchive,
         icon = { color, mod ->
             if (doc.isArchived) {
-                ClockGlyph(color = color, modifier = mod)
+                BookmarkGlyph(color = color, modifier = mod)
             } else {
                 CheckmarkGlyph(color = color, modifier = mod)
             }

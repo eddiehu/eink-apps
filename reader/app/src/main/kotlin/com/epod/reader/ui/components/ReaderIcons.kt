@@ -179,28 +179,85 @@ fun TocListGlyph(
 }
 
 @Composable
-fun ClockGlyph(
+fun BookmarkGlyph(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.4.dp.toPx())
+        val stroke = (size.minDimension * 0.115f).coerceAtLeast(1.3.dp.toPx())
+        val inset = stroke * 0.65f
+        val left = (size.width * 0.22f).coerceAtLeast(inset)
+        val right = (size.width * 0.78f).coerceAtMost(size.width - inset)
+        val top = inset + size.height * 0.02f
+        val bottom = size.height - inset
         val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val radius = (size.minDimension - stroke) * 0.44f
-        drawCircle(
-            color = color,
-            radius = radius,
-            center = Offset(cx, cy),
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        val handsPath = Path().apply {
-            moveTo(cx, cy - radius * 0.52f)
-            lineTo(cx, cy)
-            lineTo(cx + radius * 0.44f, cy + radius * 0.22f)
+        val notchY = bottom - (bottom - top) * 0.28f
+
+        val path = Path().apply {
+            moveTo(left, top)
+            lineTo(right, top)
+            lineTo(right, bottom)
+            lineTo(cx, notchY)
+            lineTo(left, bottom)
+            close()
         }
         drawPath(
-            path = handsPath,
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun ShareGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.11f).coerceAtLeast(1.3.dp.toPx())
+        val inset = stroke * 0.65f
+        val cx = size.width * 0.5f
+        val arrowTop = inset + size.height * 0.02f
+        val arrowShaftBottom = size.height * 0.66f
+        val headWing = size.width * 0.19f
+
+        // Upward arrow rising from inside the box
+        drawLine(
+            color = color,
+            start = Offset(cx, arrowShaftBottom),
+            end = Offset(cx, arrowTop),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        val headPath = Path().apply {
+            moveTo(cx - headWing, arrowTop + headWing)
+            lineTo(cx, arrowTop)
+            lineTo(cx + headWing, arrowTop + headWing)
+        }
+        drawPath(
+            path = headPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // Open-top box at the bottom
+        val boxLeft = (size.width * 0.17f).coerceAtLeast(inset)
+        val boxRight = (size.width * 0.83f).coerceAtMost(size.width - inset)
+        val boxTop = size.height * 0.45f
+        val boxBottom = size.height - inset
+        val topLipLeftEnd = size.width * 0.28f
+        val topLipRightStart = size.width * 0.72f
+        val boxPath = Path().apply {
+            moveTo(topLipLeftEnd, boxTop)
+            lineTo(boxLeft, boxTop)
+            lineTo(boxLeft, boxBottom)
+            lineTo(boxRight, boxBottom)
+            lineTo(boxRight, boxTop)
+            lineTo(topLipRightStart, boxTop)
+        }
+        drawPath(
+            path = boxPath,
             color = color,
             style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
@@ -626,59 +683,6 @@ fun ExternalLinkGlyph(
             end = Offset(right, top + headLen),
             strokeWidth = stroke,
             cap = StrokeCap.Square,
-        )
-    }
-}
-
-@Composable
-fun FullTextDownloadGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
-        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.4.dp.toPx())
-        val w = size.width
-        val h = size.height
-        // Top text lines representing the full article body
-        drawLine(
-            color = color,
-            start = Offset(w * 0.16f, h * 0.20f),
-            end = Offset(w * 0.84f, h * 0.20f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.16f, h * 0.38f),
-            end = Offset(w * 0.64f, h * 0.38f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        // Downward fetch arrow
-        val cx = w * 0.50f
-        val arrowTop = h * 0.44f
-        val arrowTip = h * 0.86f
-        val wing = w * 0.20f
-        drawLine(
-            color = color,
-            start = Offset(cx, arrowTop),
-            end = Offset(cx, arrowTip),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(cx - wing, arrowTip - wing),
-            end = Offset(cx, arrowTip),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = color,
-            start = Offset(cx + wing, arrowTip - wing),
-            end = Offset(cx, arrowTip),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
         )
     }
 }

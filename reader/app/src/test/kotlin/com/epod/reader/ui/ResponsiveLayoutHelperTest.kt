@@ -1139,7 +1139,7 @@ class ResponsiveLayoutHelperTest {
         )
         assertEquals("Later", archivedSpec.label)
         assertEquals("Move article to Later", archivedSpec.contentDescription)
-        assertEquals(FinalPageActionGlyph.CLOCK, archivedSpec.glyph)
+        assertEquals(FinalPageActionGlyph.BOOKMARK, archivedSpec.glyph)
 
         for (activeShelf in listOf("want_to_read", "currently_reading")) {
             val activeBookSpec = resolveFinalPagePrimaryActionSpec(

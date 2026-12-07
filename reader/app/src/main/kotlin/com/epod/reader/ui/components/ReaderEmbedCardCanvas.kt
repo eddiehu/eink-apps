@@ -482,6 +482,31 @@ internal fun tryOpenExternalUrl(context: Context, rawUrl: String): Boolean =
         },
     )
 
+internal fun tryShareArticleUrl(
+    context: Context,
+    title: String,
+    rawUrl: String,
+): Boolean {
+    val normalized = resolveExternalHttpUrl(rawUrl) ?: return false
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, normalized)
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isNotEmpty()) {
+            putExtra(Intent.EXTRA_SUBJECT, trimmedTitle)
+        }
+    }
+    val chooserIntent = Intent.createChooser(shareIntent, "Share article").apply {
+        if (!hasActivityContext(context)) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    return runCatching {
+        context.startActivity(chooserIntent)
+        true
+    }.getOrDefault(false)
+}
+
 private fun startExternalViewIntent(
     context: Context,
     normalizedUrl: String,

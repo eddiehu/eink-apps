@@ -67,13 +67,12 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.ui.ConfirmAction
-import com.epod.reader.ui.components.ClockGlyph
+import com.epod.reader.ui.components.BookmarkGlyph
 import com.epod.reader.ui.components.EInkFormatters
-import com.epod.reader.ui.components.ExternalLinkGlyph
 import com.epod.reader.ui.components.EyeOffGlyph
-import com.epod.reader.ui.components.FullTextDownloadGlyph
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.RestartGlyph
+import com.epod.reader.ui.components.ShareGlyph
 import com.epod.reader.ui.components.TocListGlyph
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -157,7 +156,7 @@ internal fun ReaderErrorBox(
 internal enum class FinalPageActionGlyph {
     EYE_OFF,
     CHECKMARK,
-    CLOCK,
+    BOOKMARK,
     RESTART,
 }
 
@@ -213,7 +212,7 @@ internal fun resolveFinalPagePrimaryActionSpec(
     doc.isArchived -> FinalPagePrimaryActionSpec(
         label = "Later",
         contentDescription = "Move article to Later",
-        glyph = FinalPageActionGlyph.CLOCK,
+        glyph = FinalPageActionGlyph.BOOKMARK,
     )
     else -> FinalPagePrimaryActionSpec(
         label = "Archive",
@@ -222,12 +221,21 @@ internal fun resolveFinalPagePrimaryActionSpec(
     )
 }
 
+internal fun resolveFinalPageFooterReserveDp(showFetchFullArticle: Boolean): Int =
+    if (showFetchFullArticle) 104 else 56
+
+internal fun resolveFinalPageActionBarHeightDp(showFetchFullArticle: Boolean): Int =
+    if (showFetchFullArticle) 100 else 52
+
 @Composable
 internal fun FinalPageInlineActionBar(
     doc: ReaderDocumentEntity,
     onCompleteAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
     onToggleFavorite: () -> Unit = {},
+    showFetchFullArticle: Boolean = false,
+    isFetchingFullArticle: Boolean = false,
+    onFetchFullArticle: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -240,60 +248,78 @@ internal fun FinalPageInlineActionBar(
         modifier = modifier.background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            EInkButton(
-                text = favoriteSpec.label,
-                contentDescription = favoriteSpec.contentDescription,
-                onClick = onToggleFavorite,
-                filled = favoriteSpec.filled,
-                minHeight = 40.dp,
-                contentPadding = actionButtonPadding,
-                textStyle = actionButtonTextStyle,
-                leadingIcon = { fgColor ->
-                    HeartGlyph(
-                        filled = favoriteSpec.heartFilled,
-                        color = fgColor,
-                        modifier = Modifier.size(14.dp),
-                    )
-                },
-                modifier = Modifier.weight(1f),
-            )
-            EInkButton(
-                text = primarySpec.label,
-                contentDescription = primarySpec.contentDescription,
-                onClick = if (doc.isFeed) onMarkFeedUnseen else onCompleteAction,
-                filled = false,
-                minHeight = 40.dp,
-                contentPadding = actionButtonPadding,
-                textStyle = actionButtonTextStyle,
-                leadingIcon = { fgColor ->
-                    when (primarySpec.glyph) {
-                        FinalPageActionGlyph.EYE_OFF -> EyeOffGlyph(
+            if (showFetchFullArticle) {
+                EInkButton(
+                    text = if (isFetchingFullArticle) "Fetching full article…" else "Fetch full article",
+                    contentDescription = "Fetch full article",
+                    onClick = onFetchFullArticle,
+                    enabled = !isFetchingFullArticle,
+                    filled = false,
+                    minHeight = 40.dp,
+                    contentPadding = actionButtonPadding,
+                    textStyle = actionButtonTextStyle,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                EInkButton(
+                    text = favoriteSpec.label,
+                    contentDescription = favoriteSpec.contentDescription,
+                    onClick = onToggleFavorite,
+                    filled = favoriteSpec.filled,
+                    minHeight = 40.dp,
+                    contentPadding = actionButtonPadding,
+                    textStyle = actionButtonTextStyle,
+                    leadingIcon = { fgColor ->
+                        HeartGlyph(
+                            filled = favoriteSpec.heartFilled,
                             color = fgColor,
                             modifier = Modifier.size(14.dp),
                         )
-                        FinalPageActionGlyph.CHECKMARK -> CheckmarkGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        FinalPageActionGlyph.CLOCK -> ClockGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        FinalPageActionGlyph.RESTART -> RestartGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                EInkButton(
+                    text = primarySpec.label,
+                    contentDescription = primarySpec.contentDescription,
+                    onClick = if (doc.isFeed) onMarkFeedUnseen else onCompleteAction,
+                    filled = false,
+                    minHeight = 40.dp,
+                    contentPadding = actionButtonPadding,
+                    textStyle = actionButtonTextStyle,
+                    leadingIcon = { fgColor ->
+                        when (primarySpec.glyph) {
+                            FinalPageActionGlyph.EYE_OFF -> EyeOffGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            FinalPageActionGlyph.CHECKMARK -> CheckmarkGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            FinalPageActionGlyph.BOOKMARK -> BookmarkGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            FinalPageActionGlyph.RESTART -> RestartGlyph(
+                                color = fgColor,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -308,10 +334,9 @@ internal fun shouldShowFetchFullArticle(
     capabilities.supportsManualFullTextFetch &&
     !doc.isFullTextFetched
 
-internal fun resolveOpenArticleInBrowserUrl(
+internal fun resolveShareableArticleUrl(
     doc: ReaderDocumentEntity?,
-    canOpenExternalUrls: Boolean,
-): String? = if (doc != null && !doc.isBook && canOpenExternalUrls) {
+): String? = if (doc != null && !doc.isBook) {
     resolveExternalHttpUrl(doc.sourceUrl)
 } else {
     null
@@ -321,8 +346,7 @@ internal fun countReaderTopBarActions(
     hasToc: Boolean,
     isFeedDoc: Boolean,
     isBook: Boolean,
-    showFetchFullArticle: Boolean,
-    showOpenInBrowser: Boolean = false,
+    showShare: Boolean = false,
 ): Int {
     var count = 2 // "Aa" + Heart
     if (hasToc) count++
@@ -331,10 +355,7 @@ internal fun countReaderTopBarActions(
     } else {
         count += 1 // BookStatus or Archive/Move-to-Later
     }
-    if (!isBook && showFetchFullArticle) {
-        count++
-    }
-    if (!isBook && showOpenInBrowser) {
+    if (!isBook && showShare) {
         count++
     }
     return count
@@ -351,8 +372,6 @@ internal fun ReaderTopOverlayBar(
     confirmAction: ConfirmAction,
     horizontalCutoutInset: Dp = 0.dp,
     showBottomDivider: Boolean = true,
-    showFetchFullArticle: Boolean = false,
-    isFetchingFullArticle: Boolean = false,
     onBack: () -> Unit,
     onOpenToc: () -> Unit = {},
     onToggleFormatting: () -> Unit = {},
@@ -361,11 +380,10 @@ internal fun ReaderTopOverlayBar(
     onCancel: () -> Unit = {},
     onSaveFeedToLater: () -> Unit = {},
     onMarkFeedUnseen: () -> Unit = {},
-    onFetchFullArticle: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
     onOpenBookStatusPicker: () -> Unit = {},
     onSetBookStatus: (BookStatus) -> Unit = {},
-    onOpenInBrowser: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -377,14 +395,12 @@ internal fun ReaderTopOverlayBar(
     )
     val isFeedDoc = doc?.isFeed == true
     val isBookDoc = doc?.isBook == true
-    val showFetchButton = doc != null && !isBookDoc && showFetchFullArticle
-    val showOpenInBrowserButton = doc != null && !isBookDoc && onOpenInBrowser != null
+    val showShareButton = doc != null && !isBookDoc && onShare != null
     val visibleActionCount = countReaderTopBarActions(
         hasToc = hasToc,
         isFeedDoc = isFeedDoc,
         isBook = isBookDoc,
-        showFetchFullArticle = showFetchButton,
-        showOpenInBrowser = showOpenInBrowserButton,
+        showShare = showShareButton,
     )
     val buttonSpacing = resolveReaderTopBarActionSpacingDp(visibleActionCount).dp
 
@@ -502,20 +518,6 @@ internal fun ReaderTopOverlayBar(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (showFetchButton) {
-                    EInkIconButton(
-                        contentDescription = "Fetch full article",
-                        onClick = onFetchFullArticle,
-                        enabled = !isFetchingFullArticle,
-                        buttonSize = buttonSize,
-                        modifier = Modifier.size(buttonSize),
-                    ) { fgColor ->
-                        FullTextDownloadGlyph(
-                            color = fgColor,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
                 if (isFeedDoc) {
                     EInkIconButton(
                         contentDescription = "Save to Later",
@@ -523,7 +525,7 @@ internal fun ReaderTopOverlayBar(
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),
                     ) { fgColor ->
-                        ClockGlyph(
+                        BookmarkGlyph(
                             color = fgColor,
                             modifier = Modifier.size(16.dp),
                         )
@@ -594,16 +596,16 @@ internal fun ReaderTopOverlayBar(
                         )
                     }
                 }
-                if (showOpenInBrowserButton) {
+                if (showShareButton) {
                     EInkIconButton(
-                        contentDescription = "Open original article in browser",
-                        onClick = { onOpenInBrowser?.invoke() },
+                        contentDescription = "Share article",
+                        onClick = { onShare?.invoke() },
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),
                     ) { fgColor ->
-                        ExternalLinkGlyph(
+                        ShareGlyph(
                             color = fgColor,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
@@ -959,7 +961,7 @@ private fun confirmPromptLabel(
     }
 }
 
-@Preview(widthDp = 320, heightDp = 320, showBackground = true)
+@Preview(widthDp = 320, heightDp = 440, showBackground = true)
 @Composable
 internal fun FinalPageInlineActionBarKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
@@ -970,6 +972,22 @@ internal fun FinalPageInlineActionBarKompaktPreview() {
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            FinalPageInlineActionBar(
+                doc = ReaderDocumentEntity(
+                    id = "preview_feed_fetch",
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Feed Article With Fetch Full Article",
+                    isFavorite = false,
+                ),
+                onCompleteAction = {},
+                onMarkFeedUnseen = {},
+                onToggleFavorite = {},
+                showFetchFullArticle = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(100.dp),
+            )
             FinalPageInlineActionBar(
                 doc = ReaderDocumentEntity(
                     id = "preview_feed_unfav",
@@ -1066,7 +1084,7 @@ internal fun FinalPageInlineActionBarKompaktPreview() {
     }
 }
 
-@Preview(name = "Top Bar · Feed 6 Actions · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
+@Preview(name = "Top Bar · Feed Actions · Kompakt", widthDp = 320, heightDp = 56, showBackground = true)
 @Composable
 internal fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
@@ -1087,9 +1105,8 @@ internal fun ReaderTopOverlayBarFeedSixActionsKompaktPreview() {
                 hasToc = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
-                showFetchFullArticle = true,
                 onBack = {},
-                onOpenInBrowser = {},
+                onShare = {},
             )
         }
     }

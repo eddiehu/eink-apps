@@ -13,6 +13,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -33,6 +35,7 @@ import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.screens.BookDetailsSheet
+import com.epod.reader.ui.screens.FinalPageInlineActionBar
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
@@ -251,5 +254,79 @@ class ReaderUiInteractionTest {
 
         composeRule.onNodeWithContentDescription("Close table viewer").performClick()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun `ReaderTopOverlayBar exposes Share and Save to Later without Open in browser or Fetch full article`() {
+        var shareClicks = 0
+        var saveToLaterClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderTopOverlayBar(
+                    doc = ReaderDocumentEntity(
+                        id = "feed_share",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Article",
+                        sourceUrl = "https://example.com/feed",
+                    ),
+                    hasToc = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onBack = {},
+                    onSaveFeedToLater = { saveToLaterClicks++ },
+                    onShare = { shareClicks++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Open original article in browser").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Fetch full article").assertDoesNotExist()
+
+        composeRule.onNodeWithContentDescription("Save to Later").assertIsDisplayed().performClick()
+        assertEquals(1, saveToLaterClicks)
+
+        composeRule.onNodeWithContentDescription("Share article").assertIsDisplayed().performClick()
+        assertEquals(1, shareClicks)
+    }
+
+    @Test
+    fun `FinalPageInlineActionBar renders inline Fetch full article above Favorite row and toggles fetching state`() {
+        var isFetching by mutableStateOf(false)
+        var fetchClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                FinalPageInlineActionBar(
+                    doc = ReaderDocumentEntity(
+                        id = "feed_final_fetch",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Article",
+                    ),
+                    onCompleteAction = {},
+                    onMarkFeedUnseen = {},
+                    showFetchFullArticle = true,
+                    isFetchingFullArticle = isFetching,
+                    onFetchFullArticle = { fetchClicks++ },
+                )
+            }
+        }
+
+        val fetchButton = composeRule.onNodeWithContentDescription("Fetch full article")
+        fetchButton.assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("Fetch full article").assertIsDisplayed()
+        val fetchBounds = fetchButton.getUnclippedBoundsInRoot()
+        val favoriteBounds = composeRule.onNodeWithContentDescription("Add to favorites").getUnclippedBoundsInRoot()
+        assertTrue("Expected Fetch full article above Favorite row", fetchBounds.bottom <= favoriteBounds.top)
+
+        fetchButton.performClick()
+        assertEquals(1, fetchClicks)
+
+        isFetching = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Fetching full article…").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Fetch full article").assertIsNotEnabled()
     }
 }

@@ -69,8 +69,10 @@ import com.epod.reader.ui.screens.computeVisibleReaderPageIndex
 import com.epod.reader.ui.screens.countReaderTopBarActions
 import com.epod.reader.ui.screens.extractBatteryPercent
 import com.epod.reader.ui.screens.resolveActiveTocIndex
-import com.epod.reader.ui.screens.resolveOpenArticleInBrowserUrl
+import com.epod.reader.ui.screens.resolveFinalPageActionBarHeightDp
+import com.epod.reader.ui.screens.resolveFinalPageFooterReserveDp
 import com.epod.reader.ui.screens.resolveReaderTopBarActionSpacingDp
+import com.epod.reader.ui.screens.resolveShareableArticleUrl
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.DeterministicTestMeasurer
@@ -2079,72 +2081,82 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
 
     @Test
     fun readerTopOverlayBar_actionsAndBackButtonFitInside320dpAndUnconfiguredTabVolumeKeysAreNoOps() = runTest(testDispatcher) {
-        val visibleCount = countReaderTopBarActions(
+        val feedWithShareCount = countReaderTopBarActions(
             hasToc = false,
             isFeedDoc = true,
             isBook = false,
-            showFetchFullArticle = true,
-            showOpenInBrowser = true,
+            showShare = true,
         )
-        assertEquals(6, visibleCount)
-        val spacingDp = resolveReaderTopBarActionSpacingDp(visibleCount)
-        assertEquals(6, spacingDp)
+        assertEquals(5, feedWithShareCount)
+        val feedSpacingDp = resolveReaderTopBarActionSpacingDp(feedWithShareCount)
+        assertEquals(8, feedSpacingDp)
         val minimumSpacerDp = 6
         val barWidthDp = READER_TOP_BAR_BUTTON_SIZE_DP + minimumSpacerDp +
-            visibleCount * READER_TOP_BAR_BUTTON_SIZE_DP +
-            (visibleCount - 1) * spacingDp + 20
-        assertEquals(308, barWidthDp)
-        assertTrue("Expected unified 6-action + Back top bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
+            feedWithShareCount * READER_TOP_BAR_BUTTON_SIZE_DP +
+            (feedWithShareCount - 1) * feedSpacingDp + 20
+        assertEquals(274, barWidthDp)
+        assertTrue("Expected unified 5-action + Back top bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
 
-        val defaultArticleWithBrowserCount = countReaderTopBarActions(
+        val feedWithoutShareCount = countReaderTopBarActions(
+            hasToc = false,
+            isFeedDoc = true,
+            isBook = false,
+            showShare = false,
+        )
+        assertEquals(4, feedWithoutShareCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(feedWithoutShareCount))
+
+        val defaultArticleWithShareCount = countReaderTopBarActions(
             hasToc = false,
             isFeedDoc = false,
             isBook = false,
-            showFetchFullArticle = false,
-            showOpenInBrowser = true,
+            showShare = true,
         )
-        assertEquals(4, defaultArticleWithBrowserCount)
-        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithBrowserCount))
+        assertEquals(4, defaultArticleWithShareCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithShareCount))
 
-        val defaultArticleWithoutBrowserCount = countReaderTopBarActions(
+        val defaultArticleWithoutShareCount = countReaderTopBarActions(
             hasToc = false,
             isFeedDoc = false,
             isBook = false,
-            showFetchFullArticle = false,
-            showOpenInBrowser = false,
+            showShare = false,
         )
-        assertEquals(3, defaultArticleWithoutBrowserCount)
-        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithoutBrowserCount))
+        assertEquals(3, defaultArticleWithoutShareCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(defaultArticleWithoutShareCount))
 
         val bookActionCount = countReaderTopBarActions(
             hasToc = true,
             isFeedDoc = false,
             isBook = true,
-            showFetchFullArticle = true,
-            showOpenInBrowser = true,
+            showShare = true,
         )
         assertEquals(4, bookActionCount)
         assertEquals(8, resolveReaderTopBarActionSpacingDp(bookActionCount))
 
+        assertEquals(104, resolveFinalPageFooterReserveDp(showFetchFullArticle = true))
+        assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = false))
+        assertEquals(100, resolveFinalPageActionBarHeightDp(showFetchFullArticle = true))
+        assertEquals(52, resolveFinalPageActionBarHeightDp(showFetchFullArticle = false))
+
         val feedArticle = ReaderDocumentEntity(
-            id = "art_feed_browser",
+            id = "art_feed_share",
             kind = DocumentKinds.ARTICLE,
             location = DocumentLocations.FEED,
             title = "Feed Article",
             sourceUrl = "https://example.com/feed-post",
         )
         val laterArticle = feedArticle.copy(
-            id = "art_later_browser",
+            id = "art_later_share",
             location = DocumentLocations.LATER,
             sourceUrl = "https://example.com/later-post",
         )
         val archivedArticle = feedArticle.copy(
-            id = "art_arch_browser",
+            id = "art_arch_share",
             location = DocumentLocations.ARCHIVE,
             sourceUrl = "https://example.com/archived-post",
         )
         val bookDoc = ReaderDocumentEntity(
-            id = "book_browser",
+            id = "book_share",
             kind = DocumentKinds.BOOK,
             location = DocumentLocations.LATER,
             title = "Book",
@@ -2152,30 +2164,27 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         )
         assertEquals(
             "https://example.com/feed-post",
-            resolveOpenArticleInBrowserUrl(feedArticle, canOpenExternalUrls = true),
+            resolveShareableArticleUrl(feedArticle),
         )
         assertEquals(
             "https://example.com/later-post",
-            resolveOpenArticleInBrowserUrl(laterArticle, canOpenExternalUrls = true),
+            resolveShareableArticleUrl(laterArticle),
         )
         assertEquals(
             "https://example.com/archived-post",
-            resolveOpenArticleInBrowserUrl(archivedArticle, canOpenExternalUrls = true),
+            resolveShareableArticleUrl(archivedArticle),
         )
-        assertNull(resolveOpenArticleInBrowserUrl(feedArticle, canOpenExternalUrls = false))
-        assertNull(resolveOpenArticleInBrowserUrl(bookDoc, canOpenExternalUrls = true))
-        assertNull(resolveOpenArticleInBrowserUrl(doc = null, canOpenExternalUrls = true))
-        assertNull(resolveOpenArticleInBrowserUrl(laterArticle.copy(sourceUrl = "   "), canOpenExternalUrls = true))
+        assertNull(resolveShareableArticleUrl(bookDoc))
+        assertNull(resolveShareableArticleUrl(doc = null))
+        assertNull(resolveShareableArticleUrl(laterArticle.copy(sourceUrl = "   ")))
         assertNull(
-            resolveOpenArticleInBrowserUrl(
+            resolveShareableArticleUrl(
                 laterArticle.copy(sourceUrl = "javascript:alert(1)"),
-                canOpenExternalUrls = true,
             ),
         )
         assertNull(
-            resolveOpenArticleInBrowserUrl(
+            resolveShareableArticleUrl(
                 laterArticle.copy(sourceUrl = "file:///etc/passwd"),
-                canOpenExternalUrls = true,
             ),
         )
 
