@@ -29,6 +29,7 @@ import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -606,6 +607,158 @@ class ReaderMotionNavigationTest {
         composeRule.waitForIdle()
         assertEquals(0, goToCalls)
         assertEquals(1, nextCalls)
+    }
+
+    @Test
+    fun `isReaderSwipeBackEnabled disables swipe-back when paginated or any inner Reader modal, overlay, or anchor is active`() {
+        val readerRoute = AppRoute.Reader("doc_1")
+        val cleanContinuous = ReaderUiState(
+            route = readerRoute,
+            nonEInkMode = true,
+            readerPaginationEnabled = false,
+        )
+        assertTrue(isReaderSwipeBackEnabled(AppRoute.Settings, cleanContinuous))
+        assertTrue(isReaderSwipeBackEnabled(readerRoute, cleanContinuous))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(readerPaginationEnabled = true)))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(route = AppRoute.Toc("doc_1"))))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeFootnoteId = "fn1")))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(selectedLinkUrl = "https://example.com")))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeTableBlockIndex = 2)))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(confirmAction = ConfirmAction.ARCHIVE_ARTICLE)))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(showFormattingSheet = true)))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(showOverlay = true)))
+        assertFalse(
+            isReaderSwipeBackEnabled(
+                readerRoute,
+                cleanContinuous.copy(footnoteReturnAnchor = ReaderReturnAnchor(charOffset = 10, sourcePageNumber = 1)),
+            ),
+        )
+    }
+
+    @Test
+    fun `paginated ReaderScreen repagination shrinking pageCount does not emit spurious onGoToPage`() {
+        var paginatedDoc by mutableStateOf(createSamplePaginatedDocument(pageCount = 10, dualPane = false))
+        var currentPage by mutableIntStateOf(8)
+        val goToCalls = mutableListOf<Int>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = paginatedDoc,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onGoToPage = { page ->
+                        goToCalls += page
+                        currentPage = page
+                    },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Shrink pageCount from 10 -> 5 with same contentStamp while anchored at page 3
+        paginatedDoc = createSamplePaginatedDocument(pageCount = 5, dualPane = false)
+        currentPage = 3
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "Expected no spurious onGoToPage(4) during repagination shrink, got $goToCalls",
+            goToCalls.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `continuous-scroll ReaderScreen FormattingSheet animates visibility from false to true`() {
+        var showFormattingSheet by mutableStateOf(false)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = null,
+                    currentPage = 0,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = showFormattingSheet,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onGoToPage = {},
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = { showFormattingSheet = !showFormattingSheet },
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Font: Literata").assertDoesNotExist()
+
+        composeRule.mainClock.autoAdvance = false
+        showFormattingSheet = true
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Font: Literata").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Font: Literata").assertIsDisplayed()
     }
 
     private fun sampleArticleEntity(): ReaderDocumentEntity = ReaderDocumentEntity(

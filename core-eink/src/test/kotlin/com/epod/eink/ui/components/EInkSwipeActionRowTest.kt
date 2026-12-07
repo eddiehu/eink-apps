@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -343,5 +344,63 @@ class EInkSwipeActionRowTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("One").assertDoesNotExist()
         composeRule.onNodeWithText("Three").assertIsDisplayed()
+    }
+
+    @Test
+    fun `disabled EInkSwipeActionRow omits TalkBack customActions and mid-drag capability change resets cleanly`() {
+        var rowEnabled by mutableStateOf(false)
+        var endEnabled by mutableStateOf(true)
+        var removeCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkSwipeActionRow(
+                    actions = EInkSwipeActionSpec(
+                        endPrimary = EInkInlineAction(
+                            id = "rm",
+                            label = "Remove",
+                            contentDescription = "Remove item",
+                            enabled = endEnabled,
+                        ) { removeCount++ },
+                    ),
+                    onClick = {},
+                    enabled = rowEnabled,
+                    contentDescription = "Managed Row",
+                    modifier = Modifier.fillMaxWidth().testTag("managed-swipe-row"),
+                ) {
+                    BasicText("Managed Item", modifier = Modifier.fillMaxWidth().padding(16.dp))
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // When enabled == false, TalkBack customActions must NOT be exposed
+        val disabledConfig = composeRule.onNodeWithContentDescription("Managed Row").fetchSemanticsNode().config
+        assertFalse(SemanticsActions.CustomActions in disabledConfig)
+
+        // Enable row and start dragging left so backdrop appears
+        rowEnabled = true
+        composeRule.waitForIdle()
+        assertTrue(
+            SemanticsActions.CustomActions in composeRule
+                .onNodeWithContentDescription("Managed Row")
+                .fetchSemanticsNode()
+                .config,
+        )
+
+        composeRule.onNodeWithTag("managed-swipe-row").performTouchInput {
+            down(Offset(420f, centerY))
+            moveTo(Offset(260f, centerY))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+
+        // Disable actions mid-drag: row must reset offset cleanly without freezing or committing
+        endEnabled = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("managed-swipe-row").performTouchInput { up() }
+        composeRule.waitForIdle()
+        assertEquals(0, removeCount)
+        composeRule.onNodeWithText("Remove").assertDoesNotExist()
     }
 }

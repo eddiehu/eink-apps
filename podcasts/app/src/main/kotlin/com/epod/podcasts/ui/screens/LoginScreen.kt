@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -43,7 +45,7 @@ fun LoginScreen(
     val colors = EInkTheme.colors
     val focusManager = LocalFocusManager.current
     val emailState = rememberTextFieldState()
-    val passwordState = rememberTextFieldState()
+    val passwordState = remember { TextFieldState() }
 
     LaunchedEffect(emailState, passwordState) {
         snapshotFlow { emailState.text.toString() to passwordState.text.toString() }

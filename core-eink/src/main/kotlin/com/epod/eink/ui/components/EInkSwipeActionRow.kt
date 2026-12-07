@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -302,6 +303,11 @@ fun EInkSwipeActionRow(
         fallbackMaxDragPx
     }
 
+    val latestHasStartActions by rememberUpdatedState(hasStartActions)
+    val latestHasEndActions by rememberUpdatedState(hasEndActions)
+    val latestThresholds by rememberUpdatedState(thresholds)
+    val latestMaxDragPx by rememberUpdatedState(maxDragPx)
+
     LaunchedEffect(hasAnySwipeAction) {
         if (!hasAnySwipeAction && offsetAnim.value != 0f) {
             offsetAnim.snapTo(0f)
@@ -309,7 +315,7 @@ fun EInkSwipeActionRow(
     }
 
     val swipeModifier = if (hasAnySwipeAction) {
-        Modifier.pointerInput(hasStartActions, hasEndActions, thresholds, maxDragPx) {
+        Modifier.pointerInput(Unit) {
             val touchSlop = viewConfiguration.touchSlop
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -321,96 +327,108 @@ fun EInkSwipeActionRow(
                 var currentClampedX = 0f
                 var locked = false
                 var cancelled = false
+                var completedNormally = false
                 var lastStage = SwipeActionStage.NONE
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == pointerId }
-                    if (change == null) {
-                        cancelled = true
-                        break
-                    }
-                    if (!change.pressed) {
-                        break
-                    }
-
-                    if (!locked) {
-                        if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null) {
                             cancelled = true
                             break
                         }
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        val absX = abs(totalDx)
-                        val absY = abs(totalDy)
-                        if (absX > touchSlop || absY > touchSlop) {
-                            if (absY >= absX) {
+                        if (!change.pressed) {
+                            break
+                        }
+
+                        if (!locked) {
+                            if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
                                 cancelled = true
                                 break
                             }
-                            val draggingTowardStart = totalDx > 0f
-                            val directionAllowed = if (draggingTowardStart) hasStartActions else hasEndActions
-                            if (!directionAllowed) {
-                                cancelled = true
-                                break
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val absX = abs(totalDx)
+                            val absY = abs(totalDy)
+                            if (absX > touchSlop || absY > touchSlop) {
+                                if (absY >= absX) {
+                                    cancelled = true
+                                    break
+                                }
+                                val draggingTowardStart = totalDx > 0f
+                                val directionAllowed = if (draggingTowardStart) {
+                                    latestHasStartActions
+                                } else {
+                                    latestHasEndActions
+                                }
+                                if (!directionAllowed) {
+                                    cancelled = true
+                                    break
+                                }
+                                locked = true
+                                change.consume()
+                                currentClampedX = clampSwipeOffsetX(
+                                    rawOffsetX = totalDx,
+                                    hasStartActions = latestHasStartActions,
+                                    hasEndActions = latestHasEndActions,
+                                    maxDragPx = latestMaxDragPx,
+                                )
+                                val resolution = resolveSwipeAction(currentClampedX, latestThresholds, latestActions)
+                                lastStage = resolution.stage
+                                if (resolution.stage != SwipeActionStage.NONE) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                val targetX = currentClampedX
+                                scope.launch { offsetAnim.snapTo(targetX) }
                             }
-                            locked = true
+                        } else {
+                            val deltaX = change.positionChange().x
                             change.consume()
+                            totalDx += deltaX
                             currentClampedX = clampSwipeOffsetX(
                                 rawOffsetX = totalDx,
-                                hasStartActions = hasStartActions,
-                                hasEndActions = hasEndActions,
-                                maxDragPx = maxDragPx,
+                                hasStartActions = latestHasStartActions,
+                                hasEndActions = latestHasEndActions,
+                                maxDragPx = latestMaxDragPx,
                             )
-                            val resolution = resolveSwipeAction(currentClampedX, thresholds, latestActions)
-                            lastStage = resolution.stage
-                            if (resolution.stage != SwipeActionStage.NONE) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val resolution = resolveSwipeAction(currentClampedX, latestThresholds, latestActions)
+                            if (resolution.stage != lastStage) {
+                                if (resolution.stage != SwipeActionStage.NONE) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                lastStage = resolution.stage
                             }
                             val targetX = currentClampedX
                             scope.launch { offsetAnim.snapTo(targetX) }
                         }
-                    } else {
-                        val deltaX = change.positionChange().x
-                        change.consume()
-                        totalDx += deltaX
-                        currentClampedX = clampSwipeOffsetX(
-                            rawOffsetX = totalDx,
-                            hasStartActions = hasStartActions,
-                            hasEndActions = hasEndActions,
-                            maxDragPx = maxDragPx,
-                        )
-                        val resolution = resolveSwipeAction(currentClampedX, thresholds, latestActions)
-                        if (resolution.stage != lastStage) {
-                            if (resolution.stage != SwipeActionStage.NONE) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            lastStage = resolution.stage
-                        }
-                        val targetX = currentClampedX
-                        scope.launch { offsetAnim.snapTo(targetX) }
                     }
-                }
 
-                if (locked) {
-                    val commitAction = if (!cancelled) {
-                        resolveSwipeAction(currentClampedX, thresholds, latestActions).commitAction
-                    } else {
-                        null
-                    }
-                    if (commitAction != null && commitAction.enabled) {
-                        commitAction.onClick()
-                    }
-                    scope.launch {
-                        if (latestAnimationsEnabled) {
-                            offsetAnim.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                            )
+                    completedNormally = true
+                    if (locked) {
+                        val commitAction = if (!cancelled) {
+                            resolveSwipeAction(currentClampedX, latestThresholds, latestActions).commitAction
                         } else {
-                            offsetAnim.snapTo(0f)
+                            null
                         }
+                        if (commitAction != null && commitAction.enabled) {
+                            commitAction.onClick()
+                        }
+                        scope.launch {
+                            if (latestAnimationsEnabled) {
+                                offsetAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                                )
+                            } else {
+                                offsetAnim.snapTo(0f)
+                            }
+                        }
+                    }
+                } finally {
+                    if (!completedNormally && (locked || offsetAnim.value != 0f)) {
+                        scope.launch { offsetAnim.snapTo(0f) }
                     }
                 }
             }
@@ -420,7 +438,7 @@ fun EInkSwipeActionRow(
     }
 
     val enabledCustomActions = collectEnabledSwipeActions(actions)
-    val accessibilityModifier = if (enabledCustomActions.isNotEmpty()) {
+    val accessibilityModifier = if (enabled && enabledCustomActions.isNotEmpty()) {
         Modifier.semantics {
             customActions = enabledCustomActions.map { action ->
                 CustomAccessibilityAction(label = action.contentDescription) {
@@ -433,7 +451,6 @@ fun EInkSwipeActionRow(
         Modifier
     }
 
-    val currentOffsetX = offsetAnim.value
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -441,52 +458,17 @@ fun EInkSwipeActionRow(
             .onSizeChanged { rowWidthPx = it.width }
             .then(swipeModifier),
     ) {
-        if (currentOffsetX != 0f) {
-            val resolution = resolveSwipeAction(currentOffsetX, thresholds, actions)
-            val displayAction = resolution.displayAction
-            if (displayAction != null) {
-                val palette = resolveSwipeBackdropColors(
-                    tone = displayAction.tone,
-                    stage = resolution.stage,
-                    colors = colors,
-                )
-                val isStartReveal = resolution.side == SwipeActionSide.START
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(palette.background)
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = if (isStartReveal) Alignment.CenterStart else Alignment.CenterEnd,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val iconComposable = displayAction.icon
-                        if (isStartReveal && iconComposable != null) {
-                            iconComposable(palette.foreground, Modifier.size(18.dp))
-                        }
-                        BasicText(
-                            text = displayAction.label,
-                            style = EInkTypography.caption.copy(
-                                color = palette.foreground,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!isStartReveal && iconComposable != null) {
-                            iconComposable(palette.foreground, Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-        }
+        EInkSwipeActionBackdrop(
+            offsetProvider = { offsetAnim.value },
+            thresholds = thresholds,
+            actions = actions,
+            colors = colors,
+        )
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = currentOffsetX }
+                .graphicsLayer { translationX = offsetAnim.value }
                 .background(colors.background)
                 .then(accessibilityModifier)
                 .eInkClickable(
@@ -497,5 +479,57 @@ fun EInkSwipeActionRow(
                 ),
             content = content,
         )
+    }
+}
+
+@Composable
+private fun BoxScope.EInkSwipeActionBackdrop(
+    offsetProvider: () -> Float,
+    thresholds: SwipeActionThresholds,
+    actions: EInkSwipeActionSpec,
+    colors: EInkColors,
+) {
+    val latestThresholds by rememberUpdatedState(thresholds)
+    val latestActions by rememberUpdatedState(actions)
+    val resolution by remember {
+        derivedStateOf {
+            resolveSwipeAction(offsetProvider(), latestThresholds, latestActions)
+        }
+    }
+    val displayAction = resolution.displayAction ?: return
+    val palette = resolveSwipeBackdropColors(
+        tone = displayAction.tone,
+        stage = resolution.stage,
+        colors = colors,
+    )
+    val isStartReveal = resolution.side == SwipeActionSide.START
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .background(palette.background)
+            .padding(horizontal = 16.dp),
+        contentAlignment = if (isStartReveal) Alignment.CenterStart else Alignment.CenterEnd,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val iconComposable = displayAction.icon
+            if (isStartReveal && iconComposable != null) {
+                iconComposable(palette.foreground, Modifier.size(18.dp))
+            }
+            BasicText(
+                text = displayAction.label,
+                style = EInkTypography.caption.copy(
+                    color = palette.foreground,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!isStartReveal && iconComposable != null) {
+                iconComposable(palette.foreground, Modifier.size(18.dp))
+            }
+        }
     }
 }

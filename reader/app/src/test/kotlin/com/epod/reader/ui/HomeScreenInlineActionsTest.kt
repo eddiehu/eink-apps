@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -671,5 +672,50 @@ class HomeScreenInlineActionsTest {
         assertEquals(listOf("book_1"), openedDetails)
         composeRule.onNodeWithText("Archive").assertDoesNotExist()
         composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+    }
+
+    @Test
+    fun eInkHomeToastClearsHomeBottomTabBar() {
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                HomeScreen(
+                    selectedTab = HomeTab.FEED,
+                    feedFilter = FeedFilter.UNSEEN,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = sampleFeed(count = 2),
+                    feedSeenArticles = emptyList(),
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    nonEInkMode = false,
+                    homeToastMessage = "Saved to Later",
+                    onSelectTab = {},
+                    onSelectFeedFilter = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val toastBounds = composeRule.onNodeWithText("Saved to Later").getUnclippedBoundsInRoot()
+        val tabBarBounds = composeRule.onNodeWithText("Books").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected toast bottom (${toastBounds.bottom}) to clear HomeBottomTabBar top (${tabBarBounds.top})",
+            toastBounds.bottom <= tabBarBounds.top,
+        )
     }
 }

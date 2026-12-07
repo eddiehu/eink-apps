@@ -679,6 +679,8 @@ fun ReaderScreen(
                             val latestSpreadCount by rememberUpdatedState(spreadCount)
                             val latestPageCount by rememberUpdatedState(paginatedDocument.pageCount)
                             val latestIsSpreadMode by rememberUpdatedState(isSpreadMode)
+                            val latestPaginatedDoc by rememberUpdatedState(paginatedDocument)
+                            val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
                             val userScrollEnabled = !(
                                 showOverlay ||
                                     showFormattingSheet ||
@@ -701,7 +703,12 @@ fun ReaderScreen(
                                     snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
                                         .distinctUntilChanged()
                                         .collect { (settledSpread, isScrolling) ->
-                                            if (!isScrolling && settledSpread != lastSyncedSpread) {
+                                            if (
+                                                !isScrolling &&
+                                                latestPaginatedDoc === lastPaginatedDoc &&
+                                                latestReaderJumpSeq == lastHandledJumpSeq &&
+                                                settledSpread != lastSyncedSpread
+                                            ) {
                                                 lastSyncedSpread = settledSpread
                                                 val targetPage = resolvePageIndexForSpread(
                                                     spreadIndex = settledSpread,
@@ -1467,7 +1474,7 @@ fun ReaderScreen(
                         isPaginated = isPaginated,
                         showTableViewer = activeTableBlockIndex != null,
                     )
-                    if (showMiddleDismissScrim || isFormattingSheetMounted) {
+                    run {
                         val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
                         val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
                         val latestOnToggleFormattingSheet by rememberUpdatedState(onToggleFormattingSheet)

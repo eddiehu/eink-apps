@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -106,6 +107,7 @@ fun <T> EInkPushNavigationHost(
     var settledKey by remember { mutableStateOf(currentKey) }
     var activeForegroundKey by remember { mutableStateOf(currentKey) }
     var activeBackgroundKey by remember { mutableStateOf<T?>(null) }
+    var hasActiveBackground by remember { mutableStateOf(false) }
     var isDraggingBack by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableIntStateOf(0) }
     val progress = remember { Animatable(1f) }
@@ -113,7 +115,8 @@ fun <T> EInkPushNavigationHost(
     LaunchedEffect(currentKey) {
         val oldKey = settledKey
         if (currentKey == oldKey) {
-            if (!isDraggingBack && activeBackgroundKey != null) {
+            if (!isDraggingBack && hasActiveBackground) {
+                hasActiveBackground = false
                 activeBackgroundKey = null
                 activeForegroundKey = currentKey
                 progress.snapTo(1f)
@@ -128,6 +131,7 @@ fun <T> EInkPushNavigationHost(
             isPush -> {
                 isDraggingBack = false
                 activeBackgroundKey = oldKey
+                hasActiveBackground = true
                 activeForegroundKey = currentKey
                 progress.snapTo(0f)
                 progress.animateTo(
@@ -135,6 +139,7 @@ fun <T> EInkPushNavigationHost(
                     animationSpec = tween(durationMillis = PUSH_ENTER_MS, easing = FastOutSlowInEasing),
                 )
                 settledKey = currentKey
+                hasActiveBackground = false
                 activeBackgroundKey = null
             }
 
@@ -142,6 +147,7 @@ fun <T> EInkPushNavigationHost(
                 val fromDrag = isDraggingBack
                 isDraggingBack = false
                 activeBackgroundKey = currentKey
+                hasActiveBackground = true
                 activeForegroundKey = oldKey
                 if (!fromDrag && progress.value <= 0f) {
                     progress.snapTo(1f)
@@ -150,8 +156,10 @@ fun <T> EInkPushNavigationHost(
                     targetValue = 0f,
                     animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
                 )
+                saveableStateHolder.removeState(oldKey?.toString() ?: NULL_SAVEABLE_KEY)
                 settledKey = currentKey
                 activeForegroundKey = currentKey
+                hasActiveBackground = false
                 activeBackgroundKey = null
                 progress.snapTo(1f)
             }
@@ -159,7 +167,9 @@ fun <T> EInkPushNavigationHost(
             else -> {
                 // Root switches (e.g. Login <-> Queue, signOut -> Login) or non-parent jumps snap cleanly.
                 isDraggingBack = false
+                hasActiveBackground = false
                 activeBackgroundKey = null
+                saveableStateHolder.removeState(oldKey?.toString() ?: NULL_SAVEABLE_KEY)
                 activeForegroundKey = currentKey
                 settledKey = currentKey
                 progress.snapTo(1f)
@@ -177,7 +187,7 @@ fun <T> EInkPushNavigationHost(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 if (!latestSwipeBackEnabled || latestIsRootKey(settledKey)) return@awaitEachGesture
-                if (!isDraggingBack && activeBackgroundKey != null) return@awaitEachGesture
+                if (!isDraggingBack && hasActiveBackground) return@awaitEachGesture
 
                 val pointerId = down.id
                 var totalDx = 0f
@@ -217,6 +227,7 @@ fun <T> EInkPushNavigationHost(
                             locked = true
                             change.consume()
                             activeBackgroundKey = latestParentKey(settledKey)
+                            hasActiveBackground = true
                             activeForegroundKey = settledKey
                             isDraggingBack = true
                             lastX = change.position.x
@@ -253,6 +264,7 @@ fun <T> EInkPushNavigationHost(
                                     animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
                                 )
                                 isDraggingBack = false
+                                hasActiveBackground = false
                                 activeBackgroundKey = null
                             }
                         }
@@ -263,6 +275,7 @@ fun <T> EInkPushNavigationHost(
                                 animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
                             )
                             isDraggingBack = false
+                            hasActiveBackground = false
                             activeBackgroundKey = null
                         }
                     }
@@ -274,14 +287,15 @@ fun <T> EInkPushNavigationHost(
     }
 
     val parentRouteActive = LocalEInkRouteActive.current
-    val isTransitioning = activeBackgroundKey != null
+    val isTransitioning = hasActiveBackground
     val foregroundActive = parentRouteActive && !isTransitioning && activeForegroundKey == currentKey
 
     Box(
         modifier = modifier.onSizeChanged { containerWidthPx = it.width },
     ) {
-        val bgKey = activeBackgroundKey
-        if (bgKey != null) {
+        if (hasActiveBackground) {
+            @Suppress("UNCHECKED_CAST")
+            val bgKey = activeBackgroundKey as T
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -298,7 +312,9 @@ fun <T> EInkPushNavigationHost(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = (0.14f * progress.value).coerceIn(0f, 1f)))
+                        .drawBehind {
+                            drawRect(Color.Black, alpha = (0.14f * progress.value).coerceIn(0f, 1f))
+                        }
                         .pointerInput(bgKey) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false).consume()
@@ -388,6 +404,7 @@ fun EInkAnimatedBottomSheet(
     val density = LocalDensity.current
     val progress = remember { Animatable(if (visible) 1f else 0f) }
     var isMounted by remember { mutableStateOf(visible) }
+    var isNestedDragging by remember { mutableStateOf(false) }
     var sheetHeightPx by remember { mutableIntStateOf(0) }
     val latestVisible by rememberUpdatedState(visible)
     val latestSwipeDismissEnabled by rememberUpdatedState(swipeDismissEnabled)
@@ -398,6 +415,7 @@ fun EInkAnimatedBottomSheet(
     }
 
     LaunchedEffect(visible) {
+        isNestedDragging = false
         if (visible) {
             progress.animateTo(
                 targetValue = 1f,
@@ -448,15 +466,18 @@ fun EInkAnimatedBottomSheet(
         }
     }
 
-    val nestedScrollConnection = remember(swipeDismissEnabled) {
+    val nestedScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (progress.value < 1f && available.y < 0f) {
+                if (isNestedDragging && progress.value < 1f && available.y < 0f) {
                     val h = effectiveHeightPx()
                     val currentDrag = (1f - progress.value) * h
-                    val nextDrag = (currentDrag - available.y).coerceAtLeast(0f)
-                    val consumedY = currentDrag - nextDrag
+                    val nextDrag = (currentDrag + available.y).coerceAtLeast(0f)
+                    val consumedY = nextDrag - currentDrag
+                    if (nextDrag == 0f) {
+                        isNestedDragging = false
+                    }
                     scope.launch { progress.snapTo((1f - nextDrag / h).coerceIn(0f, 1f)) }
                     return Offset(0f, consumedY)
                 }
@@ -470,6 +491,7 @@ fun EInkAnimatedBottomSheet(
             ): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
                 if (latestSwipeDismissEnabled && latestCanSwipeDismiss() && available.y > 0f && consumed.y == 0f) {
+                    isNestedDragging = true
                     val h = effectiveHeightPx()
                     val currentDrag = (1f - progress.value) * h
                     val nextDrag = (currentDrag + available.y).coerceAtLeast(0f)
@@ -480,9 +502,10 @@ fun EInkAnimatedBottomSheet(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (progress.value < 1f) {
+                if (isNestedDragging) {
+                    isNestedDragging = false
                     finishDrag(available.y)
-                    return available
+                    return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
             }

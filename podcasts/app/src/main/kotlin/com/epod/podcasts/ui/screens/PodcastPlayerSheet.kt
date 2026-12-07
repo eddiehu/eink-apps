@@ -190,6 +190,7 @@ fun PodcastPlayerSheetHost(
     val sheetProgress = remember { Animatable(if (isExpandedRoute) 1f else 0f) }
     var isSheetMounted by remember { mutableStateOf(isExpandedRoute) }
     var isDraggingSheet by remember { mutableStateOf(false) }
+    var isNestedDragging by remember { mutableStateOf(false) }
     var containerHeightPx by remember { mutableIntStateOf(0) }
     var isSeekBarInteracting by remember { mutableStateOf(false) }
 
@@ -215,6 +216,7 @@ fun PodcastPlayerSheetHost(
 
     // Sync sheet open/close with route changes (tap mini-player, tap collapse chevron, BackHandler).
     LaunchedEffect(isExpandedRoute) {
+        isNestedDragging = false
         if (isExpandedRoute) {
             isSheetMounted = true
             latestOnPreloadNotesAndChapters()
@@ -453,11 +455,15 @@ fun PodcastPlayerSheetHost(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (sheetProgress.value < 1f && available.y < 0f) {
+                if (isNestedDragging && sheetProgress.value < 1f && available.y < 0f) {
                     val h = effectiveHeightPx()
                     val currentDrag = (1f - sheetProgress.value) * h
                     val nextDrag = (currentDrag + available.y).coerceAtLeast(0f)
                     val consumedY = nextDrag - currentDrag
+                    if (nextDrag == 0f) {
+                        isNestedDragging = false
+                        isDraggingSheet = false
+                    }
                     scope.launch { sheetProgress.snapTo((1f - nextDrag / h).coerceIn(0f, 1f)) }
                     return Offset(0f, consumedY)
                 }
@@ -470,7 +476,8 @@ fun PodcastPlayerSheetHost(
                 source: NestedScrollSource,
             ): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (available.y > 0f && consumed.y == 0f) {
+                if (latestIsExpandedRoute && available.y > 0f && consumed.y == 0f) {
+                    isNestedDragging = true
                     isDraggingSheet = true
                     val h = effectiveHeightPx()
                     val currentDrag = (1f - sheetProgress.value) * h
@@ -482,9 +489,10 @@ fun PodcastPlayerSheetHost(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (sheetProgress.value < 1f || isDraggingSheet) {
+                if (isNestedDragging) {
+                    isNestedDragging = false
                     finishCollapseDrag(false, available.y)
-                    return available
+                    return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
             }

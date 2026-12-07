@@ -30,6 +30,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -313,8 +314,8 @@ fun HomeScreen(
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
     val seriesNavKey = if (selectedTab == HomeTab.BOOKS) openedSeriesKey else null
-    var retainedSeriesBooks by remember(seriesNavKey) { mutableStateOf(openedSeriesBooks) }
-    if (openedSeriesBooks.isNotEmpty()) {
+    var retainedSeriesBooks by remember { mutableStateOf(openedSeriesBooks) }
+    if (seriesNavKey != null) {
         retainedSeriesBooks = openedSeriesBooks
     }
     val booksPageSize = HomePaginationHelper.booksPageSize(bookViewMode)
@@ -595,6 +596,8 @@ fun HomeScreen(
                 }
             }
 
+            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+
             EInkCollapsibleChromeLayout(
                 overlayBars = useScrollableList,
                 collapseFraction = { barCollapseState.collapseFraction },
@@ -662,7 +665,8 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.background),
+                            .background(colors.background)
+                            .onSizeChanged { bottomBarHeightPx = it.height },
                     ) {
                         EInkDivider(thickness = style.barDividerWidth)
                         HomeBottomTabBar(
@@ -675,8 +679,14 @@ fun HomeScreen(
                     }
                 },
             ) { chromePadding, visibleTopBarBottomPx ->
+                val chromeDensity = LocalDensity.current
                 if (activeSeriesKey == seriesNavKey) {
-                    toastBottomPadDp = chromePadding.calculateBottomPadding() + 12.dp
+                    val bottomChromeDp = if (useScrollableList) {
+                        chromePadding.calculateBottomPadding()
+                    } else {
+                        with(chromeDensity) { bottomBarHeightPx.toDp() }
+                    }
+                    toastBottomPadDp = bottomChromeDp + 12.dp
                 }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current

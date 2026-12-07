@@ -71,7 +71,9 @@ import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.ui.AppRoute
+import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ConnectSourceUiState
+import com.epod.reader.ui.ReaderUiState
 import com.epod.reader.ui.ReaderViewModel
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.isReaderRootRoute
@@ -363,7 +365,7 @@ private fun ReaderAppShell(
                         parentKey = ::resolveReaderPushParent,
                         isRootKey = ::isReaderRootRoute,
                         onBack = viewModel::navigateBack,
-                        swipeBackEnabled = pushNavRoute !is AppRoute.Reader || !state.isEffectiveReaderPaginated,
+                        swipeBackEnabled = isReaderSwipeBackEnabled(pushNavRoute, state),
                         modifier = Modifier.fillMaxSize(),
                     ) { route ->
                 when (route) {
@@ -792,6 +794,22 @@ private data class RetainedReaderRouteSnapshot(
     val paginatedDocument: PaginatedDocument?,
     val currentPage: Int,
 )
+
+internal fun isReaderSwipeBackEnabled(
+    pushNavRoute: AppRoute,
+    state: ReaderUiState,
+): Boolean {
+    if (pushNavRoute !is AppRoute.Reader) return true
+    return !state.isEffectiveReaderPaginated &&
+        state.route is AppRoute.Reader &&
+        state.activeFootnoteId == null &&
+        state.selectedLinkUrl == null &&
+        state.activeTableBlockIndex == null &&
+        state.confirmAction == ConfirmAction.NONE &&
+        !state.showFormattingSheet &&
+        !state.showOverlay &&
+        state.footnoteReturnAnchor == null
+}
 
 internal fun resolveReaderMuditaDisplayMode(
     route: AppRoute,

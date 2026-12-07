@@ -17,6 +17,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
@@ -322,5 +326,146 @@ class EInkMotionHostTest {
 
         assertEquals("Two", selected)
         composeRule.onNodeWithText("Three").assertDoesNotExist()
+    }
+
+    @Test
+    fun `EInkPushNavigationHost evicts popped route state and EInkPasswordFieldRow omits secret from SaveableStateRegistry`() {
+        var route by mutableStateOf("root")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = { route = "root" },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        BasicText("Root Screen")
+                    } else {
+                        var count by rememberSaveable { mutableIntStateOf(0) }
+                        Column {
+                            BasicText("Child Count: $count")
+                            EInkButton(text = "Increment", onClick = { count++ })
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        route = "child"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Child Count: 0").assertIsDisplayed()
+        composeRule.onNodeWithText("Increment").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Child Count: 1").assertIsDisplayed()
+
+        // Pop child -> root, then re-push child: rememberSaveable state must be evicted
+        route = "root"
+        composeRule.waitForIdle()
+        route = "child"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Child Count: 0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkPasswordFieldRow does not persist password text to SaveableStateRegistry`() {
+        val registry = SaveableStateRegistry(restoredValues = null, canBeSaved = { true })
+        var latestPassword = ""
+
+        composeRule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
+                EInkTheme(nightMode = false, nonEInkMode = true) {
+                    EInkPasswordFieldRow(
+                        initialPassword = "",
+                        contentDescription = "Secret Password",
+                        onPasswordChanged = { latestPassword = it },
+                        onSubmit = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Secret Password").performTextInput("top-secret-token")
+        composeRule.waitForIdle()
+        assertEquals("top-secret-token", latestPassword)
+
+        val savedValues = registry.performSave().values.flatten().joinToString(" ")
+        assertFalse(
+            "Password must never be serialized into SaveableStateRegistry",
+            savedValues.contains("top-secret-token"),
+        )
+    }
+
+    @Test
+    fun `EInkPushNavigationHost supports nullable root key as active background during push, pop, and swipe-back`() {
+        var route by mutableStateOf<String?>(null)
+        var backCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { null },
+                    isRootKey = { it == null },
+                    onBack = {
+                        backCalls++
+                        route = null
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                        if (key == null) {
+                            BasicText("Books Root")
+                        } else {
+                            BasicText("Series: $key")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Books Root").assertIsDisplayed()
+
+        // Push null -> "seriesA": nullable root must remain mounted as background during enter animation
+        composeRule.mainClock.autoAdvance = false
+        route = "seriesA"
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Books Root").assertExists()
+        composeRule.onNodeWithText("Series: seriesA").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Series: seriesA").assertIsDisplayed()
+
+        // Pop "seriesA" -> null: nullable root must render as background during exit animation
+        composeRule.mainClock.autoAdvance = false
+        route = null
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Books Root").assertExists()
+        composeRule.onNodeWithText("Series: seriesA").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Books Root").assertIsDisplayed()
+
+        // Re-push and swipe-back to nullable root
+        route = "seriesA"
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, backCalls)
+        assertEquals(null, route)
+        composeRule.onNodeWithText("Books Root").assertIsDisplayed()
     }
 }
