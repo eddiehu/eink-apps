@@ -509,7 +509,7 @@ class CoreEInkScreenshotTest {
         composeRule.waitForIdle()
 
         // Default active font is Lato (Sans)
-        for (expectedSans in listOf("Inter", "Jost", "Lato", "System Sans")) {
+        for (expectedSans in listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "System Sans")) {
             composeRule.onNodeWithText(expectedSans).assertExists()
         }
         for (removedSans in listOf("Atkinson Hyperlegible", "Fira Sans", "Noto Sans", "PT Sans", "Roboto Flex")) {
@@ -591,7 +591,7 @@ class CoreEInkScreenshotTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val resolver = createFontFamilyResolver(context)
 
-        for (fontId in listOf("jost", "inter", "bitter", "literata", "vollkorn")) {
+        for (fontId in listOf("atkinson_hyperlegible_next", "jost", "inter", "bitter", "literata", "vollkorn")) {
             val family = EInkFontCatalog.findById(fontId)!!
             val regCompose = family.toComposeFontFamily(EInkFontWeight.REGULAR, context)
             assertFalse("$fontId must not wrap into LoadedFontFamily", regCompose is LoadedFontFamily)

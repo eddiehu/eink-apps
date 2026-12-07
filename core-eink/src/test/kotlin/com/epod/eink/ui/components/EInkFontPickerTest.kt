@@ -109,6 +109,22 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
+            "Atkinson Hyperlegible Next",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "atkinson_hyperlegible_next", weight = EInkFontWeight.REGULAR),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Atkinson Hyperlegible Next · Med",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "atkinson_hyperlegible_next", weight = EInkFontWeight.MEDIUM),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
             "Inter",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "inter", weight = EInkFontWeight.REGULAR),

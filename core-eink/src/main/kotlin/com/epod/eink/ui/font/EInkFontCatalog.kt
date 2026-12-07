@@ -76,7 +76,21 @@ object EInkFontCatalog {
             source = EInkFontSource.System(EInkFontCategory.SERIF),
         ),
 
-        // Sans (4)
+        // Sans (5)
+        EInkFontFamily(
+            id = "atkinson_hyperlegible_next",
+            displayName = "Atkinson Hyperlegible Next",
+            category = EInkFontCategory.SANS,
+            isUserFont = false,
+            supportsMedium = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.atkinson_hyperlegible_next_vf,
+                italicVfRes = R.font.atkinson_hyperlegible_next_italic_vf,
+                minWeight = 200,
+                maxWeight = 800,
+                supportsMedium = true,
+            ),
+        ),
         EInkFontFamily(
             id = "inter",
             displayName = "Inter",
