@@ -10,6 +10,7 @@ import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedKind
 import com.epod.reader.engine.FootnotePillSpan
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.InlineBacklinkSpan
 import com.epod.reader.engine.InlineFootnoteSpan
 import com.epod.reader.engine.InlineLinkSpan
@@ -23,6 +24,7 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.ui.screens.ReaderTapAction
+import com.epod.reader.ui.screens.resolvePaginatedReaderLongPressImageAlt
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -990,5 +992,187 @@ class ReaderPageCanvasTapTest {
         assertTrue(bracketEmitted.any { it.first is SuperscriptSpan && it.second == 5 && it.third == 6 })
         assertTrue(bracketEmitted.any { it.first is SuperscriptSpan && it.second == 7 && it.third == 8 })
         assertFalse(bracketEmitted.any { it.first is SuperscriptSpan && it.second < 7 && it.third > 6 })
+    }
+
+    @Test
+    fun findPageImageAltAt_and_resolvePaginatedReaderLongPressImageAlt_handleSingleAndDualPaneAndModals() {
+        val imageWithTitleAndAlt = PageSlice.ImageSlice(
+            blockIndex = 0,
+            xPx = 24,
+            yPx = 40,
+            widthPx = 200,
+            heightPx = 120,
+            src = "https://img.example.com/xkcd.png",
+            localPath = null,
+            alt = "Comic alt",
+            title = "Comic punchline",
+            linkUrl = "https://example.com/comic",
+            showAltBadge = true,
+        )
+        val imageNoAlt = PageSlice.ImageSlice(
+            blockIndex = 1,
+            xPx = 24,
+            yPx = 200,
+            widthPx = 200,
+            heightPx = 80,
+            src = "https://img.example.com/plain.png",
+            localPath = null,
+            alt = "   ",
+            title = null,
+            showAltBadge = false,
+        )
+        val rightPaneImage = PageSlice.ImageSlice(
+            blockIndex = 2,
+            xPx = 40,
+            yPx = 80,
+            widthPx = 180,
+            heightPx = 100,
+            src = "https://img.example.com/right.png",
+            localPath = null,
+            alt = "Right pane alt",
+            title = "Right pane alt",
+            showAltBadge = true,
+        )
+        val leftPage = RenderedPage(
+            pageIndex = 0,
+            items = listOf(imageWithTitleAndAlt, imageNoAlt),
+            startCharOffset = 0,
+            endCharOffset = 10,
+            contentBottomPx = 300,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val rightPage = RenderedPage(
+            pageIndex = 1,
+            items = listOf(rightPaneImage),
+            startCharOffset = 10,
+            endCharOffset = 20,
+            contentBottomPx = 200,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+
+        // Direct hit testing
+        assertEquals(
+            ImageAltText(primary = "Comic punchline", secondary = "Comic alt"),
+            findPageImageAltAt(leftPage, tapX = 100f, tapY = 100f),
+        )
+        assertNull(findPageImageAltAt(leftPage, tapX = 100f, tapY = 230f))
+        assertNull(findPageImageAltAt(leftPage, tapX = 5f, tapY = 10f))
+
+        // Single-pane paginated long-press
+        val singleMetrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 24,
+            outerVerticalMarginPx = 24,
+            centerGutterPx = 0,
+            paneWidthPx = 432,
+        )
+        assertEquals(
+            ImageAltText(primary = "Comic punchline", secondary = "Comic alt"),
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f,
+                tapY = 100f,
+                metrics = singleMetrics,
+                leftPage = leftPage,
+                rightPage = null,
+                showOverlay = false,
+            ),
+        )
+
+        // Single-tap on the same linked image still opens link, not alt text
+        val singleTapDecision = resolvePaginatedReaderTapDecision(
+            tapX = 100f,
+            tapY = 100f,
+            viewportWidthPx = 480,
+            metrics = singleMetrics,
+            leftPage = leftPage,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            allowLinkActionSheetWithoutBrowser = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_LINK_OR_EMBED, singleTapDecision.action)
+        assertEquals("https://example.com/comic", singleTapDecision.hitUrl)
+
+        // Dual-pane paginated long-press: left [40..480], gutter (480..520), right [520..960]
+        val dualMetrics = PageLayoutMetrics(
+            dualPane = true,
+            outerHorizontalMarginPx = 40,
+            outerVerticalMarginPx = 24,
+            centerGutterPx = 40,
+            paneWidthPx = 440,
+        )
+        assertEquals(
+            ImageAltText(primary = "Comic punchline", secondary = "Comic alt"),
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 140f, // local X = 100
+                tapY = 100f,
+                metrics = dualMetrics,
+                leftPage = leftPage,
+                rightPage = rightPage,
+                showOverlay = false,
+            ),
+        )
+        assertEquals(
+            ImageAltText(primary = "Right pane alt", secondary = null),
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 600f, // local X = 80
+                tapY = 120f,
+                metrics = dualMetrics,
+                leftPage = leftPage,
+                rightPage = rightPage,
+                showOverlay = false,
+            ),
+        )
+        // Center gutter returns null
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 500f,
+                tapY = 100f,
+                metrics = dualMetrics,
+                leftPage = leftPage,
+                rightPage = rightPage,
+                showOverlay = false,
+            ),
+        )
+
+        // Any open overlay/sheet/modal suppresses long-press
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = true,
+            ),
+        )
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = false, showFormattingSheet = true,
+            ),
+        )
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = false, showLinkActionSheet = true,
+            ),
+        )
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = false, showFootnoteBox = true,
+            ),
+        )
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = false, showTableViewer = true,
+            ),
+        )
+        assertNull(
+            resolvePaginatedReaderLongPressImageAlt(
+                tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
+                showOverlay = false, showImageAltBox = true,
+            ),
+        )
     }
 }

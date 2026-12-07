@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
@@ -26,6 +27,7 @@ import com.epod.reader.engine.charLength
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
+import com.epod.reader.ui.components.findPageImageAltAt
 import com.epod.reader.ui.components.findPageTapHit
 
 @Composable
@@ -195,6 +197,7 @@ internal fun resolvePaginatedReaderTapDecision(
     showLinkActionSheet: Boolean = false,
     showFootnoteBox: Boolean = false,
     showTableViewer: Boolean = false,
+    showImageAltBox: Boolean = false,
     allowLinkActionSheetWithoutBrowser: Boolean = false,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
@@ -202,7 +205,7 @@ internal fun resolvePaginatedReaderTapDecision(
     footnoteVerticalSlopPx: Float = verticalSlopPx,
     density: Float = 1.5f,
 ): ReaderTapDecision {
-    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox || showTableViewer) {
+    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox || showTableViewer || showImageAltBox) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
     val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
@@ -281,6 +284,57 @@ internal fun resolvePaginatedReaderTapDecision(
         null -> Unit
     }
     return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
+}
+
+internal fun resolvePaginatedReaderLongPressImageAlt(
+    tapX: Float,
+    tapY: Float,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    showOverlay: Boolean,
+    showFormattingSheet: Boolean = false,
+    showLinkActionSheet: Boolean = false,
+    showFootnoteBox: Boolean = false,
+    showTableViewer: Boolean = false,
+    showImageAltBox: Boolean = false,
+): ImageAltText? {
+    if (showOverlay ||
+        showFormattingSheet ||
+        showLinkActionSheet ||
+        showFootnoteBox ||
+        showTableViewer ||
+        showImageAltBox
+    ) {
+        return null
+    }
+    if (metrics.dualPane) {
+        val target = resolveDualPaneTapTarget(
+            tapX = tapX,
+            metrics = metrics,
+            hasRightPage = rightPage != null,
+        ) ?: return null
+        return when (target.paneIndex) {
+            0 -> findPageImageAltAt(
+                page = leftPage,
+                tapX = target.localTapX,
+                tapY = tapY,
+            )
+            1 -> rightPage?.let {
+                findPageImageAltAt(
+                    page = it,
+                    tapX = target.localTapX,
+                    tapY = tapY,
+                )
+            }
+            else -> null
+        }
+    }
+    return findPageImageAltAt(
+        page = leftPage,
+        tapX = tapX,
+        tapY = tapY,
+    )
 }
 
 internal data class DualPaneTapTarget(

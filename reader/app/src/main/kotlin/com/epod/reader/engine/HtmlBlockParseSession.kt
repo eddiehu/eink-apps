@@ -1556,6 +1556,7 @@ internal class HtmlBlockParseSession(
                                 val attrW = token.attrs["width"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                 val attrH = token.attrs["height"]?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                                 val altText = token.attrs["alt"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
+                                val titleText = token.attrs["title"]?.let(HtmlEntities::decode)?.trim()?.takeIf { it.isNotEmpty() }
                                 if (isHiddenOrTrackingPixelImage(token.attrs, attrW, attrH, altText)) {
                                     return@tokenize
                                 }
@@ -1598,6 +1599,7 @@ internal class HtmlBlockParseSession(
                                                 DocBlock.ImageBlock(
                                                     src = decodedSrc,
                                                     alt = altText,
+                                                    title = titleText,
                                                     localPath = null,
                                                     intrinsicWidth = attrW,
                                                     intrinsicHeight = attrH,
@@ -1628,6 +1630,7 @@ internal class HtmlBlockParseSession(
                                             DocBlock.ImageBlock(
                                                 src = finalSrc,
                                                 alt = altText,
+                                                title = titleText,
                                                 localPath = resolved?.localPath,
                                                 intrinsicWidth = if ((resolved?.intrinsicWidth ?: 0) > 0) resolved!!.intrinsicWidth else attrW,
                                                 intrinsicHeight = if ((resolved?.intrinsicHeight ?: 0) > 0) resolved!!.intrinsicHeight else attrH,

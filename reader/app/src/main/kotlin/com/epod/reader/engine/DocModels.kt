@@ -164,6 +164,7 @@ sealed interface DocBlock {
     data class ImageBlock(
         val src: String,
         val alt: String? = null,
+        val title: String? = null,
         val localPath: String? = null,
         val intrinsicWidth: Int = 0,
         val intrinsicHeight: Int = 0,
@@ -258,6 +259,34 @@ data class TableRow(
 enum class EmbedKind { YOUTUBE, VIMEO, TWITTER, SPOTIFY, SOCIAL, VIDEO, AUDIO, GENERIC }
 
 enum class TextSliceRole { BODY, HEADING, META, CAPTION, BLOCKQUOTE, CODE_BLOCK }
+
+data class ImageAltText(
+    val primary: String,
+    val secondary: String? = null,
+)
+
+private val IMAGE_TEXT_WHITESPACE_REGEX = Regex("\\s+")
+
+internal fun normalizeImageTextForComparison(text: String): String =
+    text.trim().replace(IMAGE_TEXT_WHITESPACE_REGEX, " ").lowercase(Locale.US)
+
+/**
+ * Resolves displayable image hover/alt text from HTML `alt` and `title` attributes,
+ * prioritizing `title` (e.g., xkcd punchlines) and avoiding duplicate display when both match.
+ */
+fun resolveImageAltDisplay(alt: String?, title: String?): ImageAltText? {
+    val cleanAlt = alt?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanAlt == null && cleanTitle == null) return null
+    if (cleanAlt != null && cleanTitle != null) {
+        return if (normalizeImageTextForComparison(cleanTitle) == normalizeImageTextForComparison(cleanAlt)) {
+            ImageAltText(primary = cleanTitle)
+        } else {
+            ImageAltText(primary = cleanTitle, secondary = cleanAlt)
+        }
+    }
+    return ImageAltText(primary = cleanTitle ?: cleanAlt!!)
+}
 
 fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.Heading -> text.length.coerceAtLeast(1)

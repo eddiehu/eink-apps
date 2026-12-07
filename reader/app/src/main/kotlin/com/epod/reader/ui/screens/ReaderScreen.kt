@@ -68,6 +68,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
@@ -80,6 +81,7 @@ import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.canResolveHttpViewIntent
+import com.epod.reader.ui.components.findPageImageAltAt
 import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.components.tryOpenExternalUrl
@@ -233,6 +235,8 @@ fun ReaderScreen(
     )
 
     val pickerState = rememberEInkPickerState()
+    var activeImageAlt by remember(doc?.id) { mutableStateOf<ImageAltText?>(null) }
+    val latestActiveImageAlt by rememberUpdatedState(activeImageAlt)
     LaunchedEffect(showOverlay) {
         if (!showOverlay) {
             pickerState.dismiss()
@@ -249,6 +253,22 @@ fun ReaderScreen(
     }
     LaunchedEffect(activeTableBlockIndex) {
         pickerState.dismiss()
+    }
+    LaunchedEffect(activeImageAlt) {
+        if (activeImageAlt != null) {
+            pickerState.dismiss()
+        }
+    }
+    LaunchedEffect(
+        currentPage,
+        readerJumpSeq,
+        showOverlay,
+        showFormattingSheet,
+        selectedLinkUrl,
+        activeFootnote?.id,
+        activeTableBlockIndex,
+    ) {
+        activeImageAlt = null
     }
 
     val activeContinuousPaginated = if (
@@ -682,6 +702,7 @@ fun ReaderScreen(
                                     threshold = 64.dp,
                                     onSwipeLeft = {
                                         when {
+                                            latestActiveImageAlt != null -> activeImageAlt = null
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -691,6 +712,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeRight = {
                                         when {
+                                            latestActiveImageAlt != null -> activeImageAlt = null
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -703,6 +725,7 @@ fun ReaderScreen(
                                     threshold = 56.dp,
                                     onSwipeUp = {
                                         when {
+                                            latestActiveImageAlt != null -> activeImageAlt = null
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -711,6 +734,7 @@ fun ReaderScreen(
                                     },
                                     onSwipeDown = {
                                         when {
+                                            latestActiveImageAlt != null -> activeImageAlt = null
                                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                                             latestActiveFootnote != null -> latestOnDismissFootnote()
                                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
@@ -719,87 +743,109 @@ fun ReaderScreen(
                                     },
                                 )
                                 .pointerInput(Unit) {
-                                    detectTapGestures { offset ->
-                                        val decision = resolvePaginatedReaderTapDecision(
-                                            tapX = offset.x,
-                                            tapY = offset.y,
-                                            viewportWidthPx = size.width,
-                                            metrics = latestMetrics,
-                                            leftPage = latestLeftPage,
-                                            rightPage = latestRightPage,
-                                            showOverlay = latestShowOverlay,
-                                            canOpenExternalUrls = latestCanOpenExternalUrls,
-                                            showFormattingSheet = latestShowFormattingSheet,
-                                            showLinkActionSheet = latestSelectedLinkUrl != null,
-                                            showFootnoteBox = latestActiveFootnote != null,
-                                            showTableViewer = latestActiveTableBlockIndex != null,
-                                            allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                            horizontalSlopPx = latestLinkHorizontalSlopPx,
-                                            verticalSlopPx = latestLinkVerticalSlopPx,
-                                            footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                                            footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
-                                            density = density.density,
-                                        )
-                                        if (latestActiveTableBlockIndex != null) {
-                                            latestOnDismissTableViewer()
-                                            return@detectTapGestures
-                                        }
-                                        if (latestActiveFootnote != null) {
-                                            latestOnDismissFootnote()
-                                            return@detectTapGestures
-                                        }
-                                        if (latestSelectedLinkUrl != null) {
-                                            latestOnDismissLinkActionSheet()
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
-                                            decision.tableBlockIndex != null
-                                        ) {
-                                            latestOnOpenTableViewer(decision.tableBlockIndex)
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
-                                            decision.hitFootnoteId != null
-                                        ) {
-                                            latestOnOpenFootnote(decision.hitFootnoteId)
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
-                                            decision.backlinkBlockIndex != null
-                                        ) {
-                                            latestOnJumpToBacklink(
-                                                decision.backlinkBlockIndex,
-                                                decision.backlinkCharOffset,
+                                    detectTapGestures(
+                                        onLongPress = { offset ->
+                                            resolvePaginatedReaderLongPressImageAlt(
+                                                tapX = offset.x,
+                                                tapY = offset.y,
+                                                metrics = latestMetrics,
+                                                leftPage = latestLeftPage,
+                                                rightPage = latestRightPage,
+                                                showOverlay = latestShowOverlay,
+                                                showFormattingSheet = latestShowFormattingSheet,
+                                                showLinkActionSheet = latestSelectedLinkUrl != null,
+                                                showFootnoteBox = latestActiveFootnote != null,
+                                                showTableViewer = latestActiveTableBlockIndex != null,
+                                                showImageAltBox = latestActiveImageAlt != null,
+                                            )?.let { activeImageAlt = it }
+                                        },
+                                        onTap = { offset ->
+                                            val decision = resolvePaginatedReaderTapDecision(
+                                                tapX = offset.x,
+                                                tapY = offset.y,
+                                                viewportWidthPx = size.width,
+                                                metrics = latestMetrics,
+                                                leftPage = latestLeftPage,
+                                                rightPage = latestRightPage,
+                                                showOverlay = latestShowOverlay,
+                                                canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                showFormattingSheet = latestShowFormattingSheet,
+                                                showLinkActionSheet = latestSelectedLinkUrl != null,
+                                                showFootnoteBox = latestActiveFootnote != null,
+                                                showTableViewer = latestActiveTableBlockIndex != null,
+                                                showImageAltBox = latestActiveImageAlt != null,
+                                                allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                                                horizontalSlopPx = latestLinkHorizontalSlopPx,
+                                                verticalSlopPx = latestLinkVerticalSlopPx,
+                                                footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                                                footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                                                density = density.density,
                                             )
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
-                                            decision.hitUrl != null
-                                        ) {
-                                            if (!latestNonEInkMode && !decision.isArticleTitleLink) {
-                                                latestOnOpenLinkActionSheet(decision.hitUrl)
+                                            if (latestActiveImageAlt != null) {
+                                                activeImageAlt = null
                                                 return@detectTapGestures
                                             }
-                                            if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                                            if (latestActiveTableBlockIndex != null) {
+                                                latestOnDismissTableViewer()
                                                 return@detectTapGestures
                                             }
-                                        }
-                                        val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
-                                            resolveReaderTapZoneAction(offset.x, size.width)
-                                        } else {
-                                            decision.action
-                                        }
-                                        when (action) {
-                                            ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
-                                            ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
-                                            ReaderTapAction.TOGGLE_OVERLAY,
-                                            ReaderTapAction.OPEN_LINK_OR_EMBED,
-                                            ReaderTapAction.OPEN_FOOTNOTE,
-                                            ReaderTapAction.JUMP_BACKLINK,
-                                            ReaderTapAction.OPEN_TABLE_VIEWER,
-                                            -> latestOnToggleOverlay()
-                                        }
-                                    }
+                                            if (latestActiveFootnote != null) {
+                                                latestOnDismissFootnote()
+                                                return@detectTapGestures
+                                            }
+                                            if (latestSelectedLinkUrl != null) {
+                                                latestOnDismissLinkActionSheet()
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
+                                                decision.tableBlockIndex != null
+                                            ) {
+                                                latestOnOpenTableViewer(decision.tableBlockIndex)
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
+                                                decision.hitFootnoteId != null
+                                            ) {
+                                                latestOnOpenFootnote(decision.hitFootnoteId)
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
+                                                decision.backlinkBlockIndex != null
+                                            ) {
+                                                latestOnJumpToBacklink(
+                                                    decision.backlinkBlockIndex,
+                                                    decision.backlinkCharOffset,
+                                                )
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                                                decision.hitUrl != null
+                                            ) {
+                                                if (!latestNonEInkMode && !decision.isArticleTitleLink) {
+                                                    latestOnOpenLinkActionSheet(decision.hitUrl)
+                                                    return@detectTapGestures
+                                                }
+                                                if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                                                    return@detectTapGestures
+                                                }
+                                            }
+                                            val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
+                                                resolveReaderTapZoneAction(offset.x, size.width)
+                                            } else {
+                                                decision.action
+                                            }
+                                            when (action) {
+                                                ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
+                                                ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
+                                                ReaderTapAction.TOGGLE_OVERLAY,
+                                                ReaderTapAction.OPEN_LINK_OR_EMBED,
+                                                ReaderTapAction.OPEN_FOOTNOTE,
+                                                ReaderTapAction.JUMP_BACKLINK,
+                                                ReaderTapAction.OPEN_TABLE_VIEWER,
+                                                -> latestOnToggleOverlay()
+                                            }
+                                        },
+                                    )
                                 },
                         ) {
                             if (isSpreadMode) {
@@ -925,6 +971,10 @@ fun ReaderScreen(
                         val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
                         val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
                         val latestShowOverlay by rememberUpdatedState(showOverlay)
+                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
+                        val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
+                        val latestActiveFootnote by rememberUpdatedState(activeFootnote)
+                        val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
                         val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
                         val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
                         val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
@@ -1053,7 +1103,11 @@ fun ReaderScreen(
                                 .fillMaxSize()
                                 .pointerInput(Unit) {
                                     detectTapGestures {
-                                        toggleOverlayUnlessDockedCollapsed()
+                                        if (latestActiveImageAlt != null) {
+                                            activeImageAlt = null
+                                        } else {
+                                            toggleOverlayUnlessDockedCollapsed()
+                                        }
                                     }
                                 },
                         ) {
@@ -1094,49 +1148,70 @@ fun ReaderScreen(
                                                         footnoteHorizontalSlopPx,
                                                         footnoteVerticalSlopPx,
                                                     ) {
-                                                        detectTapGestures { offset ->
-                                                            if (!latestShowOverlay) {
-                                                                val hit = findPageTapHit(
-                                                                    page = page,
-                                                                    tapX = offset.x,
-                                                                    tapY = offset.y + trimTopPx,
-                                                                    horizontalSlopPx = linkHorizontalSlopPx,
-                                                                    verticalSlopPx = linkVerticalSlopPx,
-                                                                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
-                                                                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
-                                                                    includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
-                                                                    density = density.density,
-                                                                )
-                                                                when (hit) {
-                                                                    is PageTapHit.TableViewer -> {
-                                                                        latestOnOpenTableViewer(hit.blockIndex)
-                                                                        return@detectTapGestures
-                                                                    }
-                                                                    is PageTapHit.Footnote -> {
-                                                                        latestOnOpenFootnote(hit.footnoteId)
-                                                                        return@detectTapGestures
-                                                                    }
-                                                                    is PageTapHit.Backlink -> {
-                                                                        latestOnJumpToBacklink(
-                                                                            hit.targetBlockIndex,
-                                                                            hit.targetCharOffset,
-                                                                        )
-                                                                        return@detectTapGestures
-                                                                    }
-                                                                    is PageTapHit.ExternalLink -> {
-                                                                        if (!latestNonEInkMode && !hit.isArticleTitleLink) {
-                                                                            latestOnOpenLinkActionSheet(hit.url)
-                                                                            return@detectTapGestures
-                                                                        }
-                                                                        if (tryOpenExternalUrl(context, hit.url)) {
-                                                                            return@detectTapGestures
-                                                                        }
-                                                                    }
-                                                                    null -> Unit
+                                                        detectTapGestures(
+                                                            onLongPress = { offset ->
+                                                                if (!latestShowOverlay &&
+                                                                    !latestShowFormattingSheet &&
+                                                                    latestSelectedLinkUrl == null &&
+                                                                    latestActiveFootnote == null &&
+                                                                    latestActiveTableBlockIndex == null &&
+                                                                    latestActiveImageAlt == null
+                                                                ) {
+                                                                    findPageImageAltAt(
+                                                                        page = page,
+                                                                        tapX = offset.x,
+                                                                        tapY = offset.y + trimTopPx,
+                                                                    )?.let { activeImageAlt = it }
                                                                 }
-                                                            }
-                                                            toggleOverlayUnlessDockedCollapsed()
-                                                        }
+                                                            },
+                                                            onTap = { offset ->
+                                                                if (latestActiveImageAlt != null) {
+                                                                    activeImageAlt = null
+                                                                    return@detectTapGestures
+                                                                }
+                                                                if (!latestShowOverlay) {
+                                                                    val hit = findPageTapHit(
+                                                                        page = page,
+                                                                        tapX = offset.x,
+                                                                        tapY = offset.y + trimTopPx,
+                                                                        horizontalSlopPx = linkHorizontalSlopPx,
+                                                                        verticalSlopPx = linkVerticalSlopPx,
+                                                                        footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                                                                        footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                                        includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
+                                                                        density = density.density,
+                                                                    )
+                                                                    when (hit) {
+                                                                        is PageTapHit.TableViewer -> {
+                                                                            latestOnOpenTableViewer(hit.blockIndex)
+                                                                            return@detectTapGestures
+                                                                        }
+                                                                        is PageTapHit.Footnote -> {
+                                                                            latestOnOpenFootnote(hit.footnoteId)
+                                                                            return@detectTapGestures
+                                                                        }
+                                                                        is PageTapHit.Backlink -> {
+                                                                            latestOnJumpToBacklink(
+                                                                                hit.targetBlockIndex,
+                                                                                hit.targetCharOffset,
+                                                                            )
+                                                                            return@detectTapGestures
+                                                                        }
+                                                                        is PageTapHit.ExternalLink -> {
+                                                                            if (!latestNonEInkMode && !hit.isArticleTitleLink) {
+                                                                                latestOnOpenLinkActionSheet(hit.url)
+                                                                                return@detectTapGestures
+                                                                            }
+                                                                            if (tryOpenExternalUrl(context, hit.url)) {
+                                                                                return@detectTapGestures
+                                                                            }
+                                                                        }
+                                                                        null -> Unit
+                                                                    }
+                                                                }
+                                                                toggleOverlayUnlessDockedCollapsed()
+                                                            },
+                                                        )
                                                     },
                                             ) {
                                                 ReaderPageView(
@@ -1335,6 +1410,7 @@ fun ReaderScreen(
             activeFootnote == null &&
             activeTableBlockIndex == null &&
             selectedLinkUrl == null &&
+            activeImageAlt == null &&
             !showFormattingSheet
         ) {
             val returnPillBottomPad = when {
@@ -1376,6 +1452,18 @@ fun ReaderScreen(
                     }
                 },
                 onDismiss = onDismissFootnote,
+            )
+        }
+
+        val shownImageAlt = activeImageAlt
+        if (shownImageAlt != null) {
+            ReaderImageAltBox(
+                imageAlt = shownImageAlt,
+                formatting = formatting,
+                readingFontSelection = readingFontSelection,
+                userFonts = userFonts,
+                horizontalCutoutInset = symHorizontalCutoutDp,
+                onDismiss = { activeImageAlt = null },
             )
         }
 

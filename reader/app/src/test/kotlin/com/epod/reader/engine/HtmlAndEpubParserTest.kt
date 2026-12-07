@@ -7,6 +7,7 @@ import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.ResolvedTabBackend
+import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.FakeLaterBackend
@@ -3290,6 +3291,88 @@ class HtmlAndEpubParserTest {
         )
         val paragraphs = blocks.filterIsInstance<DocBlock.Paragraph>()
         assertEquals(listOf("Trackers follow", "Inline glyph 🙂 end"), paragraphs.map { it.text.plainText })
+    }
+
+    @Test
+    fun htmlBlockParser_parsesImageTitleAndAltAndResolvesDisplayAndBadgeSuppression() {
+        val html = """
+            <img src="https://imgs.xkcd.com/comics/comic.png" alt="Comic title &amp; setup" title="  COMIC   title &amp; setup  " width="600" height="400">
+            <img src="https://cdn.example.com/chart.png" alt="Bar chart of latency" title="Hover punchline" width="500" height="300">
+            <figure>
+              <img src="https://cdn.example.com/fig1.png" alt="Figure 1:  Contrast   curve" width="600" height="400">
+              <figcaption>figure 1: contrast curve</figcaption>
+            </figure>
+            <figure>
+              <img src="https://cdn.example.com/fig2.png" alt="Figure 2: Latency" title="Measured on device" width="600" height="400">
+              <figcaption>Figure 2: Latency</figcaption>
+            </figure>
+            <p>Inline badge <img src="https://cdn.example.com/badge.png" width="16" height="16" title="Icon tooltip"> here.</p>
+        """.trimIndent()
+
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
+        assertEquals(5, images.size)
+
+        // 1. xkcd RSS: matching title and alt (case + whitespace-insensitive) dedupe to primary = title
+        val xkcd = images[0]
+        assertEquals("Comic title & setup", xkcd.alt)
+        assertEquals("COMIC   title & setup", xkcd.title)
+        assertEquals(
+            ImageAltText(primary = "COMIC   title & setup", secondary = null),
+            resolveImageAltDisplay(xkcd.alt, xkcd.title),
+        )
+
+        // 2. Distinct title + alt: primary = title, secondary = alt
+        val chart = images[1]
+        assertEquals(
+            ImageAltText(primary = "Hover punchline", secondary = "Bar chart of latency"),
+            resolveImageAltDisplay(chart.alt, chart.title),
+        )
+
+        // 3. Blank alt + title resolve to null
+        assertNull(resolveImageAltDisplay("   ", " \n\t "))
+
+        // 4. PageLayoutEngine badge suppression rules
+        val engine = PageLayoutEngine(DeterministicTestMeasurer())
+        val paginated = engine.paginate(
+            doc = ParsedDocument.create(
+                docId = "img-alt-test",
+                title = "Image Alt",
+                author = null,
+                blocks = parsed.blocks,
+            ),
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(),
+        )
+        val slicesBySrc = paginated.pages
+            .flatMap { it.items }
+            .filterIsInstance<PageSlice.ImageSlice>()
+            .associateBy { it.src }
+
+        assertTrue(slicesBySrc.getValue("https://imgs.xkcd.com/comics/comic.png").showAltBadge)
+        assertTrue(slicesBySrc.getValue("https://cdn.example.com/chart.png").showAltBadge)
+        // Caption-duplicate alt with title == null suppresses ALT badge
+        assertFalse(slicesBySrc.getValue("https://cdn.example.com/fig1.png").showAltBadge)
+        // Non-null title still shows ALT badge even when alt matches caption
+        assertTrue(slicesBySrc.getValue("https://cdn.example.com/fig2.png").showAltBadge)
+        // Inline glyph suppresses ALT badge
+        assertFalse(slicesBySrc.getValue("https://cdn.example.com/badge.png").showAltBadge)
+    }
+
+    @Test
+    fun htmlBlockParser_capturesTitleOnTableCellImageBlock() {
+        val html = """
+            <table role="presentation">
+              <tr>
+                <td><img src="https://cdn.example.com/cell-pic.png" alt="Cell alt" title="Cell title" width="200" height="120"></td>
+              </tr>
+            </table>
+        """.trimIndent()
+        val parsed = HtmlBlockParser.parseBlocks(html)
+        val img = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>().single()
+        assertEquals("Cell alt", img.alt)
+        assertEquals("Cell title", img.title)
     }
 
     companion object {

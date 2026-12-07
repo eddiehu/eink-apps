@@ -217,6 +217,8 @@ sealed interface PageSlice {
         val alt: String?,
         val isAnimated: Boolean = false,
         val linkUrl: String? = null,
+        val title: String? = null,
+        val showAltBadge: Boolean = false,
     ) : PageSlice
 
     /**
@@ -820,7 +822,17 @@ class PageLayoutEngine(
                     }
                     val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
                     val x = contentLeftPx + (contentWidthPx - drawW) / 2
-                    val followedByCaption = (doc.blocks.getOrNull(blockIndex + 1) as? DocBlock.Paragraph)?.isCaption == true
+                    val nextCaptionParagraph = (doc.blocks.getOrNull(blockIndex + 1) as? DocBlock.Paragraph)
+                        ?.takeIf { it.isCaption }
+                    val followedByCaption = nextCaptionParagraph != null
+                    val cleanTitle = block.title?.trim()?.takeIf { it.isNotEmpty() }
+                    val altDisplay = resolveImageAltDisplay(block.alt, block.title)
+                    val altMatchesCaption = cleanTitle == null &&
+                        nextCaptionParagraph != null &&
+                        block.alt != null &&
+                        normalizeImageTextForComparison(nextCaptionParagraph.text.plainText) ==
+                        normalizeImageTextForComparison(block.alt)
+                    val showAltBadge = !block.isInlineGlyph && altDisplay != null && !altMatchesCaption
                     currentPage.addSlice(
                         slice = PageSlice.ImageSlice(
                             blockIndex = blockIndex,
@@ -833,6 +845,8 @@ class PageLayoutEngine(
                             alt = block.alt,
                             isAnimated = block.isAnimated,
                             linkUrl = block.linkUrl,
+                            title = block.title,
+                            showAltBadge = showAltBadge,
                         ),
                         charStart = blockGlobalStart,
                         charEnd = blockGlobalEnd,
@@ -1880,10 +1894,13 @@ class PageLayoutEngine(
                 when (block) {
                     is DocBlock.ImageBlock -> {
                         h = 31 * h + block.src.hashCode()
+                        h = 31 * h + (block.alt?.hashCode() ?: 0)
+                        h = 31 * h + (block.title?.hashCode() ?: 0)
                         h = 31 * h + (block.localPath?.hashCode() ?: 0)
                         h = 31 * h + block.intrinsicWidth
                         h = 31 * h + block.intrinsicHeight
                         h = 31 * h + if (block.isAnimated) 1 else 0
+                        h = 31 * h + if (block.isInlineGlyph) 1 else 0
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                     }
                     is DocBlock.EmbedBlock -> {

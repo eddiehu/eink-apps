@@ -2,16 +2,22 @@ package com.epod.reader.screenshot
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -24,6 +30,8 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -32,11 +40,14 @@ import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
@@ -48,7 +59,9 @@ import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeNavyDarkPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeSepiaLargeFontPreview
 import com.epod.reader.ui.components.ReaderInlineTableKompaktPreview
+import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.ReaderSocialEmbedCardKompaktPreview
+import com.epod.reader.ui.components.rememberReaderDrawPaints
 import com.epod.reader.ui.screens.AccountsKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkDayKompaktPreview
 import com.epod.reader.ui.screens.ArticleRowPageEInkLargeUiFontKompaktPreview
@@ -75,6 +88,9 @@ import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
+import com.epod.reader.ui.screens.ReaderImageAltBox
+import com.epod.reader.ui.screens.ReaderImageAltBoxEInkDayKompaktPreview
+import com.epod.reader.ui.screens.ReaderImageAltBoxTonalSepiaKompaktPreview
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderFootnoteBoxNonEInkDarkKompaktPreview
 import com.epod.reader.ui.screens.ReaderLinkActionSheetKompaktPreview
@@ -381,6 +397,118 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun readerFootnoteBoxNonEInkDarkKompakt() = captureFullScreen {
         ReaderFootnoteBoxNonEInkDarkKompaktPreview()
+    }
+
+    @Test
+    fun readerImageAltBadge_einkDay() = captureFullScreen {
+        RenderImageAltBadgePreview(nightMode = false, nonEInkMode = false)
+    }
+
+    @Test
+    fun readerImageAltBadge_einkNight() = captureFullScreen {
+        RenderImageAltBadgePreview(nightMode = true, nonEInkMode = false)
+    }
+
+    @Test
+    fun readerImageAltBadge_nonEInkTonalSepia() = captureFullScreen {
+        RenderImageAltBadgePreview(nightMode = false, nonEInkMode = true)
+    }
+
+    @Test
+    fun readerImageAltBox_einkDay() = captureFullScreen {
+        ReaderImageAltBoxEInkDayKompaktPreview()
+    }
+
+    @Test
+    fun readerImageAltBox_einkNight() = captureFullScreen {
+        EInkTheme(nightMode = true) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                ReaderImageAltBox(
+                    imageAlt = ImageAltText(
+                        primary = "Actually, the orbital mechanics diagram uses logarithmic scale.",
+                        secondary = "Orbital velocity chart",
+                    ),
+                    formatting = ReaderFormatting(),
+                    readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+                    userFonts = emptyList(),
+                    onDismiss = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun readerImageAltBox_nonEInkTonalSepia() = captureFullScreen {
+        ReaderImageAltBoxTonalSepiaKompaktPreview()
+    }
+
+    @Composable
+    private fun RenderImageAltBadgePreview(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+    ) {
+        val sampleBitmap = Bitmap.createBitmap(360, 220, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(210, 210, 210))
+        }
+        val formatting = ReaderFormatting()
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(
+                PageSlice.ImageSlice(
+                    blockIndex = 0,
+                    xPx = 40,
+                    yPx = 80,
+                    widthPx = 400,
+                    heightPx = 240,
+                    src = "https://imgs.xkcd.com/comics/orbital.png",
+                    localPath = "/mem/orbital.png",
+                    alt = "Orbital velocity chart",
+                    title = "Actually, the orbital mechanics diagram uses logarithmic scale.",
+                    isAnimated = true,
+                    showAltBadge = true,
+                ),
+            ),
+            startCharOffset = 0,
+            endCharOffset = 1,
+            contentBottomPx = 360,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+        ) {
+            val colors = EInkTheme.colors
+            val paints = rememberReaderDrawPaints(
+                inkArgb = colors.ink.toArgb(),
+                secondaryInkArgb = colors.inkSecondary.toArgb(),
+                accentArgb = colors.accent.toArgb(),
+                formatting = formatting,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background),
+            ) {
+                ReaderPageView(
+                    page = page,
+                    trimTopPx = 0,
+                    nonEInkMode = nonEInkMode,
+                    shouldPlayAnimation = false,
+                    canOpenExternalUrls = true,
+                    paints = paints,
+                    peekInlineImageBitmap = { sampleBitmap },
+                    loadInlineImageBitmap = { null },
+                    loadAnimatedMediaFile = { _, _, _ -> null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
     }
 
     @Test

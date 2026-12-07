@@ -1,6 +1,9 @@
 package com.epod.reader.ui
 
 import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
@@ -15,20 +18,34 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.ImageAltText
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TableCell
@@ -37,13 +54,15 @@ import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
+import com.epod.reader.ui.screens.ReaderImageAltBox
+import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -52,12 +71,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class ReaderUiInteractionTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
     fun `ReaderFootnoteReturnPill preserves divider and close button at 140pct and 200pct font scales`() {
@@ -328,5 +343,164 @@ class ReaderUiInteractionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Fetching full article…").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Fetch full article").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `ReaderScreen long-press on image opens alt text popup while single-tap does not, and closes on Close or Back`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val docEntity = ReaderDocumentEntity(
+            id = "img-alt-paginated",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Image Alt Test",
+        )
+        val parsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = listOf(
+                DocBlock.ImageBlock(
+                    src = "https://img.example.com/comic.png",
+                    alt = "Comic visual description",
+                    title = "Comic hover punchline",
+                    localPath = "/mem/comic.png",
+                    intrinsicWidth = 400,
+                    intrinsicHeight = 360,
+                ),
+            ),
+        )
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var overlayToggleCount = 0
+        var nonEInkMode by mutableStateOf(false)
+        val formatting = ReaderFormatting(fontSizeSp = 18)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                ReaderScreen(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = nonEInkMode,
+                    paginationEnabled = !nonEInkMode,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        paginated = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                        )
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onToggleOverlay = { overlayToggleCount++ },
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { Bitmap.createBitmap(8, 8, Bitmap.Config.RGB_565) },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val slice = paginated!!.pages[0].items.filterIsInstance<com.epod.reader.engine.PageSlice.ImageSlice>().single()
+        val imgCenterX = slice.xPx + slice.widthPx * 0.5f
+        val imgCenterY = slice.yPx + slice.heightPx * 0.5f
+
+        // 1. Single-tap on center of image toggles overlay (does NOT open alt text popup)
+        composeRule.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(imgCenterX, imgCenterY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, overlayToggleCount)
+        composeRule.onNodeWithText("Alt text").assertDoesNotExist()
+
+        // 2. Long-press on image opens alt text popup with primary (title) and secondary (alt)
+        composeRule.onRoot().performTouchInput {
+            longClick(androidx.compose.ui.geometry.Offset(imgCenterX, imgCenterY))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alt text").assertIsDisplayed()
+        composeRule.onNodeWithText("Comic hover punchline").assertIsDisplayed()
+        composeRule.onNodeWithText("Comic visual description").assertIsDisplayed()
+
+        // 3. Close button dismisses popup
+        composeRule.onNodeWithContentDescription("Close alt text").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alt text").assertDoesNotExist()
+
+        // 4. Long-press again, then BackHandler dismisses popup
+        composeRule.onRoot().performTouchInput {
+            longClick(androidx.compose.ui.geometry.Offset(imgCenterX, imgCenterY))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alt text").assertIsDisplayed()
+        composeRule.runOnUiThread {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alt text").assertDoesNotExist()
+
+        // 5. Scrollable mode (Non-E-Ink) also opens alt text popup on long-press
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            longClick(androidx.compose.ui.geometry.Offset(imgCenterX, imgCenterY))
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Alt text").assertIsDisplayed()
+        composeRule.onNodeWithText("Comic hover punchline").assertIsDisplayed()
+    }
+
+    @Test
+    fun `ReaderImageAltBox isolates reading scale from uiFontScalePercent`() {
+        var dismissed = 0
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                ReaderImageAltBox(
+                    imageAlt = ImageAltText(
+                        primary = "Primary hover caption",
+                        secondary = "Secondary alt text",
+                    ),
+                    formatting = ReaderFormatting(fontSizeSp = 18),
+                    readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+                    userFonts = emptyList(),
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Alt text").assertIsDisplayed()
+        composeRule.onNodeWithText("Primary hover caption").assertIsDisplayed()
+        composeRule.onNodeWithText("Secondary alt text").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Close alt text").performClick()
+        assertEquals(1, dismissed)
     }
 }

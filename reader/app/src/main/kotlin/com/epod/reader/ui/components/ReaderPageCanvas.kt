@@ -53,12 +53,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.EmbedCardMetrics
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.engine.TextSliceRole
 import com.epod.reader.engine.computePageQuoteBarRuns
+import com.epod.reader.engine.resolveImageAltDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -513,6 +515,25 @@ internal fun findPageTapHit(
     return null
 }
 
+internal fun findPageImageAltAt(
+    page: RenderedPage,
+    tapX: Float,
+    tapY: Float,
+): ImageAltText? {
+    if (!tapX.isFinite() || !tapY.isFinite()) return null
+    for (slice in page.items) {
+        if (slice !is PageSlice.ImageSlice) continue
+        if (tapX >= slice.xPx &&
+            tapX <= slice.xPx + slice.widthPx &&
+            tapY >= slice.yPx &&
+            tapY <= slice.yPx + slice.heightPx
+        ) {
+            resolveImageAltDisplay(slice.alt, slice.title)?.let { return it }
+        }
+    }
+    return null
+}
+
 private fun embedEmbedX(slice: PageSlice.EmbedSlice): Int = slice.xPx + slice.paddingPx
 
 internal fun tryHandlePageLinkOrEmbedTap(
@@ -613,7 +634,13 @@ internal fun ReaderPageView(
             .mapNotNull { slice ->
                 when (slice) {
                     is PageSlice.TextSlice -> slice.plainTextSlice.trim().takeIf { it.isNotEmpty() }
-                    is PageSlice.ImageSlice -> slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                    is PageSlice.ImageSlice -> resolveImageAltDisplay(slice.alt, slice.title)?.let { altDisplay ->
+                        if (altDisplay.secondary != null) {
+                            "${altDisplay.primary} — ${altDisplay.secondary}"
+                        } else {
+                            altDisplay.primary
+                        }
+                    }
                     is PageSlice.RuleSlice -> null
                     is PageSlice.EmbedSlice -> listOfNotNull(
                         slice.providerLabel.trim().takeIf { it.isNotEmpty() },
@@ -705,33 +732,30 @@ internal fun ReaderPageView(
                                     dstSize = IntSize(slice.widthPx, slice.heightPx),
                                 )
                                 if (slice.isAnimated && !nonEInkMode && slice.widthPx >= 64 && slice.heightPx >= 40) {
-                                    val insetPx = 6.dp.toPx()
-                                    val borderPx = 1.dp.toPx()
-                                    val hPadPx = 5.dp.toPx()
-                                    val vPadPx = 3.dp.toPx()
-                                    val textWidth = paints.badgeTextPaint.measureText("GIF")
-                                    val fm = paints.badgeTextPaint.fontMetrics
-                                    val textHeight = fm.descent - fm.ascent
-                                    val badgeW = (textWidth + hPadPx * 2f)
-                                        .coerceAtMost((slice.widthPx - insetPx * 2f).coerceAtLeast(1f))
-                                    val badgeH = (textHeight + vPadPx * 2f)
-                                        .coerceAtMost((slice.heightPx - insetPx * 2f).coerceAtLeast(1f))
-                                    val left = slice.xPx + slice.widthPx - insetPx - badgeW
-                                    val top = slice.yPx + slice.heightPx - insetPx - badgeH
-                                    drawRect(
-                                        color = colors.surfaceSubtle,
-                                        topLeft = Offset(left, top),
-                                        size = Size(badgeW, badgeH),
+                                    drawImageCornerBadge(
+                                        label = "GIF",
+                                        sliceX = slice.xPx.toFloat(),
+                                        sliceY = slice.yPx.toFloat(),
+                                        sliceWidth = slice.widthPx.toFloat(),
+                                        sliceHeight = slice.heightPx.toFloat(),
+                                        alignRight = true,
+                                        surfaceColor = colors.surfaceSubtle,
+                                        borderColor = colors.border,
+                                        textPaint = paints.badgeTextPaint,
                                     )
-                                    drawRect(
-                                        color = colors.border,
-                                        topLeft = Offset(left, top),
-                                        size = Size(badgeW, badgeH),
-                                        style = Stroke(width = borderPx),
+                                }
+                                if (slice.showAltBadge && slice.widthPx >= 64 && slice.heightPx >= 40) {
+                                    drawImageCornerBadge(
+                                        label = "ALT",
+                                        sliceX = slice.xPx.toFloat(),
+                                        sliceY = slice.yPx.toFloat(),
+                                        sliceWidth = slice.widthPx.toFloat(),
+                                        sliceHeight = slice.heightPx.toFloat(),
+                                        alignRight = false,
+                                        surfaceColor = colors.surfaceSubtle,
+                                        borderColor = colors.border,
+                                        textPaint = paints.badgeTextPaint,
                                     )
-                                    val textX = left + (badgeW - textWidth) * 0.5f
-                                    val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
-                                    nativeCanvas.drawText("GIF", textX, textY, paints.badgeTextPaint)
                                 }
                             } else {
                                 drawRect(
@@ -749,7 +773,7 @@ internal fun ReaderPageView(
                                     size = Size(rectW, rectH),
                                     style = Stroke(width = strokePx),
                                 )
-                                val label = slice.alt?.trim()?.takeIf { it.isNotEmpty() }
+                                val label = resolveImageAltDisplay(slice.alt, slice.title)?.primary
                                     ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
                                 val padPx = 8.dp.toPx().toInt()
                                 val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
@@ -847,6 +871,7 @@ internal fun ReaderPageView(
                         slice = slice,
                         yOffsetPx = -trimTopPx,
                         shouldPlay = shouldPlayAnimation,
+                        badgeTextPaint = paints.badgeTextPaint,
                         loadAnimatedMediaFile = loadAnimatedMediaFile,
                     )
                 }
@@ -885,6 +910,7 @@ private fun AnimatedGifSliceOverlay(
     slice: PageSlice.ImageSlice,
     yOffsetPx: Int = 0,
     shouldPlay: Boolean,
+    badgeTextPaint: Paint,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
 ) {
     val density = LocalDensity.current
@@ -937,36 +963,101 @@ private fun AnimatedGifSliceOverlay(
         }
     }
 
-    val bgArgb = EInkTheme.colors.background.toArgb()
+    val colors = EInkTheme.colors
+    val bgArgb = colors.background.toArgb()
     val activeDrawable = drawable
     if (activeDrawable != null) {
-        AndroidView(
-            factory = { ctx ->
-                ImageView(ctx).apply {
-                    setBackgroundColor(bgArgb)
-                    isClickable = false
-                    isLongClickable = false
-                    isFocusable = false
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    scaleType = ImageView.ScaleType.FIT_XY
-                    viewController.bind(this, activeDrawable, shouldPlay)
-                }
-            },
-            update = { view ->
-                view.setBackgroundColor(bgArgb)
-                viewController.bind(view, activeDrawable, shouldPlay)
-            },
-            onRelease = {
-                viewController.release()
-            },
+        val showOverlayAltBadge = slice.showAltBadge && slice.widthPx >= 64 && slice.heightPx >= 40
+        Box(
             modifier = Modifier
                 .offset { IntOffset(slice.xPx, slice.yPx + yOffsetPx) }
                 .size(
                     width = with(density) { slice.widthPx.toDp() },
                     height = with(density) { slice.heightPx.toDp() },
                 ),
-        )
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        setBackgroundColor(bgArgb)
+                        isClickable = false
+                        isLongClickable = false
+                        isFocusable = false
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        scaleType = ImageView.ScaleType.FIT_XY
+                        viewController.bind(this, activeDrawable, shouldPlay)
+                    }
+                },
+                update = { view ->
+                    view.setBackgroundColor(bgArgb)
+                    viewController.bind(view, activeDrawable, shouldPlay)
+                },
+                onRelease = {
+                    viewController.release()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (showOverlayAltBadge) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawImageCornerBadge(
+                        label = "ALT",
+                        sliceX = 0f,
+                        sliceY = 0f,
+                        sliceWidth = size.width,
+                        sliceHeight = size.height,
+                        alignRight = false,
+                        surfaceColor = colors.surfaceSubtle,
+                        borderColor = colors.border,
+                        textPaint = badgeTextPaint,
+                    )
+                }
+            }
+        }
     }
+}
+
+private fun DrawScope.drawImageCornerBadge(
+    label: String,
+    sliceX: Float,
+    sliceY: Float,
+    sliceWidth: Float,
+    sliceHeight: Float,
+    alignRight: Boolean,
+    surfaceColor: Color,
+    borderColor: Color,
+    textPaint: Paint,
+) {
+    val insetPx = 6.dp.toPx()
+    val borderPx = 1.dp.toPx()
+    val hPadPx = 5.dp.toPx()
+    val vPadPx = 3.dp.toPx()
+    val textWidth = textPaint.measureText(label)
+    val fm = textPaint.fontMetrics
+    val textHeight = fm.descent - fm.ascent
+    val badgeW = (textWidth + hPadPx * 2f)
+        .coerceAtMost((sliceWidth - insetPx * 2f).coerceAtLeast(1f))
+    val badgeH = (textHeight + vPadPx * 2f)
+        .coerceAtMost((sliceHeight - insetPx * 2f).coerceAtLeast(1f))
+    val left = if (alignRight) {
+        sliceX + sliceWidth - insetPx - badgeW
+    } else {
+        sliceX + insetPx
+    }
+    val top = sliceY + sliceHeight - insetPx - badgeH
+    drawRect(
+        color = surfaceColor,
+        topLeft = Offset(left, top),
+        size = Size(badgeW, badgeH),
+    )
+    drawRect(
+        color = borderColor,
+        topLeft = Offset(left, top),
+        size = Size(badgeW, badgeH),
+        style = Stroke(width = borderPx),
+    )
+    val textX = left + (badgeW - textWidth) * 0.5f
+    val textY = top + (badgeH - textHeight) * 0.5f - fm.ascent
+    drawContext.canvas.nativeCanvas.drawText(label, textX, textY, textPaint)
 }
 
 private fun decodeAnimatedImageDrawable(
