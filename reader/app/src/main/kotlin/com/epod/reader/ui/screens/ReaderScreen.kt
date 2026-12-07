@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +35,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -45,6 +48,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -64,6 +68,7 @@ import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
@@ -71,6 +76,7 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
+import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
@@ -90,6 +96,7 @@ import com.epod.reader.ui.components.tryShareArticleUrl
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @Composable
 fun ReaderScreen(
@@ -133,6 +140,7 @@ fun ReaderScreen(
     ) -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    onGoToPage: (Int) -> Unit = {},
     onScrollPageChanged: (Int) -> Unit = {},
     onToggleOverlay: () -> Unit,
     onSetOverlayVisible: (Boolean) -> Unit = {},
@@ -627,20 +635,7 @@ fun ReaderScreen(
                     isPaginated -> {
                         val metrics = paginatedDocument.layoutMetrics
                         val isSpreadMode = metrics.dualPane
-                        val spreadStart = if (isSpreadMode) {
-                            (currentPage - (currentPage % 2))
-                                .coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
-                        } else {
-                            currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
-                        }
-                        val leftPage = paginatedDocument.pages[spreadStart]
-                        val rightPage = if (isSpreadMode) {
-                            paginatedDocument.pages.getOrNull(spreadStart + 1)
-                        } else {
-                            null
-                        }
-                        val latestLeftPage by rememberUpdatedState(leftPage)
-                        val latestRightPage by rememberUpdatedState(rightPage)
+                        val animationsEnabled = LocalEInkAnimationsEnabled.current
                         val latestMetrics by rememberUpdatedState(metrics)
                         val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
                         val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
@@ -655,6 +650,7 @@ fun ReaderScreen(
                         val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
                         val latestOnPrevPage by rememberUpdatedState(onPrevPage)
                         val latestOnNextPage by rememberUpdatedState(onNextPage)
+                        val latestOnGoToPage by rememberUpdatedState(onGoToPage)
                         val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
                         val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
                         val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
@@ -670,211 +666,440 @@ fun ReaderScreen(
                             formatting = formatting,
                         )
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .semantics {
-                                    customActions = listOf(
-                                        CustomAccessibilityAction("Next page") {
-                                            latestOnNextPage()
-                                            true
-                                        },
-                                        CustomAccessibilityAction("Previous page") {
-                                            latestOnPrevPage()
-                                            true
-                                        },
-                                        CustomAccessibilityAction("Toggle reader controls") {
-                                            latestOnToggleOverlay()
-                                            true
-                                        },
-                                    )
+                        if (animationsEnabled) {
+                            val spreadCount = computePaginatedSpreadCount(
+                                pageCount = paginatedDocument.pageCount,
+                                isSpreadMode = isSpreadMode,
+                            ).coerceAtLeast(1)
+                            val targetSpread = resolvePaginatedSpreadIndex(
+                                pageIndex = currentPage,
+                                pageCount = paginatedDocument.pageCount,
+                                isSpreadMode = isSpreadMode,
+                            )
+                            val latestSpreadCount by rememberUpdatedState(spreadCount)
+                            val latestPageCount by rememberUpdatedState(paginatedDocument.pageCount)
+                            val latestIsSpreadMode by rememberUpdatedState(isSpreadMode)
+                            val userScrollEnabled = !(
+                                showOverlay ||
+                                    showFormattingSheet ||
+                                    activeFootnote != null ||
+                                    activeTableBlockIndex != null ||
+                                    selectedLinkUrl != null
+                                )
+
+                            key(paginatedDocument.docId, paginatedDocument.contentStamp, isSpreadMode) {
+                                val pagerState = rememberPagerState(
+                                    initialPage = targetSpread,
+                                    pageCount = { latestSpreadCount },
+                                )
+                                val coroutineScope = rememberCoroutineScope()
+                                var lastSyncedSpread by remember { mutableIntStateOf(targetSpread) }
+                                var lastHandledJumpSeq by remember { mutableLongStateOf(readerJumpSeq) }
+                                var lastPaginatedDoc by remember { mutableStateOf(paginatedDocument) }
+
+                                LaunchedEffect(pagerState) {
+                                    snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+                                        .distinctUntilChanged()
+                                        .collect { (settledSpread, isScrolling) ->
+                                            if (!isScrolling && settledSpread != lastSyncedSpread) {
+                                                lastSyncedSpread = settledSpread
+                                                val targetPage = resolvePageIndexForSpread(
+                                                    spreadIndex = settledSpread,
+                                                    pageCount = latestPageCount,
+                                                    isSpreadMode = latestIsSpreadMode,
+                                                )
+                                                latestOnGoToPage(targetPage)
+                                            }
+                                        }
                                 }
-                                .eInkHorizontalSwipe(
-                                    threshold = 64.dp,
-                                    onSwipeLeft = {
-                                        when {
-                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                            latestActiveFootnote != null -> latestOnDismissFootnote()
-                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
-                                            else -> latestOnNextPage()
+
+                                LaunchedEffect(targetSpread, readerJumpSeq, paginatedDocument) {
+                                    val repaginated = paginatedDocument !== lastPaginatedDoc
+                                    val action = resolvePaginatedPagerSyncAction(
+                                        targetSpread = targetSpread,
+                                        currentPagerSpread = pagerState.currentPage,
+                                        lastSyncedSpread = lastSyncedSpread,
+                                        readerJumpSeq = readerJumpSeq,
+                                        lastHandledJumpSeq = lastHandledJumpSeq,
+                                        isScrollInProgress = pagerState.isScrollInProgress,
+                                        repaginated = repaginated,
+                                    )
+                                    lastHandledJumpSeq = readerJumpSeq
+                                    lastPaginatedDoc = paginatedDocument
+                                    when (action) {
+                                        PaginatedPagerSyncAction.SNAP_TO_TARGET -> {
+                                            lastSyncedSpread = targetSpread
+                                            pagerState.scrollToPage(targetSpread)
                                         }
-                                    },
-                                    onSwipeRight = {
-                                        when {
-                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                            latestActiveFootnote != null -> latestOnDismissFootnote()
-                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
-                                            else -> latestOnPrevPage()
+                                        PaginatedPagerSyncAction.ANIMATE_TO_TARGET -> {
+                                            lastSyncedSpread = targetSpread
+                                            pagerState.animateScrollToPage(targetSpread)
                                         }
-                                    },
-                                )
-                                .eInkVerticalSwipe(
-                                    threshold = 56.dp,
-                                    onSwipeUp = {
-                                        when {
-                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                            latestActiveFootnote != null -> latestOnDismissFootnote()
-                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                            latestShowOverlay -> latestOnToggleOverlay()
-                                        }
-                                    },
-                                    onSwipeDown = {
-                                        when {
-                                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                            latestActiveFootnote != null -> latestOnDismissFootnote()
-                                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                            else -> latestOnToggleOverlay()
-                                        }
-                                    },
-                                )
-                                .pointerInput(Unit) {
-                                    detectTapGestures { offset ->
-                                        val decision = resolvePaginatedReaderTapDecision(
-                                            tapX = offset.x,
-                                            tapY = offset.y,
-                                            viewportWidthPx = size.width,
-                                            metrics = latestMetrics,
-                                            leftPage = latestLeftPage,
-                                            rightPage = latestRightPage,
-                                            showOverlay = latestShowOverlay,
-                                            canOpenExternalUrls = latestCanOpenExternalUrls,
-                                            showFormattingSheet = latestShowFormattingSheet,
-                                            showLinkActionSheet = latestSelectedLinkUrl != null,
-                                            showFootnoteBox = latestActiveFootnote != null,
-                                            showTableViewer = latestActiveTableBlockIndex != null,
-                                            allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                            horizontalSlopPx = latestLinkHorizontalSlopPx,
-                                            verticalSlopPx = latestLinkVerticalSlopPx,
-                                            footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                                            footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
-                                            density = density.density,
-                                        )
-                                        if (latestActiveTableBlockIndex != null) {
-                                            latestOnDismissTableViewer()
-                                            return@detectTapGestures
-                                        }
-                                        if (latestActiveFootnote != null) {
-                                            latestOnDismissFootnote()
-                                            return@detectTapGestures
-                                        }
-                                        if (latestSelectedLinkUrl != null) {
-                                            latestOnDismissLinkActionSheet()
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
-                                            decision.tableBlockIndex != null
-                                        ) {
-                                            latestOnOpenTableViewer(decision.tableBlockIndex)
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
-                                            decision.hitFootnoteId != null
-                                        ) {
-                                            latestOnOpenFootnote(decision.hitFootnoteId)
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
-                                            decision.backlinkBlockIndex != null
-                                        ) {
-                                            latestOnJumpToBacklink(
-                                                decision.backlinkBlockIndex,
-                                                decision.backlinkCharOffset,
-                                            )
-                                            return@detectTapGestures
-                                        }
-                                        if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
-                                            decision.hitUrl != null
-                                        ) {
-                                            if (!latestNonEInkMode && !decision.isArticleTitleLink) {
-                                                latestOnOpenLinkActionSheet(decision.hitUrl)
-                                                return@detectTapGestures
-                                            }
-                                            if (tryOpenExternalUrl(context, decision.hitUrl)) {
-                                                return@detectTapGestures
-                                            }
-                                        }
-                                        val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
-                                            resolveReaderTapZoneAction(offset.x, size.width)
-                                        } else {
-                                            decision.action
-                                        }
-                                        when (action) {
-                                            ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
-                                            ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
-                                            ReaderTapAction.TOGGLE_OVERLAY,
-                                            ReaderTapAction.OPEN_LINK_OR_EMBED,
-                                            ReaderTapAction.OPEN_FOOTNOTE,
-                                            ReaderTapAction.JUMP_BACKLINK,
-                                            ReaderTapAction.OPEN_TABLE_VIEWER,
-                                            -> latestOnToggleOverlay()
+                                        PaginatedPagerSyncAction.NONE -> {
+                                            lastSyncedSpread = targetSpread
                                         }
                                     }
-                                },
-                        ) {
-                            if (isSpreadMode) {
-                                val outerHorizontalMarginDp = with(density) { metrics.outerHorizontalMarginPx.toDp() }
-                                val paneWidthDp = with(density) { metrics.paneWidthPx.toDp() }
-                                val centerGutterDp = with(density) { metrics.centerGutterPx.toDp() }
-                                Row(
+                                }
+
+                                val visibleSpread = pagerState.currentPage.coerceIn(0, spreadCount - 1)
+                                val visibleSpreadStart = resolvePageIndexForSpread(
+                                    spreadIndex = visibleSpread,
+                                    pageCount = paginatedDocument.pageCount,
+                                    isSpreadMode = isSpreadMode,
+                                )
+                                val visibleLeftPage = paginatedDocument.pages[visibleSpreadStart]
+                                val visibleRightPage = if (isSpreadMode) {
+                                    paginatedDocument.pages.getOrNull(visibleSpreadStart + 1)
+                                } else {
+                                    null
+                                }
+                                val latestLeftPage by rememberUpdatedState(visibleLeftPage)
+                                val latestRightPage by rememberUpdatedState(visibleRightPage)
+
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = outerHorizontalMarginDp),
-                                ) {
-                                    ReaderPaneSlot(
-                                        page = leftPage,
-                                        doc = doc,
-                                        nonEInkMode = nonEInkMode,
-                                        shouldPlayAnimation = shouldPlayAnimation,
-                                        canOpenExternalUrls = canOpenExternalUrls,
-                                        paints = paints,
-                                        peekInlineImageBitmap = peekInlineImageBitmap,
-                                        loadInlineImageBitmap = loadInlineImageBitmap,
-                                        loadAnimatedMediaFile = loadAnimatedMediaFile,
-                                        onConfirmPendingAction = onConfirmPendingAction,
-                                        onMarkFeedUnseen = onMarkFeedUnseen,
-                                        onToggleFavorite = onToggleFavorite,
-                                        showFetchFullArticle = showFinalFetchFullArticle,
-                                        isFetchingFullArticle = isFetchingFullArticle,
-                                        onFetchFullArticle = onFetchFullArticle,
-                                        horizontalActionBarInset = 0.dp,
-                                        modifier = Modifier
-                                            .width(paneWidthDp)
-                                            .fillMaxHeight(),
-                                    )
-                                    Spacer(modifier = Modifier.width(centerGutterDp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(paneWidthDp)
-                                            .fillMaxHeight(),
-                                    ) {
-                                        if (rightPage != null) {
-                                            ReaderPaneSlot(
-                                                page = rightPage,
-                                                doc = doc,
-                                                nonEInkMode = nonEInkMode,
-                                                shouldPlayAnimation = shouldPlayAnimation,
-                                                canOpenExternalUrls = canOpenExternalUrls,
-                                                paints = paints,
-                                                peekInlineImageBitmap = peekInlineImageBitmap,
-                                                loadInlineImageBitmap = loadInlineImageBitmap,
-                                                loadAnimatedMediaFile = loadAnimatedMediaFile,
-                                                onConfirmPendingAction = onConfirmPendingAction,
-                                                onMarkFeedUnseen = onMarkFeedUnseen,
-                                                onToggleFavorite = onToggleFavorite,
-                                                showFetchFullArticle = showFinalFetchFullArticle,
-                                                isFetchingFullArticle = isFetchingFullArticle,
-                                                onFetchFullArticle = onFetchFullArticle,
-                                                horizontalActionBarInset = 0.dp,
-                                                modifier = Modifier.fillMaxSize(),
+                                        .semantics {
+                                            customActions = listOf(
+                                                CustomAccessibilityAction("Next page") {
+                                                    latestOnNextPage()
+                                                    true
+                                                },
+                                                CustomAccessibilityAction("Previous page") {
+                                                    latestOnPrevPage()
+                                                    true
+                                                },
+                                                CustomAccessibilityAction("Toggle reader controls") {
+                                                    latestOnToggleOverlay()
+                                                    true
+                                                },
                                             )
                                         }
+                                        .eInkVerticalSwipe(
+                                            threshold = 56.dp,
+                                            onSwipeUp = {
+                                                when {
+                                                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                    latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                    latestShowOverlay -> latestOnToggleOverlay()
+                                                }
+                                            },
+                                            onSwipeDown = {
+                                                when {
+                                                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                    latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                    else -> latestOnToggleOverlay()
+                                                }
+                                            },
+                                        )
+                                        .pointerInput(pagerState) {
+                                            detectTapGestures { offset ->
+                                                val decision = resolvePaginatedReaderTapDecision(
+                                                    tapX = offset.x,
+                                                    tapY = offset.y,
+                                                    viewportWidthPx = size.width,
+                                                    metrics = latestMetrics,
+                                                    leftPage = latestLeftPage,
+                                                    rightPage = latestRightPage,
+                                                    showOverlay = latestShowOverlay,
+                                                    canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                    showFormattingSheet = latestShowFormattingSheet,
+                                                    showLinkActionSheet = latestSelectedLinkUrl != null,
+                                                    showFootnoteBox = latestActiveFootnote != null,
+                                                    showTableViewer = latestActiveTableBlockIndex != null,
+                                                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                                                    horizontalSlopPx = latestLinkHorizontalSlopPx,
+                                                    verticalSlopPx = latestLinkVerticalSlopPx,
+                                                    footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                                                    footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                                                    density = density.density,
+                                                )
+                                                if (latestActiveTableBlockIndex != null) {
+                                                    latestOnDismissTableViewer()
+                                                    return@detectTapGestures
+                                                }
+                                                if (latestActiveFootnote != null) {
+                                                    latestOnDismissFootnote()
+                                                    return@detectTapGestures
+                                                }
+                                                if (latestSelectedLinkUrl != null) {
+                                                    latestOnDismissLinkActionSheet()
+                                                    return@detectTapGestures
+                                                }
+                                                if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
+                                                    decision.tableBlockIndex != null
+                                                ) {
+                                                    latestOnOpenTableViewer(decision.tableBlockIndex)
+                                                    return@detectTapGestures
+                                                }
+                                                if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
+                                                    decision.hitFootnoteId != null
+                                                ) {
+                                                    latestOnOpenFootnote(decision.hitFootnoteId)
+                                                    return@detectTapGestures
+                                                }
+                                                if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
+                                                    decision.backlinkBlockIndex != null
+                                                ) {
+                                                    latestOnJumpToBacklink(
+                                                        decision.backlinkBlockIndex,
+                                                        decision.backlinkCharOffset,
+                                                    )
+                                                    return@detectTapGestures
+                                                }
+                                                if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                                                    decision.hitUrl != null
+                                                ) {
+                                                    if (!latestNonEInkMode && !decision.isArticleTitleLink) {
+                                                        latestOnOpenLinkActionSheet(decision.hitUrl)
+                                                        return@detectTapGestures
+                                                    }
+                                                    if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                                                        return@detectTapGestures
+                                                    }
+                                                }
+                                                val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
+                                                    resolveReaderTapZoneAction(offset.x, size.width)
+                                                } else {
+                                                    decision.action
+                                                }
+                                                when (action) {
+                                                    ReaderTapAction.PREV_PAGE -> {
+                                                        val prevSpread = (pagerState.targetPage - 1).coerceAtLeast(0)
+                                                        if (prevSpread != pagerState.targetPage) {
+                                                            coroutineScope.launch {
+                                                                pagerState.animateScrollToPage(prevSpread)
+                                                            }
+                                                        }
+                                                    }
+                                                    ReaderTapAction.NEXT_PAGE -> {
+                                                        val maxSpread = (latestSpreadCount - 1).coerceAtLeast(0)
+                                                        val nextSpread = (pagerState.targetPage + 1).coerceAtMost(maxSpread)
+                                                        if (nextSpread != pagerState.targetPage) {
+                                                            coroutineScope.launch {
+                                                                pagerState.animateScrollToPage(nextSpread)
+                                                            }
+                                                        }
+                                                    }
+                                                    ReaderTapAction.TOGGLE_OVERLAY,
+                                                    ReaderTapAction.OPEN_LINK_OR_EMBED,
+                                                    ReaderTapAction.OPEN_FOOTNOTE,
+                                                    ReaderTapAction.JUMP_BACKLINK,
+                                                    ReaderTapAction.OPEN_TABLE_VIEWER,
+                                                    -> latestOnToggleOverlay()
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        beyondViewportPageCount = 1,
+                                        userScrollEnabled = userScrollEnabled,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("reader_paginated_pager"),
+                                    ) { spreadIdx ->
+                                        val pageSpreadStart = resolvePageIndexForSpread(
+                                            spreadIndex = spreadIdx,
+                                            pageCount = paginatedDocument.pageCount,
+                                            isSpreadMode = isSpreadMode,
+                                        )
+                                        val pageLeft = paginatedDocument.pages[pageSpreadStart]
+                                        val pageRight = if (isSpreadMode) {
+                                            paginatedDocument.pages.getOrNull(pageSpreadStart + 1)
+                                        } else {
+                                            null
+                                        }
+                                        ReaderPaginatedSpreadContent(
+                                            isSpreadMode = isSpreadMode,
+                                            metrics = metrics,
+                                            leftPage = pageLeft,
+                                            rightPage = pageRight,
+                                            doc = doc,
+                                            nonEInkMode = nonEInkMode,
+                                            shouldPlayAnimation = shouldPlayAnimation,
+                                            canOpenExternalUrls = canOpenExternalUrls,
+                                            paints = paints,
+                                            peekInlineImageBitmap = peekInlineImageBitmap,
+                                            loadInlineImageBitmap = loadInlineImageBitmap,
+                                            loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                            onConfirmPendingAction = onConfirmPendingAction,
+                                            onMarkFeedUnseen = onMarkFeedUnseen,
+                                            onToggleFavorite = onToggleFavorite,
+                                            showFinalFetchFullArticle = showFinalFetchFullArticle,
+                                            isFetchingFullArticle = isFetchingFullArticle,
+                                            onFetchFullArticle = onFetchFullArticle,
+                                            symHorizontalCutoutDp = symHorizontalCutoutDp,
+                                        )
                                     }
                                 }
+                            }
+                        } else {
+                            val spreadStart = if (isSpreadMode) {
+                                (currentPage - (currentPage % 2))
+                                    .coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
                             } else {
-                                ReaderPaneSlot(
-                                    page = leftPage,
+                                currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0))
+                            }
+                            val leftPage = paginatedDocument.pages[spreadStart]
+                            val rightPage = if (isSpreadMode) {
+                                paginatedDocument.pages.getOrNull(spreadStart + 1)
+                            } else {
+                                null
+                            }
+                            val latestLeftPage by rememberUpdatedState(leftPage)
+                            val latestRightPage by rememberUpdatedState(rightPage)
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .semantics {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction("Next page") {
+                                                latestOnNextPage()
+                                                true
+                                            },
+                                            CustomAccessibilityAction("Previous page") {
+                                                latestOnPrevPage()
+                                                true
+                                            },
+                                            CustomAccessibilityAction("Toggle reader controls") {
+                                                latestOnToggleOverlay()
+                                                true
+                                            },
+                                        )
+                                    }
+                                    .eInkHorizontalSwipe(
+                                        threshold = 64.dp,
+                                        onSwipeLeft = {
+                                            when {
+                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                                                else -> latestOnNextPage()
+                                            }
+                                        },
+                                        onSwipeRight = {
+                                            when {
+                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                                                else -> latestOnPrevPage()
+                                            }
+                                        },
+                                    )
+                                    .eInkVerticalSwipe(
+                                        threshold = 56.dp,
+                                        onSwipeUp = {
+                                            when {
+                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                latestShowOverlay -> latestOnToggleOverlay()
+                                            }
+                                        },
+                                        onSwipeDown = {
+                                            when {
+                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                                                latestActiveFootnote != null -> latestOnDismissFootnote()
+                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                                                else -> latestOnToggleOverlay()
+                                            }
+                                        },
+                                    )
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { offset ->
+                                            val decision = resolvePaginatedReaderTapDecision(
+                                                tapX = offset.x,
+                                                tapY = offset.y,
+                                                viewportWidthPx = size.width,
+                                                metrics = latestMetrics,
+                                                leftPage = latestLeftPage,
+                                                rightPage = latestRightPage,
+                                                showOverlay = latestShowOverlay,
+                                                canOpenExternalUrls = latestCanOpenExternalUrls,
+                                                showFormattingSheet = latestShowFormattingSheet,
+                                                showLinkActionSheet = latestSelectedLinkUrl != null,
+                                                showFootnoteBox = latestActiveFootnote != null,
+                                                showTableViewer = latestActiveTableBlockIndex != null,
+                                                allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                                                horizontalSlopPx = latestLinkHorizontalSlopPx,
+                                                verticalSlopPx = latestLinkVerticalSlopPx,
+                                                footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                                                footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                                                density = density.density,
+                                            )
+                                            if (latestActiveTableBlockIndex != null) {
+                                                latestOnDismissTableViewer()
+                                                return@detectTapGestures
+                                            }
+                                            if (latestActiveFootnote != null) {
+                                                latestOnDismissFootnote()
+                                                return@detectTapGestures
+                                            }
+                                            if (latestSelectedLinkUrl != null) {
+                                                latestOnDismissLinkActionSheet()
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
+                                                decision.tableBlockIndex != null
+                                            ) {
+                                                latestOnOpenTableViewer(decision.tableBlockIndex)
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
+                                                decision.hitFootnoteId != null
+                                            ) {
+                                                latestOnOpenFootnote(decision.hitFootnoteId)
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
+                                                decision.backlinkBlockIndex != null
+                                            ) {
+                                                latestOnJumpToBacklink(
+                                                    decision.backlinkBlockIndex,
+                                                    decision.backlinkCharOffset,
+                                                )
+                                                return@detectTapGestures
+                                            }
+                                            if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                                                decision.hitUrl != null
+                                            ) {
+                                                if (!latestNonEInkMode && !decision.isArticleTitleLink) {
+                                                    latestOnOpenLinkActionSheet(decision.hitUrl)
+                                                    return@detectTapGestures
+                                                }
+                                                if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                                                    return@detectTapGestures
+                                                }
+                                            }
+                                            val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
+                                                resolveReaderTapZoneAction(offset.x, size.width)
+                                            } else {
+                                                decision.action
+                                            }
+                                            when (action) {
+                                                ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
+                                                ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
+                                                ReaderTapAction.TOGGLE_OVERLAY,
+                                                ReaderTapAction.OPEN_LINK_OR_EMBED,
+                                                ReaderTapAction.OPEN_FOOTNOTE,
+                                                ReaderTapAction.JUMP_BACKLINK,
+                                                ReaderTapAction.OPEN_TABLE_VIEWER,
+                                                -> latestOnToggleOverlay()
+                                            }
+                                        }
+                                    },
+                            ) {
+                                ReaderPaginatedSpreadContent(
+                                    isSpreadMode = isSpreadMode,
+                                    metrics = metrics,
+                                    leftPage = leftPage,
+                                    rightPage = rightPage,
                                     doc = doc,
                                     nonEInkMode = nonEInkMode,
                                     shouldPlayAnimation = shouldPlayAnimation,
@@ -886,11 +1111,10 @@ fun ReaderScreen(
                                     onConfirmPendingAction = onConfirmPendingAction,
                                     onMarkFeedUnseen = onMarkFeedUnseen,
                                     onToggleFavorite = onToggleFavorite,
-                                    showFetchFullArticle = showFinalFetchFullArticle,
+                                    showFinalFetchFullArticle = showFinalFetchFullArticle,
                                     isFetchingFullArticle = isFetchingFullArticle,
                                     onFetchFullArticle = onFetchFullArticle,
-                                    horizontalActionBarInset = symHorizontalCutoutDp,
-                                    modifier = Modifier.fillMaxSize(),
+                                    symHorizontalCutoutDp = symHorizontalCutoutDp,
                                 )
                             }
                         }
@@ -1499,6 +1723,111 @@ fun ReaderScreen(
                 ),
         )
     }
+    }
+}
+
+@Composable
+private fun ReaderPaginatedSpreadContent(
+    isSpreadMode: Boolean,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    doc: ReaderDocumentEntity?,
+    nonEInkMode: Boolean,
+    shouldPlayAnimation: Boolean,
+    canOpenExternalUrls: Boolean,
+    paints: ReaderDrawPaints,
+    peekInlineImageBitmap: (String) -> Bitmap?,
+    loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    onConfirmPendingAction: () -> Unit,
+    onMarkFeedUnseen: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    showFinalFetchFullArticle: Boolean,
+    isFetchingFullArticle: Boolean,
+    onFetchFullArticle: () -> Unit,
+    symHorizontalCutoutDp: Dp,
+) {
+    val density = LocalDensity.current
+    if (isSpreadMode) {
+        val outerHorizontalMarginDp = with(density) { metrics.outerHorizontalMarginPx.toDp() }
+        val paneWidthDp = with(density) { metrics.paneWidthPx.toDp() }
+        val centerGutterDp = with(density) { metrics.centerGutterPx.toDp() }
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = outerHorizontalMarginDp),
+        ) {
+            ReaderPaneSlot(
+                page = leftPage,
+                doc = doc,
+                nonEInkMode = nonEInkMode,
+                shouldPlayAnimation = shouldPlayAnimation,
+                canOpenExternalUrls = canOpenExternalUrls,
+                paints = paints,
+                peekInlineImageBitmap = peekInlineImageBitmap,
+                loadInlineImageBitmap = loadInlineImageBitmap,
+                loadAnimatedMediaFile = loadAnimatedMediaFile,
+                onConfirmPendingAction = onConfirmPendingAction,
+                onMarkFeedUnseen = onMarkFeedUnseen,
+                onToggleFavorite = onToggleFavorite,
+                showFetchFullArticle = showFinalFetchFullArticle,
+                isFetchingFullArticle = isFetchingFullArticle,
+                onFetchFullArticle = onFetchFullArticle,
+                horizontalActionBarInset = 0.dp,
+                modifier = Modifier
+                    .width(paneWidthDp)
+                    .fillMaxHeight(),
+            )
+            Spacer(modifier = Modifier.width(centerGutterDp))
+            Box(
+                modifier = Modifier
+                    .width(paneWidthDp)
+                    .fillMaxHeight(),
+            ) {
+                if (rightPage != null) {
+                    ReaderPaneSlot(
+                        page = rightPage,
+                        doc = doc,
+                        nonEInkMode = nonEInkMode,
+                        shouldPlayAnimation = shouldPlayAnimation,
+                        canOpenExternalUrls = canOpenExternalUrls,
+                        paints = paints,
+                        peekInlineImageBitmap = peekInlineImageBitmap,
+                        loadInlineImageBitmap = loadInlineImageBitmap,
+                        loadAnimatedMediaFile = loadAnimatedMediaFile,
+                        onConfirmPendingAction = onConfirmPendingAction,
+                        onMarkFeedUnseen = onMarkFeedUnseen,
+                        onToggleFavorite = onToggleFavorite,
+                        showFetchFullArticle = showFinalFetchFullArticle,
+                        isFetchingFullArticle = isFetchingFullArticle,
+                        onFetchFullArticle = onFetchFullArticle,
+                        horizontalActionBarInset = 0.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    } else {
+        ReaderPaneSlot(
+            page = leftPage,
+            doc = doc,
+            nonEInkMode = nonEInkMode,
+            shouldPlayAnimation = shouldPlayAnimation,
+            canOpenExternalUrls = canOpenExternalUrls,
+            paints = paints,
+            peekInlineImageBitmap = peekInlineImageBitmap,
+            loadInlineImageBitmap = loadInlineImageBitmap,
+            loadAnimatedMediaFile = loadAnimatedMediaFile,
+            onConfirmPendingAction = onConfirmPendingAction,
+            onMarkFeedUnseen = onMarkFeedUnseen,
+            onToggleFavorite = onToggleFavorite,
+            showFetchFullArticle = showFinalFetchFullArticle,
+            isFetchingFullArticle = isFetchingFullArticle,
+            onFetchFullArticle = onFetchFullArticle,
+            horizontalActionBarInset = symHorizontalCutoutDp,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

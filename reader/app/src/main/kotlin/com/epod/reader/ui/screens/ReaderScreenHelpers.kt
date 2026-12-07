@@ -787,3 +787,68 @@ internal fun shouldShowReaderOverlayDismissScrim(
     showFormattingSheet ||
         (showOverlay && (isPaginated || confirmAction != ConfirmAction.NONE))
 )
+
+internal fun computePaginatedSpreadCount(
+    pageCount: Int,
+    isSpreadMode: Boolean,
+): Int {
+    if (pageCount <= 0) return 0
+    return if (isSpreadMode) (pageCount + 1) / 2 else pageCount
+}
+
+internal fun resolvePaginatedSpreadIndex(
+    pageIndex: Int,
+    pageCount: Int,
+    isSpreadMode: Boolean,
+): Int {
+    val spreadCount = computePaginatedSpreadCount(pageCount, isSpreadMode)
+    if (spreadCount <= 0) return 0
+    val clampedPage = pageIndex.coerceIn(0, pageCount - 1)
+    val rawSpread = if (isSpreadMode) clampedPage / 2 else clampedPage
+    return rawSpread.coerceIn(0, spreadCount - 1)
+}
+
+internal fun resolvePageIndexForSpread(
+    spreadIndex: Int,
+    pageCount: Int,
+    isSpreadMode: Boolean,
+): Int {
+    if (pageCount <= 0) return 0
+    val spreadCount = computePaginatedSpreadCount(pageCount, isSpreadMode)
+    val clampedSpread = spreadIndex.coerceIn(0, spreadCount - 1)
+    val page = if (isSpreadMode) clampedSpread * 2 else clampedSpread
+    return page.coerceIn(0, pageCount - 1)
+}
+
+internal enum class PaginatedPagerSyncAction {
+    NONE,
+    ANIMATE_TO_TARGET,
+    SNAP_TO_TARGET,
+}
+
+internal fun resolvePaginatedPagerSyncAction(
+    targetSpread: Int,
+    currentPagerSpread: Int,
+    lastSyncedSpread: Int,
+    readerJumpSeq: Long,
+    lastHandledJumpSeq: Long,
+    isScrollInProgress: Boolean,
+    repaginated: Boolean = false,
+): PaginatedPagerSyncAction {
+    val forceSnap = repaginated || readerJumpSeq != lastHandledJumpSeq
+    if (forceSnap) {
+        return if (currentPagerSpread != targetSpread || isScrollInProgress) {
+            PaginatedPagerSyncAction.SNAP_TO_TARGET
+        } else {
+            PaginatedPagerSyncAction.NONE
+        }
+    }
+    if (targetSpread == lastSyncedSpread) {
+        return PaginatedPagerSyncAction.NONE
+    }
+    return if (currentPagerSpread != targetSpread) {
+        PaginatedPagerSyncAction.ANIMATE_TO_TARGET
+    } else {
+        PaginatedPagerSyncAction.NONE
+    }
+}

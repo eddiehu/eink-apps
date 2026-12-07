@@ -576,6 +576,7 @@ private fun ReaderAppShell(
                             onViewportMeasured = viewModel::paginateReaderViewport,
                             onPrevPage = viewModel::prevReaderPage,
                             onNextPage = viewModel::nextReaderPage,
+                            onGoToPage = viewModel::goToReaderPage,
                             onScrollPageChanged = viewModel::onScrollReaderPageVisible,
                             onToggleOverlay = viewModel::toggleReaderOverlay,
                             onSetOverlayVisible = viewModel::setReaderOverlayVisible,

@@ -4,17 +4,25 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
@@ -22,17 +30,30 @@ import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.charLength
+import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.charLength
 import com.epod.reader.ui.screens.FormattingSheet
+import com.epod.reader.ui.screens.PaginatedPagerSyncAction
 import com.epod.reader.ui.screens.ReaderFootnoteBox
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
+import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.TocScreen
+import com.epod.reader.ui.screens.computePaginatedSpreadCount
+import com.epod.reader.ui.screens.resolvePageIndexForSpread
+import com.epod.reader.ui.screens.resolvePaginatedPagerSyncAction
+import com.epod.reader.ui.screens.resolvePaginatedSpreadIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -262,5 +283,375 @@ class ReaderMotionNavigationTest {
         }
         composeRule.waitForIdle()
         assertTrue(sheetVisible)
+    }
+
+    @Test
+    fun `paginated spread index mapping handles single-pane, even and odd dual-pane, and bounds`() {
+        assertEquals(0, computePaginatedSpreadCount(pageCount = 0, isSpreadMode = false))
+        assertEquals(0, computePaginatedSpreadCount(pageCount = 0, isSpreadMode = true))
+        assertEquals(5, computePaginatedSpreadCount(pageCount = 5, isSpreadMode = false))
+        assertEquals(3, computePaginatedSpreadCount(pageCount = 5, isSpreadMode = true))
+        assertEquals(3, computePaginatedSpreadCount(pageCount = 6, isSpreadMode = true))
+
+        // Single-pane mapping
+        assertEquals(0, resolvePaginatedSpreadIndex(pageIndex = -1, pageCount = 5, isSpreadMode = false))
+        assertEquals(3, resolvePaginatedSpreadIndex(pageIndex = 3, pageCount = 5, isSpreadMode = false))
+        assertEquals(4, resolvePaginatedSpreadIndex(pageIndex = 99, pageCount = 5, isSpreadMode = false))
+        assertEquals(3, resolvePageIndexForSpread(spreadIndex = 3, pageCount = 5, isSpreadMode = false))
+
+        // Dual-pane mapping (always even-aligned)
+        assertEquals(0, resolvePaginatedSpreadIndex(pageIndex = 0, pageCount = 5, isSpreadMode = true))
+        assertEquals(0, resolvePaginatedSpreadIndex(pageIndex = 1, pageCount = 5, isSpreadMode = true))
+        assertEquals(1, resolvePaginatedSpreadIndex(pageIndex = 2, pageCount = 5, isSpreadMode = true))
+        assertEquals(1, resolvePaginatedSpreadIndex(pageIndex = 3, pageCount = 5, isSpreadMode = true))
+        assertEquals(2, resolvePaginatedSpreadIndex(pageIndex = 4, pageCount = 5, isSpreadMode = true))
+        assertEquals(0, resolvePageIndexForSpread(spreadIndex = 0, pageCount = 5, isSpreadMode = true))
+        assertEquals(2, resolvePageIndexForSpread(spreadIndex = 1, pageCount = 5, isSpreadMode = true))
+        assertEquals(4, resolvePageIndexForSpread(spreadIndex = 2, pageCount = 5, isSpreadMode = true))
+        assertEquals(4, resolvePageIndexForSpread(spreadIndex = 9, pageCount = 5, isSpreadMode = true))
+    }
+
+    @Test
+    fun `resolvePaginatedPagerSyncAction separates swipe commits, volume steps, and jump or repagination snaps`() {
+        // User swipe already committed -> targetSpread == lastSyncedSpread -> NONE
+        assertEquals(
+            PaginatedPagerSyncAction.NONE,
+            resolvePaginatedPagerSyncAction(
+                targetSpread = 2,
+                currentPagerSpread = 2,
+                lastSyncedSpread = 2,
+                readerJumpSeq = 1L,
+                lastHandledJumpSeq = 1L,
+                isScrollInProgress = false,
+            ),
+        )
+        // Volume key step -> targetSpread != lastSyncedSpread, jumpSeq unchanged -> ANIMATE_TO_TARGET
+        assertEquals(
+            PaginatedPagerSyncAction.ANIMATE_TO_TARGET,
+            resolvePaginatedPagerSyncAction(
+                targetSpread = 3,
+                currentPagerSpread = 2,
+                lastSyncedSpread = 2,
+                readerJumpSeq = 1L,
+                lastHandledJumpSeq = 1L,
+                isScrollInProgress = false,
+            ),
+        )
+        // External update where pager is already on target -> NONE
+        assertEquals(
+            PaginatedPagerSyncAction.NONE,
+            resolvePaginatedPagerSyncAction(
+                targetSpread = 3,
+                currentPagerSpread = 3,
+                lastSyncedSpread = 2,
+                readerJumpSeq = 1L,
+                lastHandledJumpSeq = 1L,
+                isScrollInProgress = false,
+            ),
+        )
+        // readerJumpSeq incremented -> SNAP_TO_TARGET (even during active scroll)
+        assertEquals(
+            PaginatedPagerSyncAction.SNAP_TO_TARGET,
+            resolvePaginatedPagerSyncAction(
+                targetSpread = 4,
+                currentPagerSpread = 1,
+                lastSyncedSpread = 1,
+                readerJumpSeq = 2L,
+                lastHandledJumpSeq = 1L,
+                isScrollInProgress = true,
+            ),
+        )
+        // Repagination -> SNAP_TO_TARGET
+        assertEquals(
+            PaginatedPagerSyncAction.SNAP_TO_TARGET,
+            resolvePaginatedPagerSyncAction(
+                targetSpread = 2,
+                currentPagerSpread = 1,
+                lastSyncedSpread = 1,
+                readerJumpSeq = 1L,
+                lastHandledJumpSeq = 1L,
+                isScrollInProgress = false,
+                repaginated = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `paginated Non-E-Ink ReaderScreen supports HorizontalPager swipe, tap zones, volume step, jump snap, and overlay lock`() {
+        val paginatedDoc = createSamplePaginatedDocument(pageCount = 5, dualPane = false)
+        var currentPage by mutableIntStateOf(0)
+        var readerJumpSeq by mutableLongStateOf(0L)
+        var showOverlay by mutableStateOf(false)
+        val goToCalls = mutableListOf<Int>()
+        var prevCalls = 0
+        var nextCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = paginatedDoc,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = showOverlay,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    readerJumpSeq = readerJumpSeq,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = { prevCalls++ },
+                    onNextPage = { nextCalls++ },
+                    onGoToPage = { page ->
+                        goToCalls += page
+                        currentPage = page
+                    },
+                    onToggleOverlay = { showOverlay = !showOverlay },
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val pager = composeRule.onNodeWithTag("reader_paginated_pager")
+        pager.assertIsDisplayed()
+
+        // 1. Horizontal swipe left advances page 0 -> 1 via onGoToPage
+        pager.performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals(1, currentPage)
+        assertEquals(listOf(1), goToCalls)
+
+        // 2. Tap right third (NEXT_PAGE) animates pager to page 2 without calling onNextPage
+        pager.performTouchInput {
+            click(Offset(width * 0.85f, height * 0.5f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, currentPage)
+        assertEquals(listOf(1, 2), goToCalls)
+        assertEquals(0, nextCalls)
+
+        // 3. Tap left third (PREV_PAGE) animates pager back to page 1 without calling onPrevPage
+        pager.performTouchInput {
+            click(Offset(width * 0.15f, height * 0.5f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, currentPage)
+        assertEquals(listOf(1, 2, 1), goToCalls)
+        assertEquals(0, prevCalls)
+
+        // 4. Volume-key step (currentPage updated with unchanged readerJumpSeq) animates without redundant onGoToPage
+        val goToCountBeforeVolume = goToCalls.size
+        currentPage = 2
+        composeRule.waitForIdle()
+        assertEquals(goToCountBeforeVolume, goToCalls.size)
+
+        // 5. readerJumpSeq snap jumps directly to page 4 without redundant onGoToPage
+        currentPage = 4
+        readerJumpSeq = 1L
+        composeRule.waitForIdle()
+        assertEquals(goToCountBeforeVolume, goToCalls.size)
+
+        // 6. Overlay open locks userScrollEnabled so horizontal swipe does not change pages
+        showOverlay = true
+        composeRule.waitForIdle()
+        pager.performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        assertEquals(4, currentPage)
+        assertEquals(goToCountBeforeVolume, goToCalls.size)
+    }
+
+    @Test
+    fun `paginated Non-E-Ink dual-pane HorizontalPager commits even-aligned spread page indices`() {
+        val paginatedDoc = createSamplePaginatedDocument(pageCount = 5, dualPane = true)
+        var currentPage by mutableIntStateOf(0)
+        val goToCalls = mutableListOf<Int>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = paginatedDoc,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    supportsDualPane = true,
+                    isDualPane = true,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onGoToPage = { page ->
+                        goToCalls += page
+                        currentPage = page
+                    },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val pager = composeRule.onNodeWithTag("reader_paginated_pager")
+        pager.assertIsDisplayed()
+
+        pager.performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals(2, currentPage)
+        assertEquals(listOf(2), goToCalls)
+
+        pager.performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals(4, currentPage)
+        assertEquals(listOf(2, 4), goToCalls)
+    }
+
+    @Test
+    fun `E-Ink paginated ReaderScreen omits HorizontalPager and keeps discrete swipe fallback`() {
+        val paginatedDoc = createSamplePaginatedDocument(pageCount = 3, dualPane = false)
+        var nextCalls = 0
+        var goToCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = paginatedDoc,
+                    currentPage = 0,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = false,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = { nextCalls++ },
+                    onGoToPage = { goToCalls++ },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("reader_paginated_pager").assertDoesNotExist()
+        composeRule.onRoot().performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals(0, goToCalls)
+        assertEquals(1, nextCalls)
+    }
+
+    private fun sampleArticleEntity(): ReaderDocumentEntity = ReaderDocumentEntity(
+        id = "doc_pager",
+        kind = DocumentKinds.ARTICLE,
+        location = DocumentLocations.LATER,
+        title = "Sample Paginated Article",
+        author = "Author",
+    )
+
+    private fun sampleParsedDocument(): ParsedDocument = ParsedDocument(
+        docId = "doc_pager",
+        title = "Sample Paginated Article",
+        author = "Author",
+        blocks = listOf(DocBlock.Paragraph(RichText("Sample text content."))),
+        toc = emptyList(),
+        totalChars = 500,
+    )
+
+    private fun createSamplePaginatedDocument(
+        pageCount: Int,
+        dualPane: Boolean,
+    ): PaginatedDocument {
+        val pages = List(pageCount) { index ->
+            RenderedPage(
+                pageIndex = index,
+                items = emptyList(),
+                startCharOffset = index * 100,
+                endCharOffset = (index + 1) * 100,
+                activeChapterTitle = "Chapter 1",
+                isFinalPage = index == pageCount - 1,
+                contentBottomPx = 600,
+            )
+        }
+        return PaginatedDocument(
+            docId = "doc_pager",
+            totalChars = pageCount * 100,
+            pages = pages,
+            layoutMetrics = PageLayoutMetrics(
+                dualPane = dualPane,
+                outerHorizontalMarginPx = 16,
+                outerVerticalMarginPx = 16,
+                centerGutterPx = if (dualPane) 24 else 0,
+                paneWidthPx = if (dualPane) 200 else 448,
+            ),
+            contentStamp = 42,
+        )
     }
 }
