@@ -73,7 +73,8 @@ internal fun PinnedNowPlayingBar(
     }
 
     if (isFloatingPill) {
-        val pillShape = RoundedCornerShape(14.dp)
+        val pillShape = RoundedCornerShape(12.dp)
+        val shadowTint = colors.ink.copy(alpha = if (colors.isNightMode) 0.35f else 0.14f)
         Box(
             modifier = modifier
                 .fillMaxWidth()
@@ -85,10 +86,16 @@ internal fun PinnedNowPlayingBar(
                 modifier = Modifier
                     .widthIn(max = 680.dp)
                     .fillMaxWidth()
-                    .shadow(elevation = 4.dp, shape = pillShape, clip = false)
+                    .shadow(
+                        elevation = 2.dp,
+                        shape = pillShape,
+                        clip = false,
+                        ambientColor = shadowTint,
+                        spotColor = shadowTint,
+                    )
                     .clip(pillShape)
                     .background(colors.surface, pillShape)
-                    .border(1.dp, colors.border, pillShape),
+                    .border(0.5.dp, colors.divider.copy(alpha = 0.7f), pillShape),
             ) {
                 if (!expanded) {
                     CompactNowPlayingRow(
@@ -234,8 +241,11 @@ private fun ExpandedNowPlayingRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val artworkImageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
     val artworkShape = RoundedCornerShape(6.dp)
+    val artworkBorderWidth = if (style.isTonal) 0.5.dp else 1.dp
+    val artworkBorderColor = if (style.isTonal) colors.divider else colors.border
 
     Row(
         modifier = modifier
@@ -263,7 +273,7 @@ private fun ExpandedNowPlayingRow(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(artworkShape)
-                        .border(1.dp, colors.border, artworkShape),
+                        .border(artworkBorderWidth, artworkBorderColor, artworkShape),
                 )
             } else {
                 Box(
@@ -271,7 +281,7 @@ private fun ExpandedNowPlayingRow(
                         .size(40.dp)
                         .clip(artworkShape)
                         .background(colors.surfaceSubtle, artworkShape)
-                        .border(1.dp, colors.border, artworkShape),
+                        .border(artworkBorderWidth, artworkBorderColor, artworkShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
