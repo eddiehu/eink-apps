@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.cancel
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -822,5 +823,238 @@ class EInkMotionHostTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Boolean FullScreen Modal").assertDoesNotExist()
+    }
+
+    @Test
+    fun `EInkPushNavigationHost multi-step incremental swipe-right advances monotonically without coordinate feedback and commits`() {
+        var route by mutableStateOf("child")
+        var backCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = {
+                        backCount++
+                        route = "root"
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText("Root Screen")
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("push_child")
+                                .background(Color.White),
+                        ) {
+                            BasicText("Child Screen")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Multi-step drag with waitForIdle() between moves so graphicsLayer translationX updates
+        // between pointer events; verifies pointerInput is outside graphicsLayer and does not stall.
+        composeRule.onRoot().performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(60f, centerY))
+        }
+        composeRule.waitForIdle()
+        val left1 = composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left
+        assertTrue("Expected child to translate right after lock, got $left1", left1 > 10.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(130f, centerY))
+        }
+        composeRule.waitForIdle()
+        val left2 = composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left
+        assertTrue("Expected monotonic right drag progress ($left2 > $left1)", left2 > left1 + 20.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(210f, centerY))
+        }
+        composeRule.waitForIdle()
+        val left3 = composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left
+        assertTrue("Expected monotonic right drag progress ($left3 > $left2)", left3 > left2 + 20.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(260f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(1, backCount)
+        assertEquals("root", route)
+        composeRule.onNodeWithText("Root Screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkPushNavigationHost mid-drag swipeBackEnabled flip, cancellation, and bounce-back do not wedge host`() {
+        var route by mutableStateOf("child")
+        var swipeBackEnabled by mutableStateOf(true)
+        var allowPop by mutableStateOf(true)
+        var backCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = {
+                        backCount++
+                        if (allowPop) {
+                            route = "root"
+                        }
+                    },
+                    swipeBackEnabled = swipeBackEnabled,
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText("Root Screen")
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("push_child")
+                                .background(Color.White),
+                        ) {
+                            BasicText("Child Screen")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Mid-drag swipeBackEnabled flip to false + below-threshold release settles cleanly
+        composeRule.onRoot().performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(60f, centerY))
+        }
+        composeRule.waitForIdle()
+        swipeBackEnabled = false
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(70f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, backCount)
+        assertEquals("child", route)
+        assertEquals(0.dp, composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left)
+
+        // While disabled, new swipes are gated out
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, backCount)
+        assertEquals("child", route)
+
+        // 2. Re-enable: mid-drag pointer cancel settles cleanly without leaving host wedged
+        swipeBackEnabled = true
+        composeRule.waitForIdle()
+        composeRule.onRoot().performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(140f, centerY))
+            cancel()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, backCount)
+        assertEquals("child", route)
+        assertEquals(0.dp, composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left)
+
+        // 3. Ignored onBack (bounce-back) clears background and allows subsequent swipe-back
+        allowPop = false
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, backCount)
+        assertEquals("child", route)
+        assertEquals(0.dp, composeRule.onNodeWithTag("push_child").getUnclippedBoundsInRoot().left)
+
+        // 4. Subsequent swipe-back with allowPop=true commits cleanly
+        allowPop = true
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = 20f, endX = width * 0.85f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, backCount)
+        assertEquals("root", route)
+        composeRule.onNodeWithText("Root Screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkAnimatedBottomSheet multi-step incremental downward drag advances monotonically and invokes onDismiss`() {
+        var visible by mutableStateOf(true)
+        var dismissCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkAnimatedBottomSheet(
+                        visible = visible,
+                        onDismiss = {
+                            dismissCount++
+                            visible = false
+                        },
+                        fullScreenOverlay = true,
+                        applyWindowInsets = false,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .testTag("sheet_body")
+                                .background(Color.White)
+                                .padding(16.dp),
+                        ) {
+                            BasicText("Incremental Sheet")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val density = composeRule.density
+        val sheetBounds = composeRule.onNodeWithTag("sheet_body").getUnclippedBoundsInRoot()
+        val startY = with(density) { (sheetBounds.top + 20.dp).toPx() }
+        val centerX = with(density) { ((sheetBounds.left + sheetBounds.right) / 2f).toPx() }
+
+        // Multi-step downward drag in root coordinates with waitForIdle() between moves
+        composeRule.onRoot().performTouchInput {
+            down(Offset(centerX, startY))
+            moveTo(Offset(centerX, startY + 45f))
+        }
+        composeRule.waitForIdle()
+        val top1 = composeRule.onNodeWithTag("sheet_body").getUnclippedBoundsInRoot().top
+        assertTrue("Expected sheet to translate down after lock ($top1 > ${sheetBounds.top})", top1 > sheetBounds.top + 8.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(centerX, startY + 110f))
+        }
+        composeRule.waitForIdle()
+        val top2 = composeRule.onNodeWithTag("sheet_body").getUnclippedBoundsInRoot().top
+        assertTrue("Expected monotonic downward drag ($top2 > $top1)", top2 > top1 + 20.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(centerX, startY + 200f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissCount)
+        assertFalse(visible)
+        composeRule.onNodeWithText("Incremental Sheet").assertDoesNotExist()
     }
 }

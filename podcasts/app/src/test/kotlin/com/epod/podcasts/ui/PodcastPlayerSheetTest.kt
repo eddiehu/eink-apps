@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.cancel
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -1035,5 +1036,96 @@ class PodcastPlayerSheetTest {
         composeRule.waitForIdle()
         assertEquals(AppRoute.Queue, route)
         composeRule.onNodeWithContentDescription("Player page 2 of 3").assertDoesNotExist()
+    }
+
+    @Test
+    fun `multi-step incremental collapse drag advances monotonically and mid-drag cancel settles cleanly`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        val queue = sampleQueue()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                PodcastPlayerSheetHost(
+                    route = route,
+                    playbackState = samplePlaybackState(),
+                    nowPlayingEpisode = queue.first(),
+                    notesState = sampleNotes(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onExpandToNowPlaying = { route = AppRoute.NowPlaying },
+                    onCollapseToQueue = { route = AppRoute.Queue },
+                    onOpenChapters = { route = AppRoute.Chapters("ep-0") },
+                    onOpenDescription = { route = AppRoute.Description("ep-0") },
+                    onPreloadNotesAndChapters = {},
+                    onResetTopBarMode = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                ) { miniPlayerDragModifier ->
+                    QueueScreen(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        nonEInkMode = true,
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                        onTogglePlayPause = {},
+                        pinnedBarModifier = miniPlayerDragModifier,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val spBounds = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot()
+        val centerX = with(composeRule.density) { ((spBounds.left + spBounds.right) / 2f).toPx() }
+        val startY = with(composeRule.density) { ((spBounds.top + spBounds.bottom) / 2f).toPx() }
+
+        // 1. Mid-drag cancel restores settled NowPlaying sheet cleanly
+        composeRule.onRoot().performTouchInput {
+            down(Offset(centerX, startY))
+            moveTo(Offset(centerX, startY + 180f))
+            cancel()
+        }
+        composeRule.waitForIdle()
+        assertEquals(AppRoute.NowPlaying, route)
+        assertEquals(spBounds.top, composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top)
+
+        // 2. Multi-step incremental collapse drag with waitForIdle() between moves advances smoothly
+        composeRule.onRoot().performTouchInput {
+            down(Offset(centerX, startY))
+            moveTo(Offset(centerX, startY + 55f))
+        }
+        composeRule.waitForIdle()
+        val top1 = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top
+        assertTrue("Expected sheet to translate down after lock ($top1 > ${spBounds.top})", top1 > spBounds.top + 10.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(centerX, startY + 160f))
+        }
+        composeRule.waitForIdle()
+        val top2 = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top
+        assertTrue("Expected monotonic downward collapse drag ($top2 > $top1)", top2 > top1 + 30.dp)
+
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(centerX, startY + 320f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(AppRoute.Queue, route)
+        composeRule.onNodeWithText("Up Next Episode 1").assertIsDisplayed()
     }
 }

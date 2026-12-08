@@ -299,10 +299,10 @@ fun PodcastPlayerSheetHost(
         }
     }
 
-    val finishExpandDrag: (cancelled: Boolean, velocityY: Float) -> Unit = { cancelled, velocityY ->
+    val finishExpandDrag: (cancelled: Boolean, velocityY: Float, currentProgress: Float) -> Unit = { cancelled, velocityY, currentProgress ->
         isDraggingSheet = false
         val committed = !cancelled && shouldCommitSheetExpand(
-            progress = sheetProgress.value,
+            progress = currentProgress,
             velocityY = velocityY,
             flingVelocityPx = flingVelocityPx,
             cancelVelocityPx = cancelVelocityPx,
@@ -338,10 +338,10 @@ fun PodcastPlayerSheetHost(
         }
     }
 
-    val finishCollapseDrag: (cancelled: Boolean, velocityY: Float) -> Unit = { cancelled, velocityY ->
+    val finishCollapseDrag: (cancelled: Boolean, velocityY: Float, currentProgress: Float) -> Unit = { cancelled, velocityY, currentProgress ->
         isDraggingSheet = false
         val committed = !cancelled && shouldCommitSheetCollapse(
-            progress = sheetProgress.value,
+            progress = currentProgress,
             velocityY = velocityY,
             flingVelocityPx = flingVelocityPx,
             cancelVelocityPx = cancelVelocityPx,
@@ -435,7 +435,7 @@ fun PodcastPlayerSheetHost(
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (isNestedDragging) {
                     isNestedDragging = false
-                    finishCollapseDrag(false, available.y)
+                    finishCollapseDrag(false, available.y, sheetProgress.value)
                     return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
@@ -505,12 +505,12 @@ fun PodcastPlayerSheetHost(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(sheetCollapseDragModifier)
                     .graphicsLayer {
                         val h = if (containerHeightPx > 0) containerHeightPx.toFloat() else size.height
                         translationY = (1f - sheetProgress.value) * h
                     }
-                    .background(colors.background)
-                    .then(sheetCollapseDragModifier),
+                    .background(colors.background),
             ) {
                 CompositionLocalProvider(LocalEInkRouteActive provides (parentRouteActive && isExpandedRoute)) {
                     PlayerPaneDotIndicator(
@@ -688,7 +688,7 @@ private fun verticalSheetDragModifier(
     effectiveHeightPx: () -> Float,
     sheetProgress: Animatable<Float, *>,
     onDragStart: () -> Unit,
-    onDragEnd: (cancelled: Boolean, velocityY: Float) -> Unit,
+    onDragEnd: (cancelled: Boolean, velocityY: Float, currentProgress: Float) -> Unit,
 ): Modifier {
     val scope = rememberCoroutineScope()
     val latestCanStartDrag by rememberUpdatedState(canStartDrag)
@@ -706,74 +706,85 @@ private fun verticalSheetDragModifier(
             var totalDy = 0f
             var locked = false
             var cancelled = false
+            var completedNormally = false
             var lastY = down.position.y
             var lastTimeMs = down.uptimeMillis
             var velocityY = 0f
+            var latestProgress = if (isExpand) 0f else 1f
 
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == pointerId }
-                if (change == null) {
-                    cancelled = true
-                    break
-                }
-                if (!change.pressed) {
-                    break
-                }
-
-                if (!locked) {
-                    if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == pointerId }
+                    if (change == null) {
                         cancelled = true
                         break
                     }
-                    val delta = change.positionChange()
-                    totalDx += delta.x
-                    totalDy += delta.y
-                    val absX = abs(totalDx)
-                    val absY = abs(totalDy)
-                    if (absX > touchSlop || absY > touchSlop) {
-                        val wrongDirection = if (isExpand) totalDy >= 0f else totalDy <= 0f
-                        if (absX >= absY || wrongDirection) {
+                    if (!change.pressed) {
+                        break
+                    }
+
+                    if (!locked) {
+                        if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
                             cancelled = true
                             break
                         }
-                        locked = true
-                        latestOnDragStart()
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        val absX = abs(totalDx)
+                        val absY = abs(totalDy)
+                        if (absX > touchSlop || absY > touchSlop) {
+                            val wrongDirection = if (isExpand) totalDy >= 0f else totalDy <= 0f
+                            if (absX >= absY || wrongDirection) {
+                                cancelled = true
+                                break
+                            }
+                            locked = true
+                            latestOnDragStart()
+                            change.consume()
+                            lastY = change.position.y
+                            lastTimeMs = change.uptimeMillis
+                            val h = latestEffectiveHeightPx()
+                            latestProgress = if (isExpand) {
+                                (-totalDy / h).coerceIn(0f, 1f)
+                            } else {
+                                (1f - totalDy / h).coerceIn(0f, 1f)
+                            }
+                            val targetProgress = latestProgress
+                            scope.launch { sheetProgress.snapTo(targetProgress) }
+                        }
+                    } else {
+                        val deltaY = change.positionChange().y
                         change.consume()
+                        totalDy = if (isExpand) {
+                            (totalDy + deltaY).coerceAtMost(0f)
+                        } else {
+                            (totalDy + deltaY).coerceAtLeast(0f)
+                        }
+                        val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
+                        velocityY = (change.position.y - lastY) / (dtMs / 1000f)
                         lastY = change.position.y
                         lastTimeMs = change.uptimeMillis
                         val h = latestEffectiveHeightPx()
-                        val nextProgress = if (isExpand) {
+                        latestProgress = if (isExpand) {
                             (-totalDy / h).coerceIn(0f, 1f)
                         } else {
                             (1f - totalDy / h).coerceIn(0f, 1f)
                         }
-                        scope.launch { sheetProgress.snapTo(nextProgress) }
+                        val targetProgress = latestProgress
+                        scope.launch { sheetProgress.snapTo(targetProgress) }
                     }
-                } else {
-                    change.consume()
-                    val deltaY = change.positionChange().y
-                    totalDy = if (isExpand) {
-                        (totalDy + deltaY).coerceAtMost(0f)
-                    } else {
-                        (totalDy + deltaY).coerceAtLeast(0f)
-                    }
-                    val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
-                    velocityY = (change.position.y - lastY) / (dtMs / 1000f)
-                    lastY = change.position.y
-                    lastTimeMs = change.uptimeMillis
-                    val h = latestEffectiveHeightPx()
-                    val nextProgress = if (isExpand) {
-                        (-totalDy / h).coerceIn(0f, 1f)
-                    } else {
-                        (1f - totalDy / h).coerceIn(0f, 1f)
-                    }
-                    scope.launch { sheetProgress.snapTo(nextProgress) }
                 }
-            }
 
-            if (locked) {
-                latestOnDragEnd(cancelled, velocityY)
+                completedNormally = true
+                if (locked) {
+                    latestOnDragEnd(cancelled, velocityY, latestProgress)
+                }
+            } finally {
+                if (!completedNormally && locked) {
+                    latestOnDragEnd(true, 0f, latestProgress)
+                }
             }
         }
     }

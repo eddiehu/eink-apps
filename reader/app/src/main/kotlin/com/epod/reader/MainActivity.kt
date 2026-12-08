@@ -810,6 +810,7 @@ internal fun isReaderSwipeBackEnabled(
         state.activeFootnoteId == null &&
         state.selectedLinkUrl == null &&
         state.activeTableBlockIndex == null &&
+        state.activeImageAlt == null &&
         state.confirmAction == ConfirmAction.NONE &&
         !state.showFormattingSheet &&
         !state.showOverlay &&

@@ -36,6 +36,7 @@ import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
@@ -630,6 +631,7 @@ class ReaderMotionNavigationTest {
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeFootnoteId = "fn1")))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(selectedLinkUrl = "https://example.com")))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeTableBlockIndex = 2)))
+        assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(activeImageAlt = ImageAltText(primary = "Diagram"))))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(confirmAction = ConfirmAction.ARCHIVE_ARTICLE)))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(showFormattingSheet = true)))
         assertFalse(isReaderSwipeBackEnabled(readerRoute, cleanContinuous.copy(showOverlay = true)))

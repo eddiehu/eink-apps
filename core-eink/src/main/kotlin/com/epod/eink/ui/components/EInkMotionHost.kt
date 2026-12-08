@@ -180,8 +180,8 @@ fun <T> EInkPushNavigationHost(
         }
     }
 
-    val canDragCurrent = swipeBackEnabled && !isRootKey(activeForegroundKey)
-    val swipeModifier = if (canDragCurrent) {
+    val canAttachSwipeDetector = !isRootKey(activeForegroundKey)
+    val swipeModifier = if (canAttachSwipeDetector) {
         Modifier.pointerInput(activeForegroundKey) {
             val touchSlop = viewConfiguration.touchSlop
             val flingVelocityPx = with(density) { 450.dp.toPx() }
@@ -197,89 +197,130 @@ fun <T> EInkPushNavigationHost(
                 var totalDy = 0f
                 var locked = false
                 var dragCancelled = false
+                var completedNormally = false
                 var lastX = down.position.x
                 var lastTimeMs = down.uptimeMillis
                 var velocityX = 0f
+                var latestProgress = 1f
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == pointerId }
-                    if (change == null) {
-                        dragCancelled = true
-                        break
-                    }
-                    if (!change.pressed) {
-                        break
-                    }
-
-                    if (!locked) {
-                        if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null) {
                             dragCancelled = true
                             break
                         }
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        val absX = abs(totalDx)
-                        val absY = abs(totalDy)
-                        if (absX > touchSlop || absY > touchSlop) {
-                            if (absY >= absX || totalDx <= 0f) {
+                        if (!change.pressed) {
+                            break
+                        }
+
+                        if (!locked) {
+                            if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
                                 dragCancelled = true
                                 break
                             }
-                            locked = true
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val absX = abs(totalDx)
+                            val absY = abs(totalDy)
+                            if (absX > touchSlop || absY > touchSlop) {
+                                if (absY >= absX || totalDx <= 0f) {
+                                    dragCancelled = true
+                                    break
+                                }
+                                locked = true
+                                change.consume()
+                                activeBackgroundKey = latestParentKey(settledKey)
+                                hasActiveBackground = true
+                                activeForegroundKey = settledKey
+                                isDraggingBack = true
+                                lastX = change.position.x
+                                lastTimeMs = change.uptimeMillis
+                                val widthPx = containerWidthPx.toFloat().coerceAtLeast(1f)
+                                latestProgress = (1f - (totalDx / widthPx)).coerceIn(0f, 1f)
+                                val targetProgress = latestProgress
+                                scope.launch { progress.snapTo(targetProgress) }
+                            }
+                        } else {
+                            val deltaX = change.positionChange().x
                             change.consume()
-                            activeBackgroundKey = latestParentKey(settledKey)
-                            hasActiveBackground = true
-                            activeForegroundKey = settledKey
-                            isDraggingBack = true
+                            totalDx = (totalDx + deltaX).coerceAtLeast(0f)
+                            val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
+                            velocityX = (change.position.x - lastX) / (dtMs / 1000f)
                             lastX = change.position.x
                             lastTimeMs = change.uptimeMillis
+                            val widthPx = containerWidthPx.toFloat().coerceAtLeast(1f)
+                            latestProgress = (1f - (totalDx / widthPx)).coerceIn(0f, 1f)
+                            val targetProgress = latestProgress
+                            scope.launch { progress.snapTo(targetProgress) }
                         }
-                    } else {
-                        change.consume()
-                        val deltaX = change.positionChange().x
-                        totalDx = (totalDx + deltaX).coerceAtLeast(0f)
-                        val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
-                        velocityX = (change.position.x - lastX) / (dtMs / 1000f)
-                        lastX = change.position.x
-                        lastTimeMs = change.uptimeMillis
-                        val widthPx = containerWidthPx.toFloat().coerceAtLeast(1f)
-                        val nextProgress = (1f - (totalDx / widthPx)).coerceIn(0f, 1f)
-                        scope.launch { progress.snapTo(nextProgress) }
                     }
-                }
 
-                if (locked) {
-                    val dragFraction = 1f - progress.value
-                    val committed = !dragCancelled && (
-                        (dragFraction >= SWIPE_BACK_COMMIT_FRACTION && velocityX >= -cancelVelocityPx) ||
-                            (velocityX >= flingVelocityPx && dragFraction > 0.08f)
-                        )
-                    if (committed) {
-                        val keyBeforeBack = settledKey
-                        latestOnBack()
-                        scope.launch {
-                            withFrameNanos { }
-                            if (latestCurrentKey == keyBeforeBack) {
-                                progress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
-                                )
-                                isDraggingBack = false
-                                hasActiveBackground = false
-                                activeBackgroundKey = null
+                    completedNormally = true
+                    if (locked) {
+                        val dragFraction = 1f - latestProgress
+                        val committed = !dragCancelled && (
+                            (dragFraction >= SWIPE_BACK_COMMIT_FRACTION && velocityX >= -cancelVelocityPx) ||
+                                (velocityX >= flingVelocityPx && dragFraction > 0.08f)
+                            )
+                        if (committed) {
+                            val keyBeforeBack = settledKey
+                            latestOnBack()
+                            scope.launch {
+                                withFrameNanos { }
+                                if (latestCurrentKey == keyBeforeBack) {
+                                    isDraggingBack = false
+                                    try {
+                                        progress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
+                                        )
+                                    } finally {
+                                        if (latestCurrentKey == keyBeforeBack && !isDraggingBack) {
+                                            hasActiveBackground = false
+                                            activeBackgroundKey = null
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val keyAtLift = settledKey
+                            isDraggingBack = false
+                            scope.launch {
+                                try {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
+                                    )
+                                } finally {
+                                    if (latestCurrentKey == keyAtLift && !isDraggingBack) {
+                                        hasActiveBackground = false
+                                        activeBackgroundKey = null
+                                    }
+                                }
                             }
                         }
-                    } else {
+                    }
+                } finally {
+                    if (!completedNormally && locked) {
+                        val keyAtCancel = settledKey
+                        isDraggingBack = false
                         scope.launch {
-                            progress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
-                            )
-                            isDraggingBack = false
-                            hasActiveBackground = false
-                            activeBackgroundKey = null
+                            try {
+                                if (latestCurrentKey == keyAtCancel) {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = PUSH_EXIT_MS, easing = FastOutSlowInEasing),
+                                    )
+                                }
+                            } finally {
+                                if (latestCurrentKey == keyAtCancel && !isDraggingBack) {
+                                    hasActiveBackground = false
+                                    activeBackgroundKey = null
+                                }
+                            }
                         }
                     }
                 }
@@ -338,11 +379,11 @@ fun <T> EInkPushNavigationHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(swipeModifier)
                 .graphicsLayer {
                     val w = if (size.width > 0f) size.width else containerWidthPx.toFloat()
                     translationX = (1f - progress.value) * w
-                }
-                .then(swipeModifier),
+                },
         ) {
             CompositionLocalProvider(LocalEInkRouteActive provides foregroundActive) {
                 saveableStateHolder.SaveableStateProvider(activeForegroundKey?.toString() ?: NULL_SAVEABLE_KEY) {
@@ -455,8 +496,8 @@ fun EInkAnimatedBottomSheet(
     val flingVelocityPx = with(density) { 420.dp.toPx() }
     val effectiveHeightPx = { sheetHeightPx.toFloat().coerceAtLeast(with(density) { 180.dp.toPx() }) }
 
-    val finishDrag: (velocityY: Float) -> Unit = { velocityY ->
-        val dragFraction = 1f - progress.value
+    fun finishDrag(velocityY: Float, currentProgress: Float = progress.value) {
+        val dragFraction = 1f - currentProgress
         val committed = (dragFraction >= SHEET_DISMISS_COMMIT_FRACTION && velocityY >= -flingVelocityPx * 0.5f) ||
             (velocityY >= flingVelocityPx && dragFraction > 0.05f)
         if (committed) {
@@ -538,65 +579,88 @@ fun EInkAnimatedBottomSheet(
                 var totalDy = 0f
                 var locked = false
                 var cancelled = false
+                var completedNormally = false
                 var lastY = down.position.y
                 var lastTimeMs = down.uptimeMillis
                 var velocityY = 0f
+                var latestProgress = progress.value
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == pointerId }
-                    if (change == null) {
-                        cancelled = true
-                        break
-                    }
-                    if (!change.pressed) {
-                        break
-                    }
-
-                    if (!locked) {
-                        if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null) {
                             cancelled = true
                             break
                         }
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-                        val absX = abs(totalDx)
-                        val absY = abs(totalDy)
-                        if (absX > touchSlop || absY > touchSlop) {
-                            if (absX >= absY || totalDy <= 0f || !latestCanSwipeDismiss()) {
+                        if (!change.pressed) {
+                            break
+                        }
+
+                        if (!locked) {
+                            if (change.isConsumed || event.changes.fastAny { it.isConsumed }) {
                                 cancelled = true
                                 break
                             }
-                            locked = true
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            val absX = abs(totalDx)
+                            val absY = abs(totalDy)
+                            if (absX > touchSlop || absY > touchSlop) {
+                                if (absX >= absY || totalDy <= 0f || !latestCanSwipeDismiss()) {
+                                    cancelled = true
+                                    break
+                                }
+                                locked = true
+                                change.consume()
+                                lastY = change.position.y
+                                lastTimeMs = change.uptimeMillis
+                                val h = effectiveHeightPx()
+                                latestProgress = (1f - totalDy / h).coerceIn(0f, 1f)
+                                val targetProgress = latestProgress
+                                scope.launch { progress.snapTo(targetProgress) }
+                            }
+                        } else {
+                            val deltaY = change.positionChange().y
                             change.consume()
+                            totalDy = (totalDy + deltaY).coerceAtLeast(0f)
+                            val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
+                            velocityY = (change.position.y - lastY) / (dtMs / 1000f)
                             lastY = change.position.y
                             lastTimeMs = change.uptimeMillis
+                            val h = effectiveHeightPx()
+                            latestProgress = (1f - totalDy / h).coerceIn(0f, 1f)
+                            val targetProgress = latestProgress
+                            scope.launch { progress.snapTo(targetProgress) }
                         }
-                    } else {
-                        change.consume()
-                        val deltaY = change.positionChange().y
-                        totalDy = (totalDy + deltaY).coerceAtLeast(0f)
-                        val dtMs = (change.uptimeMillis - lastTimeMs).coerceAtLeast(1L)
-                        velocityY = (change.position.y - lastY) / (dtMs / 1000f)
-                        lastY = change.position.y
-                        lastTimeMs = change.uptimeMillis
-                        val h = effectiveHeightPx()
-                        val nextProgress = (1f - totalDy / h).coerceIn(0f, 1f)
-                        scope.launch { progress.snapTo(nextProgress) }
                     }
-                }
 
-                if (locked) {
-                    if (cancelled) {
-                        scope.launch {
-                            progress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = tween(durationMillis = SHEET_EXIT_MS, easing = FastOutSlowInEasing),
-                            )
+                    completedNormally = true
+                    if (locked) {
+                        if (cancelled) {
+                            scope.launch {
+                                if (latestVisible) {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = SHEET_EXIT_MS, easing = FastOutSlowInEasing),
+                                    )
+                                }
+                            }
+                        } else {
+                            finishDrag(velocityY, latestProgress)
                         }
-                    } else {
-                        finishDrag(velocityY)
+                    }
+                } finally {
+                    if (!completedNormally && locked) {
+                        scope.launch {
+                            if (latestVisible) {
+                                progress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = SHEET_EXIT_MS, easing = FastOutSlowInEasing),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -606,6 +670,7 @@ fun EInkAnimatedBottomSheet(
         Box(
             modifier = extraMod
                 .onSizeChanged { sheetHeightPx = it.height }
+                .then(sheetDragModifier)
                 .graphicsLayer {
                     val p = progress.value
                     if (sheetHeightPx == 0 && p < 1f) {
@@ -614,8 +679,7 @@ fun EInkAnimatedBottomSheet(
                         val h = if (sheetHeightPx > 0) sheetHeightPx.toFloat() else size.height
                         translationY = (1f - p) * h
                     }
-                }
-                .then(sheetDragModifier),
+                },
             contentAlignment = Alignment.BottomCenter,
         ) {
             CompositionLocalProvider(LocalEInkRouteActive provides (visible && parentRouteActive)) {
