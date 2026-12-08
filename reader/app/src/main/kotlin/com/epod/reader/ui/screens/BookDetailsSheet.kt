@@ -52,10 +52,13 @@ internal fun BookDetailsSheet(
     onRemoveDownload: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    hostedInSheet: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    BackHandler(enabled = true, onBack = onDismiss)
+    if (!hostedInSheet) {
+        BackHandler(enabled = true, onBack = onDismiss)
+    }
 
     val seriesIdx = EInkFormatters.formatSeriesIndexLabel(book.seriesIndex)
     val seriesSegment = book.seriesName.trim()
@@ -85,18 +88,9 @@ internal fun BookDetailsSheet(
     ).joinToString(" · ")
 
     val currentStatus = book.resolvedBookStatus
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.scrim)
-            .pointerInput(Unit) {
-                detectTapGestures { onDismiss() }
-            },
-        contentAlignment = Alignment.BottomCenter,
-    ) {
+    val sheetColumn: @Composable (Modifier) -> Unit = { colMod ->
         Column(
-            modifier = Modifier
+            modifier = colMod
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .background(colors.surface)
@@ -258,6 +252,22 @@ internal fun BookDetailsSheet(
                     }
                 }
             }
+        }
+    }
+
+    if (hostedInSheet) {
+        sheetColumn(modifier)
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.scrim)
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            sheetColumn(Modifier)
         }
     }
 }

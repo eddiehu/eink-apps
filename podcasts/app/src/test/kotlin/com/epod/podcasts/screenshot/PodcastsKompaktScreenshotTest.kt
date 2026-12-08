@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -483,7 +485,7 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
-    fun queueScreen_nonEInkTonal_longPressMenu() {
+    fun queueScreen_nonEInkTonal_swipeAction() {
         val queue = sampleQueue()
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
@@ -507,8 +509,12 @@ class PodcastsKompaktScreenshotTest {
             }
         }
         composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
-            .performTouchInput { longClick() }
+            .performTouchInput {
+                down(Offset(width * 0.85f, centerY))
+                moveTo(Offset(width * 0.30f, centerY))
+            }
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage()
     }
 

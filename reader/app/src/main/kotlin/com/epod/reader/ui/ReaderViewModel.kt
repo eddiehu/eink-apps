@@ -1992,8 +1992,12 @@ class ReaderViewModel(
                 true
             }
             is AppRoute.Toc -> {
-                setTocPage(state.tocPage - 1)
-                true
+                if (state.nonEInkMode) {
+                    false
+                } else {
+                    setTocPage(state.tocPage - 1)
+                    true
+                }
             }
             else -> false
         }
@@ -2036,8 +2040,12 @@ class ReaderViewModel(
                 true
             }
             is AppRoute.Toc -> {
-                setTocPage(state.tocPage + 1)
-                true
+                if (state.nonEInkMode) {
+                    false
+                } else {
+                    setTocPage(state.tocPage + 1)
+                    true
+                }
             }
             else -> false
         }

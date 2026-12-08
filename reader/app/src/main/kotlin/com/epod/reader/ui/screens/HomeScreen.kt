@@ -30,6 +30,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -37,14 +38,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
-import com.epod.eink.ui.components.EInkToastBanner
+import com.epod.eink.ui.components.EInkToastHost
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
@@ -309,25 +313,12 @@ fun HomeScreen(
         effectiveLaterArticlesPerPage,
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
-    val activeBookLibraryItems = remember(selectedTab, openedSeriesBooks, openedSeriesKey, organizedBooks) {
-        if (selectedTab == HomeTab.BOOKS && openedSeriesKey != null) {
-            openedSeriesBooks.map { BookLibraryItem.SingleBook(book = it, seriesKey = openedSeriesKey) }
-        } else {
-            organizedBooks
-        }
+    val seriesNavKey = if (selectedTab == HomeTab.BOOKS) openedSeriesKey else null
+    var retainedSeriesBooks by remember { mutableStateOf(openedSeriesBooks) }
+    if (seriesNavKey != null) {
+        retainedSeriesBooks = openedSeriesBooks
     }
     val booksPageSize = HomePaginationHelper.booksPageSize(bookViewMode)
-    val booksTotalPages = ReaderViewModel.homePageCount(
-        activeBookLibraryItems.size,
-        booksPageSize,
-    )
-    val currentBooksPage = if (isInsideSeriesStack) seriesBooksPage else booksPage
-
-    val (activePage, activeTotalPages) = when (selectedTab) {
-        HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
-        HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
-        HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
-    }
 
     val latestNowMsProvider by rememberUpdatedState(nowMsProvider)
     var relativeTimeNowMs by remember { mutableLongStateOf(nowMsProvider()) }
@@ -337,16 +328,34 @@ fun HomeScreen(
             relativeTimeNowMs = latestNowMsProvider()
         }
     }
-    LaunchedEffect(selectedTab, feedFilter, articleFilter, activePage, isTabSyncing) {
+    LaunchedEffect(
+        selectedTab,
+        feedFilter,
+        articleFilter,
+        feedUnseenPage,
+        feedSeenPage,
+        laterPage,
+        archivePage,
+        booksPage,
+        seriesBooksPage,
+        isTabSyncing,
+    ) {
         relativeTimeNowMs = latestNowMsProvider()
     }
 
+    val isHomeRouteActive = LocalEInkRouteActive.current
     val pickerState = rememberEInkPickerState()
     LaunchedEffect(selectedTab, showBooksSortSheet, openedSeriesKey, selectedBookForDetails) {
         pickerState.dismiss()
     }
 
-    BackHandler(enabled = selectedTab == HomeTab.BOOKS && openedSeriesKey != null) {
+    BackHandler(
+        enabled = isHomeRouteActive &&
+            selectedTab == HomeTab.BOOKS &&
+            openedSeriesKey != null &&
+            !showBooksSortSheet &&
+            selectedBookForDetails == null,
+    ) {
         onCloseSeriesStack()
     }
 
@@ -371,6 +380,54 @@ fun HomeScreen(
             val expandedOuterHorizPadDp = screenPadding.expandedOuterHorizontalDp
             val topBarHorizPadDp = screenPadding.topBarHorizontalDp
             val rowHorizPadDp = screenPadding.rowHorizontalDp
+            var toastBottomPadDp by remember { mutableStateOf(68.dp) }
+
+            val latestOnToggleFeedSeen by rememberUpdatedState(onToggleFeedSeen)
+            val latestOnSaveFeedToLater by rememberUpdatedState(onSaveFeedToLater)
+            val latestOnToggleLaterArchive by rememberUpdatedState(onToggleLaterArchive)
+            val latestOnToggleLaterFavorite by rememberUpdatedState(onToggleLaterFavorite)
+            val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
+            val latestOnFeedArticlesPerPageChange by rememberUpdatedState(onFeedArticlesPerPageChange)
+            val latestOnLaterArticlesPerPageChange by rememberUpdatedState(onLaterArticlesPerPageChange)
+
+            EInkPushNavigationHost(
+                currentKey = seriesNavKey,
+                parentKey = { null },
+                isRootKey = { it == null },
+                onBack = onCloseSeriesStack,
+                swipeBackEnabled = !showBooksSortSheet && selectedBookForDetails == null,
+                modifier = Modifier.fillMaxSize(),
+            ) { activeSeriesKey ->
+                val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && activeSeriesKey != null
+                val slotSeriesBooks = if (activeSeriesKey == openedSeriesKey) {
+                    openedSeriesBooks
+                } else {
+                    retainedSeriesBooks
+                }
+                val activeBookLibraryItems = remember(
+                    selectedTab,
+                    slotSeriesBooks,
+                    activeSeriesKey,
+                    organizedBooks,
+                ) {
+                    if (selectedTab == HomeTab.BOOKS && activeSeriesKey != null) {
+                        slotSeriesBooks.map { BookLibraryItem.SingleBook(book = it, seriesKey = activeSeriesKey) }
+                    } else {
+                        organizedBooks
+                    }
+                }
+                val booksTotalPages = ReaderViewModel.homePageCount(
+                    activeBookLibraryItems.size,
+                    booksPageSize,
+                )
+                val currentBooksPage = if (isInsideSeriesStack) seriesBooksPage else booksPage
+                val (activePage, activeTotalPages) = when (selectedTab) {
+                    HomeTab.FEED -> currentFeedPage.coerceIn(0, feedTotalPages - 1) to feedTotalPages
+                    HomeTab.LATER -> currentArticlePage.coerceIn(0, articlesTotalPages - 1) to articlesTotalPages
+                    HomeTab.BOOKS -> currentBooksPage.coerceIn(0, booksTotalPages - 1) to booksTotalPages
+                }
+                val openedSeriesBooks = slotSeriesBooks
+                val openedSeriesKey = activeSeriesKey
 
             val activeSliceItemCount = when (selectedTab) {
                 HomeTab.FEED -> activeFeedItems.size
@@ -538,13 +595,8 @@ fun HomeScreen(
                     inlineActionState.dismiss()
                 }
             }
-            val latestOnToggleFeedSeen by rememberUpdatedState(onToggleFeedSeen)
-            val latestOnSaveFeedToLater by rememberUpdatedState(onSaveFeedToLater)
-            val latestOnToggleLaterArchive by rememberUpdatedState(onToggleLaterArchive)
-            val latestOnToggleLaterFavorite by rememberUpdatedState(onToggleLaterFavorite)
-            val latestOnOpenDocument by rememberUpdatedState(onOpenDocument)
-            val latestOnFeedArticlesPerPageChange by rememberUpdatedState(onFeedArticlesPerPageChange)
-            val latestOnLaterArticlesPerPageChange by rememberUpdatedState(onLaterArticlesPerPageChange)
+
+            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
 
             EInkCollapsibleChromeLayout(
                 overlayBars = useScrollableList,
@@ -613,7 +665,8 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.background),
+                            .background(colors.background)
+                            .onSizeChanged { bottomBarHeightPx = it.height },
                     ) {
                         EInkDivider(thickness = style.barDividerWidth)
                         HomeBottomTabBar(
@@ -626,6 +679,15 @@ fun HomeScreen(
                     }
                 },
             ) { chromePadding, visibleTopBarBottomPx ->
+                val chromeDensity = LocalDensity.current
+                if (activeSeriesKey == seriesNavKey) {
+                    val bottomChromeDp = if (useScrollableList) {
+                        chromePadding.calculateBottomPadding()
+                    } else {
+                        with(chromeDensity) { bottomBarHeightPx.toDp() }
+                    }
+                    toastBottomPadDp = bottomChromeDp + 12.dp
+                }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
                     val effectiveBookGridWidthDp = (maxWidth.value - expandedOuterHorizPadDp.value * 2f).coerceAtLeast(0f)
@@ -770,6 +832,7 @@ fun HomeScreen(
                                                     items = activeFeedItems,
                                                     state = listState,
                                                     contentPadding = chromePadding,
+                                                    animateItems = true,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = {
                                                         inlineActionState.dismiss()
@@ -783,9 +846,8 @@ fun HomeScreen(
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
                                                     val isEffectivelySeen = doc.isSeen || doc.id in sessionSeenIds
-                                                    val inlineActions = remember(doc, isEffectivelySeen) {
-                                                        buildFeedInlineActions(
-                                                            doc = doc,
+                                                    val swipeActions = remember(doc, isEffectivelySeen) {
+                                                        buildFeedSwipeActions(
                                                             isEffectivelySeen = isEffectivelySeen,
                                                             onToggleSeen = { latestOnToggleFeedSeen(doc) },
                                                             onSaveToLater = { latestOnSaveFeedToLater(doc) },
@@ -810,8 +872,7 @@ fun HomeScreen(
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
                                                         onOpenDocument = onOpenDocClick,
-                                                        inlineActionState = inlineActionState,
-                                                        inlineActions = inlineActions,
+                                                        swipeActions = swipeActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -904,6 +965,7 @@ fun HomeScreen(
                                                     items = activeArticles,
                                                     state = listState,
                                                     contentPadding = chromePadding,
+                                                    animateItems = true,
                                                     key = { _, doc -> doc.id },
                                                     onPullToRefresh = {
                                                         inlineActionState.dismiss()
@@ -915,12 +977,12 @@ fun HomeScreen(
                                                     isLoadingMore = articleFilter == ArticleFilter.ARCHIVE && isLoadingMoreArchive,
                                                     modifier = Modifier.fillMaxSize(),
                                                 ) { _, doc ->
-                                                    val inlineActions = remember(
+                                                    val swipeActions = remember(
                                                         doc,
                                                         laterCapabilities.supportsArchive,
                                                         laterCapabilities.supportsFavorites,
                                                     ) {
-                                                        buildLaterInlineActions(
+                                                        buildLaterSwipeActions(
                                                             doc = doc,
                                                             supportsArchive = laterCapabilities.supportsArchive,
                                                             supportsFavorites = laterCapabilities.supportsFavorites,
@@ -949,8 +1011,7 @@ fun HomeScreen(
                                                         peekCachedFavicon = peekCachedFavicon,
                                                         loadFaviconBitmap = loadFaviconBitmap,
                                                         onOpenDocument = onOpenDocClick,
-                                                        inlineActionState = inlineActionState,
-                                                        inlineActions = inlineActions,
+                                                        swipeActions = swipeActions,
                                                         modifier = Modifier.fillMaxWidth(),
                                                     )
                                                 }
@@ -1176,26 +1237,28 @@ fun HomeScreen(
                                     .offset { IntOffset(0, visibleTopBarBottomPx()) },
                             )
                         }
-
-                        val activeHomeToast = homeToastMessage ?: if (!nonEInkMode && showRefreshingToast) {
-                            "Refreshing…"
-                        } else {
-                            null
-                        }
-                        if (activeHomeToast != null) {
-                            EInkToastBanner(
-                                text = activeHomeToast,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = rowHorizPadDp)
-                                    .padding(bottom = chromePadding.calculateBottomPadding() + 12.dp),
-                            )
-                        }
                     }
                 }
             }
+            }
 
-        if (selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack) {
+            val activeHomeToast = homeToastMessage ?: if (!nonEInkMode && showRefreshingToast) {
+                "Refreshing…"
+            } else {
+                null
+            }
+            EInkToastHost(
+                message = activeHomeToast,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = rowHorizPadDp)
+                    .padding(bottom = toastBottomPadDp),
+            )
+
+        EInkAnimatedBottomSheet(
+            visible = selectedTab == HomeTab.BOOKS && showBooksSortSheet && !isInsideSeriesStack,
+            onDismiss = { onSetBooksSortSheetVisible(false) },
+        ) {
             BooksSortAndViewSheet(
                 sortOption = bookSortOption,
                 viewMode = bookViewMode,
@@ -1206,11 +1269,14 @@ fun HomeScreen(
                 onSetPinReadingFirst = onSetBookPinReadingFirst,
                 onSetStackSeries = onSetBookStackSeries,
                 onDismiss = { onSetBooksSortSheetVisible(false) },
+                hostedInSheet = true,
             )
         }
 
-        val detailsBook = selectedBookForDetails
-        if (selectedTab == HomeTab.BOOKS && detailsBook != null) {
+        EInkAnimatedBottomSheet(
+            value = if (selectedTab == HomeTab.BOOKS) selectedBookForDetails else null,
+            onDismiss = onCloseBookDetails,
+        ) { detailsBook ->
             BookDetailsSheet(
                 book = detailsBook,
                 isDownloading = detailsBook.id in activeDownloads,
@@ -1223,6 +1289,7 @@ fun HomeScreen(
                 onDownloadBook = onDownloadBook,
                 onRemoveDownload = onRemoveBookDownload,
                 onDismiss = onCloseBookDetails,
+                hostedInSheet = true,
             )
         }
     }

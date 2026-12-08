@@ -1,6 +1,10 @@
 package com.epod.eink.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,6 +29,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -38,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -59,6 +66,7 @@ import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightEInkColors
 import kotlin.math.roundToInt
 
@@ -797,6 +805,18 @@ fun EInkPickerHost(
     val density = LocalDensity.current
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val animationsEnabled = LocalEInkAnimationsEnabled.current
+    val isRouteActive = LocalEInkRouteActive.current
+
+    LaunchedEffect(isRouteActive) {
+        if (!isRouteActive) {
+            pickerState.dismiss()
+        }
+    }
+    DisposableEffect(pickerState) {
+        onDispose { pickerState.dismiss() }
+    }
+
     CompositionLocalProvider(LocalEInkPickerState provides pickerState) {
         Box(
             modifier = modifier
@@ -804,81 +824,169 @@ fun EInkPickerHost(
                 .onGloballyPositioned { pickerState.updateHostCoordinates(it) },
         ) {
             content()
-            if (activePicker != null) {
-                BackHandler(enabled = true) {
-                    pickerState.dismiss()
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.scrim)
-                        .pointerInput(activePicker.id) {
-                            detectTapGestures { pickerState.dismiss() }
-                        },
-                )
-                Layout(
-                    content = {
-                        EInkAnchoredDropdownMenu(
-                            picker = activePicker,
-                            onDismiss = pickerState::dismiss,
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                ) { measurables, constraints ->
-                    val hostWidthPx = constraints.maxWidth.coerceAtLeast(1)
-                    val hostHeightPx = constraints.maxHeight.coerceAtLeast(1)
-                    val anchor = pickerState.resolveAnchorRectInHostPx(activePicker.id)
-                    val hasTrailingSample = activePicker.items.any { it.trailingSampleText != null }
-                    val anchorWidthDp = if (anchor != null) {
-                        with(density) { anchor.width.toDp().value }
-                    } else {
-                        DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+            if (!animationsEnabled) {
+                if (activePicker != null) {
+                    BackHandler(enabled = isRouteActive) {
+                        pickerState.dismiss()
                     }
-                    val targetInkWidthDp = computeMinimumDropdownInkWidthDp(
-                        anchorWidthDp = anchorWidthDp,
-                        columns = activePicker.columns,
-                        hasTrailingSample = hasTrailingSample,
-                        minWidthDp = activePicker.minWidthDp,
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.scrim)
+                            .pointerInput(activePicker.id) {
+                                detectTapGestures { pickerState.dismiss() }
+                            },
                     )
-                    val haloPx = with(density) { style.dropdownHaloWidth.toPx() }
-                    val verticalGapPx = with(density) { 2.dp.toPx() }
-                    val edgeMarginPx = with(density) { 8.dp.toPx() }
-                    val targetOuterWidthPx = computeDropdownOuterWidthPx(
-                        hostWidthPx = hostWidthPx,
-                        targetInkWidthDp = targetInkWidthDp,
-                        density = density.density,
-                        haloPx = haloPx,
-                        edgeMarginPx = edgeMarginPx,
+                    EInkPickerDropdownLayout(
+                        activePicker = activePicker,
+                        density = density,
+                        style = style,
+                        pickerState = pickerState,
+                        onDismiss = pickerState::dismiss,
+                        progressProvider = null,
                     )
-                    val maxAllowedOuterHeightPx = (
-                        hostHeightPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
-                        ).roundToInt().coerceIn(1, hostHeightPx)
+                }
+            } else {
+                val isVisible = activePicker != null
+                var retainedPicker by remember { mutableStateOf(activePicker) }
+                var isMounted by remember { mutableStateOf(isVisible) }
+                val progress = remember { Animatable(if (isVisible) 1f else 0f) }
 
-                    val measurable = measurables.firstOrNull()
-                    if (measurable == null) {
-                        layout(constraints.maxWidth, constraints.maxHeight) {}
+                if (activePicker != null) {
+                    retainedPicker = activePicker
+                    isMounted = true
+                }
+
+                LaunchedEffect(isVisible) {
+                    if (isVisible) {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                        )
                     } else {
-                        val placeable = measurable.measure(
-                            Constraints(
-                                minWidth = targetOuterWidthPx,
-                                maxWidth = targetOuterWidthPx,
-                                minHeight = 0,
-                                maxHeight = maxAllowedOuterHeightPx,
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing),
+                        )
+                        isMounted = false
+                        retainedPicker = null
+                    }
+                }
+
+                val displayPicker = activePicker ?: retainedPicker
+                if (isMounted && displayPicker != null) {
+                    BackHandler(enabled = isVisible && isRouteActive) {
+                        pickerState.dismiss()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = progress.value }
+                            .background(colors.scrim)
+                            .then(
+                                if (isVisible) {
+                                    Modifier.pointerInput(displayPicker.id) {
+                                        detectTapGestures { pickerState.dismiss() }
+                                    }
+                                } else {
+                                    Modifier
+                                },
                             ),
-                        )
-                        val placement = computeAnchoredDropdownPlacement(
-                            hostWidthPx = hostWidthPx.toFloat(),
-                            hostHeightPx = hostHeightPx.toFloat(),
-                            anchor = anchor,
-                            outerMenuWidthPx = placeable.width.toFloat(),
-                            outerMenuHeightPx = placeable.height.toFloat(),
-                            haloPx = haloPx,
-                            verticalGapPx = verticalGapPx,
-                            edgeMarginPx = edgeMarginPx,
-                        )
-                        layout(constraints.maxWidth, constraints.maxHeight) {
-                            placeable.placeRelative(placement.xPx, placement.yPx)
-                        }
+                    )
+                    EInkPickerDropdownLayout(
+                        activePicker = displayPicker,
+                        density = density,
+                        style = style,
+                        pickerState = pickerState,
+                        onDismiss = pickerState::dismiss,
+                        progressProvider = { progress.value },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EInkPickerDropdownLayout(
+    activePicker: EInkActivePicker,
+    density: androidx.compose.ui.unit.Density,
+    style: com.epod.eink.ui.theme.EInkStyle,
+    pickerState: EInkPickerState,
+    onDismiss: () -> Unit,
+    progressProvider: (() -> Float)?,
+) {
+    Layout(
+        content = {
+            EInkAnchoredDropdownMenu(
+                picker = activePicker,
+                onDismiss = onDismiss,
+            )
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) { measurables, constraints ->
+        val hostWidthPx = constraints.maxWidth.coerceAtLeast(1)
+        val hostHeightPx = constraints.maxHeight.coerceAtLeast(1)
+        val anchor = pickerState.resolveAnchorRectInHostPx(activePicker.id)
+        val hasTrailingSample = activePicker.items.any { it.trailingSampleText != null }
+        val anchorWidthDp = if (anchor != null) {
+            with(density) { anchor.width.toDp().value }
+        } else {
+            DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP
+        }
+        val targetInkWidthDp = computeMinimumDropdownInkWidthDp(
+            anchorWidthDp = anchorWidthDp,
+            columns = activePicker.columns,
+            hasTrailingSample = hasTrailingSample,
+            minWidthDp = activePicker.minWidthDp,
+        )
+        val haloPx = with(density) { style.dropdownHaloWidth.toPx() }
+        val verticalGapPx = with(density) { 2.dp.toPx() }
+        val edgeMarginPx = with(density) { 8.dp.toPx() }
+        val targetOuterWidthPx = computeDropdownOuterWidthPx(
+            hostWidthPx = hostWidthPx,
+            targetInkWidthDp = targetInkWidthDp,
+            density = density.density,
+            haloPx = haloPx,
+            edgeMarginPx = edgeMarginPx,
+        )
+        val maxAllowedOuterHeightPx = (
+            hostHeightPx - (2f * edgeMarginPx - 2f * haloPx).coerceAtLeast(0f)
+            ).roundToInt().coerceIn(1, hostHeightPx)
+
+        val measurable = measurables.firstOrNull()
+        if (measurable == null) {
+            layout(constraints.maxWidth, constraints.maxHeight) {}
+        } else {
+            val placeable = measurable.measure(
+                Constraints(
+                    minWidth = targetOuterWidthPx,
+                    maxWidth = targetOuterWidthPx,
+                    minHeight = 0,
+                    maxHeight = maxAllowedOuterHeightPx,
+                ),
+            )
+            val placement = computeAnchoredDropdownPlacement(
+                hostWidthPx = hostWidthPx.toFloat(),
+                hostHeightPx = hostHeightPx.toFloat(),
+                anchor = anchor,
+                outerMenuWidthPx = placeable.width.toFloat(),
+                outerMenuHeightPx = placeable.height.toFloat(),
+                haloPx = haloPx,
+                verticalGapPx = verticalGapPx,
+                edgeMarginPx = edgeMarginPx,
+            )
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                if (progressProvider == null) {
+                    placeable.placeRelative(placement.xPx, placement.yPx)
+                } else {
+                    placeable.placeRelativeWithLayer(placement.xPx, placement.yPx) {
+                        val p = progressProvider()
+                        val scale = 0.92f + 0.08f * p
+                        alpha = p
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, if (placement.opensUpward) 1f else 0f)
                     }
                 }
             }

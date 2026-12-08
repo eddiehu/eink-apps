@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -386,7 +385,7 @@ fun EInkPasswordFieldRow(
     imeAction: ImeAction = ImeAction.Done,
     autofillTypes: List<EInkAutofillType> = listOf(EInkAutofillType.Password),
 ) {
-    val passwordState = rememberTextFieldState(initialText = initialPassword)
+    val passwordState = remember { TextFieldState(initialText = initialPassword) }
     val latestOnPasswordChanged by rememberUpdatedState(onPasswordChanged)
 
     LaunchedEffect(passwordState) {

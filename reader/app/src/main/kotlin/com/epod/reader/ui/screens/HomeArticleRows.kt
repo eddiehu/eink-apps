@@ -63,6 +63,8 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkInlineAction
 import com.epod.eink.ui.components.EInkInlineActionRow
 import com.epod.eink.ui.components.EInkInlineActionState
+import com.epod.eink.ui.components.EInkSwipeActionRow
+import com.epod.eink.ui.components.EInkSwipeActionSpec
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -386,34 +388,86 @@ private fun <T> FixedSlotRowPage(
     }
 }
 
+private fun feedSeenAction(
+    isEffectivelySeen: Boolean,
+    onToggleSeen: () -> Unit,
+): EInkInlineAction = EInkInlineAction(
+    id = if (isEffectivelySeen) "mark_unseen" else "mark_seen",
+    label = if (isEffectivelySeen) "Mark Unseen" else "Mark Seen",
+    contentDescription = if (isEffectivelySeen) "Mark unseen" else "Mark seen",
+    tone = EInkButtonTone.NEUTRAL,
+    icon = { color, mod ->
+        if (isEffectivelySeen) {
+            EyeOffGlyph(color = color, modifier = mod)
+        } else {
+            EyeGlyph(color = color, modifier = mod)
+        }
+    },
+    onClick = onToggleSeen,
+)
+
+private fun feedSaveToLaterAction(
+    onSaveToLater: () -> Unit,
+): EInkInlineAction = EInkInlineAction(
+    id = "save_to_later",
+    label = "Save to Later",
+    contentDescription = "Save to Later",
+    tone = EInkButtonTone.PRIMARY,
+    icon = { color, mod -> BookmarkGlyph(color = color, modifier = mod) },
+    onClick = onSaveToLater,
+)
+
+private fun laterArchiveAction(
+    doc: ReaderDocumentEntity,
+    supportsArchive: Boolean,
+    onToggleArchive: () -> Unit,
+): EInkInlineAction = EInkInlineAction(
+    id = if (doc.isArchived) "move_to_later" else "archive",
+    label = if (doc.isArchived) "Move to Later" else "Archive",
+    contentDescription = if (doc.isArchived) "Move article to Later" else "Archive article",
+    tone = EInkButtonTone.PRIMARY,
+    enabled = supportsArchive,
+    icon = { color, mod ->
+        if (doc.isArchived) {
+            BookmarkGlyph(color = color, modifier = mod)
+        } else {
+            CheckmarkGlyph(color = color, modifier = mod)
+        }
+    },
+    onClick = onToggleArchive,
+)
+
+private fun laterFavoriteAction(
+    doc: ReaderDocumentEntity,
+    supportsFavorites: Boolean,
+    onToggleFavorite: () -> Unit,
+): EInkInlineAction = EInkInlineAction(
+    id = if (doc.isFavorite) "remove_favorite" else "favorite",
+    label = if (doc.isFavorite) "Remove Favorite" else "Favorite",
+    contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
+    tone = EInkButtonTone.NEUTRAL,
+    enabled = supportsFavorites,
+    icon = { color, mod -> HeartGlyph(filled = doc.isFavorite, color = color, modifier = mod) },
+    onClick = onToggleFavorite,
+)
+
 internal fun buildFeedInlineActions(
     doc: ReaderDocumentEntity,
     isEffectivelySeen: Boolean,
     onToggleSeen: () -> Unit,
     onSaveToLater: () -> Unit,
 ): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = if (isEffectivelySeen) "mark_unseen" else "mark_seen",
-        label = if (isEffectivelySeen) "Mark Unseen" else "Mark Seen",
-        contentDescription = if (isEffectivelySeen) "Mark unseen" else "Mark seen",
-        tone = EInkButtonTone.NEUTRAL,
-        icon = { color, mod ->
-            if (isEffectivelySeen) {
-                EyeOffGlyph(color = color, modifier = mod)
-            } else {
-                EyeGlyph(color = color, modifier = mod)
-            }
-        },
-        onClick = onToggleSeen,
-    ),
-    EInkInlineAction(
-        id = "save_to_later",
-        label = "Save to Later",
-        contentDescription = "Save to Later",
-        tone = EInkButtonTone.PRIMARY,
-        icon = { color, mod -> BookmarkGlyph(color = color, modifier = mod) },
-        onClick = onSaveToLater,
-    ),
+    feedSeenAction(isEffectivelySeen = isEffectivelySeen, onToggleSeen = onToggleSeen),
+    feedSaveToLaterAction(onSaveToLater = onSaveToLater),
+)
+
+internal fun buildFeedSwipeActions(
+    isEffectivelySeen: Boolean,
+    onToggleSeen: () -> Unit,
+    onSaveToLater: () -> Unit,
+): EInkSwipeActionSpec = EInkSwipeActionSpec(
+    startPrimary = feedSeenAction(isEffectivelySeen = isEffectivelySeen, onToggleSeen = onToggleSeen),
+    endPrimary = feedSaveToLaterAction(onSaveToLater = onSaveToLater),
 )
 
 internal fun buildLaterInlineActions(
@@ -423,29 +477,26 @@ internal fun buildLaterInlineActions(
     onToggleArchive: () -> Unit,
     onToggleFavorite: () -> Unit,
 ): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = if (doc.isArchived) "move_to_later" else "archive",
-        label = if (doc.isArchived) "Move to Later" else "Archive",
-        contentDescription = if (doc.isArchived) "Move article to Later" else "Archive article",
-        tone = EInkButtonTone.PRIMARY,
-        enabled = supportsArchive,
-        icon = { color, mod ->
-            if (doc.isArchived) {
-                BookmarkGlyph(color = color, modifier = mod)
-            } else {
-                CheckmarkGlyph(color = color, modifier = mod)
-            }
-        },
-        onClick = onToggleArchive,
+    laterArchiveAction(doc = doc, supportsArchive = supportsArchive, onToggleArchive = onToggleArchive),
+    laterFavoriteAction(doc = doc, supportsFavorites = supportsFavorites, onToggleFavorite = onToggleFavorite),
+)
+
+internal fun buildLaterSwipeActions(
+    doc: ReaderDocumentEntity,
+    supportsArchive: Boolean,
+    supportsFavorites: Boolean,
+    onToggleArchive: () -> Unit,
+    onToggleFavorite: () -> Unit,
+): EInkSwipeActionSpec = EInkSwipeActionSpec(
+    startPrimary = laterFavoriteAction(
+        doc = doc,
+        supportsFavorites = supportsFavorites,
+        onToggleFavorite = onToggleFavorite,
     ),
-    EInkInlineAction(
-        id = if (doc.isFavorite) "remove_favorite" else "favorite",
-        label = if (doc.isFavorite) "Remove Favorite" else "Favorite",
-        contentDescription = if (doc.isFavorite) "Remove from favorites" else "Add to favorites",
-        tone = EInkButtonTone.NEUTRAL,
-        enabled = supportsFavorites,
-        icon = { color, mod -> HeartGlyph(filled = doc.isFavorite, color = color, modifier = mod) },
-        onClick = onToggleFavorite,
+    endPrimary = laterArchiveAction(
+        doc = doc,
+        supportsArchive = supportsArchive,
+        onToggleArchive = onToggleArchive,
     ),
 )
 
@@ -679,8 +730,7 @@ internal fun ScrollableArticleRow(
     modifier: Modifier = Modifier,
     isContinueReading: Boolean = false,
     isDownloading: Boolean = false,
-    inlineActionState: EInkInlineActionState? = null,
-    inlineActions: List<EInkInlineAction> = emptyList(),
+    swipeActions: EInkSwipeActionSpec? = null,
 ) {
     val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
         FaviconKeyResolver.resolve(doc)
@@ -719,8 +769,9 @@ internal fun ScrollableArticleRow(
         faviconMonogram = spec.monogram,
         nonEInkMode = nonEInkMode,
         onOpenDocument = onOpenDocument,
-        inlineActionState = inlineActionState,
-        inlineActions = inlineActions,
+        inlineActionState = null,
+        inlineActions = emptyList(),
+        swipeActions = swipeActions,
         fillBoundedHeight = false,
         modifier = modifier,
     )
@@ -748,6 +799,7 @@ internal fun ArticleRow(
     isDownloading: Boolean = false,
     inlineActionState: EInkInlineActionState? = null,
     inlineActions: List<EInkInlineAction> = emptyList(),
+    swipeActions: EInkSwipeActionSpec? = null,
     fillBoundedHeight: Boolean = true,
     minRowHeight: Dp = Dp.Unspecified,
 ) {
@@ -872,7 +924,28 @@ internal fun ArticleRow(
             )
         }
     }
-    if (inlineActionState != null) {
+    if (swipeActions != null) {
+        val innerModifier = when {
+            fillBoundedHeight -> Modifier.fillMaxSize()
+            minRowHeight != Dp.Unspecified -> Modifier.fillMaxWidth().defaultMinSize(minHeight = minRowHeight)
+            else -> Modifier.fillMaxWidth()
+        }
+        EInkSwipeActionRow(
+            actions = swipeActions,
+            onClick = onOpenDocument,
+            contentDescription = rowContentDescription,
+            modifier = modifier,
+        ) {
+            HomeArticleRowContent(
+                verticalPadding = verticalPadding,
+                rowGap = rowGap,
+                modifier = innerModifier,
+                horizontalPadding = horizontalPadding,
+                showStartAccentStripe = isContinueReading,
+                content = innerContent,
+            )
+        }
+    } else if (inlineActionState != null) {
         val innerModifier = when {
             fillBoundedHeight -> Modifier.fillMaxSize()
             minRowHeight != Dp.Unspecified -> Modifier.fillMaxWidth().defaultMinSize(minHeight = minRowHeight)
@@ -1391,11 +1464,11 @@ internal fun HomeFeedInlineActionsEInkNightKompaktPreview() {
 
 @Preview(widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-internal fun HomeLaterInlineActionsSepiaKompaktPreview() {
+internal fun HomeLaterSwipeActionsSepiaKompaktPreview() {
     HomeInlineActionsPreviewHost(
         selectedTab = HomeTab.LATER,
         articleFilter = ArticleFilter.LATER,
-        openDocId = "l1",
+        openDocId = "",
         nonEInkMode = true,
         lightColorTheme = LightColorTheme.SEPIA,
     )

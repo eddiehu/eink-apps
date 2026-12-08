@@ -838,6 +838,7 @@ fun EInkCollapseTopBar(
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
     horizontalPadding: Dp = 10.dp,
+    enableSwipeGestures: Boolean = true,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -847,11 +848,17 @@ fun EInkCollapseTopBar(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
             .background(colors.background)
-            .eInkDirectionalSwipe(
-                verticalThreshold = 36.dp,
-                onSwipeDown = onCollapse,
-                onSwipeLeft = onSwipeLeft,
-                onSwipeRight = onSwipeRight,
+            .then(
+                if (enableSwipeGestures) {
+                    Modifier.eInkDirectionalSwipe(
+                        verticalThreshold = 36.dp,
+                        onSwipeDown = onCollapse,
+                        onSwipeLeft = onSwipeLeft,
+                        onSwipeRight = onSwipeRight,
+                    )
+                } else {
+                    Modifier
+                },
             )
             .padding(horizontal = safeHorizPad, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

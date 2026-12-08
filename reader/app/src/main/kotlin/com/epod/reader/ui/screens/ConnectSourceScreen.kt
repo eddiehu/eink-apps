@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
@@ -296,7 +297,7 @@ private fun TokenAuthFormSection(
     onSubmit: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val tokenState = rememberTextFieldState(initialText = initialToken)
+    val tokenState = remember { TextFieldState(initialText = initialToken) }
     val latestOnTokenChanged by rememberUpdatedState(onTokenChanged)
 
     LaunchedEffect(tokenState) {

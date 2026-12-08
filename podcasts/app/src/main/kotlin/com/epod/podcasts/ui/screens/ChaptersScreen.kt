@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +45,7 @@ import com.epod.eink.ui.components.rememberEInkSelectionRowColors
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.ui.components.EInkFormatters
 
@@ -59,6 +64,8 @@ fun ChaptersScreen(
     onChapterClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    nonEInkMode: Boolean = false,
+    enableDiscreteSwipes: Boolean = !LocalEInkAnimationsEnabled.current,
 ) {
     val colors = EInkTheme.colors
     var chaptersPage by remember(episodeUuid) { mutableIntStateOf(0) }
@@ -81,22 +88,32 @@ fun ChaptersScreen(
                 title = "Chapters",
                 collapseContentDescription = "Collapse Chapters to Up Next",
                 onCollapse = onCollapseToQueue,
-                onSwipeLeft = onSwipeToNowPlaying,
+                onSwipeLeft = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
                 horizontalPadding = topBarHorizPadDp,
+                enableSwipeGestures = enableDiscreteSwipes,
             )
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .eInkVerticalSwipe(onSwipeDown = onCollapseToQueue),
+                    .then(
+                        if (enableDiscreteSwipes) {
+                            Modifier.eInkVerticalSwipe(onSwipeDown = onCollapseToQueue)
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 ChaptersContent(
                     chapters = chapters,
+                    episodeUuid = episodeUuid,
                     isLoading = isLoading,
                     activeChapterIndex = activeChapterIndex,
                     currentPage = chaptersPage,
                     rowHorizPadDp = rowHorizPadDp,
+                    nonEInkMode = nonEInkMode,
+                    enableDiscreteSwipes = enableDiscreteSwipes,
                     onPageChange = { chaptersPage = it },
                     onSwipeToNowPlaying = onSwipeToNowPlaying,
                     onChapterClick = onChapterClick,
@@ -110,10 +127,13 @@ fun ChaptersScreen(
 @Composable
 private fun ChaptersContent(
     chapters: List<ChapterEntity>,
+    episodeUuid: String?,
     isLoading: Boolean,
     activeChapterIndex: Int,
     currentPage: Int,
     rowHorizPadDp: Dp,
+    nonEInkMode: Boolean,
+    enableDiscreteSwipes: Boolean,
     onPageChange: (Int) -> Unit,
     onSwipeToNowPlaying: () -> Unit,
     onChapterClick: (Long) -> Unit,
@@ -124,7 +144,13 @@ private fun ChaptersContent(
     if (chapters.isEmpty()) {
         Box(
             modifier = modifier
-                .eInkHorizontalSwipe(onSwipeLeft = onSwipeToNowPlaying)
+                .then(
+                    if (enableDiscreteSwipes) {
+                        Modifier.eInkHorizontalSwipe(onSwipeLeft = onSwipeToNowPlaying)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = maxOf(24.dp, rowHorizPadDp), vertical = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -136,6 +162,31 @@ private fun ChaptersContent(
                 },
                 style = EInkTypography.body.copy(color = colors.inkSecondary),
             )
+        }
+        return
+    }
+
+    if (nonEInkMode) {
+        val listState = rememberLazyListState()
+        LaunchedEffect(episodeUuid) {
+            listState.scrollToItem(0)
+        }
+        LazyColumn(
+            state = listState,
+            modifier = modifier.fillMaxSize(),
+        ) {
+            itemsIndexed(
+                items = chapters,
+                key = { idx, chapter -> "${chapter.startTimeMs}_$idx" },
+            ) { index, chapter ->
+                ChapterRow(
+                    chapter = chapter,
+                    isActive = index == activeChapterIndex,
+                    horizontalPadding = rowHorizPadDp,
+                    onClick = { onChapterClick(chapter.startTimeMs) },
+                )
+                EInkDivider(thickness = 1.dp)
+            }
         }
         return
     }
@@ -153,7 +204,7 @@ private fun ChaptersContent(
         onPageChange = onPageChange,
         contentKey = listOf(chapters, captionStyle, rowTitleStyle, rowHorizPadDp),
         swipeFlipsPages = false,
-        onSwipePastEnd = onSwipeToNowPlaying,
+        onSwipePastEnd = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val widthPx = with(density) { availableWidth.roundToPx() }
             val heightPx = with(density) { availableHeight.roundToPx() }

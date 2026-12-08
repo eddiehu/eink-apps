@@ -56,6 +56,16 @@ sealed interface AppRoute {
     data object DevSettings : AppRoute
 }
 
+internal fun resolveReaderPushParent(route: AppRoute): AppRoute? = when (route) {
+    AppRoute.Home -> null
+    is AppRoute.Reader, AppRoute.Settings -> AppRoute.Home
+    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings -> AppRoute.Settings
+    is AppRoute.ConnectSource -> if (route.returnToAccounts) AppRoute.Accounts else AppRoute.Home
+    is AppRoute.Toc -> AppRoute.Reader(route.docId)
+}
+
+internal fun isReaderRootRoute(route: AppRoute): Boolean = route is AppRoute.Home
+
 enum class HomeTab {
     FEED,
     LATER,
@@ -263,15 +273,15 @@ data class ReaderUiState(
         get() = when (route) {
             AppRoute.Home -> !nonEInkMode && isTabConfigured(selectedTab.toTabSlot())
             is AppRoute.Reader -> isEffectiveReaderPaginated
-            is AppRoute.Toc -> true
+            is AppRoute.Toc -> !nonEInkMode
             else -> false
         }
 
     val isImmersiveReader: Boolean
-        get() = route is AppRoute.Reader
+        get() = route is AppRoute.Reader || (nonEInkMode && route is AppRoute.Toc)
 
     val isStatusBarVisible: Boolean
-        get() = route !is AppRoute.Reader || showOverlay
+        get() = (route !is AppRoute.Reader && !(nonEInkMode && route is AppRoute.Toc)) || showOverlay
 
     fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTab[itemType.readingPaceBucket()]

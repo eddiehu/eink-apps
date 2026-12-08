@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.getValue
@@ -20,10 +21,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -83,7 +87,7 @@ import com.epod.reader.ui.screens.FinalPageInlineActionBarKompaktPreview
 import com.epod.reader.ui.screens.HomeArchiveInlineActionsLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkDayKompaktPreview
 import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkNightKompaktPreview
-import com.epod.reader.ui.screens.HomeLaterInlineActionsSepiaKompaktPreview
+import com.epod.reader.ui.screens.HomeLaterSwipeActionsSepiaKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
@@ -604,8 +608,19 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun homeLaterInlineActionsSepiaKompakt() = captureFullScreen {
-        HomeLaterInlineActionsSepiaKompaktPreview()
+    fun homeLaterSwipeActionsSepiaKompakt() {
+        composeRule.setContent {
+            HomeLaterSwipeActionsSepiaKompaktPreview()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Designing Crisp E-Ink Interfaces for Pocket Readers")
+            .performTouchInput {
+                down(Offset(width * 0.85f, centerY))
+                moveTo(Offset(width * 0.30f, centerY))
+            }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("Archive").assertCountEquals(2)
+        composeRule.onRoot().captureRoboImage()
     }
 
     @Test

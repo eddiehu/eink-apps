@@ -36,6 +36,7 @@ import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.ui.components.EInkFormatters
 
 @Composable
@@ -50,16 +51,24 @@ internal fun PinnedNowPlayingBar(
     horizontalPadding: Dp = 12.dp,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    modifier: Modifier = Modifier,
+    enableDiscreteSwipe: Boolean = !LocalEInkAnimationsEnabled.current,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(colors.surface)
-            .eInkVerticalSwipe(
-                threshold = 36.dp,
-                onSwipeUp = onOpenNowPlaying,
+            .then(
+                if (enableDiscreteSwipe) {
+                    Modifier.eInkVerticalSwipe(
+                        threshold = 36.dp,
+                        onSwipeUp = onOpenNowPlaying,
+                    )
+                } else {
+                    Modifier
+                },
             ),
     ) {
         EInkDivider(thickness = style.barDividerWidth)

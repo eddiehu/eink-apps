@@ -223,7 +223,7 @@ fun EInkUiFontPickerScreen(
     onSelectUiFontScalePercent: ((Int) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = LocalEInkRouteActive.current, onBack = onBack)
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
         EInkFontCatalog.resolveOrFallback(
@@ -362,7 +362,7 @@ fun EInkCompactFontPickerSheet(
     maxSheetHeight: Dp? = null,
 ) {
     val colors = EInkTheme.colors
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = LocalEInkRouteActive.current, onBack = onBack)
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
         EInkFontCatalog.resolveOrFallback(
