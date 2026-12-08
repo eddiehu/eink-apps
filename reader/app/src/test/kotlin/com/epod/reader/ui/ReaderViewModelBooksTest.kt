@@ -121,7 +121,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
     @Test
     fun openBook_tracksSessionAcrossPageTurnsAndEmitsOutboxSessionOnClose() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "book.epub")
-        val longChapterBody = (1..200).joinToString(" ") { "Word$it" }
+        val longChapterBody = (1..260).joinToString(" ") { "Word$it" }
         ReaderTestFixtures.writeMinimalEpub(
             dest = epubFile,
             title = "Clean Architecture",
@@ -158,15 +158,17 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
         advanceUntilIdle()
 
-        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 2)
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
-        // Read for 90 seconds and turn page
-        clockMs += 90_000L
+        // Read for 65 seconds and turn page 1
+        clockMs += 65_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
 
-        // Read 30 more seconds and close back to Home
-        clockMs += 30_000L
+        // Read 65 more seconds, turn page 2, and close back to Home
+        clockMs += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
 
@@ -351,7 +353,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
     fun readAgainOnFinishedBook_restartsInPlaceToPageZeroAndResumesSessionTracking() = runTest(testDispatcher) {
         var now = 50_000L
         val epubFile = File(tempDir, "read_again.epub")
-        val longBody = (1..140).joinToString(" ") { "RestartChapterWord$it" }
+        val longBody = (1..220).joinToString(" ") { "RestartChapterWord$it" }
         ReaderTestFixtures.writeMinimalEpub(
             dest = epubFile,
             title = "Restart Book",
@@ -438,8 +440,11 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals("book_fin_2step", stateAfter2Step.books.first().id)
         assertEquals(0f, stateAfter2Step.books.first().bookListProgress, 0.0001f)
 
-        // Reading >=60s after restarting and closing records session and syncs new progress upstream
-        now += 75_000L
+        // Reading >=120s and >=2 forward turns after restarting and closing records session and syncs new progress upstream
+        now += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        now += 65_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
@@ -449,7 +454,7 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertTrue(booksBackend.progressUpdates.last { it.first == "book_fin_2step" }.second > 0f)
         assertEquals(1, booksBackend.recordedSessions.size)
         assertEquals("rw_fin_2step", booksBackend.recordedSessions[0].remoteBookId)
-        assertEquals(75, booksBackend.recordedSessions[0].durationSeconds)
+        assertEquals(130, booksBackend.recordedSessions[0].durationSeconds)
 
         // 2. 1-tap final-page Read Again button executes directly without prior requestConfirmAction()
         harness.viewModel.openDocument(finishedDirect)
@@ -1552,12 +1557,14 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertEquals(BookStatus.READING, harness.documentDao.getById("b_sess")!!.resolvedBookStatus)
         assertEquals(progressAtPage1, harness.documentDao.getById("b_sess")!!.readingProgress, 0.001f)
 
-        now += 40_000L
+        now += 65_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
-        val progressAtPage2 = harness.viewModel.uiState.value.anchoredProgress
-        assertTrue(progressAtPage2 > progressAtPage1)
-        now += 40_000L
+        now += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val progressAtPage3 = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(progressAtPage3 > progressAtPage1)
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         val manualSessions = harness.outboxDao.getAllOrdered().filter {
@@ -1577,12 +1584,13 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(BookStatus.WANT_TO_READ, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
 
-        harness.viewModel.nextReaderPage() // Forward-turn auto-promotion -> READING
+        harness.viewModel.nextReaderPage() // Forward-turn auto-promotion -> READING (turn 1)
         advanceUntilIdle()
         assertEquals(BookStatus.READING, harness.viewModel.uiState.value.activeDoc?.resolvedBookStatus)
-        now += 75_000L
-        harness.viewModel.nextReaderPage()
+        now += 65_000L
+        harness.viewModel.nextReaderPage() // turn 2
         advanceUntilIdle()
+        now += 65_000L
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
         val totalSessions = harness.outboxDao.getAllOrdered().filter {

@@ -38,6 +38,7 @@ import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.BookViewMode
+import com.epod.reader.data.CompletedBookSession
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.HomeTabKey
@@ -242,7 +243,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
     @Test
     fun tocJumpAndScreenLockLifecycle_jumpsToExactChapterHighlightsActiveTocAndPreservesLockedSession() = runTest(testDispatcher) {
         val epubFile = File(tempDir, "multi_ch.epub")
-        val chBody = (1..80).joinToString(" ") { "ParagraphWord$it" }
+        val chBody = (1..140).joinToString(" ") { "ParagraphWord$it" }
         ReaderTestFixtures.writeMinimalEpub(
             dest = epubFile,
             title = "Systems Book",
@@ -321,13 +322,13 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertTrue(harness.documentDao.getById("book_multi")!!.readingProgress > dbProgressBeforeTurn)
 
-        // Screen-lock ON_STOP after 40s + 2m lock + unlock + 30s read -> single 70s session (#2)!
-        clockMs += 40_000L
+        // Screen-lock ON_STOP after 65s + 2m lock + unlock + 65s read with 2 forward turns -> single 130s session (#2)!
+        clockMs += 65_000L
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
         assertTrue(
-            "40s paused read must not be prematurely discarded on screen lock",
+            "65s paused read must not be prematurely discarded on screen lock",
             harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION },
         )
 
@@ -337,7 +338,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.onForegroundStart()
         advanceUntilIdle()
 
-        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 30s, close
+        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 65s with second forward turn, close
         harness.viewModel.openToc()
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
@@ -348,13 +349,107 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.navigateBack()
         assertEquals(AppRoute.Reader("book_multi"), harness.viewModel.uiState.value.route)
 
-        clockMs += 30_000L
+        clockMs += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
 
         val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
-        assertEquals("Expected single continuous 70s session across screen lock", 1, sessions.size)
-        assertTrue(sessions[0].payloadJson.contains("\"durationSeconds\":70"))
+        assertEquals("Expected single continuous 130s session across screen lock", 1, sessions.size)
+        assertTrue(sessions[0].payloadJson.contains("\"durationSeconds\":130"))
+    }
+
+    @Test
+    fun tocJump_splitsAndReanchorsReadingSessionWithoutLoggingJumpDelta() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "toc_jump_split.epub")
+        val chBody = (1..160).joinToString(" ") { "ChapterToken$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Jump Split Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$chBody</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$chBody</p></body></html>",
+                "Chapter 3" to "<html><body><h1>Chapter 3</h1><p>$chBody</p></body></html>",
+            ),
+            includeNav = true,
+        )
+        var clockMs = 1_755_000_000_000L
+        val sessionTracker = ReadingSessionTracker(nowMs = { clockMs })
+        val book = ReaderDocumentEntity(
+            id = "book_jump_split",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "rw_jump_split",
+            title = "Jump Split Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            sessionTracker = sessionTracker,
+            networkOnline = false,
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        val parsed = harness.viewModel.uiState.value.parsedDocument!!
+        assertEquals(3, parsed.toc.size)
+
+        // Read in Chapter 1 for 140s with 2 forward turns
+        clockMs += 70_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        clockMs += 70_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val ch1EndProgress = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(ch1EndProgress > 0f && ch1EndProgress < 0.4f)
+
+        // Jump via TOC to Chapter 3 -> must split & emit Chapter 1 session (0 -> ch1EndProgress) and re-anchor at Chapter 3
+        clockMs += 10_000L
+        harness.viewModel.openToc()
+        harness.viewModel.jumpToTocEntry(parsed.toc[2])
+        advanceUntilIdle()
+        val ch3StartProgress = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue("Expected Chapter 3 progress > 0.5, got $ch3StartProgress", ch3StartProgress > 0.5f)
+
+        val afterJumpMutations = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
+        assertEquals(1, afterJumpMutations.size)
+        val ch1Session = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            CompletedBookSession.serializer(),
+            afterJumpMutations[0].payloadJson,
+        )
+        assertEquals(150, ch1Session.durationSeconds)
+        assertEquals(0f, ch1Session.startProgress, 0.0001f)
+        assertEquals(ch1EndProgress, ch1Session.endProgress, 0.0001f)
+
+        // Read in Chapter 3 for 130s with 2 forward turns -> second session starts at ch3StartProgress
+        clockMs += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        clockMs += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        val ch3EndProgress = harness.viewModel.uiState.value.anchoredProgress
+        assertTrue(ch3EndProgress > ch3StartProgress)
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        val allSessionMutations = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
+        assertEquals(2, allSessionMutations.size)
+        val ch3Session = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            CompletedBookSession.serializer(),
+            allSessionMutations[1].payloadJson,
+        )
+        assertEquals(130, ch3Session.durationSeconds)
+        assertEquals(ch3StartProgress, ch3Session.startProgress, 0.0001f)
+        assertEquals(ch3EndProgress, ch3Session.endProgress, 0.0001f)
     }
 
     @Test
@@ -1640,8 +1735,10 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.openDocument(book)
         advanceUntilIdle()
 
-        // Active reading for 2 minutes
-        now += 120_000L
+        // Active reading for 2 minutes with 1st forward page turn
+        now += 60_000L
+        tracker.onPageTurn(0.22f, pageDelta = 1)
+        now += 60_000L
         // Screen off + activity stopped (background)
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
@@ -1660,8 +1757,9 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.onForegroundStart()
         assertFalse(tracker.hasPausedSession)
 
-        // Read another 60s and close session
+        // Read another 60s, turn 2nd page forward, and close session
         now += 60_000L
+        tracker.onPageTurn(0.25f, pageDelta = 1)
         val completed = tracker.closeSession(0.3f)
         assertNotNull(completed)
         assertEquals(180, completed!!.durationSeconds)

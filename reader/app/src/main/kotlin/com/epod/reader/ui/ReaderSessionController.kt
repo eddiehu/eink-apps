@@ -164,7 +164,15 @@ internal class ReaderSessionController(
         }
 
         if (doc.isBook && !doc.isDoneBook && supportsReadingSessions()) {
-            val splitSession = sessionTracker.onPageTurn(newProgress)
+            val pageDelta = clampedPage - previousPage
+            val maxNormalStep = if (dualPane) 4 else ReadingSessionTracker.MAX_NORMAL_PAGE_STEP
+            val isJump = kotlin.math.abs(pageDelta) > maxNormalStep ||
+                (!recordPaceSample && kotlin.math.abs(pageDelta) > if (dualPane) 2 else 1)
+            val splitSession = sessionTracker.onPageTurn(
+                newProgress = newProgress,
+                pageDelta = pageDelta,
+                isJump = isJump,
+            )
             if (splitSession != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
             }

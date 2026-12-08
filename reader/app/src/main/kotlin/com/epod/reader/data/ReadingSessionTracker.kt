@@ -52,6 +52,7 @@ internal data class PersistedBookSession(
     val isScreenInteractive: Boolean = false,
     val lastInteractionMs: Long,
     val pausedAtMs: Long? = null,
+    val validPageTurns: Int = 0,
 )
 
 class ReadingSessionTracker(
@@ -94,6 +95,7 @@ class ReadingSessionTracker(
             isScreenInteractive = isScreenInteractive,
             lastInteractionMs = now,
             pausedAtMs = if (isScreenInteractive) null else now,
+            validPageTurns = 0,
             restoredFromPreviousProcess = false,
         )
         saveCheckpoint()
@@ -134,14 +136,63 @@ class ReadingSessionTracker(
     }
 
     @Synchronized
-    fun onPageTurn(newProgress: Float): CompletedBookSession? {
+    fun onPageTurn(
+        newProgress: Float,
+        pageDelta: Int? = null,
+        isJump: Boolean = false,
+    ): CompletedBookSession? {
         val st = activeState ?: return null
+        if (pageDelta == 0 && !isJump) {
+            return null
+        }
         val now = nowMs()
         val clampedProgress = newProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: st.currentProgress
+        val progressDelta = clampedProgress - st.currentProgress
+        val absProgressDelta = kotlin.math.abs(progressDelta)
+        val detectedJump = isJump || when {
+            pageDelta != null -> kotlin.math.abs(pageDelta) > MAX_NORMAL_PAGE_STEP
+            else -> {
+                val dynamicThreshold = st.pageCount?.takeIf { it > 0 }?.let { count ->
+                    maxOf(MAX_SINGLE_TURN_PROGRESS_DELTA, MAX_NORMAL_PAGE_STEP.toFloat() / count.toFloat())
+                } ?: MAX_SINGLE_TURN_PROGRESS_DELTA
+                absProgressDelta > dynamicThreshold
+            }
+        }
+
+        if (detectedJump) {
+            if (!st.restoredFromPreviousProcess && st.isScreenInteractive) {
+                val elapsed = (now - st.lastInteractionMs).coerceAtLeast(0L)
+                val credited = minOf(elapsed, IDLE_CAP_MS)
+                st.accumulatedActiveMs += credited
+                st.lastActiveWallMs = maxOf(st.lastActiveWallMs, st.lastInteractionMs + credited)
+            }
+            val completed = buildAndResetState(st)
+            startFreshInPlace(
+                now = now,
+                docId = st.docId,
+                remoteBookId = st.remoteBookId,
+                pageCount = st.pageCount,
+                startProgress = clampedProgress,
+                currentProgress = clampedProgress,
+                validPageTurns = 0,
+            )
+            completed?.let { onSessionCompleted?.invoke(it) }
+            return completed
+        }
+
+        val isForwardTurn = if (pageDelta != null) pageDelta > 0 else progressDelta > 0f
 
         if (st.restoredFromPreviousProcess) {
             val completed = buildAndResetState(st)
-            startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
+            startFreshInPlace(
+                now = now,
+                docId = st.docId,
+                remoteBookId = st.remoteBookId,
+                pageCount = st.pageCount,
+                startProgress = st.currentProgress,
+                currentProgress = clampedProgress,
+                validPageTurns = if (isForwardTurn) 1 else 0,
+            )
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
         }
@@ -151,7 +202,15 @@ class ReadingSessionTracker(
             val pausedDuration = (now - (st.pausedAtMs ?: now)).coerceAtLeast(0L)
             if (pausedDuration > SESSION_SPLIT_GAP_MS) {
                 val completed = buildAndResetState(st)
-                startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
+                startFreshInPlace(
+                    now = now,
+                    docId = st.docId,
+                    remoteBookId = st.remoteBookId,
+                    pageCount = st.pageCount,
+                    startProgress = st.currentProgress,
+                    currentProgress = clampedProgress,
+                    validPageTurns = if (isForwardTurn) 1 else 0,
+                )
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
             }
@@ -160,6 +219,9 @@ class ReadingSessionTracker(
             st.lastInteractionMs = now
             st.lastActiveWallMs = maxOf(st.lastActiveWallMs, now)
             st.currentProgress = clampedProgress
+            if (isForwardTurn) {
+                st.validPageTurns += 1
+            }
             saveCheckpoint()
             return null
         }
@@ -171,7 +233,15 @@ class ReadingSessionTracker(
             st.accumulatedActiveMs += creditedBeforeIdle
             st.lastActiveWallMs = st.lastInteractionMs + creditedBeforeIdle
             val completed = buildAndResetState(st)
-            startFreshInPlace(now, st.docId, st.remoteBookId, st.pageCount, st.currentProgress, clampedProgress)
+            startFreshInPlace(
+                now = now,
+                docId = st.docId,
+                remoteBookId = st.remoteBookId,
+                pageCount = st.pageCount,
+                startProgress = st.currentProgress,
+                currentProgress = clampedProgress,
+                validPageTurns = if (isForwardTurn) 1 else 0,
+            )
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
         }
@@ -181,6 +251,9 @@ class ReadingSessionTracker(
         st.lastActiveWallMs = st.lastInteractionMs + activeDelta
         st.lastInteractionMs = now
         st.currentProgress = clampedProgress
+        if (isForwardTurn) {
+            st.validPageTurns += 1
+        }
         saveCheckpoint()
         return null
     }
@@ -299,7 +372,15 @@ class ReadingSessionTracker(
         if (st.accumulatedActiveMs < MIN_SESSION_ACTIVE_MS) {
             return null
         }
-        val durationSec = (st.accumulatedActiveMs / 1_000.0).roundToInt().coerceAtLeast(60)
+        if (st.validPageTurns < MIN_SESSION_PAGE_TURNS) {
+            return null
+        }
+        if ((st.currentProgress - st.startProgress) < MIN_SESSION_PROGRESS_DELTA) {
+            return null
+        }
+        val durationSec = (st.accumulatedActiveMs / 1_000.0)
+            .roundToInt()
+            .coerceAtLeast((MIN_SESSION_ACTIVE_MS / 1_000L).toInt())
         val endMs = maxOf(st.lastActiveWallMs, st.sessionStartWallMs + st.accumulatedActiveMs)
         return CompletedBookSession(
             docId = st.docId,
@@ -320,6 +401,7 @@ class ReadingSessionTracker(
         pageCount: Int?,
         startProgress: Float,
         currentProgress: Float,
+        validPageTurns: Int = 0,
     ) {
         activeState = ActiveBookSession(
             docId = docId,
@@ -333,6 +415,7 @@ class ReadingSessionTracker(
             isScreenInteractive = true,
             lastInteractionMs = now,
             pausedAtMs = null,
+            validPageTurns = validPageTurns,
             restoredFromPreviousProcess = false,
         )
         saveCheckpoint()
@@ -364,6 +447,7 @@ class ReadingSessionTracker(
             isScreenInteractive = false,
             lastInteractionMs = persisted.lastInteractionMs,
             pausedAtMs = persisted.pausedAtMs ?: safeLastActiveMs,
+            validPageTurns = persisted.validPageTurns.coerceAtLeast(0),
             restoredFromPreviousProcess = true,
         )
     }
@@ -387,6 +471,7 @@ class ReadingSessionTracker(
             isScreenInteractive = st.isScreenInteractive,
             lastInteractionMs = st.lastInteractionMs,
             pausedAtMs = st.pausedAtMs,
+            validPageTurns = st.validPageTurns,
         )
         runCatching {
             store.save(SharedJson.json.encodeToString(PersistedBookSession.serializer(), snapshot))
@@ -405,12 +490,17 @@ class ReadingSessionTracker(
         var isScreenInteractive: Boolean,
         var lastInteractionMs: Long,
         var pausedAtMs: Long?,
+        var validPageTurns: Int = 0,
         var restoredFromPreviousProcess: Boolean = false,
     )
 
     companion object {
         const val IDLE_CAP_MS = 3 * 60_000L
         const val SESSION_SPLIT_GAP_MS = 10 * 60_000L
-        const val MIN_SESSION_ACTIVE_MS = 60_000L
+        const val MIN_SESSION_ACTIVE_MS = 2 * 60_000L
+        const val MIN_SESSION_PAGE_TURNS = 2
+        const val MIN_SESSION_PROGRESS_DELTA = 0.0005f
+        const val MAX_NORMAL_PAGE_STEP = 3
+        const val MAX_SINGLE_TURN_PROGRESS_DELTA = 0.05f
     }
 }
