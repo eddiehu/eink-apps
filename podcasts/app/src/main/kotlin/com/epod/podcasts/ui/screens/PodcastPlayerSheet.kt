@@ -6,19 +6,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -33,12 +27,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -48,16 +39,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.invisibleToUser
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
 import com.epod.eink.ui.components.LocalEInkRouteActive
-import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.QueuedEpisodeEntity
@@ -501,7 +489,7 @@ fun PodcastPlayerSheetHost(
                     },
             )
 
-            // Sliding player sheet with 3-dot indicator and 3-pane HorizontalPager.
+            // Sliding player sheet with 3-pane HorizontalPager.
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -513,18 +501,6 @@ fun PodcastPlayerSheetHost(
                     .background(colors.background),
             ) {
                 CompositionLocalProvider(LocalEInkRouteActive provides (parentRouteActive && isExpandedRoute)) {
-                    PlayerPaneDotIndicator(
-                        currentPage = pagerState.currentPage,
-                        canSelectSiblingPanes = hasEpisode && topBarMode == NowPlayingTopBarMode.Default,
-                        onSelectPage = { page ->
-                            when (page) {
-                                PLAYER_PAGE_CHAPTERS -> if (hasEpisode) onOpenChapters()
-                                PLAYER_PAGE_NOW_PLAYING -> onExpandToNowPlaying()
-                                PLAYER_PAGE_DESCRIPTION -> if (hasEpisode) onOpenDescription()
-                            }
-                        },
-                    )
-
                     val matchingNotes = notesState.takeIf {
                         activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid
                     }
@@ -615,66 +591,6 @@ fun PodcastPlayerSheetHost(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerPaneDotIndicator(
-    currentPage: Int,
-    canSelectSiblingPanes: Boolean,
-    onSelectPage: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    val labels = remember { listOf("Chapters", "Now Playing", "Description") }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(colors.background)
-            .padding(top = 2.dp)
-            .semantics {
-                contentDescription = "Player page ${currentPage + 1} of $PLAYER_PAGE_COUNT"
-            },
-        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (page in 0 until PLAYER_PAGE_COUNT) {
-            val isSelected = page == currentPage
-            val enabled = page == PLAYER_PAGE_NOW_PLAYING || canSelectSiblingPanes
-            val dotColor = when {
-                isSelected -> colors.ink
-                enabled -> colors.inkSecondary
-                else -> colors.borderDisabled
-            }
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 36.dp, minHeight = 28.dp)
-                    .semantics { selected = isSelected }
-                    .eInkClickable(
-                        enabled = enabled,
-                        contentDescription = labels[page],
-                        onClick = { onSelectPage(page) },
-                    )
-                    .padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(
-                    modifier = Modifier.size(
-                        width = if (isSelected) 14.dp else 6.dp,
-                        height = 6.dp,
-                    ),
-                ) {
-                    val radius = size.height / 2f
-                    drawRoundRect(
-                        color = dotColor,
-                        topLeft = Offset.Zero,
-                        size = Size(size.width, size.height),
-                        cornerRadius = CornerRadius(radius, radius),
-                    )
                 }
             }
         }

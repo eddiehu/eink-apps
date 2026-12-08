@@ -407,7 +407,7 @@ class PodcastPlayerSheetTest {
     }
 
     @Test
-    fun `3-pane HorizontalPager swipes between Chapters NowPlaying and Description and dot indicator switches panes`() {
+    fun `3-pane HorizontalPager swipes between Chapters NowPlaying and Description`() {
         var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
         val queue = sampleQueue()
 
@@ -457,7 +457,7 @@ class PodcastPlayerSheetTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertIsDisplayed()
+        assertEquals(AppRoute.NowPlaying, route)
 
         // Swipe right -> Chapters (page 0)
         composeRule.onNodeWithText("SP").performTouchInput {
@@ -465,19 +465,16 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
         assertEquals(AppRoute.Chapters("ep-0"), route)
-        composeRule.onNodeWithContentDescription("Player page 1 of 3").assertIsDisplayed()
 
-        // Tap Description dot -> smoothly animates to Description (page 2)
-        composeRule.onNodeWithContentDescription("Description").performClick()
+        // Route change to Description -> smoothly animates to Description (page 2)
+        route = AppRoute.Description("ep-0")
         composeRule.waitForIdle()
         assertEquals(AppRoute.Description("ep-0"), route)
-        composeRule.onNodeWithContentDescription("Player page 3 of 3").assertIsDisplayed()
 
         // Swipe right -> back to NowPlaying (page 1)
         composeRule.onNodeWithText("Episode Overview").performTouchInput { swipeRight() }
         composeRule.waitForIdle()
         assertEquals(AppRoute.NowPlaying, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertIsDisplayed()
     }
 
     @Test
@@ -543,7 +540,7 @@ class PodcastPlayerSheetTest {
 
         assertTrue("Expected seek callback on drag", lastSeekMs != null && lastSeekMs!! > 0L)
         assertEquals(AppRoute.NowPlaying, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Playback position").assertIsDisplayed()
     }
 
     @Test
@@ -601,7 +598,7 @@ class PodcastPlayerSheetTest {
         composeRule.onNodeWithText("SP").performTouchInput { swipeLeft() }
         composeRule.waitForIdle()
         assertEquals(AppRoute.NowPlaying, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Playback position").assertIsDisplayed()
     }
 
     @Test
@@ -862,10 +859,7 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
 
-        // Dot indicator touch targets meet minimum size (#14) and QueueScreen is hidden from TalkBack (#15)
-        val dotBounds = composeRule.onNodeWithContentDescription("Chapters").getUnclippedBoundsInRoot()
-        assertTrue((dotBounds.right - dotBounds.left) >= 36.dp)
-        assertTrue((dotBounds.bottom - dotBounds.top) >= 28.dp)
+        // QueueScreen underneath expanded sheet is hidden from TalkBack (#15)
         composeRule.onNodeWithText("Up Next Episode 1").assert(
             SemanticsMatcher("in invisible subtree") { node ->
                 var cur: androidx.compose.ui.semantics.SemanticsNode? = node
@@ -1014,7 +1008,7 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
         assertEquals(AppRoute.Queue, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Playback position").assertDoesNotExist()
 
         // Below-threshold collapse drag snaps back to NowPlaying
         route = AppRoute.NowPlaying
@@ -1024,7 +1018,7 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
         assertEquals(AppRoute.NowPlaying, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Playback position").assertIsDisplayed()
 
         // hasEpisode == false locks out expand drag from miniPlayerDragModifier
         route = AppRoute.Queue
@@ -1035,7 +1029,7 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
         assertEquals(AppRoute.Queue, route)
-        composeRule.onNodeWithContentDescription("Player page 2 of 3").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Playback position").assertDoesNotExist()
     }
 
     @Test
