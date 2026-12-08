@@ -2,6 +2,8 @@ package com.epod.eink.ui.components
 
 import android.app.Application
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -12,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.getValue
@@ -22,11 +26,21 @@ import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -34,6 +48,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
@@ -52,6 +67,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+@OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class EInkMotionHostTest {
@@ -467,5 +483,344 @@ class EInkMotionHostTest {
         assertEquals(1, backCalls)
         assertEquals(null, route)
         composeRule.onNodeWithText("Books Root").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkPushNavigationHost animates root to child push and deactivates background BackHandler and EInkPickerHost`() {
+        var route by mutableStateOf("root")
+        var selectedOption by mutableStateOf("Alpha")
+        var rootBackCalls = 0
+        var childBackCalls = 0
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = { key -> if (key == "child") "root" else null },
+                    onBack = { route = "root" },
+                    modifier = Modifier.fillMaxSize(),
+                ) { key ->
+                    if (key == "root") {
+                        BackHandler(enabled = LocalEInkRouteActive.current) { rootBackCalls++ }
+                        EInkPickerHost {
+                            Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                                EInkDropdownSettingRow(
+                                    pickerId = "bg_picker",
+                                    title = "BG PICKER",
+                                    pickerTitle = "Pick One",
+                                    options = listOf("Alpha", "Beta"),
+                                    selectedOption = selectedOption,
+                                    optionLabel = { it },
+                                    onSelectOption = { selectedOption = it },
+                                )
+                            }
+                        }
+                    } else {
+                        BackHandler(enabled = LocalEInkRouteActive.current) {
+                            childBackCalls++
+                            route = "root"
+                        }
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText("Child Destination")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Open picker on root, then push child -> LocalEInkRouteActive becomes false on root, dismissing picker
+        composeRule.onNodeWithContentDescription("BG PICKER: Alpha").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Beta").assertIsDisplayed()
+
+        composeRule.mainClock.autoAdvance = false
+        route = "child"
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        composeRule.waitForIdle()
+
+        // Both background and foreground exist mid-push, background is hidden from a11y, picker dismissed
+        composeRule.onNodeWithText("Child Destination").assertExists()
+        composeRule.onNodeWithText("BG PICKER").assert(
+            SemanticsMatcher("in invisible subtree") { node ->
+                var cur: androidx.compose.ui.semantics.SemanticsNode? = node
+                var found = false
+                while (cur != null) {
+                    if (SemanticsProperties.InvisibleToUser in cur.config) {
+                        found = true
+                        break
+                    }
+                    cur = cur.parent
+                }
+                found
+            },
+        )
+        composeRule.onNodeWithText("Beta").assertDoesNotExist()
+
+        // Back press mid-transition must NOT fire deactivated root BackHandler
+        composeRule.runOnIdle { backDispatcher?.onBackPressed() }
+        assertEquals(0, rootBackCalls)
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Child Destination").assertIsDisplayed()
+        composeRule.onNodeWithText("BG PICKER").assertDoesNotExist()
+
+        // Settled child BackHandler handles back and pops to root
+        composeRule.runOnIdle { backDispatcher?.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(1, childBackCalls)
+        assertEquals(0, rootBackCalls)
+        assertEquals("root", route)
+    }
+
+    @Test
+    fun `EInkAnimatedBottomSheet fullScreenOverlay supports scrim-tap dismiss, horizontal centering, and scrollable LazyColumn nested-scroll handoff`() {
+        val listState = androidx.compose.foundation.lazy.LazyListState()
+        var visible by mutableStateOf(false)
+        var dismissCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkAnimatedBottomSheet(
+                        visible = visible,
+                        onDismiss = {
+                            dismissCount++
+                            visible = false
+                        },
+                        fullScreenOverlay = true,
+                        applyWindowInsets = false,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(200.dp)
+                                .height(260.dp)
+                                .background(Color.White),
+                        ) {
+                            BasicText("Sheet Header")
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .testTag("sheet_lazy_list"),
+                            ) {
+                                items(30) { idx ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(40.dp)
+                                            .padding(horizontal = 8.dp),
+                                    ) {
+                                        BasicText("Sheet Row $idx")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Mid-enter upward fling (#6) must NOT trigger finishDrag or interrupt enter animation
+        composeRule.mainClock.autoAdvance = false
+        visible = true
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            swipeUp(startY = bottom - 10f, endY = top + 10f, durationMillis = 80)
+        }
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertEquals(0, dismissCount)
+        assertTrue(visible)
+        composeRule.runOnIdle {
+            // Reset scroll to top before testing scrim tap & nested-scroll handoff
+        }
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            swipeDown(startY = centerY - 40f, endY = centerY + 60f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, dismissCount)
+
+        // Verify horizontal centering of narrower sheetCard (#13)
+        val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val headerBounds = composeRule.onNodeWithText("Sheet Header").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected sheet card to be centered horizontally inside root (${headerBounds.left} vs ${rootBounds.left})",
+            headerBounds.left > rootBounds.left + 20.dp,
+        )
+
+        // 2. Scrim tap above sheet dismisses
+        composeRule.onRoot().performTouchInput {
+            click(Offset(width * 0.5f, 20f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissCount)
+        assertFalse(visible)
+
+        // Re-open settled
+        visible = true
+        composeRule.waitForIdle()
+
+        // 3. Scroll LazyColumn down, then swipe down scrolls list back up without dismissing
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            swipeUp(startY = bottom - 10f, endY = top + 10f, durationMillis = 150)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Sheet Row 0").assertDoesNotExist()
+        val offsetAfterScrollDown = listState.firstVisibleItemIndex
+
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            swipeDown(startY = centerY - 50f, endY = centerY + 60f, durationMillis = 300)
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissCount)
+        assertTrue(visible)
+        assertTrue(
+            "Expected swipeDown to scroll inner LazyColumn back toward top",
+            listState.firstVisibleItemIndex < offsetAfterScrollDown,
+        )
+
+        // Bring back to index 0 gently, then pull down then pull back UP (#3) in one continuous gesture -> stays open
+        while (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+                swipeDown(startY = centerY - 30f, endY = centerY + 30f, durationMillis = 300)
+            }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("Sheet Row 0").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            down(Offset(centerX, centerY))
+            moveBy(Offset(0f, 140f))
+            advanceEventTime(200L)
+            moveBy(Offset(0f, -120f))
+            advanceEventTime(200L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissCount)
+        assertTrue(visible)
+        assertEquals(0, listState.firstVisibleItemIndex)
+
+        // 4. At top of LazyColumn, swipe down past threshold dismisses sheet
+        composeRule.onNodeWithTag("sheet_lazy_list").performTouchInput {
+            swipeDown(startY = top + 10f, endY = bottom - 10f, durationMillis = 120)
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, dismissCount)
+        assertFalse(visible)
+    }
+
+    @Test
+    fun `EInkAnimatedFullScreenModal boolean and value overloads verify E-Ink bypass, Frame-1 settled, value retention, and BackHandler`() {
+        var nonEInkMode by mutableStateOf(false)
+        var boolVisible by mutableStateOf(false)
+        var boolDismissCount = 0
+        var boolMountedEvents = mutableListOf<Boolean>()
+        var modalValue by mutableStateOf<String?>("Table Alpha")
+        var valueDismissCount = 0
+        var valueMounted = true
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkAnimatedFullScreenModal(
+                        visible = boolVisible,
+                        onDismiss = {
+                            boolDismissCount++
+                            boolVisible = false
+                        },
+                        onMountedChanged = { boolMountedEvents += it },
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText("Boolean FullScreen Modal")
+                        }
+                    }
+
+                    EInkAnimatedFullScreenModal(
+                        value = modalValue,
+                        onDismiss = {
+                            valueDismissCount++
+                            modalValue = null
+                        },
+                        onMountedChanged = { valueMounted = it },
+                    ) { activeText ->
+                        Box(modifier = Modifier.fillMaxSize().background(Color.White)) {
+                            BasicText(activeText)
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Value overload starts settled on Frame 1 in E-Ink mode; BackHandler dismisses immediately
+        composeRule.onNodeWithText("Table Alpha").assertIsDisplayed()
+        assertTrue(valueMounted)
+        composeRule.runOnIdle { backDispatcher?.onBackPressed() }
+        composeRule.waitForIdle()
+        assertEquals(1, valueDismissCount)
+        assertFalse(valueMounted)
+        composeRule.onNodeWithText("Table Alpha").assertDoesNotExist()
+
+        // Boolean overload E-Ink bypass mounts and unmounts immediately without animation
+        boolVisible = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Boolean FullScreen Modal").assertIsDisplayed()
+        assertTrue(boolMountedEvents.last())
+
+        composeRule.mainClock.autoAdvance = false
+        boolVisible = false
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Boolean FullScreen Modal").assertDoesNotExist()
+        assertFalse(boolMountedEvents.last())
+        composeRule.mainClock.autoAdvance = true
+
+        // Switch to Non-E-Ink mode: value overload starts Frame-1 settled and retains value during exit
+        nonEInkMode = true
+        modalValue = "Table Beta"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Table Beta").assertIsDisplayed()
+
+        composeRule.mainClock.autoAdvance = false
+        modalValue = null
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithText("Table Beta").assertExists()
+        assertTrue(valueMounted)
+
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        assertFalse(valueMounted)
+        composeRule.onNodeWithText("Table Beta").assertDoesNotExist()
+
+        // Boolean overload in Non-E-Ink mode retains during exit and responds to BackHandler
+        boolVisible = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Boolean FullScreen Modal").assertIsDisplayed()
+
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnIdle { backDispatcher?.onBackPressed() }
+        composeRule.mainClock.advanceTimeByFrame()
+        assertEquals(1, boolDismissCount)
+        composeRule.onNodeWithText("Boolean FullScreen Modal").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Boolean FullScreen Modal").assertDoesNotExist()
     }
 }

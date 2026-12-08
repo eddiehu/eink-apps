@@ -730,8 +730,6 @@ internal fun ScrollableArticleRow(
     modifier: Modifier = Modifier,
     isContinueReading: Boolean = false,
     isDownloading: Boolean = false,
-    inlineActionState: EInkInlineActionState? = null,
-    inlineActions: List<EInkInlineAction> = emptyList(),
     swipeActions: EInkSwipeActionSpec? = null,
 ) {
     val spec = remember(doc.id, doc.sourceIconUrl, doc.feedHomeUrl, doc.sourceUrl, doc.sourceName, doc.kind) {
@@ -771,8 +769,8 @@ internal fun ScrollableArticleRow(
         faviconMonogram = spec.monogram,
         nonEInkMode = nonEInkMode,
         onOpenDocument = onOpenDocument,
-        inlineActionState = inlineActionState,
-        inlineActions = inlineActions,
+        inlineActionState = null,
+        inlineActions = emptyList(),
         swipeActions = swipeActions,
         fillBoundedHeight = false,
         modifier = modifier,

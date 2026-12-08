@@ -1,5 +1,6 @@
 package com.epod.reader.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -40,6 +41,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -51,7 +53,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
@@ -497,6 +501,7 @@ fun ReaderScreen(
                 .fillMaxSize()
                 .background(colors.background),
         ) {
+            @OptIn(ExperimentalComposeUiApi::class)
             EInkCollapsibleChromeLayout(
                 overlayBars = true,
                 collapseFraction = {
@@ -505,6 +510,13 @@ fun ReaderScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.background)
+                    .then(
+                        if (activeTableBlockIndex != null) {
+                            Modifier.semantics { invisibleToUser() }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .then(
                         if (enableScrollOverlayChrome) {
                             Modifier.nestedScroll(barCollapseState.nestedScrollConnection)
@@ -636,29 +648,7 @@ fun ReaderScreen(
                         val metrics = paginatedDocument.layoutMetrics
                         val isSpreadMode = metrics.dualPane
                         val animationsEnabled = LocalEInkAnimationsEnabled.current
-                        val latestMetrics by rememberUpdatedState(metrics)
-                        val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
-                        val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
-                        val latestFootnoteHorizontalSlopPx by rememberUpdatedState(footnoteHorizontalSlopPx)
-                        val latestFootnoteVerticalSlopPx by rememberUpdatedState(footnoteVerticalSlopPx)
-                        val latestShowOverlay by rememberUpdatedState(showOverlay)
-                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
-                        val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
-                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
-                        val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
-                        val latestActiveFootnote by rememberUpdatedState(activeFootnote)
-                        val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
-                        val latestOnPrevPage by rememberUpdatedState(onPrevPage)
-                        val latestOnNextPage by rememberUpdatedState(onNextPage)
                         val latestOnGoToPage by rememberUpdatedState(onGoToPage)
-                        val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
-                        val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
-                        val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
-                        val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
-                        val latestOnDismissFootnote by rememberUpdatedState(onDismissFootnote)
-                        val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
-                        val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
-                        val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
                         val paints = rememberReaderDrawPaints(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -760,145 +750,58 @@ fun ReaderScreen(
                                 } else {
                                     null
                                 }
-                                val latestLeftPage by rememberUpdatedState(visibleLeftPage)
-                                val latestRightPage by rememberUpdatedState(visibleRightPage)
-
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .semantics {
-                                            customActions = listOf(
-                                                CustomAccessibilityAction("Next page") {
-                                                    latestOnNextPage()
-                                                    true
-                                                },
-                                                CustomAccessibilityAction("Previous page") {
-                                                    latestOnPrevPage()
-                                                    true
-                                                },
-                                                CustomAccessibilityAction("Toggle reader controls") {
-                                                    latestOnToggleOverlay()
-                                                    true
-                                                },
-                                            )
-                                        }
-                                        .eInkVerticalSwipe(
-                                            threshold = 56.dp,
-                                            onSwipeUp = {
-                                                when {
-                                                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                    latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                    latestShowOverlay -> latestOnToggleOverlay()
-                                                }
-                                            },
-                                            onSwipeDown = {
-                                                when {
-                                                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                    latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                    else -> latestOnToggleOverlay()
-                                                }
-                                            },
-                                        )
-                                        .pointerInput(pagerState) {
-                                            detectTapGestures { offset ->
-                                                val decision = resolvePaginatedReaderTapDecision(
-                                                    tapX = offset.x,
-                                                    tapY = offset.y,
-                                                    viewportWidthPx = size.width,
-                                                    metrics = latestMetrics,
-                                                    leftPage = latestLeftPage,
-                                                    rightPage = latestRightPage,
-                                                    showOverlay = latestShowOverlay,
-                                                    canOpenExternalUrls = latestCanOpenExternalUrls,
-                                                    showFormattingSheet = latestShowFormattingSheet,
-                                                    showLinkActionSheet = latestSelectedLinkUrl != null,
-                                                    showFootnoteBox = latestActiveFootnote != null,
-                                                    showTableViewer = latestActiveTableBlockIndex != null,
-                                                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                                    horizontalSlopPx = latestLinkHorizontalSlopPx,
-                                                    verticalSlopPx = latestLinkVerticalSlopPx,
-                                                    footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                                                    footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
-                                                    density = density.density,
-                                                )
-                                                if (latestActiveTableBlockIndex != null) {
-                                                    latestOnDismissTableViewer()
-                                                    return@detectTapGestures
-                                                }
-                                                if (latestActiveFootnote != null) {
-                                                    latestOnDismissFootnote()
-                                                    return@detectTapGestures
-                                                }
-                                                if (latestSelectedLinkUrl != null) {
-                                                    latestOnDismissLinkActionSheet()
-                                                    return@detectTapGestures
-                                                }
-                                                if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
-                                                    decision.tableBlockIndex != null
-                                                ) {
-                                                    latestOnOpenTableViewer(decision.tableBlockIndex)
-                                                    return@detectTapGestures
-                                                }
-                                                if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
-                                                    decision.hitFootnoteId != null
-                                                ) {
-                                                    latestOnOpenFootnote(decision.hitFootnoteId)
-                                                    return@detectTapGestures
-                                                }
-                                                if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
-                                                    decision.backlinkBlockIndex != null
-                                                ) {
-                                                    latestOnJumpToBacklink(
-                                                        decision.backlinkBlockIndex,
-                                                        decision.backlinkCharOffset,
-                                                    )
-                                                    return@detectTapGestures
-                                                }
-                                                if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
-                                                    decision.hitUrl != null
-                                                ) {
-                                                    if (!latestNonEInkMode && !decision.isArticleTitleLink) {
-                                                        latestOnOpenLinkActionSheet(decision.hitUrl)
-                                                        return@detectTapGestures
-                                                    }
-                                                    if (tryOpenExternalUrl(context, decision.hitUrl)) {
-                                                        return@detectTapGestures
-                                                    }
-                                                }
-                                                val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
-                                                    resolveReaderTapZoneAction(offset.x, size.width)
-                                                } else {
-                                                    decision.action
-                                                }
-                                                when (action) {
-                                                    ReaderTapAction.PREV_PAGE -> {
-                                                        val prevSpread = (pagerState.targetPage - 1).coerceAtLeast(0)
-                                                        if (prevSpread != pagerState.targetPage) {
-                                                            coroutineScope.launch {
-                                                                pagerState.animateScrollToPage(prevSpread)
-                                                            }
+                                        .then(
+                                            paginatedReaderInputModifier(
+                                                context = context,
+                                                density = density,
+                                                tapKey = pagerState,
+                                                metrics = metrics,
+                                                leftPage = visibleLeftPage,
+                                                rightPage = visibleRightPage,
+                                                showOverlay = showOverlay,
+                                                showFormattingSheet = showFormattingSheet,
+                                                nonEInkMode = nonEInkMode,
+                                                canOpenExternalUrls = canOpenExternalUrls,
+                                                selectedLinkUrl = selectedLinkUrl,
+                                                activeFootnote = activeFootnote,
+                                                activeTableBlockIndex = activeTableBlockIndex,
+                                                linkHorizontalSlopPx = linkHorizontalSlopPx,
+                                                linkVerticalSlopPx = linkVerticalSlopPx,
+                                                footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                                                footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                                enableDiscreteHorizontalSwipe = false,
+                                                onPrevPage = onPrevPage,
+                                                onNextPage = onNextPage,
+                                                onTapPrevPage = {
+                                                    val prevSpread = (pagerState.targetPage - 1).coerceAtLeast(0)
+                                                    if (prevSpread != pagerState.targetPage) {
+                                                        coroutineScope.launch {
+                                                            pagerState.animateScrollToPage(prevSpread)
                                                         }
                                                     }
-                                                    ReaderTapAction.NEXT_PAGE -> {
-                                                        val maxSpread = (latestSpreadCount - 1).coerceAtLeast(0)
-                                                        val nextSpread = (pagerState.targetPage + 1).coerceAtMost(maxSpread)
-                                                        if (nextSpread != pagerState.targetPage) {
-                                                            coroutineScope.launch {
-                                                                pagerState.animateScrollToPage(nextSpread)
-                                                            }
+                                                },
+                                                onTapNextPage = {
+                                                    val maxSpread = (latestSpreadCount - 1).coerceAtLeast(0)
+                                                    val nextSpread = (pagerState.targetPage + 1).coerceAtMost(maxSpread)
+                                                    if (nextSpread != pagerState.targetPage) {
+                                                        coroutineScope.launch {
+                                                            pagerState.animateScrollToPage(nextSpread)
                                                         }
                                                     }
-                                                    ReaderTapAction.TOGGLE_OVERLAY,
-                                                    ReaderTapAction.OPEN_LINK_OR_EMBED,
-                                                    ReaderTapAction.OPEN_FOOTNOTE,
-                                                    ReaderTapAction.JUMP_BACKLINK,
-                                                    ReaderTapAction.OPEN_TABLE_VIEWER,
-                                                    -> latestOnToggleOverlay()
-                                                }
-                                            }
-                                        },
+                                                },
+                                                onToggleOverlay = onToggleOverlay,
+                                                onOpenLinkActionSheet = onOpenLinkActionSheet,
+                                                onDismissLinkActionSheet = onDismissLinkActionSheet,
+                                                onOpenFootnote = onOpenFootnote,
+                                                onDismissFootnote = onDismissFootnote,
+                                                onJumpToBacklink = onJumpToBacklink,
+                                                onOpenTableViewer = onOpenTableViewer,
+                                                onDismissTableViewer = onDismissTableViewer,
+                                            ),
+                                        ),
                                 ) {
                                     HorizontalPager(
                                         state = pagerState,
@@ -956,151 +859,43 @@ fun ReaderScreen(
                             } else {
                                 null
                             }
-                            val latestLeftPage by rememberUpdatedState(leftPage)
-                            val latestRightPage by rememberUpdatedState(rightPage)
-
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .semantics {
-                                        customActions = listOf(
-                                            CustomAccessibilityAction("Next page") {
-                                                latestOnNextPage()
-                                                true
-                                            },
-                                            CustomAccessibilityAction("Previous page") {
-                                                latestOnPrevPage()
-                                                true
-                                            },
-                                            CustomAccessibilityAction("Toggle reader controls") {
-                                                latestOnToggleOverlay()
-                                                true
-                                            },
-                                        )
-                                    }
-                                    .eInkHorizontalSwipe(
-                                        threshold = 64.dp,
-                                        onSwipeLeft = {
-                                            when {
-                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
-                                                else -> latestOnNextPage()
-                                            }
-                                        },
-                                        onSwipeRight = {
-                                            when {
-                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
-                                                else -> latestOnPrevPage()
-                                            }
-                                        },
-                                    )
-                                    .eInkVerticalSwipe(
-                                        threshold = 56.dp,
-                                        onSwipeUp = {
-                                            when {
-                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                latestShowOverlay -> latestOnToggleOverlay()
-                                            }
-                                        },
-                                        onSwipeDown = {
-                                            when {
-                                                latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
-                                                latestActiveFootnote != null -> latestOnDismissFootnote()
-                                                latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
-                                                else -> latestOnToggleOverlay()
-                                            }
-                                        },
-                                    )
-                                    .pointerInput(Unit) {
-                                        detectTapGestures { offset ->
-                                            val decision = resolvePaginatedReaderTapDecision(
-                                                tapX = offset.x,
-                                                tapY = offset.y,
-                                                viewportWidthPx = size.width,
-                                                metrics = latestMetrics,
-                                                leftPage = latestLeftPage,
-                                                rightPage = latestRightPage,
-                                                showOverlay = latestShowOverlay,
-                                                canOpenExternalUrls = latestCanOpenExternalUrls,
-                                                showFormattingSheet = latestShowFormattingSheet,
-                                                showLinkActionSheet = latestSelectedLinkUrl != null,
-                                                showFootnoteBox = latestActiveFootnote != null,
-                                                showTableViewer = latestActiveTableBlockIndex != null,
-                                                allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                                horizontalSlopPx = latestLinkHorizontalSlopPx,
-                                                verticalSlopPx = latestLinkVerticalSlopPx,
-                                                footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
-                                                footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
-                                                density = density.density,
-                                            )
-                                            if (latestActiveTableBlockIndex != null) {
-                                                latestOnDismissTableViewer()
-                                                return@detectTapGestures
-                                            }
-                                            if (latestActiveFootnote != null) {
-                                                latestOnDismissFootnote()
-                                                return@detectTapGestures
-                                            }
-                                            if (latestSelectedLinkUrl != null) {
-                                                latestOnDismissLinkActionSheet()
-                                                return@detectTapGestures
-                                            }
-                                            if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
-                                                decision.tableBlockIndex != null
-                                            ) {
-                                                latestOnOpenTableViewer(decision.tableBlockIndex)
-                                                return@detectTapGestures
-                                            }
-                                            if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
-                                                decision.hitFootnoteId != null
-                                            ) {
-                                                latestOnOpenFootnote(decision.hitFootnoteId)
-                                                return@detectTapGestures
-                                            }
-                                            if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
-                                                decision.backlinkBlockIndex != null
-                                            ) {
-                                                latestOnJumpToBacklink(
-                                                    decision.backlinkBlockIndex,
-                                                    decision.backlinkCharOffset,
-                                                )
-                                                return@detectTapGestures
-                                            }
-                                            if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
-                                                decision.hitUrl != null
-                                            ) {
-                                                if (!latestNonEInkMode && !decision.isArticleTitleLink) {
-                                                    latestOnOpenLinkActionSheet(decision.hitUrl)
-                                                    return@detectTapGestures
-                                                }
-                                                if (tryOpenExternalUrl(context, decision.hitUrl)) {
-                                                    return@detectTapGestures
-                                                }
-                                            }
-                                            val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
-                                                resolveReaderTapZoneAction(offset.x, size.width)
-                                            } else {
-                                                decision.action
-                                            }
-                                            when (action) {
-                                                ReaderTapAction.PREV_PAGE -> latestOnPrevPage()
-                                                ReaderTapAction.NEXT_PAGE -> latestOnNextPage()
-                                                ReaderTapAction.TOGGLE_OVERLAY,
-                                                ReaderTapAction.OPEN_LINK_OR_EMBED,
-                                                ReaderTapAction.OPEN_FOOTNOTE,
-                                                ReaderTapAction.JUMP_BACKLINK,
-                                                ReaderTapAction.OPEN_TABLE_VIEWER,
-                                                -> latestOnToggleOverlay()
-                                            }
-                                        }
-                                    },
+                                    .then(
+                                        paginatedReaderInputModifier(
+                                            context = context,
+                                            density = density,
+                                            tapKey = Unit,
+                                            metrics = metrics,
+                                            leftPage = leftPage,
+                                            rightPage = rightPage,
+                                            showOverlay = showOverlay,
+                                            showFormattingSheet = showFormattingSheet,
+                                            nonEInkMode = nonEInkMode,
+                                            canOpenExternalUrls = canOpenExternalUrls,
+                                            selectedLinkUrl = selectedLinkUrl,
+                                            activeFootnote = activeFootnote,
+                                            activeTableBlockIndex = activeTableBlockIndex,
+                                            linkHorizontalSlopPx = linkHorizontalSlopPx,
+                                            linkVerticalSlopPx = linkVerticalSlopPx,
+                                            footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                                            footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                                            enableDiscreteHorizontalSwipe = true,
+                                            onPrevPage = onPrevPage,
+                                            onNextPage = onNextPage,
+                                            onTapPrevPage = onPrevPage,
+                                            onTapNextPage = onNextPage,
+                                            onToggleOverlay = onToggleOverlay,
+                                            onOpenLinkActionSheet = onOpenLinkActionSheet,
+                                            onDismissLinkActionSheet = onDismissLinkActionSheet,
+                                            onOpenFootnote = onOpenFootnote,
+                                            onDismissFootnote = onDismissFootnote,
+                                            onJumpToBacklink = onJumpToBacklink,
+                                            onOpenTableViewer = onOpenTableViewer,
+                                            onDismissTableViewer = onDismissTableViewer,
+                                        ),
+                                    ),
                             ) {
                                 ReaderPaginatedSpreadContent(
                                     isSpreadMode = isSpreadMode,
@@ -1731,6 +1526,214 @@ fun ReaderScreen(
         )
     }
     }
+}
+
+@Composable
+private fun paginatedReaderInputModifier(
+    context: Context,
+    density: Density,
+    tapKey: Any,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    showOverlay: Boolean,
+    showFormattingSheet: Boolean,
+    nonEInkMode: Boolean,
+    canOpenExternalUrls: Boolean,
+    selectedLinkUrl: String?,
+    activeFootnote: FootnoteDefinition?,
+    activeTableBlockIndex: Int?,
+    linkHorizontalSlopPx: Float,
+    linkVerticalSlopPx: Float,
+    footnoteHorizontalSlopPx: Float,
+    footnoteVerticalSlopPx: Float,
+    enableDiscreteHorizontalSwipe: Boolean,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onTapPrevPage: () -> Unit,
+    onTapNextPage: () -> Unit,
+    onToggleOverlay: () -> Unit,
+    onOpenLinkActionSheet: (String) -> Unit,
+    onDismissLinkActionSheet: () -> Unit,
+    onOpenFootnote: (String) -> Unit,
+    onDismissFootnote: () -> Unit,
+    onJumpToBacklink: (Int, Int) -> Unit,
+    onOpenTableViewer: (Int) -> Unit,
+    onDismissTableViewer: () -> Unit,
+): Modifier {
+    val latestMetrics by rememberUpdatedState(metrics)
+    val latestLeftPage by rememberUpdatedState(leftPage)
+    val latestRightPage by rememberUpdatedState(rightPage)
+    val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
+    val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
+    val latestFootnoteHorizontalSlopPx by rememberUpdatedState(footnoteHorizontalSlopPx)
+    val latestFootnoteVerticalSlopPx by rememberUpdatedState(footnoteVerticalSlopPx)
+    val latestShowOverlay by rememberUpdatedState(showOverlay)
+    val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
+    val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
+    val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
+    val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
+    val latestActiveFootnote by rememberUpdatedState(activeFootnote)
+    val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
+    val latestOnPrevPage by rememberUpdatedState(onPrevPage)
+    val latestOnNextPage by rememberUpdatedState(onNextPage)
+    val latestOnTapPrevPage by rememberUpdatedState(onTapPrevPage)
+    val latestOnTapNextPage by rememberUpdatedState(onTapNextPage)
+    val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+    val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
+    val latestOnDismissLinkActionSheet by rememberUpdatedState(onDismissLinkActionSheet)
+    val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
+    val latestOnDismissFootnote by rememberUpdatedState(onDismissFootnote)
+    val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
+    val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
+    val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
+
+    return Modifier
+        .semantics {
+            customActions = listOf(
+                CustomAccessibilityAction("Next page") {
+                    latestOnNextPage()
+                    true
+                },
+                CustomAccessibilityAction("Previous page") {
+                    latestOnPrevPage()
+                    true
+                },
+                CustomAccessibilityAction("Toggle reader controls") {
+                    latestOnToggleOverlay()
+                    true
+                },
+            )
+        }
+        .then(
+            if (enableDiscreteHorizontalSwipe) {
+                Modifier.eInkHorizontalSwipe(
+                    threshold = 64.dp,
+                    onSwipeLeft = {
+                        when {
+                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                            latestActiveFootnote != null -> latestOnDismissFootnote()
+                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                            else -> latestOnNextPage()
+                        }
+                    },
+                    onSwipeRight = {
+                        when {
+                            latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                            latestActiveFootnote != null -> latestOnDismissFootnote()
+                            latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                            latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
+                            else -> latestOnPrevPage()
+                        }
+                    },
+                )
+            } else {
+                Modifier
+            },
+        )
+        .eInkVerticalSwipe(
+            threshold = 56.dp,
+            onSwipeUp = {
+                when {
+                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                    latestActiveFootnote != null -> latestOnDismissFootnote()
+                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                    latestShowOverlay -> latestOnToggleOverlay()
+                }
+            },
+            onSwipeDown = {
+                when {
+                    latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                    latestActiveFootnote != null -> latestOnDismissFootnote()
+                    latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                    else -> latestOnToggleOverlay()
+                }
+            },
+        )
+        .pointerInput(tapKey) {
+            detectTapGestures { offset ->
+                val decision = resolvePaginatedReaderTapDecision(
+                    tapX = offset.x,
+                    tapY = offset.y,
+                    viewportWidthPx = size.width,
+                    metrics = latestMetrics,
+                    leftPage = latestLeftPage,
+                    rightPage = latestRightPage,
+                    showOverlay = latestShowOverlay,
+                    canOpenExternalUrls = latestCanOpenExternalUrls,
+                    showFormattingSheet = latestShowFormattingSheet,
+                    showLinkActionSheet = latestSelectedLinkUrl != null,
+                    showFootnoteBox = latestActiveFootnote != null,
+                    showTableViewer = latestActiveTableBlockIndex != null,
+                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
+                    horizontalSlopPx = latestLinkHorizontalSlopPx,
+                    verticalSlopPx = latestLinkVerticalSlopPx,
+                    footnoteHorizontalSlopPx = latestFootnoteHorizontalSlopPx,
+                    footnoteVerticalSlopPx = latestFootnoteVerticalSlopPx,
+                    density = density.density,
+                )
+                if (latestActiveTableBlockIndex != null) {
+                    latestOnDismissTableViewer()
+                    return@detectTapGestures
+                }
+                if (latestActiveFootnote != null) {
+                    latestOnDismissFootnote()
+                    return@detectTapGestures
+                }
+                if (latestSelectedLinkUrl != null) {
+                    latestOnDismissLinkActionSheet()
+                    return@detectTapGestures
+                }
+                if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&
+                    decision.tableBlockIndex != null
+                ) {
+                    latestOnOpenTableViewer(decision.tableBlockIndex)
+                    return@detectTapGestures
+                }
+                if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
+                    decision.hitFootnoteId != null
+                ) {
+                    latestOnOpenFootnote(decision.hitFootnoteId)
+                    return@detectTapGestures
+                }
+                if (decision.action == ReaderTapAction.JUMP_BACKLINK &&
+                    decision.backlinkBlockIndex != null
+                ) {
+                    latestOnJumpToBacklink(
+                        decision.backlinkBlockIndex,
+                        decision.backlinkCharOffset,
+                    )
+                    return@detectTapGestures
+                }
+                if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED &&
+                    decision.hitUrl != null
+                ) {
+                    if (!latestNonEInkMode && !decision.isArticleTitleLink) {
+                        latestOnOpenLinkActionSheet(decision.hitUrl)
+                        return@detectTapGestures
+                    }
+                    if (tryOpenExternalUrl(context, decision.hitUrl)) {
+                        return@detectTapGestures
+                    }
+                }
+                val action = if (decision.action == ReaderTapAction.OPEN_LINK_OR_EMBED) {
+                    resolveReaderTapZoneAction(offset.x, size.width)
+                } else {
+                    decision.action
+                }
+                when (action) {
+                    ReaderTapAction.PREV_PAGE -> latestOnTapPrevPage()
+                    ReaderTapAction.NEXT_PAGE -> latestOnTapNextPage()
+                    ReaderTapAction.TOGGLE_OVERLAY,
+                    ReaderTapAction.OPEN_LINK_OR_EMBED,
+                    ReaderTapAction.OPEN_FOOTNOTE,
+                    ReaderTapAction.JUMP_BACKLINK,
+                    ReaderTapAction.OPEN_TABLE_VIEWER,
+                    -> latestOnToggleOverlay()
+                }
+            }
+        }
 }
 
 @Composable

@@ -16,8 +16,11 @@ import androidx.compose.ui.test.performTouchInput
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.podcasts.PodcastsAnimatedShellRoute
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.resolveAnimatedShellParent
+import com.epod.podcasts.toAnimatedShellRoute
 import com.epod.podcasts.ui.screens.QueueScreen
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
@@ -82,18 +85,18 @@ class PodcastsMotionNavigationTest {
                     BasicText("Login Screen")
                 } else {
                     EInkPushNavigationHost(
-                        currentKey = route,
-                        parentKey = ::resolvePodcastsPushParent,
-                        isRootKey = ::isPodcastsRootRoute,
+                        currentKey = toAnimatedShellRoute(route),
+                        parentKey = ::resolveAnimatedShellParent,
+                        isRootKey = { it == PodcastsAnimatedShellRoute.Main },
                         onBack = {},
                         modifier = Modifier.fillMaxSize(),
-                    ) { activeRoute ->
-                        when (activeRoute) {
-                            AppRoute.Queue -> {
+                    ) { shellRoute ->
+                        when (shellRoute) {
+                            PodcastsAnimatedShellRoute.Main -> {
                                 queueCompositions++
                                 BasicText("Queue Screen")
                             }
-                            is AppRoute.Settings -> BasicText("Settings Screen")
+                            is PodcastsAnimatedShellRoute.Settings -> BasicText("Settings Screen")
                             else -> Box(Modifier.fillMaxSize())
                         }
                     }
@@ -153,16 +156,24 @@ class PodcastsMotionNavigationTest {
             }
         }
 
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithText("Queue Episode 1").performTouchInput {
             down(Offset(20f, centerY))
             moveTo(Offset(175f, centerY))
             up()
         }
         composeRule.waitForIdle()
-
+        // Allow 180ms enter animation to settle while tracking exact 1,400ms auto-dismiss timer
+        composeRule.mainClock.advanceTimeBy(200L)
         composeRule.onNodeWithText("Moved to Play Next").assertIsDisplayed()
 
-        composeRule.mainClock.advanceTimeBy(1_700L)
+        // Step across the 1,400ms boundary into the 150ms exit window (total 1,450ms) -> stays mounted
+        composeRule.mainClock.advanceTimeBy(1_250L)
+        composeRule.onNodeWithText("Moved to Play Next").assertExists()
+
+        // Finish exit animation (total 1,700ms) -> unmounted
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Moved to Play Next").assertDoesNotExist()
     }

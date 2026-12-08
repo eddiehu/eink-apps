@@ -1,6 +1,7 @@
 package com.epod.podcasts
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.autofill.AutofillManager
@@ -24,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -56,6 +59,7 @@ import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.NotesChaptersUiState
+import com.epod.podcasts.ui.PodcastsUiState
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.isPodcastsRootRoute
@@ -303,10 +307,6 @@ private fun PodcastsAppShell(
                     ) { activeShellRoute ->
                         when (activeShellRoute) {
                             PodcastsAnimatedShellRoute.Main -> {
-                                val nowPlayingPodcastTitle = state.playbackState.podcastTitle
-                                    .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
-                                val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
-                                    ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
                                 PodcastPlayerSheetHost(
                                     route = state.route,
                                     playbackState = state.playbackState,
@@ -337,32 +337,10 @@ private fun PodcastsAppShell(
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                     nonEInkMode = state.nonEInkMode,
                                 ) { miniPlayerDragModifier ->
-                                    QueueScreen(
-                                        queue = state.queue,
-                                        nowPlayingTitle = state.playbackState.episodeTitle,
-                                        isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
-                                        selectedTab = state.selectedHomeTab,
-                                        feedEpisodes = state.feedEpisodes,
-                                        isFeedLoading = state.isFeedLoading,
-                                        nonEInkMode = state.nonEInkMode,
-                                        isSyncing = state.isSyncing,
+                                    PodcastsQueueContent(
+                                        state = state,
+                                        viewModel = viewModel,
                                         artworkBitmap = artworkBitmap,
-                                        nowPlayingPodcastTitle = nowPlayingPodcastTitle,
-                                        playbackPositionMs = state.playbackState.positionMs,
-                                        playbackDurationMs = playbackDurationMs,
-                                        actionToastEvents = viewModel.actionToastEvents,
-                                        onSelectTab = viewModel::selectHomeTab,
-                                        onSyncNow = viewModel::syncNow,
-                                        onOpenSettings = viewModel::openSettings,
-                                        onEpisodeClicked = viewModel::onQueueEpisodeClicked,
-                                        onFeedEpisodeClicked = viewModel::onFeedEpisodeClicked,
-                                        onPlayFeedNext = viewModel::onPlayFeedNext,
-                                        onPlayFeedLast = viewModel::onPlayFeedLast,
-                                        onPlayUpNextNext = viewModel::onPlayUpNextNext,
-                                        onPlayUpNextLast = viewModel::onPlayUpNextLast,
-                                        onRemoveFromUpNext = viewModel::onRemoveFromUpNext,
-                                        onOpenNowPlaying = viewModel::openNowPlaying,
-                                        onTogglePlayPause = viewModel::togglePlayPause,
                                         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                         pinnedBarModifier = miniPlayerDragModifier,
                                     )
@@ -370,71 +348,26 @@ private fun PodcastsAppShell(
                             }
 
                             is PodcastsAnimatedShellRoute.Settings -> {
-                                SettingsScreen(
-                                    nightModeSetting = state.nightModeSetting,
-                                    wifiOnlyDownloads = state.wifiOnlyDownloads,
-                                    accountEmail = state.session?.email.orEmpty(),
-                                    nonEInkMode = state.nonEInkMode,
-                                    lightColorTheme = state.lightColorTheme,
-                                    darkColorTheme = state.darkColorTheme,
-                                    uiFontSummary = formatUiFontSelectionSummary(
-                                        selection = state.uiFontSelection,
-                                        uiFontScalePercent = state.uiFontScalePercent,
-                                        userFonts = state.userFonts,
-                                        fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                                    ),
-                                    onOpenUiFontPicker = viewModel::openUiFontPicker,
-                                    customFontFolderLabel = formatCustomFontFolderSubtitle(
-                                        folderName = state.customFontFolderName,
-                                        importedFamilyCount = state.userFonts.size,
-                                    ),
-                                    isScanningCustomFonts = state.isScanningCustomFonts,
-                                    onPickFontFolder = pickCustomFontFolder,
-                                    onRescanFontFolder = viewModel::rescanCustomFontFolder,
-                                    onClearFontFolder = viewModel::clearCustomFontFolder,
-                                    onBack = { viewModel.navigateBack() },
-                                    onSetNightModeSetting = viewModel::setNightModeSetting,
-                                    onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
-                                    onSetNonEInkMode = viewModel::setNonEInkMode,
-                                    onSetLightColorTheme = viewModel::setLightColorTheme,
-                                    onSetDarkColorTheme = viewModel::setDarkColorTheme,
-                                    onOpenDevSettings = viewModel::openDevSettings,
-                                    onSignOut = viewModel::signOut,
-                                    darkAppIcon = state.darkAppIcon,
-                                    onSetDarkAppIcon = viewModel::setDarkAppIcon,
-                                    launcherIconStyle = state.launcherIconStyle,
-                                    onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                                PodcastsSettingsContent(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    pickCustomFontFolder = pickCustomFontFolder,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
 
                             is PodcastsAnimatedShellRoute.UiFontPicker -> {
-                                EInkUiFontPickerScreen(
-                                    selection = state.uiFontSelection,
-                                    userFonts = state.userFonts,
-                                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                                    nonEInkMode = state.nonEInkMode,
-                                    uiFontScalePercent = state.uiFontScalePercent,
-                                    onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
-                                    onSelect = viewModel::setUiFontSelection,
-                                    onBack = { viewModel.navigateBack() },
+                                PodcastsUiFontPickerContent(
+                                    state = state,
+                                    viewModel = viewModel,
                                 )
                             }
 
                             is PodcastsAnimatedShellRoute.DevSettings -> {
-                                EInkDevSettingsScreen(
-                                    kompaktPreviewMode = state.kompaktPreviewMode,
-                                    storageSummary = EInkFormatters.formatStorageSummary(
-                                        episodeCount = state.storageStats.downloadedEpisodeCount,
-                                        totalMegabytes = state.storageStats.totalMegabytes,
-                                    ),
-                                    coldStartMs = PodcastsApplication.coldStartFullyDrawnMs,
-                                    onBack = { viewModel.navigateBack() },
-                                    onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
-                                    onRefreshStorageStats = viewModel::refreshStorageStats,
+                                PodcastsDevSettingsContent(
+                                    state = state,
+                                    viewModel = viewModel,
                                     eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
-                                    muditaDisplayMode = state.muditaDisplayMode,
-                                    onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                                 )
                             }
                         }
@@ -448,13 +381,7 @@ private fun PodcastsAppShell(
                     modifier = Modifier.fillMaxSize(),
                 ) { route ->
                 when (route) {
-                    AppRoute.Login -> {
-                        LoginScreen(
-                            loginState = state.loginState,
-                            onSignIn = viewModel::signIn,
-                            onInputChanged = viewModel::clearLoginError,
-                        )
-                    }
+                    AppRoute.Login -> Unit
 
                     is AppRoute.Chapters -> {
                         val targetUuid = activeEpisodeUuid ?: route.episodeUuid
@@ -527,106 +454,35 @@ private fun PodcastsAppShell(
                     }
 
                     AppRoute.Queue -> {
-                        val nowPlayingPodcastTitle = state.playbackState.podcastTitle
-                            .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
-                        val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
-                            ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
-                        QueueScreen(
-                            queue = state.queue,
-                            nowPlayingTitle = state.playbackState.episodeTitle,
-                            isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
-                            selectedTab = state.selectedHomeTab,
-                            feedEpisodes = state.feedEpisodes,
-                            isFeedLoading = state.isFeedLoading,
-                            nonEInkMode = state.nonEInkMode,
-                            isSyncing = state.isSyncing,
+                        PodcastsQueueContent(
+                            state = state,
+                            viewModel = viewModel,
                             artworkBitmap = artworkBitmap,
-                            nowPlayingPodcastTitle = nowPlayingPodcastTitle,
-                            playbackPositionMs = state.playbackState.positionMs,
-                            playbackDurationMs = playbackDurationMs,
-                            actionToastEvents = viewModel.actionToastEvents,
-                            onSelectTab = viewModel::selectHomeTab,
-                            onSyncNow = viewModel::syncNow,
-                            onOpenSettings = viewModel::openSettings,
-                            onEpisodeClicked = viewModel::onQueueEpisodeClicked,
-                            onFeedEpisodeClicked = viewModel::onFeedEpisodeClicked,
-                            onPlayFeedNext = viewModel::onPlayFeedNext,
-                            onPlayFeedLast = viewModel::onPlayFeedLast,
-                            onPlayUpNextNext = viewModel::onPlayUpNextNext,
-                            onPlayUpNextLast = viewModel::onPlayUpNextLast,
-                            onRemoveFromUpNext = viewModel::onRemoveFromUpNext,
-                            onOpenNowPlaying = viewModel::openNowPlaying,
-                            onTogglePlayPause = viewModel::togglePlayPause,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
                     is AppRoute.Settings -> {
-                        SettingsScreen(
-                            nightModeSetting = state.nightModeSetting,
-                            wifiOnlyDownloads = state.wifiOnlyDownloads,
-                            accountEmail = state.session?.email.orEmpty(),
-                            nonEInkMode = state.nonEInkMode,
-                            lightColorTheme = state.lightColorTheme,
-                            darkColorTheme = state.darkColorTheme,
-                            uiFontSummary = formatUiFontSelectionSummary(
-                                selection = state.uiFontSelection,
-                                uiFontScalePercent = state.uiFontScalePercent,
-                                userFonts = state.userFonts,
-                                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                            ),
-                            onOpenUiFontPicker = viewModel::openUiFontPicker,
-                            customFontFolderLabel = formatCustomFontFolderSubtitle(
-                                folderName = state.customFontFolderName,
-                                importedFamilyCount = state.userFonts.size,
-                            ),
-                            isScanningCustomFonts = state.isScanningCustomFonts,
-                            onPickFontFolder = pickCustomFontFolder,
-                            onRescanFontFolder = viewModel::rescanCustomFontFolder,
-                            onClearFontFolder = viewModel::clearCustomFontFolder,
-                            onBack = { viewModel.navigateBack() },
-                            onSetNightModeSetting = viewModel::setNightModeSetting,
-                            onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
-                            onSetNonEInkMode = viewModel::setNonEInkMode,
-                            onSetLightColorTheme = viewModel::setLightColorTheme,
-                            onSetDarkColorTheme = viewModel::setDarkColorTheme,
-                            onOpenDevSettings = viewModel::openDevSettings,
-                            onSignOut = viewModel::signOut,
-                            darkAppIcon = state.darkAppIcon,
-                            onSetDarkAppIcon = viewModel::setDarkAppIcon,
-                            launcherIconStyle = state.launcherIconStyle,
-                            onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                        PodcastsSettingsContent(
+                            state = state,
+                            viewModel = viewModel,
+                            pickCustomFontFolder = pickCustomFontFolder,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
 
                     is AppRoute.UiFontPicker -> {
-                        EInkUiFontPickerScreen(
-                            selection = state.uiFontSelection,
-                            userFonts = state.userFonts,
-                            fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                            nonEInkMode = state.nonEInkMode,
-                            uiFontScalePercent = state.uiFontScalePercent,
-                            onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
-                            onSelect = viewModel::setUiFontSelection,
-                            onBack = { viewModel.navigateBack() },
+                        PodcastsUiFontPickerContent(
+                            state = state,
+                            viewModel = viewModel,
                         )
                     }
 
                     is AppRoute.DevSettings -> {
-                        EInkDevSettingsScreen(
-                            kompaktPreviewMode = state.kompaktPreviewMode,
-                            storageSummary = EInkFormatters.formatStorageSummary(
-                                episodeCount = state.storageStats.downloadedEpisodeCount,
-                                totalMegabytes = state.storageStats.totalMegabytes,
-                            ),
-                            coldStartMs = PodcastsApplication.coldStartFullyDrawnMs,
-                            onBack = { viewModel.navigateBack() },
-                            onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
-                            onRefreshStorageStats = viewModel::refreshStorageStats,
+                        PodcastsDevSettingsContent(
+                            state = state,
+                            viewModel = viewModel,
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
-                            muditaDisplayMode = state.muditaDisplayMode,
-                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                         )
                     }
                 }
@@ -636,6 +492,133 @@ private fun PodcastsAppShell(
             }
         }
     }
+}
+
+@Composable
+private fun PodcastsQueueContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    artworkBitmap: Bitmap?,
+    appliedHorizontalCutoutDp: Dp,
+    pinnedBarModifier: Modifier = Modifier,
+) {
+    val nowPlayingPodcastTitle = state.playbackState.podcastTitle
+        .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
+    val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
+        ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
+    QueueScreen(
+        queue = state.queue,
+        nowPlayingTitle = state.playbackState.episodeTitle,
+        isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
+        selectedTab = state.selectedHomeTab,
+        feedEpisodes = state.feedEpisodes,
+        isFeedLoading = state.isFeedLoading,
+        nonEInkMode = state.nonEInkMode,
+        isSyncing = state.isSyncing,
+        artworkBitmap = artworkBitmap,
+        nowPlayingPodcastTitle = nowPlayingPodcastTitle,
+        playbackPositionMs = state.playbackState.positionMs,
+        playbackDurationMs = playbackDurationMs,
+        actionToastEvents = viewModel.actionToastEvents,
+        onSelectTab = viewModel::selectHomeTab,
+        onSyncNow = viewModel::syncNow,
+        onOpenSettings = viewModel::openSettings,
+        onEpisodeClicked = viewModel::onQueueEpisodeClicked,
+        onFeedEpisodeClicked = viewModel::onFeedEpisodeClicked,
+        onPlayFeedNext = viewModel::onPlayFeedNext,
+        onPlayFeedLast = viewModel::onPlayFeedLast,
+        onPlayUpNextNext = viewModel::onPlayUpNextNext,
+        onPlayUpNextLast = viewModel::onPlayUpNextLast,
+        onRemoveFromUpNext = viewModel::onRemoveFromUpNext,
+        onOpenNowPlaying = viewModel::openNowPlaying,
+        onTogglePlayPause = viewModel::togglePlayPause,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        pinnedBarModifier = pinnedBarModifier,
+    )
+}
+
+@Composable
+private fun PodcastsSettingsContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    pickCustomFontFolder: () -> Unit,
+    appliedHorizontalCutoutDp: Dp,
+) {
+    SettingsScreen(
+        nightModeSetting = state.nightModeSetting,
+        wifiOnlyDownloads = state.wifiOnlyDownloads,
+        accountEmail = state.session?.email.orEmpty(),
+        nonEInkMode = state.nonEInkMode,
+        lightColorTheme = state.lightColorTheme,
+        darkColorTheme = state.darkColorTheme,
+        uiFontSummary = formatUiFontSelectionSummary(
+            selection = state.uiFontSelection,
+            uiFontScalePercent = state.uiFontScalePercent,
+            userFonts = state.userFonts,
+            fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+        ),
+        onOpenUiFontPicker = viewModel::openUiFontPicker,
+        customFontFolderLabel = formatCustomFontFolderSubtitle(
+            folderName = state.customFontFolderName,
+            importedFamilyCount = state.userFonts.size,
+        ),
+        isScanningCustomFonts = state.isScanningCustomFonts,
+        onPickFontFolder = pickCustomFontFolder,
+        onRescanFontFolder = viewModel::rescanCustomFontFolder,
+        onClearFontFolder = viewModel::clearCustomFontFolder,
+        onBack = { viewModel.navigateBack() },
+        onSetNightModeSetting = viewModel::setNightModeSetting,
+        onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
+        onSetNonEInkMode = viewModel::setNonEInkMode,
+        onSetLightColorTheme = viewModel::setLightColorTheme,
+        onSetDarkColorTheme = viewModel::setDarkColorTheme,
+        onOpenDevSettings = viewModel::openDevSettings,
+        onSignOut = viewModel::signOut,
+        darkAppIcon = state.darkAppIcon,
+        onSetDarkAppIcon = viewModel::setDarkAppIcon,
+        launcherIconStyle = state.launcherIconStyle,
+        onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+    )
+}
+
+@Composable
+private fun PodcastsUiFontPickerContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+) {
+    EInkUiFontPickerScreen(
+        selection = state.uiFontSelection,
+        userFonts = state.userFonts,
+        fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+        nonEInkMode = state.nonEInkMode,
+        uiFontScalePercent = state.uiFontScalePercent,
+        onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
+        onSelect = viewModel::setUiFontSelection,
+        onBack = { viewModel.navigateBack() },
+    )
+}
+
+@Composable
+private fun PodcastsDevSettingsContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    eInkDisplayDiagnosticsSummary: String?,
+) {
+    EInkDevSettingsScreen(
+        kompaktPreviewMode = state.kompaktPreviewMode,
+        storageSummary = EInkFormatters.formatStorageSummary(
+            episodeCount = state.storageStats.downloadedEpisodeCount,
+            totalMegabytes = state.storageStats.totalMegabytes,
+        ),
+        coldStartMs = PodcastsApplication.coldStartFullyDrawnMs,
+        onBack = { viewModel.navigateBack() },
+        onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+        onRefreshStorageStats = viewModel::refreshStorageStats,
+        eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+        muditaDisplayMode = state.muditaDisplayMode,
+        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+    )
 }
 
 internal sealed interface PodcastsAnimatedShellRoute {

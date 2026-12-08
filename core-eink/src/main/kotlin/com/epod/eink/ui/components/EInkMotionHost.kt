@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -41,6 +42,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -296,9 +299,17 @@ fun <T> EInkPushNavigationHost(
         if (hasActiveBackground) {
             @Suppress("UNCHECKED_CAST")
             val bgKey = activeBackgroundKey as T
+            @OptIn(ExperimentalComposeUiApi::class)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (!isDraggingBack) {
+                            Modifier.semantics { invisibleToUser() }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .graphicsLayer {
                         val w = if (size.width > 0f) size.width else containerWidthPx.toFloat()
                         translationX = -0.25f * w * progress.value
@@ -393,7 +404,10 @@ fun EInkAnimatedBottomSheet(
                 sheetContent()
             }
         } else {
-            Box(modifier = modifier) {
+            Box(
+                modifier = modifier,
+                contentAlignment = Alignment.BottomCenter,
+            ) {
                 sheetContent()
             }
         }
@@ -602,6 +616,7 @@ fun EInkAnimatedBottomSheet(
                     }
                 }
                 .then(sheetDragModifier),
+            contentAlignment = Alignment.BottomCenter,
         ) {
             CompositionLocalProvider(LocalEInkRouteActive provides (visible && parentRouteActive)) {
                 content()
@@ -756,9 +771,17 @@ fun EInkAnimatedFullScreenModal(
         latestOnDismiss()
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     Box(
         modifier = modifier
             .fillMaxSize()
+            .then(
+                if (!visible) {
+                    Modifier.semantics { invisibleToUser() }
+                } else {
+                    Modifier
+                },
+            )
             .graphicsLayer {
                 val p = progress.value
                 alpha = p

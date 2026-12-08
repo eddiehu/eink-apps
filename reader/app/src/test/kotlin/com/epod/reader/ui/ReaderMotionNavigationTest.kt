@@ -37,12 +37,16 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TableCell
+import com.epod.reader.engine.TableColumnAlign
+import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.engine.charLength
 import com.epod.reader.ui.screens.FormattingSheet
@@ -467,12 +471,14 @@ class ReaderMotionNavigationTest {
         currentPage = 2
         composeRule.waitForIdle()
         assertEquals(goToCountBeforeVolume, goToCalls.size)
+        composeRule.onNodeWithContentDescription("Sample Page 3 Content").assertIsDisplayed()
 
         // 5. readerJumpSeq snap jumps directly to page 4 without redundant onGoToPage
         currentPage = 4
         readerJumpSeq = 1L
         composeRule.waitForIdle()
         assertEquals(goToCountBeforeVolume, goToCalls.size)
+        composeRule.onNodeWithContentDescription("Sample Page 5 Content").assertIsDisplayed()
 
         // 6. Overlay open locks userScrollEnabled so horizontal swipe does not change pages
         showOverlay = true
@@ -761,6 +767,109 @@ class ReaderMotionNavigationTest {
         composeRule.onNodeWithContentDescription("Font: Literata").assertIsDisplayed()
     }
 
+    @Test
+    fun `ReaderScreen table modal open and exit gates ReaderFootnoteReturnPill on isTableModalMounted`() {
+        val tableBlock = DocBlock.TableBlock(
+            caption = RichText.plain("Benchmark Table"),
+            columnCount = 2,
+            columnAlignments = listOf(TableColumnAlign.START, TableColumnAlign.END),
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf(
+                        TableCell(RichText.plain("Metric"), isHeader = true),
+                        TableCell(RichText.plain("Value"), isHeader = true),
+                    ),
+                ),
+                TableRow(
+                    cells = listOf(
+                        TableCell(RichText.plain("Latency")),
+                        TableCell(RichText.plain("12 ms")),
+                    ),
+                ),
+            ),
+        )
+        val parsedWithTable = ParsedDocument(
+            docId = "doc_pager",
+            title = "Sample Paginated Article",
+            author = "Author",
+            blocks = listOf(
+                DocBlock.Paragraph(RichText("Sample text content.")),
+                tableBlock,
+            ),
+            toc = emptyList(),
+            totalChars = 500,
+        )
+        val paginatedDoc = createSamplePaginatedDocument(pageCount = 2, dualPane = false)
+        var activeTableBlockIndex by mutableStateOf<Int?>(1)
+        val returnAnchor = ReaderReturnAnchor(charOffset = 42, sourcePageNumber = 3)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity(),
+                    parsedDocument = parsedWithTable,
+                    paginatedDocument = paginatedDoc,
+                    currentPage = 0,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    footnoteReturnAnchor = returnAnchor,
+                    activeTableBlockIndex = activeTableBlockIndex,
+                    activeTableTitle = "Benchmark Table",
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onGoToPage = {},
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    onDismissTableViewer = { activeTableBlockIndex = null },
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Benchmark Table").assertIsDisplayed()
+        composeRule.onNodeWithText("Back to p. 3").assertDoesNotExist()
+
+        // Closing table modal keeps it mounted during 160ms exit and withholds return pill until unmount completes
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithContentDescription("Close table viewer").performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+        assertEquals(null, activeTableBlockIndex)
+        composeRule.onNodeWithText("Benchmark Table").assertExists()
+        composeRule.onNodeWithText("Back to p. 3").assertDoesNotExist()
+
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Benchmark Table").assertDoesNotExist()
+        composeRule.onNodeWithText("Back to p. 3").assertIsDisplayed()
+    }
+
     private fun sampleArticleEntity(): ReaderDocumentEntity = ReaderDocumentEntity(
         id = "doc_pager",
         kind = DocumentKinds.ARTICLE,
@@ -785,7 +894,18 @@ class ReaderMotionNavigationTest {
         val pages = List(pageCount) { index ->
             RenderedPage(
                 pageIndex = index,
-                items = emptyList(),
+                items = listOf(
+                    PageSlice.ImageSlice(
+                        blockIndex = index,
+                        xPx = 16,
+                        yPx = 16,
+                        widthPx = 120,
+                        heightPx = 40,
+                        src = "",
+                        localPath = null,
+                        alt = "Sample Page ${index + 1} Content",
+                    ),
+                ),
                 startCharOffset = index * 100,
                 endCharOffset = (index + 1) * 100,
                 activeChapterTitle = "Chapter 1",

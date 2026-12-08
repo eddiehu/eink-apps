@@ -16,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
@@ -28,11 +30,13 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendCapabilities
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.ui.screens.HomeScreen
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -717,5 +721,138 @@ class HomeScreenInlineActionsTest {
             "Expected toast bottom (${toastBounds.bottom}) to clear HomeBottomTabBar top (${tabBarBounds.top})",
             toastBounds.bottom <= tabBarBounds.top,
         )
+    }
+
+    @Test
+    fun nonEInkBooksTab_seriesStackSwipeBackRetainsBooksAndSheetsDismissOnSwipeDown() {
+        val seriesBook1 = ReaderDocumentEntity(
+            id = "series_book_1",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "The Way of Kings",
+            author = "Brandon Sanderson",
+            seriesName = "Stormlight Archive",
+            seriesIndex = 1f,
+            readingProgress = 0.25f,
+        )
+        val seriesBook2 = ReaderDocumentEntity(
+            id = "series_book_2",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Words of Radiance",
+            author = "Brandon Sanderson",
+            seriesName = "Stormlight Archive",
+            seriesIndex = 2f,
+            readingProgress = 0f,
+        )
+        val seriesBooks = listOf(seriesBook1, seriesBook2)
+        val shelfItems = listOf<BookLibraryItem>(
+            BookLibraryItem.SeriesStack(
+                seriesKey = "stormlight",
+                seriesName = "Stormlight Archive",
+                books = seriesBooks,
+                representativeBook = seriesBook1,
+                totalCount = 2,
+                doneCount = 0,
+                readingCount = 1,
+                hasReadingBook = true,
+                activityTimestampMs = 1_000L,
+                addedAtMs = 1_000L,
+            ),
+        )
+        var openedSeriesKey by mutableStateOf<String?>("stormlight")
+        var selectedBookForDetails by mutableStateOf<ReaderDocumentEntity?>(null)
+        var showBooksSortSheet by mutableStateOf(false)
+        var closeSeriesCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    selectedTab = HomeTab.BOOKS,
+                    articleFilter = ArticleFilter.LATER,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = seriesBooks,
+                    organizedBooks = shelfItems,
+                    openedSeriesBooks = if (openedSeriesKey != null) seriesBooks else emptyList(),
+                    openedSeriesKey = openedSeriesKey,
+                    selectedBookForDetails = selectedBookForDetails,
+                    showBooksSortSheet = showBooksSortSheet,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    nonEInkMode = true,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    onSelectTab = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onCloseSeriesStack = {
+                        closeSeriesCount++
+                        openedSeriesKey = null
+                    },
+                    onCloseBookDetails = { selectedBookForDetails = null },
+                    onSetBooksSortSheetVisible = { showBooksSortSheet = it },
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("The Way of Kings").assertIsDisplayed()
+
+        // Swipe-back from inside SeriesStack pops cleanly to shelf and retains series books during exit (#5)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onRoot().performTouchInput {
+            down(Offset(20f, height * 0.4f))
+            moveTo(Offset(140f, height * 0.4f))
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onRoot().performTouchInput {
+            moveTo(Offset(320f, height * 0.4f))
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onRoot().performTouchInput { up() }
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(60L)
+        assertEquals(1, closeSeriesCount)
+        assertEquals(null, openedSeriesKey)
+        composeRule.onNodeWithText("The Way of Kings").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("The Way of Kings").assertDoesNotExist()
+        composeRule.onNodeWithText("Stormlight Archive").assertIsDisplayed()
+
+        // BookDetailsSheet opens and dismisses on swipe-down
+        selectedBookForDetails = seriesBook1
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("The Way of Kings").assertIsDisplayed()
+        composeRule.onNodeWithText("The Way of Kings").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 320f, durationMillis = 120)
+        }
+        composeRule.waitForIdle()
+        assertEquals(null, selectedBookForDetails)
+
+        // BooksSortAndViewSheet opens and dismisses on swipe-down
+        showBooksSortSheet = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SORT BY").assertIsDisplayed()
+        composeRule.onNodeWithText("SORT BY").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 320f, durationMillis = 120)
+        }
+        composeRule.waitForIdle()
+        assertFalse(showBooksSortSheet)
     }
 }

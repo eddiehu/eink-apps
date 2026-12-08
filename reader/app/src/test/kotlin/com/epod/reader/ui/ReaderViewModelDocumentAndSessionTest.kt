@@ -2782,5 +2782,15 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
         assertEquals(BookStatus.WANT_TO_READ, harness.documentDao.getById(wtrBook.id)!!.resolvedBookStatus)
+
+        // 9. Non-E-Ink AppRoute.Toc returns false for hardware volume keys so system volume works normally
+        harness.viewModel.setNonEInkMode(true)
+        harness.viewModel.openToc()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Toc(wtrBook.id), harness.viewModel.uiState.value.route)
+        val tocPageBefore = harness.viewModel.uiState.value.tocPage
+        assertFalse(harness.viewModel.onVolumeDownPressed())
+        assertFalse(harness.viewModel.onVolumeUpPressed())
+        assertEquals(tocPageBefore, harness.viewModel.uiState.value.tocPage)
     }
 }
