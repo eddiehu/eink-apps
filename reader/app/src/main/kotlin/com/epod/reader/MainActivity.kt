@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -334,14 +335,18 @@ private fun ReaderAppShell(
         )
         val appliedHorizontalCutoutDp = with(hostDensity) { nonImmersiveCutout.horizontalPx.toDp() }
         val shellCutoutInsets = rememberEInkShellCutoutInsets(cutoutState = cutoutState)
+        val nonImmersiveInsets = shellCutoutInsets.union(WindowInsets(top = effectiveStatusBarTopPx))
+        val isKompaktPreviewActive = state.kompaktPreviewMode != KompaktPreviewMode.OFF
 
-        val insetsModifier = if (immersive) {
+        val outerInsetsModifier = if (!isKompaktPreviewActive) {
+            Modifier
+        } else if (immersive) {
             Modifier
                 .navigationBarsPadding()
                 .imePadding()
         } else {
             Modifier
-                .windowInsetsPadding(shellCutoutInsets)
+                .windowInsetsPadding(nonImmersiveInsets)
                 .imePadding()
         }
 
@@ -353,7 +358,7 @@ private fun ReaderAppShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(insetsModifier),
+                    .then(outerInsetsModifier),
             ) {
                 KompaktPreviewContainer(
                     mode = state.kompaktPreviewMode,
@@ -368,6 +373,23 @@ private fun ReaderAppShell(
                         swipeBackEnabled = isReaderSwipeBackEnabled(pushNavRoute, state),
                         modifier = Modifier.fillMaxSize(),
                     ) { route ->
+                val routeInsetsModifier = if (isKompaktPreviewActive) {
+                    Modifier
+                } else if (route is AppRoute.Reader) {
+                    Modifier
+                        .navigationBarsPadding()
+                        .imePadding()
+                } else {
+                    Modifier
+                        .windowInsetsPadding(nonImmersiveInsets)
+                        .imePadding()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.background)
+                        .then(routeInsetsModifier),
+                ) {
                 when (route) {
                     AppRoute.Accounts -> {
                         AccountsScreen(
@@ -752,11 +774,17 @@ private fun ReaderAppShell(
                         )
                     }
                 }
+                }
                     }
 
                     EInkAnimatedBottomSheet(
                         visible = state.nonEInkMode && state.route is AppRoute.Toc,
                         onDismiss = viewModel::navigateBack,
+                        modifier = if (isKompaktPreviewActive) {
+                            Modifier
+                        } else {
+                            Modifier.navigationBarsPadding()
+                        },
                     ) {
                         val currentCharOffset = resolveActiveReaderCharOffset(
                             paginatedDocument = state.paginatedDocument,
