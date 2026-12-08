@@ -59,7 +59,7 @@ internal fun PinnedNowPlayingBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.surface)
+            .background(colors.background)
             .then(
                 if (enableDiscreteSwipe) {
                     Modifier.eInkVerticalSwipe(
