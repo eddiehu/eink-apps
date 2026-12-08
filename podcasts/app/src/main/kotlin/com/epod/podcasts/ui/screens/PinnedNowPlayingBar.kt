@@ -23,12 +23,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.PlayPauseGlyph
@@ -38,6 +40,7 @@ import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
+import com.epod.podcasts.ui.components.ArtworkTintExtractor
 import com.epod.podcasts.ui.components.EInkFormatters
 
 @Composable
@@ -74,6 +77,12 @@ internal fun PinnedNowPlayingBar(
 
     if (isFloatingPill) {
         val pillShape = RoundedCornerShape(12.dp)
+        val pillColors = remember(artworkBitmap, colors) {
+            ArtworkTintExtractor.resolveFloatingPillColors(
+                artworkBitmap = artworkBitmap,
+                colors = colors,
+            )
+        }
         val shadowTint = colors.ink.copy(alpha = if (colors.isNightMode) 0.35f else 0.14f)
         Box(
             modifier = modifier
@@ -94,8 +103,8 @@ internal fun PinnedNowPlayingBar(
                         spotColor = shadowTint,
                     )
                     .clip(pillShape)
-                    .background(colors.surface, pillShape)
-                    .border(0.5.dp, colors.divider.copy(alpha = 0.7f), pillShape),
+                    .background(pillColors.surface, pillShape)
+                    .border(0.5.dp, pillColors.border, pillShape),
             ) {
                 if (!expanded) {
                     CompactNowPlayingRow(
@@ -103,6 +112,8 @@ internal fun PinnedNowPlayingBar(
                         isPlaying = isPlaying,
                         minHeight = 44.dp,
                         verticalPadding = 6.dp,
+                        playButtonBg = pillColors.playButtonBackground,
+                        playButtonFg = pillColors.playButtonForeground,
                         onOpenNowPlaying = onOpenNowPlaying,
                         onTogglePlayPause = onTogglePlayPause,
                     )
@@ -113,13 +124,19 @@ internal fun PinnedNowPlayingBar(
                         artworkBitmap = artworkBitmap,
                         isPlaying = isPlaying,
                         horizontalPadding = 10.dp,
+                        playButtonBg = pillColors.playButtonBackground,
+                        playButtonFg = pillColors.playButtonForeground,
                         onOpenNowPlaying = onOpenNowPlaying,
                         onTogglePlayPause = onTogglePlayPause,
                     )
                 }
 
                 if (expanded || playbackDurationMs > 0L) {
-                    NowPlayingProgressTrack(progressFraction = progressFraction)
+                    NowPlayingProgressTrack(
+                        progressFraction = progressFraction,
+                        trackColor = pillColors.progressTrack,
+                        fillColor = pillColors.progressFill,
+                    )
                 }
             }
         }
@@ -178,6 +195,8 @@ private fun CompactNowPlayingRow(
     verticalPadding: Dp,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    playButtonBg: Color? = null,
+    playButtonFg: Color? = null,
 ) {
     val colors = EInkTheme.colors
     Row(
@@ -213,18 +232,38 @@ private fun CompactNowPlayingRow(
             )
         }
 
-        EInkIconButton(
-            contentDescription = if (isPlaying) "Pause" else "Play",
-            onClick = onTogglePlayPause,
-            filled = true,
-            buttonSize = 32.dp,
-            modifier = Modifier.size(width = 36.dp, height = 32.dp),
-        ) { fgColor ->
-            PlayPauseGlyph(
-                isPlaying = isPlaying,
-                color = fgColor,
-                modifier = Modifier.size(15.dp),
-            )
+        if (playButtonBg != null && playButtonFg != null) {
+            Box(
+                modifier = Modifier
+                    .size(width = 36.dp, height = 32.dp)
+                    .clip(EInkButtonShape)
+                    .background(playButtonBg, EInkButtonShape)
+                    .eInkClickable(
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        onClick = onTogglePlayPause,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    color = playButtonFg,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        } else {
+            EInkIconButton(
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                onClick = onTogglePlayPause,
+                filled = true,
+                buttonSize = 32.dp,
+                modifier = Modifier.size(width = 36.dp, height = 32.dp),
+            ) { fgColor ->
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    color = fgColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
     }
 }
@@ -239,6 +278,8 @@ private fun ExpandedNowPlayingRow(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
+    playButtonBg: Color? = null,
+    playButtonFg: Color? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -314,18 +355,38 @@ private fun ExpandedNowPlayingRow(
             }
         }
 
-        EInkIconButton(
-            contentDescription = if (isPlaying) "Pause" else "Play",
-            onClick = onTogglePlayPause,
-            filled = true,
-            buttonSize = 38.dp,
-            modifier = Modifier.size(38.dp),
-        ) { fgColor ->
-            PlayPauseGlyph(
-                isPlaying = isPlaying,
-                color = fgColor,
-                modifier = Modifier.size(16.dp),
-            )
+        if (playButtonBg != null && playButtonFg != null) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(EInkButtonShape)
+                    .background(playButtonBg, EInkButtonShape)
+                    .eInkClickable(
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        onClick = onTogglePlayPause,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    color = playButtonFg,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            EInkIconButton(
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                onClick = onTogglePlayPause,
+                filled = true,
+                buttonSize = 38.dp,
+                modifier = Modifier.size(38.dp),
+            ) { fgColor ->
+                PlayPauseGlyph(
+                    isPlaying = isPlaying,
+                    color = fgColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -333,20 +394,21 @@ private fun ExpandedNowPlayingRow(
 @Composable
 private fun NowPlayingProgressTrack(
     progressFraction: Float,
+    trackColor: Color = EInkTheme.colors.trackUnfilled,
+    fillColor: Color = EInkTheme.colors.accent,
 ) {
-    val colors = EInkTheme.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(2.dp)
-            .background(colors.trackUnfilled),
+            .background(trackColor),
     ) {
         if (progressFraction > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction = progressFraction)
                     .fillMaxHeight()
-                    .background(colors.accent),
+                    .background(fillColor),
             )
         }
     }

@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -521,13 +522,78 @@ class PodcastsKompaktScreenshotTest {
     @Test
     @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
     fun queueScreen_phone_nonEInkTonal() {
+        capturePhoneTintedQueue(
+            artwork = createDeterministicArtworkBitmap(),
+            nightMode = false,
+            lightTheme = LightColorTheme.LIGHT_GRAY,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
+    fun queueScreen_phone_nonEInkTonal_purpleArt() {
+        capturePhoneTintedQueue(
+            artwork = createColoredArtworkBitmap(
+                primaryRgb = Color.rgb(104, 48, 176),
+                accentRgb = Color.rgb(220, 236, 62),
+            ),
+            nightMode = false,
+            lightTheme = LightColorTheme.LIGHT_GRAY,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
+    fun queueScreen_phone_nonEInkTonal_tealArt() {
+        capturePhoneTintedQueue(
+            artwork = createColoredArtworkBitmap(
+                primaryRgb = Color.rgb(16, 132, 138),
+                accentRgb = Color.rgb(240, 248, 248),
+            ),
+            nightMode = false,
+            lightTheme = LightColorTheme.WHITE,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
+    fun queueScreen_phone_nonEInkTonal_goldArt() {
+        capturePhoneTintedQueue(
+            artwork = createColoredArtworkBitmap(
+                primaryRgb = Color.rgb(228, 168, 32),
+                accentRgb = Color.rgb(52, 34, 14),
+            ),
+            nightMode = false,
+            lightTheme = LightColorTheme.SEPIA,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
+    fun queueScreen_phone_nonEInkTonal_darkGreenArt() {
+        capturePhoneTintedQueue(
+            artwork = createColoredArtworkBitmap(
+                primaryRgb = Color.rgb(26, 142, 86),
+                accentRgb = Color.rgb(230, 248, 238),
+            ),
+            nightMode = true,
+            darkTheme = DarkColorTheme.DARK_GRAY,
+        )
+    }
+
+    private fun capturePhoneTintedQueue(
+        artwork: Bitmap,
+        nightMode: Boolean,
+        lightTheme: LightColorTheme = LightColorTheme.LIGHT_GRAY,
+        darkTheme: DarkColorTheme = DarkColorTheme.DARK_GRAY,
+    ) {
         val queue = sampleQueue()
-        val artwork = createDeterministicArtworkBitmap()
         composeRule.setContent {
             EInkTheme(
-                nightMode = false,
+                nightMode = nightMode,
                 nonEInkMode = true,
-                lightColorTheme = LightColorTheme.LIGHT_GRAY,
+                lightColorTheme = lightTheme,
+                darkColorTheme = darkTheme,
             ) {
                 QueueScreen(
                     queue = queue,
@@ -989,6 +1055,20 @@ class PodcastsKompaktScreenshotTest {
                     val isDiagonal = kotlin.math.abs(x - y) <= 6
                     if (isBorder || isDiagonal) {
                         setPixel(x, y, Color.BLACK)
+                    }
+                }
+            }
+        }
+
+    private fun createColoredArtworkBitmap(primaryRgb: Int, accentRgb: Int): Bitmap =
+        Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(primaryRgb)
+            for (y in 28 until 100) {
+                for (x in 28 until 100) {
+                    val isRing = x < 38 || x >= 90 || y < 38 || y >= 90
+                    val isDiag = kotlin.math.abs(x - y) <= 7
+                    if (isRing || isDiag) {
+                        setPixel(x, y, accentRgb)
                     }
                 }
             }
