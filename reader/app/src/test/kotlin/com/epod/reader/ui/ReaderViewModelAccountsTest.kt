@@ -653,6 +653,30 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
+    fun toggleCompactBookFooterShowClock_togglesStateAndPersistsAcrossViewModelRecreation() = runTest(testDispatcher) {
+        val prefs = InMemoryAppPreferences()
+        val harness = createHarness(preferences = prefs)
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.compactBookFooterShowClock)
+        assertFalse(prefs.compactBookFooterShowClockFlow.value)
+
+        harness.viewModel.toggleCompactBookFooterShowClock()
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.compactBookFooterShowClock)
+        assertTrue(prefs.compactBookFooterShowClockFlow.value)
+
+        val recreatedHarness = createHarness(preferences = prefs)
+        advanceUntilIdle()
+        assertTrue(recreatedHarness.viewModel.uiState.value.compactBookFooterShowClock)
+
+        recreatedHarness.viewModel.toggleCompactBookFooterShowClock()
+        advanceUntilIdle()
+        assertFalse(recreatedHarness.viewModel.uiState.value.compactBookFooterShowClock)
+        assertFalse(prefs.compactBookFooterShowClockFlow.value)
+    }
+
+    @Test
     fun nightModeSetting_defaultsToAuto_updatesStateAndMigratesLegacyPrefs() = runTest(testDispatcher) {
         val harness = createHarness()
         advanceUntilIdle()

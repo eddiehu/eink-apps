@@ -42,6 +42,7 @@ import com.epod.reader.ui.screens.ContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.ContinuousScrollTarget
 import com.epod.reader.ui.screens.FinalPageActionGlyph
 import com.epod.reader.ui.screens.FORMATTING_CONTROL_MAX_WIDTH_DP
+import com.epod.reader.ui.screens.READER_FOOTER_WIDE_CENTER_CHAPTER_THRESHOLD_DP
 import com.epod.reader.ui.screens.READER_SPARSE_ARTICLE_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_BOOK_MIN_PAGES
 import com.epod.reader.ui.screens.READER_SPARSE_PROGRESS_BUCKETS
@@ -78,6 +79,7 @@ import com.epod.reader.ui.screens.shouldShowHomeSyncBanner
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
 import com.epod.reader.ui.screens.shouldShowReaderTopBar
 import com.epod.reader.ui.screens.shouldStackFormattingRow
+import com.epod.reader.ui.screens.shouldUseCompactBookFooter
 import com.epod.reader.ui.screens.shouldUseCompactLandscapeBookRow
 import com.epod.reader.ui.screens.shouldUseEqualHomeToggleWeights
 import org.junit.Assert.assertEquals
@@ -661,6 +663,24 @@ class ResponsiveLayoutHelperTest {
         )
         assertEquals(90, narrowLeftMax)
         assertEquals(90, narrowRightMax)
+    }
+
+    @Test
+    fun `shouldUseCompactBookFooter gates on book type and 480dp width threshold`() {
+        assertEquals(480, READER_FOOTER_WIDE_CENTER_CHAPTER_THRESHOLD_DP)
+
+        assertTrue(shouldUseCompactBookFooter(isBook = true, stripWidthDp = 320f))
+        assertTrue(shouldUseCompactBookFooter(isBook = true, stripWidthDp = 412f))
+        assertTrue(shouldUseCompactBookFooter(isBook = true, stripWidthDp = 479.9f))
+        assertFalse(shouldUseCompactBookFooter(isBook = true, stripWidthDp = 480f))
+        assertFalse(shouldUseCompactBookFooter(isBook = true, stripWidthDp = 680f))
+        assertFalse(shouldUseCompactBookFooter(isBook = true, stripWidthDp = Float.NaN))
+
+        assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 320f))
+        assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 412f))
+        assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 479.9f))
+        assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 480f))
+        assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 680f))
     }
 
     @Test

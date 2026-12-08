@@ -74,6 +74,7 @@ interface AppPreferences : TabSyncStateStore {
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
+    val compactBookFooterShowClockFlow: StateFlow<Boolean>
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode>
@@ -162,6 +163,7 @@ interface AppPreferences : TabSyncStateStore {
         (footerMetricModesFlow.value[itemType] ?: ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK)
             .normalized(isBook = itemType == HomeTabKey.BOOKS)
     fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode)
+    fun setCompactBookFooterShowClock(showClock: Boolean)
     fun isReaderPaginationEnabled(itemType: HomeTabKey): Boolean =
         readerPaginationEnabledFlow.value[itemType] ?: false
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
@@ -240,6 +242,9 @@ class SharedPrefsAppPreferences internal constructor(
         MutableStateFlow(loadFormattingByBucket(_fontFamilyFlow.value))
     }
     private val _footerMetricModesFlow by lazy { MutableStateFlow(loadFooterMetricModes()) }
+    private val _compactBookFooterShowClockFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_COMPACT_BOOK_FOOTER_SHOW_CLOCK, false),
+    )
     private val _readerPaginationEnabledFlow by lazy { MutableStateFlow(loadReaderPaginationEnabled()) }
     private val _kompaktPreviewModeFlow = MutableStateFlow(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
@@ -325,6 +330,8 @@ class SharedPrefsAppPreferences internal constructor(
     override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> by lazy {
         _footerMetricModesFlow.asStateFlow()
     }
+    override val compactBookFooterShowClockFlow: StateFlow<Boolean> =
+        _compactBookFooterShowClockFlow.asStateFlow()
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> by lazy {
         _readerPaginationEnabledFlow.asStateFlow()
     }
@@ -588,6 +595,11 @@ class SharedPrefsAppPreferences internal constructor(
         val normalized = mode.normalized(isBook = itemType == HomeTabKey.BOOKS)
         prefs.edit().putString(footerMetricPrefKey(itemType), normalized.name).apply()
         _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
+    }
+
+    override fun setCompactBookFooterShowClock(showClock: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPACT_BOOK_FOOTER_SHOW_CLOCK, showClock).apply()
+        _compactBookFooterShowClockFlow.value = showClock
     }
 
     override fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean) {
@@ -1173,6 +1185,7 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_FOOTER_METRIC_MODE_FEED = "footer_metric_mode_feed"
         private const val KEY_FOOTER_METRIC_MODE_LATER = "footer_metric_mode_later"
         private const val KEY_FOOTER_METRIC_MODE_BOOKS = "footer_metric_mode_books"
+        private const val KEY_COMPACT_BOOK_FOOTER_SHOW_CLOCK = "compact_book_footer_show_clock"
         private const val KEY_READER_PAGINATION_FEED = "reader_pagination_feed"
         private const val KEY_READER_PAGINATION_LATER = "reader_pagination_later"
         private const val KEY_READER_PAGINATION_BOOKS = "reader_pagination_books"

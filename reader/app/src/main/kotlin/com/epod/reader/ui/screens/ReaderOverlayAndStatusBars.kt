@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -747,6 +749,15 @@ internal fun ReaderBottomProgressBar(
     }
 }
 
+internal const val READER_FOOTER_WIDE_CENTER_CHAPTER_THRESHOLD_DP = 480
+
+internal fun shouldUseCompactBookFooter(
+    isBook: Boolean,
+    stripWidthDp: Float,
+): Boolean = isBook &&
+    stripWidthDp.isFinite() &&
+    stripWidthDp < READER_FOOTER_WIDE_CENTER_CHAPTER_THRESHOLD_DP
+
 @Composable
 internal fun ReaderBottomStatusStrip(
     doc: ReaderDocumentEntity?,
@@ -760,6 +771,8 @@ internal fun ReaderBottomStatusStrip(
     dualPane: Boolean = false,
     continuousProgressOverride: Float? = null,
     continuousProgressProvider: (() -> Float)? = null,
+    compactBookFooterShowClock: Boolean = false,
+    onToggleCompactBookFooterShowClock: () -> Unit = {},
     onCycleMode: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -807,106 +820,184 @@ internal fun ReaderBottomStatusStrip(
         else -> "Tap to cycle progress and time metrics."
     }
 
-    Layout(
-        content = {
-            BasicText(
-                text = statusClockBatteryLabel,
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            BasicText(
-                text = rightLabel,
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    textAlign = TextAlign.End,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (isBook) {
-                BasicText(
-                    text = chapterTitle,
-                    style = EInkTypography.caption.copy(
-                        color = colors.inkSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        textAlign = TextAlign.Center,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 28.dp)
-            .background(colors.background)
-            .eInkClickable(
-                contentDescription = "Reading progress: $rightLabel. $cycleHint",
-                onClick = onCycleMode,
-            )
-            .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 4.dp),
-    ) { measurables, constraints ->
-        val layoutWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
-        val gapPx = 8.dp.roundToPx()
-        val (leftMaxPx, rightCapPx) = computeStatusStripSideMaxWidthsPx(
-            totalWidthPx = layoutWidth,
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val useCompactBookFooter = shouldUseCompactBookFooter(
             isBook = isBook,
-            minLeftPx = 72.dp.roundToPx(),
-            minRightPx = if (isBook) 96.dp.roundToPx() else 120.dp.roundToPx(),
+            stripWidthDp = maxWidth.value,
         )
-        val leftPlaceable = measurables[0].measure(
-            Constraints(maxWidth = leftMaxPx, maxHeight = constraints.maxHeight),
-        )
-        val effectiveRightMaxPx = rightCapPx.coerceAtMost(
-            (layoutWidth - leftPlaceable.width - gapPx).coerceAtLeast(0),
-        )
-        val rightPlaceable = measurables[1].measure(
-            Constraints(maxWidth = effectiveRightMaxPx, maxHeight = constraints.maxHeight),
-        )
-        val centerPlaceable = measurables.getOrNull(2)?.let { centerMeasurable ->
-            val centerMaxPx = computeCenteredStatusStripSlotWidthPx(
-                totalWidthPx = layoutWidth,
-                leftWidthPx = leftPlaceable.width,
-                rightWidthPx = rightPlaceable.width,
-                gapPx = gapPx,
-            )
-            centerMeasurable.measure(
-                Constraints(maxWidth = centerMaxPx, maxHeight = constraints.maxHeight),
-            )
-        }
-        val layoutHeight = maxOf(
-            constraints.minHeight,
-            leftPlaceable.height,
-            rightPlaceable.height,
-            centerPlaceable?.height ?: 0,
-        )
-        layout(layoutWidth, layoutHeight) {
-            leftPlaceable.placeRelative(
-                x = 0,
-                y = (layoutHeight - leftPlaceable.height) / 2,
-            )
-            centerPlaceable?.let { center ->
-                if (center.width > 0) {
-                    center.placeRelative(
-                        x = (layoutWidth - center.width) / 2,
-                        y = (layoutHeight - center.height) / 2,
+        if (useCompactBookFooter && chapterTitle.isNotBlank()) {
+            val innerWidthDp = (maxWidth - (12.dp + horizontalCutoutInset) * 2).coerceAtLeast(0.dp)
+            val maxRightDp = (maxWidth * 0.46f)
+                .coerceAtLeast(96.dp)
+                .coerceAtMost(maxWidth * 0.55f)
+                .coerceAtMost((innerWidthDp * 0.55f).coerceAtLeast(0.dp))
+            val leftText = if (compactBookFooterShowClock) statusClockBatteryLabel else chapterTitle
+            val leftDescription = if (compactBookFooterShowClock) {
+                "$statusClockBatteryLabel. Tap to show chapter title."
+            } else {
+                "Chapter: $chapterTitle. Tap to show time and battery."
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .padding(horizontal = 12.dp + horizontalCutoutInset),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 28.dp)
+                        .eInkClickable(
+                            contentDescription = leftDescription,
+                            onClick = onToggleCompactBookFooterShowClock,
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicText(
+                        text = leftText,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            textAlign = TextAlign.Start,
+                            fontFeatureSettings = if (compactBookFooterShowClock) "tnum" else null,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = maxRightDp)
+                        .defaultMinSize(minHeight = 28.dp)
+                        .eInkClickable(
+                            contentDescription = "Reading progress: $rightLabel. $cycleHint",
+                            onClick = onCycleMode,
+                        )
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    BasicText(
+                        text = rightLabel,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            textAlign = TextAlign.End,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            rightPlaceable.placeRelative(
-                x = (layoutWidth - rightPlaceable.width).coerceAtLeast(0),
-                y = (layoutHeight - rightPlaceable.height) / 2,
-            )
+        } else {
+            val showCenterChapter = isBook && !useCompactBookFooter && chapterTitle.isNotBlank()
+            Layout(
+                content = {
+                    BasicText(
+                        text = statusClockBatteryLabel,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BasicText(
+                        text = rightLabel,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            textAlign = TextAlign.End,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showCenterChapter) {
+                        BasicText(
+                            text = chapterTitle,
+                            style = EInkTypography.caption.copy(
+                                color = colors.inkSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                textAlign = TextAlign.Center,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 28.dp)
+                    .background(colors.background)
+                    .eInkClickable(
+                        contentDescription = "Reading progress: $rightLabel. $cycleHint",
+                        onClick = onCycleMode,
+                    )
+                    .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 4.dp),
+            ) { measurables, constraints ->
+                val layoutWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+                val gapPx = 8.dp.roundToPx()
+                val (leftMaxPx, rightCapPx) = computeStatusStripSideMaxWidthsPx(
+                    totalWidthPx = layoutWidth,
+                    isBook = showCenterChapter,
+                    minLeftPx = 72.dp.roundToPx(),
+                    minRightPx = if (showCenterChapter) 96.dp.roundToPx() else 120.dp.roundToPx(),
+                )
+                val leftPlaceable = measurables[0].measure(
+                    Constraints(maxWidth = leftMaxPx, maxHeight = constraints.maxHeight),
+                )
+                val effectiveRightMaxPx = rightCapPx.coerceAtMost(
+                    (layoutWidth - leftPlaceable.width - gapPx).coerceAtLeast(0),
+                )
+                val rightPlaceable = measurables[1].measure(
+                    Constraints(maxWidth = effectiveRightMaxPx, maxHeight = constraints.maxHeight),
+                )
+                val centerPlaceable = measurables.getOrNull(2)?.let { centerMeasurable ->
+                    val centerMaxPx = computeCenteredStatusStripSlotWidthPx(
+                        totalWidthPx = layoutWidth,
+                        leftWidthPx = leftPlaceable.width,
+                        rightWidthPx = rightPlaceable.width,
+                        gapPx = gapPx,
+                    )
+                    centerMeasurable.measure(
+                        Constraints(maxWidth = centerMaxPx, maxHeight = constraints.maxHeight),
+                    )
+                }
+                val layoutHeight = maxOf(
+                    constraints.minHeight,
+                    leftPlaceable.height,
+                    rightPlaceable.height,
+                    centerPlaceable?.height ?: 0,
+                )
+                layout(layoutWidth, layoutHeight) {
+                    leftPlaceable.placeRelative(
+                        x = 0,
+                        y = (layoutHeight - leftPlaceable.height) / 2,
+                    )
+                    centerPlaceable?.let { center ->
+                        if (center.width > 0) {
+                            center.placeRelative(
+                                x = (layoutWidth - center.width) / 2,
+                                y = (layoutHeight - center.height) / 2,
+                            )
+                        }
+                    }
+                    rightPlaceable.placeRelative(
+                        x = (layoutWidth - rightPlaceable.width).coerceAtLeast(0),
+                        y = (layoutHeight - rightPlaceable.height) / 2,
+                    )
+                }
+            }
         }
     }
 }

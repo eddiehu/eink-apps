@@ -1046,4 +1046,26 @@ class AppPreferencesFormattingTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun compactBookFooterShowClock_defaultsFalsePersistsAcrossInstancesAndSurvivesResetSyncState() {
+        val rawPrefs = EphemeralMemorySharedPreferences()
+        val first = SharedPrefsAppPreferences(rawPrefs)
+
+        assertFalse(first.compactBookFooterShowClockFlow.value)
+
+        first.setCompactBookFooterShowClock(true)
+        assertTrue(first.compactBookFooterShowClockFlow.value)
+        assertTrue(rawPrefs.getBoolean("compact_book_footer_show_clock", false))
+
+        val second = SharedPrefsAppPreferences(rawPrefs)
+        assertTrue(second.compactBookFooterShowClockFlow.value)
+
+        second.resetSyncState()
+        assertTrue(second.compactBookFooterShowClockFlow.value)
+
+        second.setCompactBookFooterShowClock(false)
+        assertFalse(second.compactBookFooterShowClockFlow.value)
+        assertFalse(SharedPrefsAppPreferences(rawPrefs).compactBookFooterShowClockFlow.value)
+    }
 }

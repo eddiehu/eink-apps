@@ -51,12 +51,14 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
+import com.epod.reader.ui.screens.ReaderBottomStatusStrip
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderImageAltBox
 import com.epod.reader.ui.screens.ReaderScreen
@@ -533,5 +535,320 @@ class ReaderUiInteractionTest {
         }
         composeRule.waitForIdle()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact book shows chapter on left, hides clock, and routes left vs right taps`() {
+        val book = ReaderDocumentEntity(
+            id = "book_compact",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Moby-Dick",
+        )
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 1,
+                    items = emptyList(),
+                    startCharOffset = 1000,
+                    endCharOffset = 2000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = true,
+                ),
+            ),
+            chapterStartPages = listOf(0),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        val chapterNode = composeRule.onNodeWithText("Chapter 1: Loomings")
+        chapterNode.assertIsDisplayed()
+        composeRule.onNodeWithText("9:42 AM · 87%").assertDoesNotExist()
+        val metricNode = composeRule.onNodeWithText("1/2 in book")
+        metricNode.assertIsDisplayed()
+
+        chapterNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(0, cycleCalls)
+
+        metricNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(1, cycleCalls)
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact book with showClock true displays clock on left and routes taps`() {
+        val book = ReaderDocumentEntity(
+            id = "book_compact_clock",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Moby-Dick",
+        )
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 1,
+                    items = emptyList(),
+                    startCharOffset = 1000,
+                    endCharOffset = 2000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = true,
+                ),
+            ),
+            chapterStartPages = listOf(0),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = true,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        val clockNode = composeRule.onNodeWithText("9:42 AM · 87%")
+        clockNode.assertIsDisplayed()
+        composeRule.onNodeWithText("Chapter 1: Loomings").assertDoesNotExist()
+        val metricNode = composeRule.onNodeWithText("1/2 in book")
+        metricNode.assertIsDisplayed()
+
+        clockNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(0, cycleCalls)
+
+        metricNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(1, cycleCalls)
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact book with blank chapter falls back to clock and full-bar cycle tap`() {
+        val book = ReaderDocumentEntity(
+            id = "book_cover",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Moby-Dick",
+        )
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = null,
+                    isFinalPage = false,
+                ),
+            ),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("9:42 AM · 87%").assertIsDisplayed().performClick()
+        assertEquals(0, toggleCalls)
+        assertEquals(1, cycleCalls)
+
+        composeRule.onNodeWithText("1/1 in book").assertIsDisplayed().performClick()
+        assertEquals(0, toggleCalls)
+        assertEquals(2, cycleCalls)
+    }
+
+    @Test
+    @Config(qualifiers = "w520dp-h800dp-hdpi")
+    fun `ReaderBottomStatusStrip wide book renders clock, centered chapter, and metric with cycle tap`() {
+        val book = ReaderDocumentEntity(
+            id = "book_wide",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Moby-Dick",
+        )
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 1,
+                    items = emptyList(),
+                    startCharOffset = 1000,
+                    endCharOffset = 2000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings",
+                    isFinalPage = true,
+                ),
+            ),
+            chapterStartPages = listOf(0),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        val clockNode = composeRule.onNodeWithText("9:42 AM · 87%", useUnmergedTree = true)
+        val chapterNode = composeRule.onNodeWithText("Chapter 1: Loomings", useUnmergedTree = true)
+        val metricNode = composeRule.onNodeWithText("1/2 in book", useUnmergedTree = true)
+
+        clockNode.assertIsDisplayed()
+        chapterNode.assertIsDisplayed()
+        metricNode.assertIsDisplayed()
+
+        val clockBounds = clockNode.getUnclippedBoundsInRoot()
+        val chapterBounds = chapterNode.getUnclippedBoundsInRoot()
+        val metricBounds = metricNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected chapter after clock", chapterBounds.left >= clockBounds.right)
+        assertTrue("Expected metric after chapter", metricBounds.left >= chapterBounds.right)
+
+        composeRule.onNodeWithText("Chapter 1: Loomings").performClick()
+        assertEquals(0, toggleCalls)
+        assertEquals(1, cycleCalls)
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact article preserves clock and metric layout`() {
+        val article = ReaderDocumentEntity(
+            id = "article_compact",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Sample Article",
+        )
+        val paginated = PaginatedDocument(
+            docId = article.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Ignored Chapter",
+                    isFinalPage = false,
+                ),
+                RenderedPage(
+                    pageIndex = 1,
+                    items = emptyList(),
+                    startCharOffset = 1000,
+                    endCharOffset = 2000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Ignored Chapter",
+                    isFinalPage = true,
+                ),
+            ),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = article,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("9:42 AM · 87%").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Ignored Chapter").assertDoesNotExist()
+        composeRule.onNodeWithText("page 1 / 2 · 0%").assertIsDisplayed()
+        assertEquals(0, toggleCalls)
+        assertEquals(1, cycleCalls)
     }
 }

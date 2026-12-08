@@ -195,6 +195,7 @@ class ReaderViewModel(
                 selectedTab = initialTab,
                 modes = preferences.footerMetricModesFlow.value,
             ),
+            compactBookFooterShowClock = preferences.compactBookFooterShowClockFlow.value,
             readerPaginationEnabled = appearanceCoordinator.resolveReaderPaginationEnabled(
                 activeDoc = null,
                 selectedTab = initialTab,
@@ -791,6 +792,11 @@ class ReaderViewModel(
 
     fun cycleFooterMetricMode() {
         appearanceCoordinator.cycleFooterMetricMode(_uiState.value)
+        _uiState.update { it.withResolvedReaderModes() }
+    }
+
+    fun toggleCompactBookFooterShowClock() {
+        appearanceCoordinator.toggleCompactBookFooterShowClock(_uiState.value)
         _uiState.update { it.withResolvedReaderModes() }
     }
 

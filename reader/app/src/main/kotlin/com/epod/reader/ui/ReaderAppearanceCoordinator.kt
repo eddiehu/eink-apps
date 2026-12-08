@@ -162,13 +162,15 @@ internal class ReaderAppearanceCoordinator(
             combine(
                 preferences.muditaDisplayModeFlow,
                 preferences.readerMuditaDisplayModeFlow,
-            ) { appDisplayMode, readerDisplayMode ->
-                appDisplayMode to readerDisplayMode
-            }.collect { (appDisplayMode, readerDisplayMode) ->
+                preferences.compactBookFooterShowClockFlow,
+            ) { appDisplayMode, readerDisplayMode, compactBookFooterShowClock ->
+                Triple(appDisplayMode, readerDisplayMode, compactBookFooterShowClock)
+            }.collect { (appDisplayMode, readerDisplayMode, compactBookFooterShowClock) ->
                 updateState { cur ->
                     cur.copy(
                         muditaDisplayMode = appDisplayMode,
                         readerMuditaDisplayMode = readerDisplayMode,
+                        compactBookFooterShowClock = compactBookFooterShowClock,
                     )
                 }
             }
@@ -251,6 +253,7 @@ internal class ReaderAppearanceCoordinator(
                 selectedTab = state.selectedTab,
                 modes = footerModes,
             ),
+            compactBookFooterShowClock = preferences.compactBookFooterShowClockFlow.value,
             readerPaginationEnabled = resolveReaderPaginationEnabled(
                 activeDoc = state.activeDoc,
                 selectedTab = state.selectedTab,
@@ -332,6 +335,10 @@ internal class ReaderAppearanceCoordinator(
             isPaginated = state.isEffectiveReaderPaginated,
         )
         preferences.setFooterMetricMode(itemType, next)
+    }
+
+    fun toggleCompactBookFooterShowClock(state: ReaderUiState) {
+        preferences.setCompactBookFooterShowClock(!state.compactBookFooterShowClock)
     }
 
     fun setReaderPaginationEnabled(state: ReaderUiState, enabled: Boolean) {

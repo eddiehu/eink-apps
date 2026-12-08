@@ -204,6 +204,7 @@ data class ReaderUiState(
     val formatting: ReaderFormatting = ReaderFormatting(),
     val hasActiveBookStyleOverride: Boolean = false,
     val footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    val compactBookFooterShowClock: Boolean = false,
     val readerPaginationEnabled: Boolean = false,
     val readingCharsPerMinuteByTab: Map<HomeTabKey, Float> =
         HomeTabKey.entries.associateWith { ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE },

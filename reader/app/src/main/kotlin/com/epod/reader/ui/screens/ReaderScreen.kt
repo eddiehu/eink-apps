@@ -112,6 +112,7 @@ fun ReaderScreen(
     currentPage: Int,
     formatting: ReaderFormatting,
     footerMetricMode: ReaderFooterMetricMode,
+    compactBookFooterShowClock: Boolean = false,
     readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
     nightModeSetting: NightModeSetting,
     nonEInkMode: Boolean = false,
@@ -200,6 +201,7 @@ fun ReaderScreen(
     onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
     onResetPublisherStyles: () -> Unit = {},
     onCycleFooterMetricMode: () -> Unit,
+    onToggleCompactBookFooterShowClock: () -> Unit = {},
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File? = { _, _, _ -> null },
@@ -1337,6 +1339,8 @@ fun ReaderScreen(
                 isPaginated = isPaginated,
                 dualPane = effectiveDualPane,
                 continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
+                compactBookFooterShowClock = compactBookFooterShowClock,
+                onToggleCompactBookFooterShowClock = onToggleCompactBookFooterShowClock,
                 onCycleMode = onCycleFooterMetricMode,
             )
                     }

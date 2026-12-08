@@ -147,6 +147,7 @@ class InMemoryAppPreferences(
     formattingByBucket: Map<DisplayConfigBucket, ReaderFormatting> = emptyMap(),
     footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode> = emptyMap(),
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+    compactBookFooterShowClock: Boolean = false,
     readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
@@ -213,6 +214,7 @@ class InMemoryAppPreferences(
                 .normalized(isBook = tab == HomeTabKey.BOOKS)
         },
     )
+    private val _compactBookFooterShowClockFlow = MutableStateFlow(compactBookFooterShowClock)
     private val _readerPaginationEnabledFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab -> readerPaginationEnabled[tab] ?: false },
     )
@@ -275,6 +277,8 @@ class InMemoryAppPreferences(
         _formattingByBucketFlow.asStateFlow()
     override val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>> =
         _footerMetricModesFlow.asStateFlow()
+    override val compactBookFooterShowClockFlow: StateFlow<Boolean> =
+        _compactBookFooterShowClockFlow.asStateFlow()
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
@@ -410,6 +414,10 @@ class InMemoryAppPreferences(
     override fun setFooterMetricMode(itemType: HomeTabKey, mode: ReaderFooterMetricMode) {
         val normalized = mode.normalized(isBook = itemType == HomeTabKey.BOOKS)
         _footerMetricModesFlow.value = _footerMetricModesFlow.value + (itemType to normalized)
+    }
+
+    override fun setCompactBookFooterShowClock(showClock: Boolean) {
+        _compactBookFooterShowClockFlow.value = showClock
     }
 
     override fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean) {
