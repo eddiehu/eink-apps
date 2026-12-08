@@ -1127,4 +1127,105 @@ class ReadwiseBackendTest {
         assertTrue(backend.asFeedBackend().fetchArticlesHtmlByIds(account, listOf("feed_unseen")).isEmpty())
         assertEquals(beforeReqs, server.requestCount)
     }
+
+    @Test
+    fun `updateProgress guards against stale overwrite, allows backward scrub, skips equal, and handles deleted`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val account = testAccount()
+
+        val t1Ms = com.epod.reader.backends.common.IsoTimestamps.parseEpochMs("2025-05-01T10:00:00Z")
+        val t2Iso = "2025-05-01T11:00:00Z"
+        val t2Ms = com.epod.reader.backends.common.IsoTimestamps.parseEpochMs(t2Iso)
+        val t3Ms = com.epod.reader.backends.common.IsoTimestamps.parseEpochMs("2025-05-01T12:00:00Z")
+
+        // 1. Stale local (0.10 @ T1) vs newer remote (0.25 @ T2 > T1) -> skip PATCH, return RemoteProgressState
+        val req1Methods = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                req1Methods.add(request.method.orEmpty())
+                return if (request.method == "GET") {
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"count":1,"nextPageCursor":null,"results":[{"id":"book_1","url":"https://read.io/b1","reading_progress":0.25,"updated_at":"$t2Iso"}]}""",
+                    )
+                } else {
+                    MockResponse().setResponseCode(200).setBody("""{"id":"book_1"}""")
+                }
+            }
+        }
+        val staleResult = backend.asBooksBackend().updateBookProgress(
+            account = account,
+            remoteDocId = "book_1",
+            progress = 0.10f,
+            localUpdatedAtMs = t1Ms,
+        )
+        assertNotNull(staleResult)
+        assertEquals(0.25f, staleResult!!.readingProgress, 1e-4f)
+        assertEquals(t2Ms, staleResult.remoteUpdatedAtMs)
+        assertEquals(listOf("GET"), req1Methods)
+
+        // 2. Intentional backward scrub (0.10 @ T3) vs older remote (0.25 @ T2 < T3) -> PATCH IS sent
+        val req2Methods = CopyOnWriteArrayList<String>()
+        var patchBody = ""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                req2Methods.add(request.method.orEmpty())
+                return if (request.method == "GET") {
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"count":1,"nextPageCursor":null,"results":[{"id":"book_1","url":"https://read.io/b1","reading_progress":0.25,"updated_at":"$t2Iso"}]}""",
+                    )
+                } else {
+                    patchBody = request.body.readUtf8()
+                    MockResponse().setResponseCode(200).setBody("""{"id":"book_1"}""")
+                }
+            }
+        }
+        val scrubResult = backend.asBooksBackend().updateBookProgress(
+            account = account,
+            remoteDocId = "book_1",
+            progress = 0.10f,
+            localUpdatedAtMs = t3Ms,
+        )
+        assertNull(scrubResult)
+        assertEquals(listOf("GET", "PATCH"), req2Methods)
+        assertTrue("Expected reading_progress 0.1 in PATCH body: $patchBody", patchBody.contains("0.1"))
+
+        // 3. Redundant equal progress (0.25 @ T3) vs remote (0.25 @ T2) -> skip PATCH
+        val req3Methods = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                req3Methods.add(request.method.orEmpty())
+                return MockResponse().setResponseCode(200).setBody(
+                    """{"count":1,"nextPageCursor":null,"results":[{"id":"book_1","url":"https://read.io/b1","reading_progress":0.25,"updated_at":"$t2Iso"}]}""",
+                )
+            }
+        }
+        val equalResult = backend.asLaterBackend().updateProgress(
+            account = account,
+            remoteId = "book_1",
+            progress = 0.25f,
+            localUpdatedAtMs = t3Ms,
+        )
+        assertNull(equalResult)
+        assertEquals(listOf("GET"), req3Methods)
+
+        // 4. Deleted remotely -> skip PATCH
+        val req4Methods = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                req4Methods.add(request.method.orEmpty())
+                return MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+            }
+        }
+        val deletedResult = backend.updateProgress(
+            account = account,
+            remoteId = "book_deleted",
+            progress = 0.40f,
+            localUpdatedAtMs = t3Ms,
+        )
+        assertNull(deletedResult)
+        assertEquals(listOf("GET"), req4Methods)
+    }
 }

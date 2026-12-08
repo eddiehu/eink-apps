@@ -87,6 +87,8 @@ class SyncCoordinator internal constructor(
     private val faviconCacheRepository: FaviconCacheRepository? = null,
     private val prefetchScope: CoroutineScope? = null,
     private val rssCacheConfig: RssOfflineCacheConfig,
+    private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
+    private val onOutboxEmpty: (() -> Unit)? = null,
 ) {
     constructor(
         accountStore: AccountStore,
@@ -107,6 +109,8 @@ class SyncCoordinator internal constructor(
         orphanCleanupScope: CoroutineScope? = null,
         faviconCacheRepository: FaviconCacheRepository? = null,
         prefetchScope: CoroutineScope? = null,
+        onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
+        onOutboxEmpty: (() -> Unit)? = null,
     ) : this(
         accountStore = accountStore,
         backendRegistry = backendRegistry,
@@ -127,6 +131,8 @@ class SyncCoordinator internal constructor(
         faviconCacheRepository = faviconCacheRepository,
         prefetchScope = prefetchScope,
         rssCacheConfig = RssOfflineCacheConfig.DEFAULT,
+        onOutboxPending = onOutboxPending,
+        onOutboxEmpty = onOutboxEmpty,
     )
 
     internal data class SyncAllOutcome(
@@ -203,6 +209,7 @@ class SyncCoordinator internal constructor(
             backendRegistry = backendRegistry,
             tabSyncStateStore = tabSyncStateStore,
             documentDao = documentDao,
+            outboxDao = outboxDao,
             downloadManager = downloadManager,
             artworkRepository = artworkRepository,
             preferences = preferences,
@@ -219,6 +226,8 @@ class SyncCoordinator internal constructor(
                 mutationDelegate.purgeRemoteDeletedDocument(docId, tab, epoch, accId)
             },
             cacheConfig = rssCacheConfig,
+            onOutboxPending = onOutboxPending,
+            onOutboxEmpty = onOutboxEmpty,
         )
     }
 
@@ -277,6 +286,8 @@ class SyncCoordinator internal constructor(
             activeFaviconPrefetchJobs = activeFaviconPrefetchJobs,
             onFeedUnseenConsumed = ::onFeedUnseenConsumed,
             onFeedBackfillInvalidateAndJoin = { backfillDelegate.invalidateFeedBackfillAndJoin() },
+            onOutboxPending = onOutboxPending,
+            onOutboxEmpty = onOutboxEmpty,
         )
     }
 
@@ -1418,6 +1429,14 @@ class SyncCoordinator internal constructor(
 
     suspend fun flushOutbox(): Boolean =
         mutationDelegate.flushOutbox()
+
+    suspend fun hasPendingRetryableOutbox(): Boolean = withContext(ioDispatcher) {
+        val pending = outboxDbMutex.withLock { outboxDao.getAllOrdered() }
+        pending.any { mutation ->
+            val account = accountStore.accountFor(AccountId(mutation.accountId))
+            account != null && !account.needsReauth
+        }
+    }
 
     suspend fun recordReadingProgress(
         docId: String,

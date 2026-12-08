@@ -424,10 +424,55 @@ internal class SyncOutboxProcessor(
                                     item.payloadJson,
                                 )
                                 val clamped = payload.readingProgress.coerceIn(0f, 1f)
-                                when (tab) {
-                                    TabSlot.FEED -> feedBackend?.updateProgress(account, remoteId, clamped)
-                                    TabSlot.LATER -> laterBackend?.updateProgress(account, remoteId, clamped)
-                                    TabSlot.BOOKS -> booksBackend?.updateBookProgress(account, remoteId, clamped)
+                                val newerRemote = when (tab) {
+                                    TabSlot.FEED -> feedBackend?.updateProgress(
+                                        account = account,
+                                        remoteId = remoteId,
+                                        progress = clamped,
+                                        localUpdatedAtMs = item.createdAtMs,
+                                    )
+                                    TabSlot.LATER -> laterBackend?.updateProgress(
+                                        account = account,
+                                        remoteId = remoteId,
+                                        progress = clamped,
+                                        localUpdatedAtMs = item.createdAtMs,
+                                    )
+                                    TabSlot.BOOKS -> booksBackend?.updateBookProgress(
+                                        account = account,
+                                        remoteDocId = remoteId,
+                                        progress = clamped,
+                                        localUpdatedAtMs = item.createdAtMs,
+                                    )
+                                }
+                                if (newerRemote != null) {
+                                    outboxDbMutex.withLock {
+                                        if (isTabValid(tab, callerEpoch, account.id)) {
+                                            val hasNewerProgress = outboxDao.hasNewerMutation(
+                                                tabSlot = tab.name,
+                                                docId = item.docId,
+                                                mutationType = MutationTypes.UPDATE_PROGRESS,
+                                                minId = item.id,
+                                            )
+                                            if (!hasNewerProgress) {
+                                                val local = documentDao.getById(item.docId)
+                                                if (local != null && !local.isDoneBook) {
+                                                    val adoptedProgress = newerRemote.readingProgress
+                                                        .takeIf { it.isFinite() }
+                                                        ?.coerceIn(0f, 1f)
+                                                        ?: local.readingProgress
+                                                    val remoteTs = newerRemote.remoteUpdatedAtMs
+                                                    documentDao.upsert(
+                                                        local.copy(
+                                                            readingProgress = adoptedProgress,
+                                                            remoteUpdatedAtMs = maxOf(local.remoteUpdatedAtMs, remoteTs),
+                                                            lastReadAtMs = maxOf(local.lastReadAtMs, remoteTs),
+                                                            sortTimestampMs = maxOf(local.sortTimestampMs, remoteTs),
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

@@ -26,6 +26,7 @@ internal class SyncCacheAndAutoDownloadHelper(
     private val backendRegistry: BackendRegistry,
     private val tabSyncStateStore: com.epod.reader.backends.auth.TabSyncStateStore,
     private val documentDao: ReaderDocumentDao,
+    private val outboxDao: OutboxDao,
     private val downloadManager: ContentDownloadManager,
     private val artworkRepository: MonochromeArtworkRepository,
     private val preferences: AppPreferences,
@@ -40,6 +41,8 @@ internal class SyncCacheAndAutoDownloadHelper(
     private val updateTabStatus: (TabSlot, (TabSyncStatus) -> TabSyncStatus) -> Unit,
     private val purgeRemoteDeletedDocument: suspend (String, TabSlot, Long, AccountId) -> Unit,
     private val cacheConfig: RssOfflineCacheConfig = RssOfflineCacheConfig.DEFAULT,
+    private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
+    private val onOutboxEmpty: (() -> Unit)? = null,
 ) {
     internal data class InlineHtmlCommitOutcome(
         val committedIds: List<String>,
@@ -739,12 +742,23 @@ internal class SyncCacheAndAutoDownloadHelper(
         accountId: AccountId,
     ): Boolean {
         if (!isTabValid(tab, callerEpoch, accountId)) return false
-        if (!networkMonitor.isOnline || tabSyncMutexes.getValue(tab).isLocked) return true
+        if (!networkMonitor.isOnline) {
+            onOutboxPending?.invoke(0L)
+            return true
+        }
+        if (tabSyncMutexes.getValue(tab).isLocked) return true
+        onOutboxPending?.invoke(OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS)
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
             updateTabStatus(tab) {
                 it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
             }
+        }
+        val remainingEmpty = outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }
+        if (remainingEmpty) {
+            onOutboxEmpty?.invoke()
+        } else if (!outcome.allSucceeded && !outcome.unauthorized) {
+            onOutboxPending?.invoke(0L)
         }
         return outcome.allSucceeded
     }

@@ -32,6 +32,7 @@ import com.epod.reader.data.FeedSyncScheduler
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
+import com.epod.reader.data.OutboxFlushScheduler
 import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReadingPaceTracker
@@ -226,11 +227,18 @@ class AppContainer(context: Context) {
             orphanCleanupScope = appScope,
             faviconCacheRepository = faviconCacheRepository,
             prefetchScope = appScope,
+            onOutboxPending = { minLatencyMs ->
+                OutboxFlushScheduler.schedule(appContext, minLatencyMs = minLatencyMs)
+            },
+            onOutboxEmpty = {
+                OutboxFlushScheduler.cancel(appContext)
+            },
         )
     }
 
     fun cancelBackgroundSync() {
         FeedSyncScheduler.cancel(appContext)
+        OutboxFlushScheduler.cancel(appContext)
     }
 
     internal fun markCoreReadyForTest() {
@@ -298,7 +306,7 @@ class AppContainer(context: Context) {
                         if (snapshot.tabBindings.values.any { it != null }) {
                             FeedSyncScheduler.ensureScheduled(appContext)
                         } else {
-                            FeedSyncScheduler.cancel(appContext)
+                            cancelBackgroundSync()
                         }
                     }
                 }

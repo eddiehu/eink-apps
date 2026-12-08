@@ -1823,7 +1823,7 @@ class CatalogReconcilerAndOutboxTest {
                         title = "Feed Favorite Article",
                         isFavorite = false,
                         readingProgress = 0f,
-                        remoteUpdatedAtMs = now + 5_000L,
+                        remoteUpdatedAtMs = now,
                         opaqueTagsJson = """["tech"]""",
                     ),
                 ),
@@ -2627,6 +2627,135 @@ class CatalogReconcilerAndOutboxTest {
             assertEquals(888_000L, docDao.getById(buildLocalDocId(account, "rw_seen_with_ts"))!!.seenAtMs)
         } finally {
             tempReconcileDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun outboxUpdateProgress_adoptsNewerRemoteProgressAndReconcilerYieldsStalePendingProgress() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("progress_conflict_guard_test").toFile()
+        try {
+            val t1 = 1_760_000_000_000L
+            val t2 = t1 + 3_600_000L
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val book = ReaderDocumentEntity(
+                id = "book_commute",
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = acc.id.value,
+                remoteId = "book_commute",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = BookStatus.READING.mcpShelf,
+                title = "Commute Book",
+                readingProgress = 0.10f,
+                lastReadAtMs = t1,
+                remoteUpdatedAtMs = t1,
+                sortTimestampMs = t1,
+            )
+            val article = ReaderDocumentEntity(
+                id = "art_commute",
+                tabSlot = TabSlot.LATER.name,
+                accountId = acc.id.value,
+                remoteId = "art_commute",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Commute Article",
+                readingProgress = 0.10f,
+                lastReadAtMs = t1,
+                remoteUpdatedAtMs = t1,
+                sortTimestampMs = t1,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(book, article))
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 1L,
+                    tabSlot = TabSlot.BOOKS.name,
+                    accountId = acc.id.value,
+                    docId = book.id,
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.10}""",
+                    createdAtMs = t1,
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 2L,
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = article.id,
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.10}""",
+                    createdAtMs = t1,
+                ),
+            )
+
+            // 1. CatalogReconciler yields stale pending UPDATE_PROGRESS (T1) when remote is newer (T2 > T1)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                nowMs = { t2 },
+            )
+            val reconciler = CatalogReconciler(harness.downloadManager, nowMs = { t2 })
+            reconciler.reconcileBooks(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                account = acc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(
+                        testNormalizedBook(
+                            remoteDocId = "book_commute",
+                            shelf = NormalizedBookShelf.CURRENTLY_READING,
+                            readingProgress = 0.25f,
+                            remoteUpdatedAtMs = t2,
+                        ),
+                    ),
+                ),
+            )
+            assertEquals(0.25f, docDao.getById(book.id)!!.readingProgress, 1e-4f)
+
+            reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                tabSlot = TabSlot.LATER,
+                account = acc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(
+                        testNormalizedDocument(
+                            remoteId = "art_commute",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            readingProgress = 0.35f,
+                            remoteUpdatedAtMs = t2,
+                        ),
+                    ),
+                ),
+                feedCutoffMs = 0L,
+            )
+            assertEquals(0.35f, docDao.getById(article.id)!!.readingProgress, 1e-4f)
+
+            // 2. Outbox flush adopts newer RemoteProgressState returned by backend and deletes outbox row
+            docDao.upsert(book) // reset local back to 0.10 @ T1
+            var capturedLocalTs = -1L
+            harness.booksBackend.updateProgressHandler = { _, _, localUpdatedAtMs ->
+                capturedLocalTs = localUpdatedAtMs
+                com.epod.reader.backends.model.RemoteProgressState(
+                    readingProgress = 0.25f,
+                    remoteUpdatedAtMs = t2,
+                )
+            }
+            assertTrue(harness.syncCoordinator.flushOutboxForTab(TabSlot.BOOKS))
+            assertEquals(t1, capturedLocalTs)
+            val adopted = docDao.getById(book.id)!!
+            assertEquals(0.25f, adopted.readingProgress, 1e-4f)
+            assertEquals(t2, adopted.remoteUpdatedAtMs)
+            assertEquals(t2, adopted.lastReadAtMs)
+            assertEquals(t2, adopted.sortTimestampMs)
+            assertTrue(outboxDao.getOrderedForTab(TabSlot.BOOKS.name).isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

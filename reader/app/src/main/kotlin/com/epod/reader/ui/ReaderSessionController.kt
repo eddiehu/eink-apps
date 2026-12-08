@@ -35,6 +35,7 @@ internal class ReaderSessionController(
 
     private var progressPersistJob: Job? = null
     private var lockedSessionSplitJob: Job? = null
+    private var dirtyProgressDocId: String? = null
 
     fun recoverStartupSessionIfLoggedIn(isLoggedIn: Boolean) {
         if (!isLoggedIn || !supportsReadingSessions()) return
@@ -65,14 +66,19 @@ internal class ReaderSessionController(
         wasInDocumentSession: Boolean,
         previousAnchoredProgress: Float,
     ) {
+        val hadDirtyPrev = previousDoc != null &&
+            previousDoc.id != doc.id &&
+            wasInDocumentSession &&
+            (dirtyProgressDocId == previousDoc.id || progressPersistJob?.isActive == true)
         cancelLockedSessionSplitTimer()
         cancelProgressPersistJob()
+        dirtyProgressDocId = null
         readingPaceTracker.clearSession()
 
-        if (previousDoc != null && previousDoc.id != doc.id && wasInDocumentSession) {
-            scope.launch {
+        if (hadDirtyPrev) {
+            (appScope ?: scope).launch {
                 syncCoordinator.recordReadingProgress(
-                    docId = previousDoc.id,
+                    docId = previousDoc!!.id,
                     progress = previousAnchoredProgress,
                     enqueueSync = !previousDoc.isDoneBook,
                 )
@@ -183,11 +189,14 @@ internal class ReaderSessionController(
             }
         }
 
-        progressPersistJob?.cancel()
-        val docId = doc.id
-        progressPersistJob = scope.launch {
-            delay(progressPersistDebounceMs)
-            syncCoordinator.recordReadingProgress(docId, newProgress, enqueueSync = false)
+        if (clampedPage != previousPage) {
+            dirtyProgressDocId = doc.id
+            progressPersistJob?.cancel()
+            val docId = doc.id
+            progressPersistJob = scope.launch {
+                delay(progressPersistDebounceMs)
+                syncCoordinator.recordReadingProgress(docId, newProgress, enqueueSync = false)
+            }
         }
         return paceUpdated
     }
@@ -271,6 +280,7 @@ internal class ReaderSessionController(
     fun onBackgroundStop(state: ReaderUiState): Boolean {
         isAppInForeground = false
         readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+        val hadPendingProgress = progressPersistJob?.isActive == true
         cancelProgressPersistJob()
 
         val doc = state.activeDoc
@@ -284,11 +294,18 @@ internal class ReaderSessionController(
             }
             null
         }
-        if (state.route.isDocumentSessionRoute() && doc != null) {
+        val inDocSession = state.route.isDocumentSessionRoute() && doc != null
+        val hadDirtyProgress = inDocSession && (dirtyProgressDocId == doc!!.id || hadPendingProgress)
+        if (hadDirtyProgress) {
+            dirtyProgressDocId = null
+        }
+        val shouldSyncProgress = hadDirtyProgress && !doc!!.isDoneBook
+        if (hadDirtyProgress || closedSession != null) {
             val progress = state.anchoredProgress
-            val shouldSyncProgress = !doc.isDoneBook
-            scope.launch {
-                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = shouldSyncProgress)
+            (appScope ?: scope).launch {
+                if (hadDirtyProgress) {
+                    syncCoordinator.recordReadingProgress(doc!!.id, progress, enqueueSync = shouldSyncProgress)
+                }
                 if (closedSession != null) {
                     syncCoordinator.recordCompletedSession(closedSession)
                 }
@@ -297,22 +314,20 @@ internal class ReaderSessionController(
                 }
             }
             return shouldSyncProgress || closedSession != null
-        } else if (closedSession != null) {
-            scope.launch {
-                syncCoordinator.recordCompletedSession(closedSession)
-                syncCoordinator.flushOutbox()
-            }
-            return true
         }
         return false
     }
 
     fun closeDocumentSessionAndFlush(doc: ReaderDocumentEntity?, progress: Float) {
+        val hadDirtyProgress = doc != null &&
+            (dirtyProgressDocId == doc.id || progressPersistJob?.isActive == true)
+        dirtyProgressDocId = null
         val closedSession = sessionTracker.closeSession(progress)
-        val shouldSyncProgress = doc != null && !doc.isDoneBook
-        scope.launch {
-            if (doc != null) {
-                syncCoordinator.recordReadingProgress(doc.id, progress, enqueueSync = shouldSyncProgress)
+        val shouldSyncProgress = hadDirtyProgress && !doc!!.isDoneBook
+        if (!hadDirtyProgress && closedSession == null) return
+        (appScope ?: scope).launch {
+            if (hadDirtyProgress) {
+                syncCoordinator.recordReadingProgress(doc!!.id, progress, enqueueSync = shouldSyncProgress)
             }
             if (closedSession != null) {
                 syncCoordinator.recordCompletedSession(closedSession)
@@ -337,13 +352,15 @@ internal class ReaderSessionController(
         val hadPendingProgress = progressPersistJob?.isActive == true
         cancelTimersAndPace()
         val activeDoc = state.activeDoc?.takeIf { state.route.isDocumentSessionRoute() }
+        val hadDirtyProgress = activeDoc != null && (dirtyProgressDocId == activeDoc.id || hadPendingProgress)
+        dirtyProgressDocId = null
         val progress = state.anchoredProgress
         val closed = sessionTracker.closeSession(progress)
-        if (closed != null || (activeDoc != null && hadPendingProgress)) {
+        if (closed != null || hadDirtyProgress) {
             appScope?.launch {
-                if (activeDoc != null) {
+                if (hadDirtyProgress) {
                     syncCoordinator.recordReadingProgress(
-                        activeDoc.id,
+                        activeDoc!!.id,
                         progress,
                         enqueueSync = !activeDoc.isDoneBook,
                     )
@@ -351,6 +368,7 @@ internal class ReaderSessionController(
                 if (closed != null) {
                     syncCoordinator.recordCompletedSession(closed)
                 }
+                syncCoordinator.flushOutbox()
             }
         }
     }

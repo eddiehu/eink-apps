@@ -16,6 +16,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -64,7 +65,8 @@ interface FeedBackend {
         account: AccountRecord,
         remoteId: String,
         progress: Float,
-    ) = Unit
+        localUpdatedAtMs: Long = 0L,
+    ): RemoteProgressState? = null
 
     suspend fun fetchArticleHtml(
         account: AccountRecord,
@@ -136,7 +138,8 @@ interface LaterBackend {
         account: AccountRecord,
         remoteId: String,
         progress: Float,
-    ) = Unit
+        localUpdatedAtMs: Long = 0L,
+    ): RemoteProgressState? = null
 
     suspend fun fetchArticleHtml(
         account: AccountRecord,
@@ -197,7 +200,8 @@ interface BooksBackend {
         account: AccountRecord,
         remoteDocId: String,
         progress: Float,
-    )
+        localUpdatedAtMs: Long = 0L,
+    ): RemoteProgressState?
 
     suspend fun setFavorite(
         account: AccountRecord,

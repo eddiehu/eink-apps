@@ -18,6 +18,7 @@ import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -88,7 +89,8 @@ internal class ReadwiseBackend(
             account: AccountRecord,
             remoteId: String,
             progress: Float,
-        ) = this@ReadwiseBackend.updateProgress(account, remoteId, progress)
+            localUpdatedAtMs: Long,
+        ): RemoteProgressState? = this@ReadwiseBackend.updateProgress(account, remoteId, progress, localUpdatedAtMs)
 
         override suspend fun fetchArticleHtml(
             account: AccountRecord,
@@ -158,7 +160,8 @@ internal class ReadwiseBackend(
             account: AccountRecord,
             remoteId: String,
             progress: Float,
-        ) = this@ReadwiseBackend.updateProgress(account, remoteId, progress)
+            localUpdatedAtMs: Long,
+        ): RemoteProgressState? = this@ReadwiseBackend.updateProgress(account, remoteId, progress, localUpdatedAtMs)
 
         override suspend fun fetchArticleHtml(
             account: AccountRecord,
@@ -225,7 +228,9 @@ internal class ReadwiseBackend(
             account: AccountRecord,
             remoteDocId: String,
             progress: Float,
-        ) = this@ReadwiseBackend.updateBookProgress(account, remoteDocId, progress)
+            localUpdatedAtMs: Long,
+        ): RemoteProgressState? =
+            this@ReadwiseBackend.updateBookProgress(account, remoteDocId, progress, localUpdatedAtMs)
 
         override suspend fun setFavorite(
             account: AccountRecord,
@@ -719,12 +724,37 @@ internal class ReadwiseBackend(
         account: AccountRecord,
         remoteId: String,
         progress: Float,
-    ) {
+        localUpdatedAtMs: Long = 0L,
+    ): RemoteProgressState? {
+        val clampedProgress = progress.coerceIn(0f, 1f)
+        if (localUpdatedAtMs > 0L) {
+            val remoteDoc = apiClient.fetchDocumentById(
+                account = account,
+                docId = remoteId,
+                withHtmlContent = false,
+                withRawSourceUrl = false,
+            ) ?: return null
+            val remoteUpdatedMs = IsoTimestamps.parseEpochMs(remoteDoc.updatedAt)
+            val remoteProgress = remoteDoc.readingProgress
+                .takeIf { it.isFinite() }
+                ?.coerceIn(0f, 1f)
+                ?: 0f
+            if (remoteUpdatedMs > 0L && remoteUpdatedMs > localUpdatedAtMs) {
+                return RemoteProgressState(
+                    readingProgress = remoteProgress,
+                    remoteUpdatedAtMs = remoteUpdatedMs,
+                )
+            }
+            if (kotlin.math.abs(remoteProgress - clampedProgress) < PROGRESS_EQUALITY_EPSILON) {
+                return null
+            }
+        }
         apiClient.updateDocument(
             account = account,
             docId = remoteId,
-            readingProgress = progress.coerceIn(0f, 1f),
+            readingProgress = clampedProgress,
         )
+        return null
     }
 
     suspend fun fetchArticleHtml(
@@ -845,9 +875,8 @@ internal class ReadwiseBackend(
         account: AccountRecord,
         remoteDocId: String,
         progress: Float,
-    ) {
-        updateProgress(account, remoteDocId, progress)
-    }
+        localUpdatedAtMs: Long = 0L,
+    ): RemoteProgressState? = updateProgress(account, remoteDocId, progress, localUpdatedAtMs)
 
     suspend fun recordReadingSession(
         account: AccountRecord,
@@ -1358,6 +1387,8 @@ internal class ReadwiseBackend(
             if (na.isEmpty() || nb.isEmpty()) return true
             return na == nb || na.contains(nb) || nb.contains(na)
         }
+
+        private const val PROGRESS_EQUALITY_EPSILON = 1e-4f
 
         val FEED_CAPABILITIES = BackendCapabilities(
             supportsRemoteProgressSync = true,

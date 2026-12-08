@@ -1700,6 +1700,8 @@ internal class TestSyncHarness(
         networkMonitor.networkStateFlow.value.let { it.isConnected && it.isUnmeteredWifi }
     },
     rssCacheConfig: RssOfflineCacheConfig = RssOfflineCacheConfig.DEFAULT,
+    onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
+    onOutboxEmpty: (() -> Unit)? = null,
 ) {
     val filesDir: File = File(tempDir, "files").apply { mkdirs() }
     val cacheDir: File = File(tempDir, "cache").apply { mkdirs() }
@@ -1753,5 +1755,7 @@ internal class TestSyncHarness(
         faviconCacheRepository = faviconCacheRepository,
         prefetchScope = prefetchScope,
         rssCacheConfig = rssCacheConfig,
+        onOutboxPending = onOutboxPending,
+        onOutboxEmpty = onOutboxEmpty,
     )
 }

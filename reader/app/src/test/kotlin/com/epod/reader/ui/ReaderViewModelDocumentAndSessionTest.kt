@@ -3028,4 +3028,103 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertNull(harness.viewModel.uiState.value.activeImageAlt)
     }
+
+    @Test
+    fun noOpOpenCloseAndBackgroundStop_doNotBumpLastReadOrEnqueueProgress_whilePageTurnCheckpointDoes() = runTest(testDispatcher) {
+        val body = (1..20).joinToString("") { pIdx ->
+            val sentences = (1..12).joinToString(" ") { sIdx ->
+                "Chapter paragraph $pIdx sentence $sIdx with enough words to span multiple pages."
+            }
+            "<p>$sentences</p>"
+        }
+        val htmlFile = File(tempDir, "noop_progress_vm.html").apply {
+            writeText("<html><body><h1>Progress Test</h1>$body</body></html>")
+        }
+        val initialTs = 1_760_000_000_000L
+        var now = initialTs + 60_000L
+        val doc = ReaderDocumentEntity(
+            id = "later_noop_prog",
+            tabSlot = TabSlot.LATER.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "later_noop_prog",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Progress Test",
+            readingProgress = 0.10f,
+            lastReadAtMs = initialTs,
+            remoteUpdatedAtMs = initialTs,
+            sortTimestampMs = initialTs,
+            isDownloaded = true,
+            localContentPath = htmlFile.absolutePath,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(doc),
+            laterBackend = FakeLaterBackend(
+                laterDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = doc.id,
+                        tabSlot = TabSlot.LATER,
+                        location = NormalizedArticleLocation.LATER,
+                        title = doc.title,
+                        readingProgress = 0.10f,
+                        remoteUpdatedAtMs = initialTs,
+                    ),
+                ),
+            ),
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        // 1. Open -> background stop WITHOUT turning a page: no DB timestamp bump, no UPDATE_PROGRESS sent
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
+
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        assertEquals(initialTs, harness.documentDao.getById(doc.id)!!.lastReadAtMs)
+        assertTrue(harness.laterBackend.progressUpdates.isEmpty())
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+        // 2. Close to home WITHOUT turning a page: still no DB timestamp bump, no UPDATE_PROGRESS sent
+        harness.viewModel.onForegroundStart()
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertEquals(initialTs, harness.documentDao.getById(doc.id)!!.lastReadAtMs)
+        assertTrue(harness.laterBackend.progressUpdates.isEmpty())
+        assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
+
+        // 3. Re-open, turn page, wait >15s for local checkpoint, then background stop -> enqueues & flushes with checkpoint timestamp
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        val checkpointTs = initialTs + 120_000L
+        now = checkpointTs
+        harness.viewModel.nextReaderPage()
+        // Advance past 15s debounce so local checkpoint writes progress + lastReadAtMs = checkpointTs
+        testScheduler.advanceTimeBy(ReaderSessionController.DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS + 1_000L)
+        testScheduler.runCurrent()
+
+        val afterCheckpoint = harness.documentDao.getById(doc.id)!!
+        assertEquals(checkpointTs, afterCheckpoint.lastReadAtMs)
+        assertTrue(harness.laterBackend.progressUpdates.isEmpty())
+
+        // Later background stop at a later clock time must preserve checkpointTs as createdAtMs
+        var capturedLocalTs = -1L
+        harness.laterBackend.updateProgressHandler = { _, _, localUpdatedAtMs ->
+            capturedLocalTs = localUpdatedAtMs
+            null
+        }
+        now = initialTs + 600_000L
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+
+        assertEquals(1, harness.laterBackend.progressUpdates.size)
+        assertEquals(checkpointTs, capturedLocalTs)
+        assertEquals(checkpointTs, harness.documentDao.getById(doc.id)!!.lastReadAtMs)
+    }
 }

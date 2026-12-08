@@ -1,0 +1,195 @@
+package com.epod.reader.data
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import android.net.NetworkCapabilities
+import com.epod.reader.ReaderApplication
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+internal data class PendingOutboxJobSpec(
+    val jobId: Int,
+    val serviceComponent: String,
+    val isPeriodic: Boolean,
+    val requiresAnyNetwork: Boolean,
+    val isPersisted: Boolean,
+    val minLatencyMillis: Long,
+    val backoffInitialMillis: Long,
+    val backoffPolicy: Int,
+)
+
+internal interface OutboxJobSchedulerOps {
+    fun getPendingJob(jobId: Int): PendingOutboxJobSpec?
+    fun scheduleOneShotJob(spec: PendingOutboxJobSpec): Int
+    fun cancel(jobId: Int)
+}
+
+object OutboxFlushScheduler {
+    const val JOB_ID = 4102
+    const val DEFAULT_SAFETY_LATENCY_MS = 15_000L
+    const val BACKOFF_INITIAL_MS = 30_000L
+
+    fun schedule(context: Context, minLatencyMs: Long = 0L) {
+        runCatching {
+            val appContext = context.applicationContext
+            val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
+            val component = ComponentName(appContext, OutboxFlushJobService::class.java)
+            schedule(
+                serviceComponent = component.flattenToString(),
+                ops = AndroidOutboxJobSchedulerOps(scheduler, component),
+                minLatencyMs = minLatencyMs,
+            )
+        }
+    }
+
+    internal fun schedule(
+        serviceComponent: String,
+        ops: OutboxJobSchedulerOps,
+        minLatencyMs: Long = 0L,
+    ) {
+        val safeLatencyMs = minLatencyMs.coerceAtLeast(0L)
+        val target = PendingOutboxJobSpec(
+            jobId = JOB_ID,
+            serviceComponent = serviceComponent,
+            isPeriodic = false,
+            requiresAnyNetwork = true,
+            isPersisted = true,
+            minLatencyMillis = safeLatencyMs,
+            backoffInitialMillis = BACKOFF_INITIAL_MS,
+            backoffPolicy = JobInfo.BACKOFF_POLICY_EXPONENTIAL,
+        )
+        val existing = ops.getPendingJob(JOB_ID)
+        if (existing != null &&
+            !existing.isPeriodic &&
+            existing.serviceComponent == target.serviceComponent &&
+            existing.requiresAnyNetwork == target.requiresAnyNetwork &&
+            existing.isPersisted == target.isPersisted &&
+            existing.backoffInitialMillis == target.backoffInitialMillis &&
+            existing.backoffPolicy == target.backoffPolicy &&
+            existing.minLatencyMillis <= target.minLatencyMillis
+        ) {
+            return
+        }
+        ops.scheduleOneShotJob(target)
+    }
+
+    fun cancel(context: Context) {
+        runCatching {
+            val appContext = context.applicationContext
+            val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
+            cancel(AndroidOutboxJobSchedulerOps(scheduler, ComponentName(appContext, OutboxFlushJobService::class.java)))
+        }
+    }
+
+    internal fun cancel(ops: OutboxJobSchedulerOps) {
+        ops.cancel(JOB_ID)
+    }
+
+    private class AndroidOutboxJobSchedulerOps(
+        private val scheduler: JobScheduler,
+        private val component: ComponentName,
+    ) : OutboxJobSchedulerOps {
+        override fun getPendingJob(jobId: Int): PendingOutboxJobSpec? {
+            val existing = scheduler.getPendingJob(jobId) ?: return null
+            val hasAnyNet =
+                existing.requiredNetwork?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            return PendingOutboxJobSpec(
+                jobId = existing.id,
+                serviceComponent = existing.service.flattenToString(),
+                isPeriodic = existing.isPeriodic,
+                requiresAnyNetwork = hasAnyNet,
+                isPersisted = existing.isPersisted,
+                minLatencyMillis = existing.minLatencyMillis,
+                backoffInitialMillis = existing.initialBackoffMillis,
+                backoffPolicy = existing.backoffPolicy,
+            )
+        }
+
+        override fun scheduleOneShotJob(spec: PendingOutboxJobSpec): Int {
+            val builder = JobInfo.Builder(spec.jobId, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPersisted(spec.isPersisted)
+                .setBackoffCriteria(spec.backoffInitialMillis, spec.backoffPolicy)
+            if (spec.minLatencyMillis > 0L) {
+                builder.setMinimumLatency(spec.minLatencyMillis)
+            }
+            return scheduler.schedule(builder.build())
+        }
+
+        override fun cancel(jobId: Int) {
+            scheduler.cancel(jobId)
+        }
+    }
+}
+
+class OutboxFlushJobService : JobService() {
+    private var activeFlushJob: Job? = null
+
+    override fun onStartJob(params: JobParameters?): Boolean {
+        val jobParams = params ?: return false
+        val container = (application as? ReaderApplication)?.container ?: return false
+        launchFlushJob(
+            scope = container.appScope,
+            dispatcher = Dispatchers.IO,
+            awaitCoreReady = { container.isCoreReadyFlow.first { it } },
+            hasConfiguredTab = { container.accountStore.hasAnyConfiguredTab() },
+            cancelJob = { OutboxFlushScheduler.cancel(applicationContext) },
+            flushFn = { container.syncCoordinator.flushOutbox() },
+            hasPendingRetryableOutboxFn = { container.syncCoordinator.hasPendingRetryableOutbox() },
+            onFinished = { wantsReschedule ->
+                runCatching { jobFinished(jobParams, wantsReschedule) }
+            },
+        )
+        return true
+    }
+
+    internal fun launchFlushJob(
+        scope: CoroutineScope,
+        dispatcher: CoroutineDispatcher,
+        awaitCoreReady: suspend () -> Unit = {},
+        hasConfiguredTab: () -> Boolean,
+        cancelJob: () -> Unit,
+        flushFn: suspend () -> Boolean,
+        hasPendingRetryableOutboxFn: suspend () -> Boolean,
+        onFinished: (wantsReschedule: Boolean) -> Unit,
+    ): Job {
+        activeFlushJob?.cancel()
+        val job = scope.launch(dispatcher) {
+            var wantsReschedule = false
+            try {
+                awaitCoreReady()
+                if (!hasConfiguredTab()) {
+                    cancelJob()
+                } else {
+                    flushFn()
+                    wantsReschedule = hasPendingRetryableOutboxFn()
+                }
+            } finally {
+                onFinished(wantsReschedule)
+            }
+        }
+        activeFlushJob = job
+        return job
+    }
+
+    override fun onStopJob(params: JobParameters?): Boolean {
+        val wasRunning = activeFlushJob?.isActive == true
+        activeFlushJob?.cancel()
+        activeFlushJob = null
+        return wasRunning
+    }
+
+    override fun onDestroy() {
+        activeFlushJob?.cancel()
+        activeFlushJob = null
+        super.onDestroy()
+    }
+}

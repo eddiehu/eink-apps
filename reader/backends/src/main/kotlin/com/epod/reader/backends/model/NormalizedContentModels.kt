@@ -127,6 +127,11 @@ data class ExtractedArticleContent(
     val freshExtractedContentUrl: String? = null,
 )
 
+data class RemoteProgressState(
+    val readingProgress: Float,
+    val remoteUpdatedAtMs: Long,
+)
+
 data class BulkMutationOutcome(
     val succeededRemoteIds: Set<String> = emptySet(),
     val permanentFailedRemoteIds: Set<String> = emptySet(),

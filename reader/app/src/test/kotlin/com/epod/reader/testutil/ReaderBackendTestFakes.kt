@@ -47,6 +47,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.RemoteProgressState
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -860,12 +861,16 @@ open class FakeFeedBackend(
         return knownOpaqueTagsJson
     }
 
+    var updateProgressHandler: ((remoteId: String, progress: Float, localUpdatedAtMs: Long) -> RemoteProgressState?)? = null
+
     override suspend fun updateProgress(
         account: AccountRecord,
         remoteId: String,
         progress: Float,
-    ) {
+        localUpdatedAtMs: Long,
+    ): RemoteProgressState? {
         progressUpdates.add(remoteId to progress)
+        return updateProgressHandler?.invoke(remoteId, progress, localUpdatedAtMs)
     }
 
     override suspend fun fetchArticleHtml(
@@ -1084,13 +1089,17 @@ open class FakeLaterBackend(
         return knownOpaqueTagsJson
     }
 
+    var updateProgressHandler: ((remoteId: String, progress: Float, localUpdatedAtMs: Long) -> RemoteProgressState?)? = null
+
     override suspend fun updateProgress(
         account: AccountRecord,
         remoteId: String,
         progress: Float,
-    ) {
+        localUpdatedAtMs: Long,
+    ): RemoteProgressState? {
         failMoveOrArchiveException?.let { throw it }
         progressUpdates.add(remoteId to progress)
+        return updateProgressHandler?.invoke(remoteId, progress, localUpdatedAtMs)
     }
 
     override suspend fun fetchArticleHtml(
@@ -1282,13 +1291,17 @@ open class FakeBooksBackend(
         return remoteBookId ?: "${nextBookId++}"
     }
 
+    var updateProgressHandler: ((remoteDocId: String, progress: Float, localUpdatedAtMs: Long) -> RemoteProgressState?)? = null
+
     override suspend fun updateBookProgress(
         account: AccountRecord,
         remoteDocId: String,
         progress: Float,
-    ) {
+        localUpdatedAtMs: Long,
+    ): RemoteProgressState? {
         failUpdateProgressException?.let { throw it }
         progressUpdates.add(remoteDocId to progress)
+        return updateProgressHandler?.invoke(remoteDocId, progress, localUpdatedAtMs)
     }
 
     override suspend fun setFavorite(

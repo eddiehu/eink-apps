@@ -357,13 +357,14 @@ internal class CatalogReconciler(
         }
 
         val remoteUpdatedMs = remote.remoteUpdatedAtMs
-        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes ||
-            MutationTypes.ARCHIVE_ARTICLE in pendingTypes
+        val latestProgressMutation = pending.lastOrNull { it.mutationType == MutationTypes.UPDATE_PROGRESS }
+        val pendingProgressBeatsRemote = latestProgressMutation != null &&
+            (remoteUpdatedMs <= 0L || latestProgressMutation.createdAtMs >= remoteUpdatedMs)
 
         val resolvedProgress = when {
             MutationTypes.ARCHIVE_ARTICLE in pendingTypes -> 1f
             !supportsRemoteProgressSync -> local?.readingProgress ?: 0f
-            hasPendingProgress && local != null -> local.readingProgress
+            pendingProgressBeatsRemote && local != null -> local.readingProgress
             local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> {
                 remote.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
             }
@@ -550,16 +551,17 @@ internal class CatalogReconciler(
             else -> remote.location.toDbLocation()
         }
 
-        val hasPendingProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes || pendingStatus != null
+        val latestProgressMutation = pending.lastOrNull { it.mutationType == MutationTypes.UPDATE_PROGRESS }
+        val pendingProgressBeatsRemote = latestProgressMutation != null &&
+            (remoteUpdatedMs <= 0L || latestProgressMutation.createdAtMs >= remoteUpdatedMs)
+        val hasPendingProgress = pendingProgressBeatsRemote || pendingStatus != null
         val isDnfBook = normalizedBookShelf == BookStatus.DID_NOT_FINISH.mcpShelf
         val isFinishedBook = !isDnfBook && (location == DocumentLocations.ARCHIVE || normalizedBookShelf == BookStatus.FINISHED.mcpShelf)
         val isDoneBook = isFinishedBook || isDnfBook
 
         val remoteProgress = remote.readingProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
-        val latestProgressMutationId = pending
-            .lastOrNull { it.mutationType == MutationTypes.UPDATE_PROGRESS }
-            ?.id ?: Long.MIN_VALUE
-        val hasNewerPendingUpdateProgress = MutationTypes.UPDATE_PROGRESS in pendingTypes &&
+        val latestProgressMutationId = latestProgressMutation?.id ?: Long.MIN_VALUE
+        val hasNewerPendingUpdateProgress = pendingProgressBeatsRemote &&
             latestProgressMutationId > (latestBookMutation?.id ?: Long.MIN_VALUE)
         val resolvedProgress = when {
             pendingStatus == BookStatus.FINISHED -> 1f
@@ -569,11 +571,11 @@ internal class CatalogReconciler(
                 ?: pendingStatusPayload?.targetProgress?.coerceIn(0f, 1f)
                 ?: remoteProgress
             isDnfBook -> when {
-                MutationTypes.UPDATE_PROGRESS in pendingTypes && local != null -> local.readingProgress
+                pendingProgressBeatsRemote && local != null -> local.readingProgress
                 local == null || remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local) -> remoteProgress
                 else -> local.readingProgress
             }
-            isFinishedBook && MutationTypes.UPDATE_PROGRESS !in pendingTypes -> {
+            isFinishedBook && !pendingProgressBeatsRemote -> {
                 if (local != null && local.isFinishedBook && !remoteUpdatedAtBeatsLocal(remoteUpdatedMs, local)) {
                     local.readingProgress
                 } else {

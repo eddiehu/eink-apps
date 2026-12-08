@@ -60,12 +60,26 @@ internal class SyncMutationDelegate(
     private val activeFaviconPrefetchJobs: ConcurrentHashMap<TabSlot, Job> = ConcurrentHashMap(),
     private val onFeedUnseenConsumed: (() -> Unit)? = null,
     private val onFeedBackfillInvalidateAndJoin: (suspend () -> Unit)? = null,
+    private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
+    private val onOutboxEmpty: (() -> Unit)? = null,
 ) {
     suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
         val callerEpoch = tabEpochs.getValue(tab).get()
         val accountId = accountStore.bindingFor(tab) ?: return@withContext false
-        if (!isTabValid(tab, callerEpoch, accountId) || !networkMonitor.isOnline) {
+        if (!isTabValid(tab, callerEpoch, accountId)) {
             return@withContext false
+        }
+        val hasPendingForTab = outboxDbMutex.withLock {
+            outboxDao.getOrderedForTab(tab.name).any { it.accountId == accountId.value }
+        }
+        if (!networkMonitor.isOnline) {
+            if (hasPendingForTab) {
+                onOutboxPending?.invoke(0L)
+            }
+            return@withContext false
+        }
+        if (hasPendingForTab) {
+            onOutboxPending?.invoke(OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS)
         }
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
@@ -77,11 +91,23 @@ internal class SyncMutationDelegate(
         ) {
             updateTabStatus(tab) { it.copy(errorMessage = outcome.lastErrorMessage) }
         }
+        val remainingEmpty = outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }
+        if (remainingEmpty) {
+            onOutboxEmpty?.invoke()
+        } else if (!outcome.allSucceeded && !outcome.unauthorized) {
+            onOutboxPending?.invoke(0L)
+        }
         outcome.allSucceeded
     }
 
     suspend fun flushOutbox(): Boolean = withContext(ioDispatcher) {
-        if (!networkMonitor.isOnline) return@withContext false
+        if (!networkMonitor.isOnline) {
+            val hasPending = outboxDbMutex.withLock { outboxDao.getAllOrdered().isNotEmpty() }
+            if (hasPending) {
+                onOutboxPending?.invoke(0L)
+            }
+            return@withContext false
+        }
         var allOk = true
         for (tab in TabSlot.entries) {
             if (accountStore.bindingFor(tab) != null) {
@@ -89,6 +115,9 @@ internal class SyncMutationDelegate(
                     allOk = false
                 }
             }
+        }
+        if (outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }) {
+            onOutboxEmpty?.invoke()
         }
         allOk
     }
@@ -102,24 +131,36 @@ internal class SyncMutationDelegate(
         val clamped = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: return
         if (cleanId.isEmpty()) return
         withContext(ioDispatcher) {
-            outboxDbMutex.withLock {
-                val existing = documentDao.getById(cleanId) ?: return@withLock
+            val enqueuedSync = outboxDbMutex.withLock {
+                val existing = documentDao.getById(cleanId) ?: return@withLock false
                 val tab = existing.resolvedTabSlot
                 val accountId = AccountId(existing.accountId)
                 val callerEpoch = tabEpochs.getValue(tab).get()
-                if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock
-                val account = accountStore.accountFor(accountId) ?: return@withLock
+                if (!isTabBoundToAccount(tab, callerEpoch, accountId)) return@withLock false
+                val account = accountStore.accountFor(accountId) ?: return@withLock false
                 val supportsProgress = backendRegistry.capabilitiesFor(account, tab)
                     .supportsRemoteProgressSync
 
                 val now = nowMs()
                 val persistedProgress = if (existing.isDnfBook) existing.readingProgress else clamped
-                documentDao.updateLocalProgress(
-                    id = cleanId,
-                    readingProgress = persistedProgress,
-                    lastReadAtMs = now,
-                )
+                val progressChanged = kotlin.math.abs(persistedProgress - existing.readingProgress) >=
+                    PROGRESS_CHANGE_EPSILON
+                if (!progressChanged && !enqueueSync) {
+                    return@withLock false
+                }
+                if (progressChanged) {
+                    documentDao.updateLocalProgress(
+                        id = cleanId,
+                        readingProgress = persistedProgress,
+                        lastReadAtMs = now,
+                    )
+                }
                 if (enqueueSync && supportsProgress && !existing.isDoneBook) {
+                    val mutationTimestampMs = if (progressChanged) {
+                        now
+                    } else {
+                        existing.lastReadAtMs.takeIf { it > 0L } ?: now
+                    }
                     outboxProcessor.enqueueMutationLocked(
                         tabSlot = tab,
                         accountId = accountId,
@@ -130,9 +171,15 @@ internal class SyncMutationDelegate(
                             ProgressMutationPayload.serializer(),
                             ProgressMutationPayload(clamped),
                         ),
-                        createdAtMs = now,
+                        createdAtMs = mutationTimestampMs,
                     )
+                    true
+                } else {
+                    false
                 }
+            }
+            if (enqueuedSync && !networkMonitor.isOnline) {
+                onOutboxPending?.invoke(0L)
             }
         }
     }
@@ -232,6 +279,9 @@ internal class SyncMutationDelegate(
             if (idsMarkedCount > 0) {
                 onFeedUnseenConsumed?.invoke()
             }
+            if (shouldFlush && !networkMonitor.isOnline) {
+                onOutboxPending?.invoke(0L)
+            }
             if (flushImmediately && shouldFlush) {
                 flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
             }
@@ -272,6 +322,9 @@ internal class SyncMutationDelegate(
                     createdAtMs = now,
                 )
                 true
+            }
+            if (updated && !networkMonitor.isOnline) {
+                onOutboxPending?.invoke(0L)
             }
             if (updated && flushImmediately) {
                 flushOutboxIfIdleForTab(TabSlot.FEED, callerEpoch, accountId)
@@ -933,5 +986,9 @@ internal class SyncMutationDelegate(
                 documentDao.getAll()
             }
         }
+    }
+
+    companion object {
+        private const val PROGRESS_CHANGE_EPSILON = 1e-5f
     }
 }
