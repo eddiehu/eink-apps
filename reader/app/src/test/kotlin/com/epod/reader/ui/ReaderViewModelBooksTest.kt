@@ -1591,6 +1591,8 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         harness.viewModel.nextReaderPage() // turn 2
         advanceUntilIdle()
         now += 65_000L
+        harness.viewModel.nextReaderPage() // turn 3
+        advanceUntilIdle()
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
         val totalSessions = harness.outboxDao.getAllOrdered().filter {

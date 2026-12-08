@@ -315,6 +315,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
 
         // Rapid page turns debounce DB writes by 400ms (#17)
         val dbProgressBeforeTurn = harness.documentDao.getById("book_multi")!!.readingProgress
+        clockMs += 60_000L
         harness.viewModel.nextReaderPage()
         advanceTimeBy(200L)
         assertEquals(dbProgressBeforeTurn, harness.documentDao.getById("book_multi")!!.readingProgress, 0.0001f)
@@ -322,13 +323,13 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertTrue(harness.documentDao.getById("book_multi")!!.readingProgress > dbProgressBeforeTurn)
 
-        // Screen-lock ON_STOP after 65s + 2m lock + unlock + 65s read with 2 forward turns -> single 130s session (#2)!
-        clockMs += 65_000L
+        // Screen-lock ON_STOP after 35s + 2m lock + unlock + TOC + 35s read with 2nd forward turn -> single 130s session (60s + 35s banked + 35s)!
+        clockMs += 35_000L
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
         advanceUntilIdle()
         assertTrue(
-            "65s paused read must not be prematurely discarded on screen lock",
+            "Paused read must not be prematurely discarded on screen lock",
             harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION },
         )
 
@@ -338,7 +339,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.onForegroundStart()
         advanceUntilIdle()
 
-        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 65s with second forward turn, close
+        // Open TOC, lock/unlock briefly on Toc route, return to Reader, read 35s with second forward turn, close
         harness.viewModel.openToc()
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
@@ -349,7 +350,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.navigateBack()
         assertEquals(AppRoute.Reader("book_multi"), harness.viewModel.uiState.value.route)
 
-        clockMs += 65_000L
+        clockMs += 35_000L
         harness.viewModel.nextReaderPage()
         advanceUntilIdle()
         harness.viewModel.closeReaderToHome()
@@ -425,7 +426,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             CompletedBookSession.serializer(),
             afterJumpMutations[0].payloadJson,
         )
-        assertEquals(150, ch1Session.durationSeconds)
+        assertEquals(140, ch1Session.durationSeconds)
         assertEquals(0f, ch1Session.startProgress, 0.0001f)
         assertEquals(ch1EndProgress, ch1Session.endProgress, 0.0001f)
 
@@ -853,10 +854,10 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
 
         repeat(2) {
-            advanceTimeBy(120_000L) // +2m
+            advanceTimeBy(120_000L) // +2m (capped to 90s per page turn)
             harness.viewModel.nextReaderPage()
         }
-        advanceTimeBy(120_000L) // +2m (total 6m = 360s active)
+        advanceTimeBy(120_000L) // +2m trailing time without turn (not credited)
         harness.viewModel.onScreenInteractiveChanged(false)
         harness.viewModel.onBackgroundStop()
 
@@ -870,7 +871,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(1, booksBackend.recordedSessions.size)
         assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
-        assertEquals(360, booksBackend.recordedSessions[0].durationSeconds)
+        assertEquals(180, booksBackend.recordedSessions[0].durationSeconds)
         assertTrue(booksBackend.recordedSessions[0].postToFeed)
         assertFalse(tracker.hasPausedSession)
     }
@@ -890,7 +891,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             readingProgress = 0.25f,
         )
 
-        // Process 1: user reads 10 minutes (600s), locks screen, then OS / Obtainium kills process before 10m timer
+        // Process 1: user reads 5 pages at 2m/page (capped to 90s/page = 450s), locks screen, then OS kills process before 10m timer
         val trackerProcess1 = ReadingSessionTracker(
             nowMs = { clockMs },
             checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
@@ -942,7 +943,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
 
         assertEquals("Recovered session must flush once on cold boot", 1, booksBackend.recordedSessions.size)
         assertEquals("5518534", booksBackend.recordedSessions[0].remoteBookId)
-        assertEquals(600, booksBackend.recordedSessions[0].durationSeconds)
+        assertEquals(450, booksBackend.recordedSessions[0].durationSeconds)
         assertEquals(0.25f, booksBackend.recordedSessions[0].startProgress, 0.0001f)
         assertEquals(0.35f, booksBackend.recordedSessions[0].endProgress, 0.0001f)
         assertTrue(booksBackend.recordedSessions[0].postToFeed)
@@ -1757,12 +1758,80 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.onForegroundStart()
         assertFalse(tracker.hasPausedSession)
 
-        // Read another 60s, turn 2nd page forward, and close session
+        // Read another 60s, turn 2nd page forward (60s banked + 60s = 120s capped to 90s), and close session
         now += 60_000L
         tracker.onPageTurn(0.25f, pageDelta = 1)
         val completed = tracker.closeSession(0.3f)
         assertNotNull(completed)
-        assertEquals(180, completed!!.durationSeconds)
+        assertEquals(150, completed!!.durationSeconds)
+    }
+
+    @Test
+    fun readerOverlaysAndTrailingIdle_pauseSessionTimerAndExcludeUnverifiedTailTime() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "overlay_pause_book.epub")
+        val longBody = (1..260).joinToString(" ") { "OverlayWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Overlay Pause Book",
+            chapters = listOf("Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$longBody</p></body></html>"),
+            includeNav = false,
+        )
+        var clockMs = 1_765_000_000_000L
+        val sessionTracker = ReadingSessionTracker(nowMs = { clockMs })
+        val book = ReaderDocumentEntity(
+            id = "book_overlay_pause",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "rw_overlay_pause",
+            title = "Overlay Pause Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            sessionTracker = sessionTracker,
+            networkOnline = false,
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        assertTrue((harness.viewModel.uiState.value.paginatedDocument?.pageCount ?: 0) >= 3)
+
+        // Page 1: read 65s and turn page
+        clockMs += 65_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        // Page 2: read 30s, open Reader overlay for 120s (paused!), close overlay, read 30s, turn page
+        clockMs += 30_000L
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        clockMs += 120_000L
+        harness.viewModel.hideReaderOverlay()
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        clockMs += 30_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        // Page 3: sit idle for 90s without turning and close back to Home -> tail 90s is excluded
+        clockMs += 90_000L
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+
+        val sessions = harness.outboxDao.getAllOrdered().filter {
+            it.docId == "book_overlay_pause" && it.mutationType == MutationTypes.CREATE_BOOK_SESSION
+        }
+        assertEquals(1, sessions.size)
+        val recorded = com.epod.reader.backends.common.SharedJson.json.decodeFromString(
+            CompletedBookSession.serializer(),
+            sessions.single().payloadJson,
+        )
+        assertEquals(125, recorded.durationSeconds)
     }
 
     @Test

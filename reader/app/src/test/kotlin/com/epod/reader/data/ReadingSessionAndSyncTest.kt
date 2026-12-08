@@ -60,7 +60,7 @@ import org.junit.Test
 class ReadingSessionAndSyncTest {
 
     @Test
-    fun readingSessionTracker_enforcesMinimums3mIdleCapScreenPauseAnd10mSplitAndLegacyJsonNames() {
+    fun readingSessionTracker_enforcesMinimums90sIdleCapScreenPauseAnd10mSplitAndLegacyJsonNames() {
         var clockMs = 1_700_000_000_000L
         val emitted = ArrayList<CompletedBookSession>()
         val tracker = ReadingSessionTracker(
@@ -77,7 +77,7 @@ class ReadingSessionAndSyncTest {
         assertNull(tracker.closeSession())
         assertTrue(emitted.isEmpty())
 
-        // 2. Active session with 5m idle interval (capped to 3m = 180s) + screen lock pause + 2 forward turns
+        // 2. Active session with 5m idle interval (capped to 90s) + screen lock pause + 2 forward turns
         tracker.onBookOpened("doc_b1", "rw_b1", initialProgress = 0.20f, pageCount = 200)
         clockMs += 300_000L
         tracker.onPageTurn(0.22f, pageDelta = 1)
@@ -88,24 +88,26 @@ class ReadingSessionAndSyncTest {
         clockMs += 20_000L
         tracker.onPageTurn(0.24f, pageDelta = 1)
 
-        // 3. Unlocked >10m gap (15m) finalizes prior session (230s + 180s cap = 410s) and starts fresh!
+        // 3. Unlocked >10m gap (15m) finalizes prior session (90s cap + 30s banked + 20s = 140s) without tail time and starts fresh!
         clockMs += 15 * 60_000L
         val splitSession = tracker.onPageTurn(0.26f, pageDelta = 1)
         assertNotNull(splitSession)
-        assertEquals(410, splitSession!!.durationSeconds)
+        assertEquals(140, splitSession!!.durationSeconds)
         assertEquals(0.20f, splitSession.startProgress, 0.001f)
         assertEquals(0.24f, splitSession.endProgress, 0.001f)
         assertEquals(1, emitted.size)
 
-        // New rolled-over session already has 1 forward turn from split; add 1 more turn & read >= 120s and close
+        // New rolled-over session already has 1 forward turn from split; add 2 more turns >= 120s and close (no tail credited)
         clockMs += 60_000L
         tracker.onPageTurn(0.28f, pageDelta = 1)
         clockMs += 70_000L
+        tracker.onPageTurn(0.30f, pageDelta = 1)
+        clockMs += 40_000L
         val secondSession = tracker.closeSession()
         assertNotNull(secondSession)
         assertEquals(130, secondSession!!.durationSeconds)
         assertEquals(0.24f, secondSession.startProgress, 0.001f)
-        assertEquals(0.28f, secondSession.endProgress, 0.001f)
+        assertEquals(0.30f, secondSession.endProgress, 0.001f)
         assertEquals(2, emitted.size)
 
         // 4. Screen lock >10m splits prior session cleanly on unlock
@@ -204,7 +206,7 @@ class ReadingSessionAndSyncTest {
         assertEquals(0.50f, reanchored.startProgress, 0.0001f)
         assertEquals(0.55f, reanchored.endProgress, 0.0001f)
 
-        // 7. Large jump mid-session after valid reading splits & emits prior session, discards short post-jump stub
+        // 7. Large jump mid-session after valid reading splits & emits prior session (capped 90s/turn, no tail), discards short post-jump stub
         tracker.onBookOpened("doc_jump_mid", "rw_jump_mid", initialProgress = 0.20f, pageCount = 200)
         clockMs += 150_000L
         tracker.onPageTurn(0.225f, pageDelta = 1)
@@ -213,7 +215,7 @@ class ReadingSessionAndSyncTest {
         clockMs += 10_000L
         val preJump = tracker.onPageTurn(0.75f, pageDelta = 100, isJump = true)
         assertNotNull(preJump)
-        assertEquals(310, preJump!!.durationSeconds)
+        assertEquals(180, preJump!!.durationSeconds)
         assertEquals(0.20f, preJump.startProgress, 0.0001f)
         assertEquals(0.25f, preJump.endProgress, 0.0001f)
         // Short stub at 75% is discarded
@@ -281,6 +283,99 @@ class ReadingSessionAndSyncTest {
         assertNull(legacyCpTracker.drainRestoredOrExpiredSession())
         assertNull(prefs.persistedBookSessionJson)
         assertEquals(4, emitted.size)
+    }
+
+    @Test
+    fun readingSessionTracker_discardsTailIdleTimeBanksMidPagePausesAndRespectsOverlayVisibility() {
+        var clockMs = 1_720_000_000_000L
+        val tracker = ReadingSessionTracker(nowMs = { clockMs })
+
+        // 1. Tail idle time after last page turn (2m screen-on before closing) is NOT credited to duration or endTimeIso
+        val sessionStartMs = clockMs
+        tracker.onBookOpened("doc_tail", "rw_tail", initialProgress = 0.10f, pageCount = 200)
+        clockMs += 65_000L
+        tracker.onPageTurn(0.12f, pageDelta = 1)
+        clockMs += 65_000L
+        tracker.onPageTurn(0.14f, pageDelta = 1)
+        val lastTurnMs = clockMs
+        clockMs += 120_000L // idle on page 3 without turning
+        val tailClosed = tracker.closeSession()
+        assertNotNull(tailClosed)
+        assertEquals(130, tailClosed!!.durationSeconds)
+        assertEquals(IsoTimestamps.formatEpochMs(sessionStartMs), tailClosed.startTimeIso)
+        assertEquals(IsoTimestamps.formatEpochMs(lastTurnMs), tailClosed.endTimeIso)
+
+        // 2. Mid-page screen-off pause banks & commits on subsequent page turn (capped at 90s)
+        tracker.onBookOpened("doc_bank", "rw_bank", initialProgress = 0.10f, pageCount = 200)
+        clockMs += 20_000L
+        tracker.onScreenInteractive(false)
+        clockMs += 120_000L // 2m lock
+        tracker.onScreenInteractive(true)
+        clockMs += 20_000L
+        tracker.onPageTurn(0.12f, pageDelta = 1) // 20s + 20s = 40s
+        clockMs += 90_000L
+        tracker.onPageTurn(0.14f, pageDelta = 1) // +90s = 130s
+        val bankCommitted = tracker.closeSession()
+        assertNotNull(bankCommitted)
+        assertEquals(130, bankCommitted!!.durationSeconds)
+
+        // 3. Banked mid-page time is discarded if closed without turning the page
+        tracker.onBookOpened("doc_bank_discard", "rw_bank_discard", initialProgress = 0.10f, pageCount = 200)
+        clockMs += 70_000L
+        tracker.onPageTurn(0.12f, pageDelta = 1)
+        clockMs += 70_000L
+        tracker.onPageTurn(0.14f, pageDelta = 1)
+        clockMs += 25_000L
+        tracker.onScreenInteractive(false)
+        clockMs += 120_000L
+        tracker.onScreenInteractive(true)
+        val bankDiscarded = tracker.closeSession()
+        assertNotNull(bankDiscarded)
+        assertEquals(140, bankDiscarded!!.durationSeconds)
+
+        // 4. Overlay/sheet visibility pause excludes overlay time, preserves banked time, and caps single page at 90s
+        tracker.onBookOpened("doc_overlay", "rw_overlay", initialProgress = 0.10f, pageCount = 200)
+        clockMs += 30_000L
+        assertNull(tracker.onPageVisibilityChanged(false))
+        clockMs += 60_000L // 60s on overlay/TOC -> must NOT be counted
+        assertNull(tracker.onPageVisibilityChanged(true))
+        clockMs += 20_000L
+        tracker.onPageTurn(0.12f, pageDelta = 1) // 30s + 20s = 50s
+        // Second page has 40s + 10s overlay + 80s = 120s active -> capped at IDLE_CAP_MS = 90s
+        clockMs += 40_000L
+        assertNull(tracker.onPageVisibilityChanged(false))
+        clockMs += 10_000L
+        assertNull(tracker.onPageVisibilityChanged(true))
+        clockMs += 80_000L
+        tracker.onPageTurn(0.14f, pageDelta = 1) // +90s cap = 140s
+        val overlaySession = tracker.closeSession()
+        assertNotNull(overlaySession)
+        assertEquals(140, overlaySession!!.durationSeconds)
+
+        // 5. Overlay open > 10m splits cleanly on dismiss without crediting pre-overlay banked time
+        tracker.onBookOpened("doc_overlay_split", "rw_overlay_split", initialProgress = 0.20f, pageCount = 200)
+        clockMs += 70_000L
+        tracker.onPageTurn(0.22f, pageDelta = 1)
+        clockMs += 70_000L
+        tracker.onPageTurn(0.24f, pageDelta = 1)
+        clockMs += 25_000L
+        assertNull(tracker.onPageVisibilityChanged(false))
+        clockMs += 11 * 60_000L
+        val splitAfterOverlay = tracker.onPageVisibilityChanged(true)
+        assertNotNull(splitAfterOverlay)
+        assertEquals(140, splitAfterOverlay!!.durationSeconds)
+        assertEquals(0.24f, splitAfterOverlay.endProgress, 0.001f)
+
+        // 6. Checkpoint JSON persists pendingPageActiveMs and backward-compatibly restores legacy JSON
+        val prefs = InMemoryAppPreferences()
+        val cpTracker = ReadingSessionTracker(
+            nowMs = { clockMs },
+            checkpointStore = SessionCheckpointStore.fromPreferences(prefs),
+        )
+        cpTracker.onBookOpened("doc_cp_pending", "rw_cp_pending", initialProgress = 0.10f, pageCount = 200)
+        clockMs += 35_000L
+        cpTracker.onPageVisibilityChanged(false)
+        assertTrue(prefs.persistedBookSessionJson!!.contains("\"pendingPageActiveMs\":35000"))
     }
 
     @Test

@@ -197,6 +197,7 @@ internal class ReaderDocumentOpenHelper(
             val organized = if (isActiveBook) updated.withOrganizedBooks() else updated
             resolveReaderModes(organized)
         }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
 
         loadDocumentJob = scope.launch {
             try {
@@ -260,6 +261,7 @@ internal class ReaderDocumentOpenHelper(
                         )
                     }
                 }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
                 repaginateLastViewportIfOpen()
 
                 if (!latestEntity.isBook) {
@@ -350,6 +352,7 @@ internal class ReaderDocumentOpenHelper(
                         )
                     }
                 }
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
             }
         }
     }
@@ -1546,14 +1549,13 @@ internal class ReaderDocumentOpenHelper(
             )
         }
         sessionController.ensureBookSessionActive(uiState.value)
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
         if (paginated != null) {
             goToReaderPageInternal(
                 pageIndex = targetPage,
                 recordPaceSample = false,
                 explicitCharOffset = globalOffset,
             )
-        } else {
-            sessionController.notifyReaderVisibilityChanged(uiState.value)
         }
     }
 

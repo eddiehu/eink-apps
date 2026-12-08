@@ -119,10 +119,15 @@ internal class ReaderSessionController(
             activeDoc.id == parsedDocId &&
             activeDoc.isBook &&
             !activeDoc.isDoneBook &&
-            supportsReadingSessions() &&
-            !activeDoc.remoteBookId.isNullOrBlank()
+            supportsReadingSessions()
         ) {
-            sessionTracker.updateBookMetadata(activeDoc.remoteBookId, activeDoc.pageCount.takeIf { it > 0 })
+            if (!activeDoc.remoteBookId.isNullOrBlank()) {
+                sessionTracker.updateBookMetadata(activeDoc.remoteBookId, activeDoc.pageCount.takeIf { it > 0 })
+            }
+            val split = sessionTracker.onPageVisibilityChanged(isReaderPageActivelyVisible(state))
+            if (split != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(split) }
+            }
         }
     }
 
@@ -188,7 +193,14 @@ internal class ReaderSessionController(
     }
 
     fun notifyReaderVisibilityChanged(state: ReaderUiState) {
-        readingPaceTracker.onReaderActiveChanged(isReaderPageActivelyVisible(state))
+        val visible = isReaderPageActivelyVisible(state)
+        readingPaceTracker.onReaderActiveChanged(visible)
+        if (supportsReadingSessions()) {
+            val split = sessionTracker.onPageVisibilityChanged(visible)
+            if (split != null) {
+                scope.launch { syncCoordinator.recordCompletedSession(split) }
+            }
+        }
     }
 
     fun ensureBookSessionActive(state: ReaderUiState) {
@@ -204,6 +216,7 @@ internal class ReaderSessionController(
                 initialProgress = state.anchoredProgress,
                 pageCount = doc.pageCount.takeIf { it > 0 },
                 isScreenInteractive = isScreenInteractive,
+                isPageVisible = isReaderPageActivelyVisible(state),
             )
             if (closedPrev != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(closedPrev) }
