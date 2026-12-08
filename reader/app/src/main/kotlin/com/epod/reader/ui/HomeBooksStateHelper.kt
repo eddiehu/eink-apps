@@ -37,6 +37,7 @@ internal class HomeBooksStateHelper(
     private val resetAnchoredCharOffsetToZero: () -> Unit,
     private val refreshStorageStatsIfSettingsOpen: () -> Unit,
     private val removeBookFromDeferredSnapshot: (String) -> Unit,
+    private val clearDirtyProgress: (String) -> Unit = {},
 ) {
     fun selectBookShelfFilter(filter: BookShelfFilter) {
         val current = uiState.value
@@ -220,6 +221,7 @@ internal class HomeBooksStateHelper(
                         preferences.setLastReadBookId(null)
                     }
                     cancelReaderJobsAndCaches()
+                    clearDirtyProgress(docId)
                     resetReaderToHomeState { homeState ->
                         val updatedBooks = homeState.books.map { existing ->
                             if (existing.id == docId) {
@@ -255,6 +257,7 @@ internal class HomeBooksStateHelper(
                 }
 
                 else -> {
+                    clearDirtyProgress(docId)
                     if (status == BookStatus.WANT_TO_READ) {
                         clearBookAutoPromote()
                     }

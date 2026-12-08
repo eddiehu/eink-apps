@@ -1176,6 +1176,7 @@ internal class ReaderDocumentOpenHelper(
         paginateJob = null
         lastPaginationRequestKey = null
         sessionController.cancelTimersAndPace()
+        sessionController.clearDirtyProgress(doc.id)
         anchoredCharOffset = 0
         preferences.setLastReadBookId(doc.id)
         val now = nowMs()

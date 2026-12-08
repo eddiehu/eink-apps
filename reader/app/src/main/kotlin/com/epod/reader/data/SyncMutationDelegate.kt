@@ -63,7 +63,10 @@ internal class SyncMutationDelegate(
     private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
     private val onOutboxEmpty: (() -> Unit)? = null,
 ) {
-    suspend fun flushOutboxForTab(tab: TabSlot): Boolean = withContext(ioDispatcher) {
+    suspend fun flushOutboxForTab(
+        tab: TabSlot,
+        manageBackgroundJob: Boolean = true,
+    ): Boolean = withContext(ioDispatcher) {
         val callerEpoch = tabEpochs.getValue(tab).get()
         val accountId = accountStore.bindingFor(tab) ?: return@withContext false
         if (!isTabValid(tab, callerEpoch, accountId)) {
@@ -73,12 +76,12 @@ internal class SyncMutationDelegate(
             outboxDao.getOrderedForTab(tab.name).any { it.accountId == accountId.value }
         }
         if (!networkMonitor.isOnline) {
-            if (hasPendingForTab) {
+            if (manageBackgroundJob && hasPendingForTab) {
                 onOutboxPending?.invoke(0L)
             }
             return@withContext false
         }
-        if (hasPendingForTab) {
+        if (manageBackgroundJob && hasPendingForTab) {
             onOutboxPending?.invoke(OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS)
         }
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
@@ -91,32 +94,36 @@ internal class SyncMutationDelegate(
         ) {
             updateTabStatus(tab) { it.copy(errorMessage = outcome.lastErrorMessage) }
         }
-        val remainingEmpty = outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }
-        if (remainingEmpty) {
-            onOutboxEmpty?.invoke()
-        } else if (!outcome.allSucceeded && !outcome.unauthorized) {
-            onOutboxPending?.invoke(0L)
+        if (manageBackgroundJob) {
+            val remainingEmpty = outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }
+            if (remainingEmpty) {
+                onOutboxEmpty?.invoke()
+            } else if (!outcome.allSucceeded && !outcome.unauthorized) {
+                onOutboxPending?.invoke(0L)
+            }
         }
         outcome.allSucceeded
     }
 
-    suspend fun flushOutbox(): Boolean = withContext(ioDispatcher) {
+    suspend fun flushOutbox(manageBackgroundJob: Boolean = true): Boolean = withContext(ioDispatcher) {
         if (!networkMonitor.isOnline) {
-            val hasPending = outboxDbMutex.withLock { outboxDao.getAllOrdered().isNotEmpty() }
-            if (hasPending) {
-                onOutboxPending?.invoke(0L)
+            if (manageBackgroundJob) {
+                val hasPending = outboxDbMutex.withLock { outboxDao.getAllOrdered().isNotEmpty() }
+                if (hasPending) {
+                    onOutboxPending?.invoke(0L)
+                }
             }
             return@withContext false
         }
         var allOk = true
         for (tab in TabSlot.entries) {
             if (accountStore.bindingFor(tab) != null) {
-                if (!flushOutboxForTab(tab)) {
+                if (!flushOutboxForTab(tab, manageBackgroundJob = manageBackgroundJob)) {
                     allOk = false
                 }
             }
         }
-        if (outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }) {
+        if (manageBackgroundJob && outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }) {
             onOutboxEmpty?.invoke()
         }
         allOk

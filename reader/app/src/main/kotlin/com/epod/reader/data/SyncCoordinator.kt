@@ -1424,11 +1424,11 @@ class SyncCoordinator internal constructor(
 
     suspend fun loadMoreFeedPage(): Int = historyPaginationHelper.loadMoreHistoryForTab(TabSlot.FEED)
 
-    suspend fun flushOutboxForTab(tab: TabSlot): Boolean =
-        mutationDelegate.flushOutboxForTab(tab)
+    suspend fun flushOutboxForTab(tab: TabSlot, manageBackgroundJob: Boolean = true): Boolean =
+        mutationDelegate.flushOutboxForTab(tab, manageBackgroundJob)
 
-    suspend fun flushOutbox(): Boolean =
-        mutationDelegate.flushOutbox()
+    suspend fun flushOutbox(manageBackgroundJob: Boolean = true): Boolean =
+        mutationDelegate.flushOutbox(manageBackgroundJob)
 
     suspend fun hasPendingRetryableOutbox(): Boolean = withContext(ioDispatcher) {
         val pending = outboxDbMutex.withLock { outboxDao.getAllOrdered() }

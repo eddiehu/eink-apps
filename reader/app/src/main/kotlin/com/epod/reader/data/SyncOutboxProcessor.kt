@@ -447,20 +447,46 @@ internal class SyncOutboxProcessor(
                                 if (newerRemote != null) {
                                     outboxDbMutex.withLock {
                                         if (isTabValid(tab, callerEpoch, account.id)) {
-                                            val hasNewerProgress = outboxDao.hasNewerMutation(
-                                                tabSlot = tab.name,
-                                                docId = item.docId,
-                                                mutationType = MutationTypes.UPDATE_PROGRESS,
-                                                minId = item.id,
-                                            )
-                                            if (!hasNewerProgress) {
+                                            val hasNewerConflict =
+                                                outboxDao.hasNewerMutation(
+                                                    tabSlot = tab.name,
+                                                    docId = item.docId,
+                                                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                                                    minId = item.id,
+                                                ) ||
+                                                outboxDao.hasNewerMutation(
+                                                    tabSlot = tab.name,
+                                                    docId = item.docId,
+                                                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                                                    minId = item.id,
+                                                ) ||
+                                                outboxDao.hasNewerMutation(
+                                                    tabSlot = tab.name,
+                                                    docId = item.docId,
+                                                    mutationType = MutationTypes.MARK_UNSEEN,
+                                                    minId = item.id,
+                                                ) ||
+                                                outboxDao.hasNewerMutation(
+                                                    tabSlot = tab.name,
+                                                    docId = item.docId,
+                                                    mutationType = MutationTypes.SET_BOOK_STATUS,
+                                                    minId = item.id,
+                                                )
+                                            if (!hasNewerConflict) {
                                                 val local = documentDao.getById(item.docId)
-                                                if (local != null && !local.isDoneBook) {
+                                                val remoteTs = newerRemote.remoteUpdatedAtMs
+                                                val isArchivedArticle = local != null &&
+                                                    local.isArticle &&
+                                                    local.location == DocumentLocations.ARCHIVE
+                                                if (local != null &&
+                                                    !local.isDoneBook &&
+                                                    !isArchivedArticle &&
+                                                    remoteTs > local.lastReadAtMs
+                                                ) {
                                                     val adoptedProgress = newerRemote.readingProgress
                                                         .takeIf { it.isFinite() }
                                                         ?.coerceIn(0f, 1f)
                                                         ?: local.readingProgress
-                                                    val remoteTs = newerRemote.remoteUpdatedAtMs
                                                     documentDao.upsert(
                                                         local.copy(
                                                             readingProgress = adoptedProgress,

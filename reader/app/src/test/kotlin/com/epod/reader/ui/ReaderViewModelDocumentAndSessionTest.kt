@@ -3127,4 +3127,107 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertEquals(checkpointTs, capturedLocalTs)
         assertEquals(checkpointTs, harness.documentDao.getById(doc.id)!!.lastReadAtMs)
     }
+
+    @Test
+    fun switchFromDirtyDocToAnotherDoc_flushesPreviousDoc_andBookStatusChangeClearsDirtyProgress() = runTest(testDispatcher) {
+        val body = (1..20).joinToString("") { pIdx ->
+            val sentences = (1..12).joinToString(" ") { sIdx ->
+                "Chapter paragraph $pIdx sentence $sIdx with enough words to span multiple pages."
+            }
+            "<p>$sentences</p>"
+        }
+        val htmlFileA = File(tempDir, "switch_doc_a.html").apply {
+            writeText("<html><body><h1>Article A</h1>$body</body></html>")
+        }
+        val htmlFileB = File(tempDir, "switch_doc_b.html").apply {
+            writeText("<html><body><h1>Article B</h1>$body</body></html>")
+        }
+        val epubFile = File(tempDir, "restart_book.epub").apply {
+            writeBytes(
+                ReaderTestFixtures.minimalEpubBytes(
+                    title = "Status Clear Book",
+                    chapters = listOf("Chapter 1" to "<html><body>$body</body></html>"),
+                    includeNav = false,
+                ),
+            )
+        }
+        val initialTs = 1_760_000_000_000L
+        var now = initialTs + 60_000L
+        val docA = ReaderDocumentEntity(
+            id = "later_switch_a",
+            tabSlot = TabSlot.LATER.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "later_switch_a",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article A",
+            readingProgress = 0.0f,
+            lastReadAtMs = initialTs,
+            isDownloaded = true,
+            localContentPath = htmlFileA.absolutePath,
+        )
+        val docB = ReaderDocumentEntity(
+            id = "later_switch_b",
+            tabSlot = TabSlot.LATER.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "later_switch_b",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Article B",
+            readingProgress = 0.0f,
+            lastReadAtMs = initialTs,
+            isDownloaded = true,
+            localContentPath = htmlFileB.absolutePath,
+        )
+        val book = ReaderDocumentEntity(
+            id = "book_status_clear",
+            tabSlot = TabSlot.BOOKS.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "book_status_clear",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Status Clear Book",
+            readingProgress = 0.0f,
+            lastReadAtMs = initialTs,
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(docA, docB, book),
+            nowMs = { now },
+        )
+        advanceUntilIdle()
+
+        // 1. Open doc A, turn a page, then switch directly to doc B -> doc A progress is flushed immediately
+        harness.viewModel.openDocument(docA)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.nextReaderPage()
+        assertTrue(harness.laterBackend.progressUpdates.isEmpty())
+
+        harness.viewModel.openDocument(docB)
+        advanceUntilIdle()
+        assertEquals(1, harness.laterBackend.progressUpdates.size)
+        assertEquals(docA.id, harness.laterBackend.progressUpdates.single().first)
+
+        // 2. Open book, turn a page, change status in-reader (to WANT_TO_READ), then close without turning -> no spurious UPDATE_PROGRESS
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.nextReaderPage()
+
+        harness.viewModel.setBookStatus(book.id, BookStatus.WANT_TO_READ)
+        advanceUntilIdle()
+        assertTrue(harness.booksBackend.progressUpdates.isEmpty())
+
+        harness.viewModel.closeReaderToHome()
+        advanceUntilIdle()
+        assertTrue(
+            "Closing after in-reader status change without further page turns must not emit spurious UPDATE_PROGRESS",
+            harness.booksBackend.progressUpdates.isEmpty(),
+        )
+    }
 }

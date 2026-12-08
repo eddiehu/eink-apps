@@ -294,6 +294,7 @@ class ReaderViewModel(
                     )
                 }
             },
+            clearDirtyProgress = sessionController::clearDirtyProgress,
         )
     }
 

@@ -76,12 +76,16 @@ internal class ReaderSessionController(
         readingPaceTracker.clearSession()
 
         if (hadDirtyPrev) {
+            val shouldSyncPrev = !previousDoc!!.isDoneBook
             (appScope ?: scope).launch {
                 syncCoordinator.recordReadingProgress(
-                    docId = previousDoc!!.id,
+                    docId = previousDoc.id,
                     progress = previousAnchoredProgress,
-                    enqueueSync = !previousDoc.isDoneBook,
+                    enqueueSync = shouldSyncPrev,
                 )
+                if (shouldSyncPrev) {
+                    syncCoordinator.flushOutbox()
+                }
             }
         }
 
@@ -340,6 +344,12 @@ internal class ReaderSessionController(
 
     fun onFeedArticleMarkedUnseen() {
         sessionTracker.onArticleOpened()
+    }
+
+    fun clearDirtyProgress(docId: String? = null) {
+        if (docId == null || dirtyProgressDocId == docId) {
+            dirtyProgressDocId = null
+        }
     }
 
     fun cancelTimersAndPace() {

@@ -746,8 +746,8 @@ internal class SyncCacheAndAutoDownloadHelper(
             onOutboxPending?.invoke(0L)
             return true
         }
-        if (tabSyncMutexes.getValue(tab).isLocked) return true
         onOutboxPending?.invoke(OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS)
+        if (tabSyncMutexes.getValue(tab).isLocked) return true
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
             updateTabStatus(tab) {

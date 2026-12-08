@@ -238,7 +238,7 @@ class AppContainer(context: Context) {
 
     fun cancelBackgroundSync() {
         FeedSyncScheduler.cancel(appContext)
-        OutboxFlushScheduler.cancel(appContext)
+        OutboxFlushScheduler.cancel(appContext, force = true)
     }
 
     internal fun markCoreReadyForTest() {

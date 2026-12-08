@@ -2758,4 +2758,99 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun outboxUpdateProgress_newerRemoteDoesNotOverwriteNewerLocalCheckpointOrArchivedArticle() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("newer_remote_guards_test").toFile()
+        try {
+            val t1 = 1_760_000_000_000L
+            val t2 = t1 + 60_000L
+            val t3 = t2 + 60_000L
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+
+            // Case 1: Local book already has a newer 15s checkpoint (0.50 @ T3 > remote T2)
+            val checkpointedBook = ReaderDocumentEntity(
+                id = "book_newer_ckpt",
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = acc.id.value,
+                remoteId = "book_newer_ckpt",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = BookStatus.READING.mcpShelf,
+                title = "Checkpointed Book",
+                readingProgress = 0.50f,
+                lastReadAtMs = t3,
+                remoteUpdatedAtMs = t1,
+                sortTimestampMs = t3,
+            )
+            // Case 2: Local article was archived locally (progress 1.0 @ T1)
+            val archivedArticle = ReaderDocumentEntity(
+                id = "art_archived",
+                tabSlot = TabSlot.LATER.name,
+                accountId = acc.id.value,
+                remoteId = "art_archived",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.ARCHIVE,
+                title = "Archived Article",
+                readingProgress = 1f,
+                lastReadAtMs = t1,
+                remoteUpdatedAtMs = t1,
+                sortTimestampMs = t1,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(checkpointedBook, archivedArticle))
+            val outboxDao = InMemoryOutboxDao()
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 1L,
+                    tabSlot = TabSlot.BOOKS.name,
+                    accountId = acc.id.value,
+                    docId = checkpointedBook.id,
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.10}""",
+                    createdAtMs = t1,
+                ),
+            )
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 2L,
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = acc.id.value,
+                    docId = archivedArticle.id,
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.10}""",
+                    createdAtMs = t1,
+                ),
+            )
+
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                nowMs = { t3 },
+            )
+            harness.booksBackend.updateProgressHandler = { _, _, _ ->
+                com.epod.reader.backends.model.RemoteProgressState(readingProgress = 0.25f, remoteUpdatedAtMs = t2)
+            }
+            harness.laterBackend.updateProgressHandler = { _, _, _ ->
+                com.epod.reader.backends.model.RemoteProgressState(readingProgress = 0.25f, remoteUpdatedAtMs = t2)
+            }
+
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+
+            // Newer local checkpoint (0.50 @ T3) must NOT be regressed to 0.25 @ T2
+            val afterBook = docDao.getById(checkpointedBook.id)!!
+            assertEquals(0.50f, afterBook.readingProgress, 1e-4f)
+            assertEquals(t3, afterBook.lastReadAtMs)
+
+            // Archived article (1.0) must NOT be regressed to 0.25 @ T2
+            val afterArticle = docDao.getById(archivedArticle.id)!!
+            assertEquals(DocumentLocations.ARCHIVE, afterArticle.location)
+            assertEquals(1f, afterArticle.readingProgress, 1e-4f)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

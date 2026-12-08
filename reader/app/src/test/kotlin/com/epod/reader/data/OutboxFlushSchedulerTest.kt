@@ -194,4 +194,97 @@ class OutboxFlushSchedulerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun outboxFlushJobService_runningFlushWithManageBackgroundJobFalse_neverSelfSchedulesOrSelfCancels() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("outbox_service_no_self_cancel_test").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val book = ReaderDocumentEntity(
+                id = "book_job_run",
+                tabSlot = TabSlot.BOOKS.name,
+                accountId = acc.id.value,
+                remoteId = "book_job_run",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = BookStatus.READING.mcpShelf,
+                title = "Job Run Book",
+                readingProgress = 0.10f,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(book))
+            val outboxDao = InMemoryOutboxDao()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Transient error"))
+            val ops = FakeOutboxJobSchedulerOps()
+            val component = "com.epod.reader/com.epod.reader.data.OutboxFlushJobService"
+
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                networkMonitor = network,
+                booksBackend = booksBackend,
+                onOutboxPending = { latency -> OutboxFlushScheduler.schedule(component, ops, latency) },
+                onOutboxEmpty = { OutboxFlushScheduler.cancel(ops) },
+            )
+
+            // Seed outbox directly (simulating job waking up with pending work)
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    id = 1L,
+                    tabSlot = TabSlot.BOOKS.name,
+                    accountId = acc.id.value,
+                    docId = book.id,
+                    mutationType = MutationTypes.UPDATE_PROGRESS,
+                    payloadJson = """{"readingProgress":0.25}""",
+                    createdAtMs = 1_760_000_000_000L,
+                ),
+            )
+
+            val service = OutboxFlushJobService()
+            val outcomes = ArrayList<Boolean>()
+
+            // 1. Failing run inside JobService must NOT call schedule() or cancel() and must request reschedule
+            service.launchFlushJob(
+                scope = this,
+                dispatcher = ioDispatcher,
+                hasConfiguredTab = { true },
+                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+                flushFn = {
+                    // Even a concurrent foreground schedule/cancel call during service execution is suppressed
+                    OutboxFlushScheduler.schedule(component, ops, minLatencyMs = 0L)
+                    OutboxFlushScheduler.cancel(ops)
+                    harness.syncCoordinator.flushOutbox(manageBackgroundJob = false)
+                },
+                hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
+                onFinished = { outcomes.add(it) },
+            )
+            runCurrent()
+            assertEquals(listOf(true), outcomes)
+            assertTrue("JobService run must not self-schedule", ops.scheduledSpecs.isEmpty())
+            assertTrue("JobService run must not self-cancel", ops.cancelledJobIds.isEmpty())
+            assertFalse(OutboxFlushScheduler.isServiceRunning)
+
+            // 2. Succeeding run inside JobService drains outbox without self-cancelling and reports wantsReschedule=false
+            booksBackend.failUpdateProgressException = null
+            service.launchFlushJob(
+                scope = this,
+                dispatcher = ioDispatcher,
+                hasConfiguredTab = { true },
+                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+                flushFn = { harness.syncCoordinator.flushOutbox(manageBackgroundJob = false) },
+                hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
+                onFinished = { outcomes.add(it) },
+            )
+            runCurrent()
+            assertEquals(listOf(true, false), outcomes)
+            assertTrue(ops.scheduledSpecs.isEmpty())
+            assertTrue(ops.cancelledJobIds.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
