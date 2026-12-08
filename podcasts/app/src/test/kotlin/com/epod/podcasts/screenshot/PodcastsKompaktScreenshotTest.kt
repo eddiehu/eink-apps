@@ -519,6 +519,41 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h800dp-xhdpi", application = Application::class)
+    fun queueScreen_phone_nonEInkTonal() {
+        val queue = sampleQueue()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.LIGHT_GRAY,
+            ) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    isSyncing = false,
+                    artworkBitmap = artwork,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun feedScreen_largeScale_einkDay() {
         val queue = sampleQueue()
         val feed = sampleFeedEpisodes()

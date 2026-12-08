@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -56,191 +57,287 @@ internal fun PinnedNowPlayingBar(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val isFloatingPill = style.isTonal
+    val progressFraction = if (playbackDurationMs > 0L) {
+        (playbackPositionMs.toFloat() / playbackDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val discreteSwipeModifier = if (enableDiscreteSwipe) {
+        Modifier.eInkVerticalSwipe(
+            threshold = 36.dp,
+            onSwipeUp = onOpenNowPlaying,
+        )
+    } else {
+        Modifier
+    }
+
+    if (isFloatingPill) {
+        val pillShape = RoundedCornerShape(14.dp)
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = maxOf(10.dp, horizontalPadding - 2.dp), vertical = 6.dp)
+                .then(discreteSwipeModifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .shadow(elevation = 4.dp, shape = pillShape, clip = false)
+                    .clip(pillShape)
+                    .background(colors.surface, pillShape)
+                    .border(1.dp, colors.border, pillShape),
+            ) {
+                if (!expanded) {
+                    CompactNowPlayingRow(
+                        episodeTitle = episodeTitle,
+                        isPlaying = isPlaying,
+                        minHeight = 44.dp,
+                        verticalPadding = 6.dp,
+                        onOpenNowPlaying = onOpenNowPlaying,
+                        onTogglePlayPause = onTogglePlayPause,
+                    )
+                } else {
+                    ExpandedNowPlayingRow(
+                        episodeTitle = episodeTitle,
+                        podcastTitle = podcastTitle,
+                        artworkBitmap = artworkBitmap,
+                        isPlaying = isPlaying,
+                        horizontalPadding = 10.dp,
+                        onOpenNowPlaying = onOpenNowPlaying,
+                        onTogglePlayPause = onTogglePlayPause,
+                    )
+                }
+
+                if (expanded || playbackDurationMs > 0L) {
+                    NowPlayingProgressTrack(progressFraction = progressFraction)
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.background)
-            .then(
-                if (enableDiscreteSwipe) {
-                    Modifier.eInkVerticalSwipe(
-                        threshold = 36.dp,
-                        onSwipeUp = onOpenNowPlaying,
-                    )
-                } else {
-                    Modifier
-                },
-            ),
+            .then(discreteSwipeModifier),
     ) {
         EInkDivider(thickness = style.barDividerWidth)
         if (!expanded) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 32.dp)
-                        .eInkClickable(
-                            contentDescription = "Expand Now Playing",
-                            onClick = onOpenNowPlaying,
-                        )
-                        .padding(start = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    VerticalChevronGlyph(
-                        color = colors.ink,
-                        directionDown = false,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    BasicText(
-                        text = "Now: $episodeTitle",
-                        style = EInkTypography.rowTitle.copy(color = colors.ink),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                EInkIconButton(
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    onClick = onTogglePlayPause,
-                    filled = true,
-                    buttonSize = 32.dp,
-                    modifier = Modifier.size(width = 36.dp, height = 32.dp),
-                ) { fgColor ->
-                    PlayPauseGlyph(
-                        isPlaying = isPlaying,
-                        color = fgColor,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-            }
+            CompactNowPlayingRow(
+                episodeTitle = episodeTitle,
+                isPlaying = isPlaying,
+                minHeight = 46.dp,
+                verticalPadding = 7.dp,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+            )
         } else {
-            val progressFraction = if (playbackDurationMs > 0L) {
-                (playbackPositionMs.toFloat() / playbackDurationMs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            if (!style.isTonal) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(colors.background),
-                )
-            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
-                    .background(colors.trackUnfilled),
-            ) {
-                if (progressFraction > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction = progressFraction)
-                            .fillMaxHeight()
-                            .background(colors.accent),
-                    )
-                }
-            }
-
-            val artworkImageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
-            val artworkShape = RoundedCornerShape(6.dp)
+                    .height(1.dp)
+                    .background(colors.background),
+            )
+            NowPlayingProgressTrack(progressFraction = progressFraction)
 
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 72.dp)
-                    .padding(horizontal = maxOf(14.dp, horizontalPadding), vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(
+                ExpandedNowPlayingRow(
+                    episodeTitle = episodeTitle,
+                    podcastTitle = podcastTitle,
+                    artworkBitmap = artworkBitmap,
+                    isPlaying = isPlaying,
+                    horizontalPadding = maxOf(14.dp, horizontalPadding),
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    modifier = Modifier.widthIn(max = 680.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactNowPlayingRow(
+    episodeTitle: String,
+    isPlaying: Boolean,
+    minHeight: Dp,
+    verticalPadding: Dp,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+) {
+    val colors = EInkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = minHeight)
+            .padding(horizontal = 10.dp, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 32.dp)
+                .eInkClickable(
+                    contentDescription = "Expand Now Playing",
+                    onClick = onOpenNowPlaying,
+                )
+                .padding(start = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VerticalChevronGlyph(
+                color = colors.ink,
+                directionDown = false,
+                modifier = Modifier.size(16.dp),
+            )
+            BasicText(
+                text = "Now: $episodeTitle",
+                style = EInkTypography.rowTitle.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        EInkIconButton(
+            contentDescription = if (isPlaying) "Pause" else "Play",
+            onClick = onTogglePlayPause,
+            filled = true,
+            buttonSize = 32.dp,
+            modifier = Modifier.size(width = 36.dp, height = 32.dp),
+        ) { fgColor ->
+            PlayPauseGlyph(
+                isPlaying = isPlaying,
+                color = fgColor,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandedNowPlayingRow(
+    episodeTitle: String,
+    podcastTitle: String,
+    artworkBitmap: Bitmap?,
+    isPlaying: Boolean,
+    horizontalPadding: Dp,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val artworkImageBitmap = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
+    val artworkShape = RoundedCornerShape(6.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .eInkClickable(
+                    contentDescription = "Expand Now Playing",
+                    onClick = onOpenNowPlaying,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (artworkImageBitmap != null) {
+                Image(
+                    bitmap = artworkImageBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .size(40.dp)
+                        .clip(artworkShape)
+                        .border(1.dp, colors.border, artworkShape),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(artworkShape)
+                        .background(colors.surfaceSubtle, artworkShape)
+                        .border(1.dp, colors.border, artworkShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .eInkClickable(
-                                contentDescription = "Expand Now Playing",
-                                onClick = onOpenNowPlaying,
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (artworkImageBitmap != null) {
-                            Image(
-                                bitmap = artworkImageBitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(artworkShape)
-                                    .border(1.dp, colors.border, artworkShape),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(artworkShape)
-                                    .background(colors.surfaceSubtle, artworkShape)
-                                    .border(1.dp, colors.border, artworkShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                BasicText(
-                                    text = EInkFormatters.podcastMonogram(podcastTitle),
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.ink,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            BasicText(
-                                text = episodeTitle.ifBlank { "Now Playing" },
-                                style = EInkTypography.rowTitle.copy(color = colors.ink),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            BasicText(
-                                text = podcastTitle.ifBlank { "Now Playing" },
-                                style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    EInkIconButton(
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        onClick = onTogglePlayPause,
-                        filled = true,
-                        buttonSize = 44.dp,
-                        modifier = Modifier.size(44.dp),
-                    ) { fgColor ->
-                        PlayPauseGlyph(
-                            isPlaying = isPlaying,
-                            color = fgColor,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    BasicText(
+                        text = EInkFormatters.podcastMonogram(podcastTitle),
+                        style = EInkTypography.caption.copy(
+                            color = colors.ink,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                    )
                 }
             }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                BasicText(
+                    text = episodeTitle.ifBlank { "Now Playing" },
+                    style = EInkTypography.rowTitle.copy(color = colors.ink),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                    text = podcastTitle.ifBlank { "Now Playing" },
+                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        EInkIconButton(
+            contentDescription = if (isPlaying) "Pause" else "Play",
+            onClick = onTogglePlayPause,
+            filled = true,
+            buttonSize = 38.dp,
+            modifier = Modifier.size(38.dp),
+        ) { fgColor ->
+            PlayPauseGlyph(
+                isPlaying = isPlaying,
+                color = fgColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingProgressTrack(
+    progressFraction: Float,
+) {
+    val colors = EInkTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(colors.trackUnfilled),
+    ) {
+        if (progressFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction = progressFraction)
+                    .fillMaxHeight()
+                    .background(colors.accent),
+            )
         }
     }
 }

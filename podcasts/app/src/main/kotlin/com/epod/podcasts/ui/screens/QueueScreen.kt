@@ -228,16 +228,38 @@ fun QueueScreen(
             isKompaktPreview = isKompaktPreview,
         )
 
+        val floatingPinnedBar = nonEInkMode && nowPlaying != null
+
         Column(
             modifier = Modifier.fillMaxSize(),
         ) {
             EInkCollapsibleChromeLayout(
                 overlayBars = useScrollableList,
                 collapseFraction = { barCollapseState.collapseFraction },
+                bottomCollapseFraction = { 0f },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .nestedScroll(barCollapseState.nestedScrollConnection),
+                bottomBar = if (floatingPinnedBar) {
+                    {
+                        PinnedNowPlayingBar(
+                            episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
+                            podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
+                            artworkBitmap = artworkBitmap,
+                            playbackPositionMs = playbackPositionMs,
+                            playbackDurationMs = playbackDurationMs,
+                            isPlaying = isPlaying,
+                            expanded = expandedMiniPlayerBar,
+                            horizontalPadding = rowHorizPadDp,
+                            onOpenNowPlaying = onOpenNowPlaying,
+                            onTogglePlayPause = onTogglePlayPause,
+                            modifier = pinnedBarModifier,
+                        )
+                    }
+                } else {
+                    null
+                },
                 topBar = {
                     val headerText = when (selectedTab) {
                         PodcastsHomeTab.FEED -> "Feed (${feedEpisodes.size})"
@@ -463,12 +485,12 @@ fun QueueScreen(
                         message = toastMessage,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp),
+                            .padding(bottom = chromePadding.calculateBottomPadding() + 12.dp),
                     )
                 }
             }
 
-            if (nowPlaying != null) {
+            if (!floatingPinnedBar && nowPlaying != null) {
                 PinnedNowPlayingBar(
                     episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
                     podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
