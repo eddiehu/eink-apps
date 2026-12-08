@@ -226,6 +226,7 @@ fun ReaderScreen(
         docId = doc?.id,
         pageIndex = currentPage,
         jumpSeq = readerJumpSeq,
+        compactBookFooterShowClock = compactBookFooterShowClock,
     )
     val isPaginated = !nonEInkMode || paginationEnabled
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true

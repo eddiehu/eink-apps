@@ -75,6 +75,7 @@ internal class ReaderStatusClockBatteryState(
     private val batteryPercentProvider: () -> Int?,
 ) {
     private var lastSampleKey: Triple<String?, Int, Long>? = null
+    private var lastCompactBookFooterShowClock: Boolean = false
     private var lastSnapshot: ReaderStatusClockBatterySnapshot? = null
 
     fun sampleIfNeeded(
@@ -82,17 +83,21 @@ internal class ReaderStatusClockBatteryState(
         docId: String?,
         pageIndex: Int,
         jumpSeq: Long,
+        compactBookFooterShowClock: Boolean = false,
     ): ReaderStatusClockBatterySnapshot {
         if (!isActive) {
             lastSampleKey = null
+            lastCompactBookFooterShowClock = compactBookFooterShowClock
             return lastSnapshot ?: ReaderStatusClockBatterySnapshot(
                 nowEpochMs = nowMsProvider(),
                 batteryPercent = null,
             ).also { lastSnapshot = it }
         }
+        val revealedClock = compactBookFooterShowClock && !lastCompactBookFooterShowClock
         val key = Triple(docId, pageIndex, jumpSeq)
         val existing = lastSnapshot
-        if (existing != null && lastSampleKey == key) {
+        if (existing != null && lastSampleKey == key && !revealedClock) {
+            lastCompactBookFooterShowClock = compactBookFooterShowClock
             return existing
         }
         val sampled = ReaderStatusClockBatterySnapshot(
@@ -100,6 +105,7 @@ internal class ReaderStatusClockBatteryState(
             batteryPercent = batteryPercentProvider() ?: existing?.batteryPercent,
         )
         lastSampleKey = key
+        lastCompactBookFooterShowClock = compactBookFooterShowClock
         lastSnapshot = sampled
         return sampled
     }
@@ -112,6 +118,7 @@ internal fun rememberReaderStatusClockBatteryLabel(
     docId: String?,
     pageIndex: Int,
     jumpSeq: Long,
+    compactBookFooterShowClock: Boolean = false,
 ): String {
     val context = LocalContext.current
     val state = remember(context) {
@@ -124,6 +131,7 @@ internal fun rememberReaderStatusClockBatteryLabel(
         docId = docId,
         pageIndex = pageIndex,
         jumpSeq = jumpSeq,
+        compactBookFooterShowClock = compactBookFooterShowClock,
     )
     return EInkFormatters.formatStatusClockAndBattery(
         nowEpochMs = snapshot.nowEpochMs,

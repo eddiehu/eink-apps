@@ -851,4 +851,143 @@ class ReaderUiInteractionTest {
         assertEquals(0, toggleCalls)
         assertEquals(1, cycleCalls)
     }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact book at 140pct font scale avoids overlap and starvation on long labels`() {
+        val book = ReaderDocumentEntity(
+            id = "book_compact_140",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Piranesi",
+        )
+        val pages = List(456) { idx ->
+            RenderedPage(
+                pageIndex = idx,
+                items = emptyList(),
+                startCharOffset = idx * 100,
+                endCharOffset = (idx + 1) * 100,
+                contentBottomPx = 100,
+                activeChapterTitle = "The Third Northern Hall of the Statues and Tides",
+                isFinalPage = idx == 455,
+            )
+        }
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 45600,
+            pages = pages,
+            chapterStartPages = listOf(0),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 122,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_CHAPTER,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        val chapterNode = composeRule.onNodeWithText("The Third Northern Hall of the Statues and Tides")
+        val metricNode = composeRule.onNodeWithText("123/456 in chapter")
+        chapterNode.assertIsDisplayed()
+        metricNode.assertIsDisplayed()
+
+        val chapterBounds = chapterNode.getUnclippedBoundsInRoot()
+        val metricBounds = metricNode.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected >=8dp separation between chapter (${chapterBounds.right}) and metric (${metricBounds.left})",
+            metricBounds.left - chapterBounds.right >= 7.5.dp,
+        )
+        assertTrue(
+            "Expected generous chapter slot width (>=130dp), got ${chapterBounds.right - chapterBounds.left}",
+            (chapterBounds.right - chapterBounds.left) >= 130.dp,
+        )
+        assertTrue(
+            "Expected non-empty right metric width (>0dp), got ${metricBounds.right - metricBounds.left}",
+            (metricBounds.right - metricBounds.left) > 0.dp,
+        )
+        assertTrue(
+            "Expected >=28dp touch target height for chapter",
+            (chapterBounds.bottom - chapterBounds.top) >= 27.5.dp,
+        )
+        assertTrue(
+            "Expected >=28dp touch target height for metric",
+            (metricBounds.bottom - metricBounds.top) >= 27.5.dp,
+        )
+        assertTrue("Expected metric within 320dp viewport", metricBounds.right <= 320.5.dp)
+
+        chapterNode.performClick()
+        metricNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(1, cycleCalls)
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact book with horizontal cutout inset avoids overlap and keeps taps clickable`() {
+        val book = ReaderDocumentEntity(
+            id = "book_compact_cutout",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Moby-Dick",
+        )
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            totalChars = 2000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1000,
+                    contentBottomPx = 100,
+                    activeChapterTitle = "Chapter 1: Loomings and Whaling",
+                    isFinalPage = false,
+                ),
+            ),
+        )
+        var toggleCalls = 0
+        var cycleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderBottomStatusStrip(
+                    doc = book,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    readingCharsPerMinute = 1000f,
+                    statusClockBatteryLabel = "9:42 AM · 87%",
+                    horizontalCutoutInset = 24.dp,
+                    compactBookFooterShowClock = false,
+                    onToggleCompactBookFooterShowClock = { toggleCalls++ },
+                    onCycleMode = { cycleCalls++ },
+                )
+            }
+        }
+
+        val chapterNode = composeRule.onNodeWithText("Chapter 1: Loomings and Whaling")
+        val metricNode = composeRule.onNodeWithText("1/1 in book")
+        chapterNode.assertIsDisplayed()
+        metricNode.assertIsDisplayed()
+
+        val chapterBounds = chapterNode.getUnclippedBoundsInRoot()
+        val metricBounds = metricNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected left inset >= 35dp (12dp + 24dp cutout)", chapterBounds.left >= 35.dp)
+        assertTrue("Expected right inset <= 285dp (320dp - 36dp)", metricBounds.right <= 285.dp)
+        assertTrue("Expected no overlap with cutout inset", metricBounds.left - chapterBounds.right >= 7.5.dp)
+
+        chapterNode.performClick()
+        metricNode.performClick()
+        assertEquals(1, toggleCalls)
+        assertEquals(1, cycleCalls)
+    }
 }

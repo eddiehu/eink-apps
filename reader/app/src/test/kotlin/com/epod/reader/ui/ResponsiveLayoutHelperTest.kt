@@ -54,6 +54,7 @@ import com.epod.reader.ui.screens.computeArticleItemsPerPage
 import com.epod.reader.ui.screens.computeArticleMinTwoLineNoSnippetSlotDp
 import com.epod.reader.ui.screens.computeBookListRowLayout
 import com.epod.reader.ui.screens.computeCenteredStatusStripSlotWidthPx
+import com.epod.reader.ui.screens.computeCompactBookFooterMaxRightDp
 import com.epod.reader.ui.screens.computeContinuousScrollPage0CutoutTrimPx
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.computeContinuousScrollProgressFraction
@@ -681,6 +682,10 @@ class ResponsiveLayoutHelperTest {
         assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 479.9f))
         assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 480f))
         assertFalse(shouldUseCompactBookFooter(isBook = false, stripWidthDp = 680f))
+
+        assertEquals(147.2f, computeCompactBookFooterMaxRightDp(320f), 0.1f)
+        assertEquals(189.52f, computeCompactBookFooterMaxRightDp(412f), 0.1f)
+        assertEquals(136.4f, computeCompactBookFooterMaxRightDp(320f, horizontalCutoutInsetDp = 24f), 0.1f)
     }
 
     @Test
@@ -1469,6 +1474,108 @@ class ResponsiveLayoutHelperTest {
         assertEquals(80, resumed.batteryPercent)
         assertEquals(5, clockCalls)
         assertEquals(5, batteryCalls)
+    }
+
+    @Test
+    fun readerStatusClockBatteryState_resamplesWhenRevealingClockWhileActiveAndNeverWhileInactive() {
+        var nowMs = 10_000L
+        var batteryPct: Int? = 90
+        var clockCalls = 0
+        var batteryCalls = 0
+        val state = ReaderStatusClockBatteryState(
+            nowMsProvider = {
+                clockCalls++
+                nowMs
+            },
+            batteryPercentProvider = {
+                batteryCalls++
+                batteryPct
+            },
+        )
+
+        // Initial sample with clock hidden (compact chapter view)
+        val initial = state.sampleIfNeeded(
+            isActive = true,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = false,
+        )
+        assertEquals(10_000L, initial.nowEpochMs)
+        assertEquals(90, initial.batteryPercent)
+        assertEquals(1, clockCalls)
+        assertEquals(1, batteryCalls)
+
+        // Same page after >1m: revealing clock (false -> true) triggers immediate fresh sample
+        nowMs = 95_000L
+        batteryPct = 88
+        val revealed = state.sampleIfNeeded(
+            isActive = true,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = true,
+        )
+        assertEquals(95_000L, revealed.nowEpochMs)
+        assertEquals(88, revealed.batteryPercent)
+        assertEquals(2, clockCalls)
+        assertEquals(2, batteryCalls)
+
+        // Repeated recomposition while clock stays true does NOT re-sample
+        nowMs = 120_000L
+        batteryPct = 87
+        val steadyTrue = state.sampleIfNeeded(
+            isActive = true,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = true,
+        )
+        assertEquals(95_000L, steadyTrue.nowEpochMs)
+        assertEquals(88, steadyTrue.batteryPercent)
+        assertEquals(2, clockCalls)
+        assertEquals(2, batteryCalls)
+
+        // Hiding clock back to chapter (true -> false) does NOT waste a sample
+        val hiddenAgain = state.sampleIfNeeded(
+            isActive = true,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = false,
+        )
+        assertEquals(95_000L, hiddenAgain.nowEpochMs)
+        assertEquals(88, hiddenAgain.batteryPercent)
+        assertEquals(2, clockCalls)
+        assertEquals(2, batteryCalls)
+
+        // Flipping false -> true while inactive (screen-off/paused) performs zero sampling
+        nowMs = 180_000L
+        batteryPct = 85
+        val inactiveReveal = state.sampleIfNeeded(
+            isActive = false,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = true,
+        )
+        assertEquals(95_000L, inactiveReveal.nowEpochMs)
+        assertEquals(88, inactiveReveal.batteryPercent)
+        assertEquals(2, clockCalls)
+        assertEquals(2, batteryCalls)
+
+        // Resuming active samples fresh
+        val resumed = state.sampleIfNeeded(
+            isActive = true,
+            docId = "book-1",
+            pageIndex = 0,
+            jumpSeq = 0L,
+            compactBookFooterShowClock = true,
+        )
+        assertEquals(180_000L, resumed.nowEpochMs)
+        assertEquals(85, resumed.batteryPercent)
+        assertEquals(3, clockCalls)
+        assertEquals(3, batteryCalls)
     }
 
     @Test

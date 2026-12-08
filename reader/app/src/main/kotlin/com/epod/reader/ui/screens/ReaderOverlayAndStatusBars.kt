@@ -758,6 +758,20 @@ internal fun shouldUseCompactBookFooter(
     stripWidthDp.isFinite() &&
     stripWidthDp < READER_FOOTER_WIDE_CENTER_CHAPTER_THRESHOLD_DP
 
+internal fun computeCompactBookFooterMaxRightDp(
+    stripWidthDp: Float,
+    horizontalCutoutInsetDp: Float = 0f,
+): Float {
+    val safeWidth = if (stripWidthDp.isFinite()) stripWidthDp.coerceAtLeast(0f) else 0f
+    val safeCutout = if (horizontalCutoutInsetDp.isFinite()) horizontalCutoutInsetDp.coerceAtLeast(0f) else 0f
+    val innerWidthDp = (safeWidth - (12f + safeCutout) * 2f).coerceAtLeast(0f)
+    return (safeWidth * 0.46f)
+        .coerceAtLeast(96f)
+        .coerceAtMost(safeWidth * 0.55f)
+        .coerceAtMost(innerWidthDp * 0.55f)
+        .coerceAtLeast(0f)
+}
+
 @Composable
 internal fun ReaderBottomStatusStrip(
     doc: ReaderDocumentEntity?,
@@ -826,11 +840,10 @@ internal fun ReaderBottomStatusStrip(
             stripWidthDp = maxWidth.value,
         )
         if (useCompactBookFooter && chapterTitle.isNotBlank()) {
-            val innerWidthDp = (maxWidth - (12.dp + horizontalCutoutInset) * 2).coerceAtLeast(0.dp)
-            val maxRightDp = (maxWidth * 0.46f)
-                .coerceAtLeast(96.dp)
-                .coerceAtMost(maxWidth * 0.55f)
-                .coerceAtMost((innerWidthDp * 0.55f).coerceAtLeast(0.dp))
+            val maxRightDp = computeCompactBookFooterMaxRightDp(
+                stripWidthDp = maxWidth.value,
+                horizontalCutoutInsetDp = horizontalCutoutInset.value,
+            ).dp
             val leftText = if (compactBookFooterShowClock) statusClockBatteryLabel else chapterTitle
             val leftDescription = if (compactBookFooterShowClock) {
                 "$statusClockBatteryLabel. Tap to show chapter title."
