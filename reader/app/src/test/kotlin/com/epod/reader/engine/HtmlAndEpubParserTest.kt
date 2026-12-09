@@ -3504,6 +3504,144 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
+    fun htmlBlockParser_extractsPlainTextBracketedNewsletterFootnotesWithoutLinksOrSup() {
+        val html = """
+            <p>The duty of a company is to pay its debts.[1] A company might also explain word [2] in a postscript.</p>
+            <p>[1] This is a little loose, and if you look at say <a href="https://spglobal.com/ratings">S&amp;P Global Ratings' methodology</a>, you will see nuance.</p>
+            <p>[2] One more explanation with <em>italic</em> detail.</p>
+        """.trimIndent()
+
+        val doc = HtmlBlockParser.parseDocument(
+            docId = "plain_newsletter_fn",
+            title = "Money Stuff",
+            author = "Matt Levine",
+            html = html,
+        )
+
+        assertEquals(2, doc.footnotes.size)
+        val def1 = doc.footnotes.getValue("plain-footnote-1")
+        assertEquals("1", def1.label)
+        assertEquals(1, def1.targetBlockIndex)
+        assertEquals(0, def1.targetCharOffset)
+        val para1 = def1.paragraphs.single()
+        assertEquals(
+            "This is a little loose, and if you look at say S&P Global Ratings' methodology, you will see nuance.",
+            para1.plainText,
+        )
+        assertEquals(1, para1.links.size)
+        assertEquals("https://spglobal.com/ratings", para1.links.single().url)
+        assertEquals(
+            "S&P Global Ratings' methodology",
+            para1.plainText.substring(para1.links.single().start, para1.links.single().end),
+        )
+
+        val def2 = doc.footnotes.getValue("plain-footnote-2")
+        assertEquals("2", def2.label)
+        assertEquals(2, def2.targetBlockIndex)
+        val para2 = def2.paragraphs.single()
+        assertEquals("One more explanation with italic detail.", para2.plainText)
+        assertTrue(
+            para2.spans.any {
+                it.style == InlineStyle.ITALIC &&
+                    para2.plainText.substring(it.start, it.end) == "italic"
+            },
+        )
+
+        val p0 = doc.blocks[0] as DocBlock.Paragraph
+        assertEquals(2, p0.text.footnotes.size)
+        assertEquals("plain-footnote-1", p0.text.footnotes[0].footnoteId)
+        assertEquals("1", p0.text.footnotes[0].label)
+        assertEquals("[1]", p0.text.plainText.substring(p0.text.footnotes[0].start, p0.text.footnotes[0].end))
+        assertEquals("plain-footnote-2", p0.text.footnotes[1].footnoteId)
+        assertEquals("2", p0.text.footnotes[1].label)
+        assertEquals("[2]", p0.text.plainText.substring(p0.text.footnotes[1].start, p0.text.footnotes[1].end))
+    }
+
+    @Test
+    fun htmlBlockParser_rejectsFalsePositivePlainTextBracketedFootnotesAndSupportsMixedAndSinglePunct() {
+        // 1. Negative cases: array indexing, inline code, pre block, markdown link, single bare-space [1]
+        val negativeCases = listOf(
+            "array_index" to """
+                <p>Look up arr[1] and x_1[2] in memory.</p>
+                <p>[1] Not an endnote.</p>
+                <p>[2] Also not an endnote.</p>
+            """.trimIndent(),
+            "inline_code" to """
+                <p>Use <code>foo [1]</code> and <code>bar [2]</code> in code.</p>
+                <p>[1] Not an endnote.</p>
+                <p>[2] Also not an endnote.</p>
+            """.trimIndent(),
+            "pre_code_block" to """
+                <pre>arr[1] = 42;</pre>
+                <p>[1] Not an endnote.</p>
+            """.trimIndent(),
+            "markdown_link" to """
+                <p>See [1](https://example.com) and [2](https://example.org) for details.</p>
+                <p>[1] Not an endnote.</p>
+                <p>[2] Also not an endnote.</p>
+            """.trimIndent(),
+            "single_bare_space" to """
+                <p>Just some word [1] in prose.</p>
+                <p>[1] Single bare-space should not trigger.</p>
+            """.trimIndent(),
+            "out_of_order_plain" to """
+                <p>First.[1] Second.[2]</p>
+                <p>[2] Appears before one.</p>
+                <p>[1] Appears after two.</p>
+            """.trimIndent(),
+        )
+        for ((id, html) in negativeCases) {
+            val doc = HtmlBlockParser.parseDocument(
+                docId = id,
+                title = id,
+                author = null,
+                html = html,
+            )
+            assertTrue("Expected zero footnotes for $id", doc.footnotes.isEmpty())
+            doc.blocks.filterIsInstance<DocBlock.Paragraph>().forEach { p ->
+                assertTrue("Expected zero footnote spans for $id", p.text.footnotes.isEmpty())
+            }
+        }
+
+        // 2. Single-footnote with preceding punctuation IS converted
+        val singlePunctDoc = HtmlBlockParser.parseDocument(
+            docId = "single_punct",
+            title = "Single Punct",
+            author = null,
+            html = """
+                <p>A company must pay its debts.[1]</p>
+                <p>[1] Punctuation precedes the single bracketed marker.</p>
+            """.trimIndent(),
+        )
+        assertEquals(1, singlePunctDoc.footnotes.size)
+        val singleDef = singlePunctDoc.footnotes.getValue("plain-footnote-1")
+        assertEquals("1", singleDef.label)
+        assertEquals("Punctuation precedes the single bracketed marker.", singleDef.paragraphs.single().plainText)
+        val singleP0 = singlePunctDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals(1, singleP0.text.footnotes.size)
+        assertEquals("plain-footnote-1", singleP0.text.footnotes.single().footnoteId)
+
+        // 3. Mixed article: [1] via <a href="...#footnote-1"> and [2] as plain text .[2]
+        val mixedDoc = HtmlBlockParser.parseDocument(
+            docId = "mixed_linked_and_plain",
+            title = "Mixed",
+            author = null,
+            html = """
+                <p>First claim.<sup><a href="https://www.bloomberg.com/opinion/newsletters/2026-12-08/example#footnote-1">[1]</a></sup> Second claim.[2] Also see [1] again in prose.</p>
+                <p>[1] First note via anchorless link.</p>
+                <p>[2] Second note via plain text.</p>
+            """.trimIndent(),
+        )
+        assertEquals(2, mixedDoc.footnotes.size)
+        assertEquals("First note via anchorless link.", mixedDoc.footnotes.getValue("footnote-1").paragraphs.single().plainText)
+        assertEquals("Second note via plain text.", mixedDoc.footnotes.getValue("plain-footnote-2").paragraphs.single().plainText)
+        val mixedP0 = mixedDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals(2, mixedP0.text.footnotes.size)
+        assertEquals("footnote-1", mixedP0.text.footnotes[0].footnoteId)
+        assertEquals("plain-footnote-2", mixedP0.text.footnotes[1].footnoteId)
+    }
+
+    @Test
     fun htmlBlockParser_splitsDoubleBrIntoParagraphsAndOmitsContinuationListBullets() {
         // 1. Double <br> (including whitespace, &nbsp;, and 3+ <br>) splits paragraphs; single <br> stays soft newline
         val paraHtml = """

@@ -67,6 +67,9 @@ internal object HtmlFootnoteExtractor {
         "^(?:footnote|fn|fnref|endnote|rearnote|cite_note|ftn)[_-]?\\d+$",
         RegexOption.IGNORE_CASE,
     )
+    private val ANCHORLESS_BRACKET_DEF_REGEX = Regex("^\\s*\\[(\\d{1,2})\\][ \\t\\u00A0]+\\S")
+    private val PLAIN_BRACKET_REF_REGEX = Regex("\\[(\\d{1,2})\\]")
+    private val SINGLE_FOOTNOTE_PUNCT_CHARS = setOf('.', ',', ';', ':', '!', '?', '"', '\'', '”', '’', ')')
     private val NUMERIC_LABEL_REGEX = Regex("^\\d{1,3}$")
     private val BACKLINK_WORDS = setOf("↩", "↩︎", "↩️", "↑", "^", "↵", "back", "return", "back to text")
     private val NON_FOOTNOTE_ASIDE_MARKERS = setOf("sidebar", "toc", "landmarks", "page-list", "glossary", "pullquote")
@@ -305,7 +308,7 @@ internal object HtmlFootnoteExtractor {
         footnoteContainerBlockIndices: Set<Int>,
         allowAnchorlessFallback: Boolean = false,
     ): ResolvedFootnotes {
-        if (blocks.isEmpty() || internalLinks.isEmpty()) {
+        if (blocks.isEmpty() || (internalLinks.isEmpty() && !allowAnchorlessFallback)) {
             return ResolvedFootnotes(blocks = blocks, footnotes = emptyMap())
         }
 
@@ -334,7 +337,7 @@ internal object HtmlFootnoteExtractor {
             anchorBlockIndices.getOrPut(pos.blockIndex) { ArrayList(2) }.add(key)
         }
 
-        val anchorlessBlockByLinkIndex = if (allowAnchorlessFallback) {
+        val anchorlessBlockByLinkIndex = if (allowAnchorlessFallback && internalLinks.isNotEmpty()) {
             resolveAnchorlessEndnoteMatches(
                 blocks = blocks,
                 internalLinks = internalLinks,
@@ -607,6 +610,16 @@ internal object HtmlFootnoteExtractor {
             }
         }
 
+        if (allowAnchorlessFallback) {
+            resolvePlainTextBracketedFootnotes(
+                blocks = blocks,
+                linearLinksByBlock = linearLinksByBlock,
+                linearFootnoteBlockRangeByLinkBlock = linearFootnoteBlockRangeByLinkBlock,
+                footnotesMap = footnotesMap,
+                additionsByBlock = additionsByBlock,
+            )
+        }
+
         if (additionsByBlock.isEmpty()) {
             return ResolvedFootnotes(blocks = blocks, footnotes = footnotesMap)
         }
@@ -623,6 +636,211 @@ internal object HtmlFootnoteExtractor {
             }
         }
         return ResolvedFootnotes(blocks = updatedBlocks, footnotes = footnotesMap)
+    }
+
+    private data class PlainTextBracketRef(
+        val blockIndex: Int,
+        val matchStart: Int,
+        val matchEnd: Int,
+        val num: Int,
+        val prevChar: Char,
+        val isInSup: Boolean,
+    )
+
+    private fun resolvePlainTextBracketedFootnotes(
+        blocks: List<DocBlock>,
+        linearLinksByBlock: Map<Int, List<RawInternalLink>>,
+        linearFootnoteBlockRangeByLinkBlock: List<IntRange>,
+        footnotesMap: MutableMap<String, FootnoteDefinition>,
+        additionsByBlock: MutableMap<Int, HashMap<Pair<Int, Int>, CellSpanAdditions>>,
+    ) {
+        val existingLabels = footnotesMap.values.mapTo(HashSet()) { it.label }
+        val lastDefByNum = HashMap<Int, Int>()
+
+        // Step A: Discover candidate [N] <body...> endnote definitions
+        for (defIdx in blocks.indices) {
+            val plain = when (val block = blocks[defIdx]) {
+                is DocBlock.Paragraph -> block.text.plainText
+                is DocBlock.ListItem -> block.text.plainText
+                else -> continue
+            }
+            if (linearFootnoteBlockRangeByLinkBlock.any { defIdx in it }) continue
+            val match = ANCHORLESS_BRACKET_DEF_REGEX.find(plain) ?: continue
+            val num = match.groupValues[1].toIntOrNull() ?: continue
+            if (num !in 1..99) continue
+            if (num.toString() in existingLabels) continue
+            lastDefByNum[num] = defIdx
+        }
+        if (lastDefByNum.isEmpty()) return
+
+        val sortedDefs = lastDefByNum.entries
+            .sortedBy { it.key }
+            .map { it.key to it.value }
+        val coherentPairs = if (sortedDefs.size >= 2) {
+            longestStrictlyIncreasingDefPairs(sortedDefs)
+        } else {
+            sortedDefs
+        }
+        if (sortedDefs.size >= 2 && coherentPairs.size < 2) return
+        val monotonicDefs = coherentPairs.toMap()
+        if (monotonicDefs.isEmpty()) return
+
+        val endnoteDefIndices = monotonicDefs.values.toSet()
+
+        // Step B: Scan body blocks for plain-text [N] references
+        val acceptedRefs = ArrayList<PlainTextBracketRef>()
+        for (blockIndex in blocks.indices) {
+            val block = blocks[blockIndex]
+            if (block !is DocBlock.Paragraph &&
+                block !is DocBlock.ListItem &&
+                block !is DocBlock.Blockquote
+            ) {
+                continue
+            }
+            if (blockIndex in endnoteDefIndices) continue
+            if (linearFootnoteBlockRangeByLinkBlock.any { blockIndex in it }) continue
+
+            val blockText = extractBlockRichText(block) ?: continue
+            val plainText = blockText.plainText
+            val existingAdditions = additionsByBlock[blockIndex]?.get(-1 to -1)
+
+            for (match in PLAIN_BRACKET_REF_REGEX.findAll(plainText)) {
+                val num = match.groupValues[1].toIntOrNull() ?: continue
+                val defIdx = monotonicDefs[num] ?: continue
+                if (blockIndex >= defIdx) continue
+
+                val matchStart = match.range.first
+                val matchEnd = match.range.last + 1
+                if (matchStart <= 0) continue
+
+                if (overlapsExistingBlockSpans(blockText, existingAdditions, matchStart, matchEnd)) {
+                    continue
+                }
+
+                val prevChar = plainText[matchStart - 1]
+                val isInSup = blockText.spans.any {
+                    it.style == InlineStyle.SUPERSCRIPT && it.start <= matchStart && it.end >= matchEnd
+                }
+                val invalidPrev = if (isInSup) {
+                    prevChar == '[' || prevChar == ']' || prevChar == '\\'
+                } else {
+                    prevChar.isLetterOrDigit() ||
+                        prevChar == '_' ||
+                        prevChar == '[' ||
+                        prevChar == ']' ||
+                        prevChar == '\\'
+                }
+                if (invalidPrev) continue
+
+                val nextChar = plainText.getOrNull(matchEnd)
+                if (nextChar != null && (nextChar.isLetterOrDigit() || nextChar == '_' || nextChar == '(')) {
+                    continue
+                }
+
+                acceptedRefs.add(
+                    PlainTextBracketRef(
+                        blockIndex = blockIndex,
+                        matchStart = matchStart,
+                        matchEnd = matchEnd,
+                        num = num,
+                        prevChar = prevChar,
+                        isInSup = isInSup,
+                    ),
+                )
+            }
+        }
+        if (acceptedRefs.isEmpty()) return
+
+        // Step C: Single-footnote extra guard
+        val distinctNums = acceptedRefs.mapTo(HashSet()) { it.num }
+        if (distinctNums.size == 1) {
+            val allSafeSingleRefs = acceptedRefs.all {
+                it.isInSup || it.prevChar in SINGLE_FOOTNOTE_PUNCT_CHARS
+            }
+            if (!allSafeSingleRefs) return
+        }
+
+        // Step D: Emit FootnoteDefinition + InlineFootnoteSpan
+        val emittedKeyByNum = HashMap<Int, String>(distinctNums.size)
+        for (ref in acceptedRefs) {
+            val key = emittedKeyByNum[ref.num] ?: run {
+                if (footnotesMap.size >= MAX_FOOTNOTES_PER_DOC) {
+                    null
+                } else {
+                    val defIdx = monotonicDefs[ref.num] ?: return@run null
+                    val extractedParagraphs = cleanExtractedParagraphs(
+                        slicedBlocks = listOf(blocks[defIdx]),
+                        startBlockIndex = defIdx,
+                        pillLabel = ref.num.toString(),
+                        linksByBlock = linearLinksByBlock,
+                        sourceAnchorId = null,
+                    )
+                    if (extractedParagraphs.isEmpty()) {
+                        null
+                    } else {
+                        val candidateKey = allocatePlainFootnoteKey(footnotesMap, ref.num)
+                        footnotesMap[candidateKey] = FootnoteDefinition(
+                            id = candidateKey,
+                            label = ref.num.toString(),
+                            paragraphs = extractedParagraphs,
+                            targetBlockIndex = defIdx,
+                            targetCharOffset = 0,
+                        )
+                        emittedKeyByNum[ref.num] = candidateKey
+                        candidateKey
+                    }
+                }
+            } ?: continue
+
+            additionsByBlock
+                .getOrPut(ref.blockIndex) { HashMap() }
+                .getOrPut(-1 to -1) { CellSpanAdditions() }
+                .footnotes
+                .add(
+                    InlineFootnoteSpan(
+                        start = ref.matchStart,
+                        end = ref.matchEnd,
+                        footnoteId = key,
+                        label = ref.num.toString(),
+                    ),
+                )
+        }
+    }
+
+    private fun overlapsExistingBlockSpans(
+        blockText: RichText,
+        existingAdditions: CellSpanAdditions?,
+        start: Int,
+        end: Int,
+    ): Boolean {
+        if (blockText.links.any { rangesOverlap(it.start, it.end, start, end) }) return true
+        if (blockText.footnotes.any { rangesOverlap(it.start, it.end, start, end) }) return true
+        if (blockText.backlinks.any { rangesOverlap(it.start, it.end, start, end) }) return true
+        if (blockText.spans.any { it.style == InlineStyle.CODE && rangesOverlap(it.start, it.end, start, end) }) {
+            return true
+        }
+        if (existingAdditions != null) {
+            if (existingAdditions.footnotes.any { rangesOverlap(it.start, it.end, start, end) }) return true
+            if (existingAdditions.restoredLinks.any { rangesOverlap(it.start, it.end, start, end) }) return true
+            if (existingAdditions.backlinks.any { rangesOverlap(it.start, it.end, start, end) }) return true
+        }
+        return false
+    }
+
+    private fun rangesOverlap(startA: Int, endA: Int, startB: Int, endB: Int): Boolean =
+        startA < endB && startB < endA
+
+    private fun allocatePlainFootnoteKey(
+        footnotesMap: Map<String, FootnoteDefinition>,
+        num: Int,
+    ): String {
+        val base = "plain-footnote-$num"
+        if (!footnotesMap.containsKey(base)) return base
+        var suffix = 2
+        while (footnotesMap.containsKey("$base-$suffix")) {
+            suffix++
+        }
+        return "$base-$suffix"
     }
 
     private data class UnresolvedAnchorlessRef(
