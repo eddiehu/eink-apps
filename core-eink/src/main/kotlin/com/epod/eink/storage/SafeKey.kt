@@ -3,6 +3,9 @@ package com.epod.eink.storage
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /**
@@ -57,19 +60,35 @@ object SafeKey {
         bytes: ByteArray,
         syncFd: Boolean = true,
     ) {
-        dest.parentFile?.mkdirs()
-        val temp = File(dest.parentFile, "${dest.name}.tmp")
-        FileOutputStream(temp).use { fos ->
-            fos.write(bytes)
-            fos.flush()
-            if (syncFd) {
-                runCatching { fos.fd.sync() }
+        val parent = dest.parentFile ?: File(".")
+        parent.mkdirs()
+        val prefix = if (dest.name.length >= 2) "${dest.name}." else "tmp_${dest.name}."
+        val temp = File.createTempFile(prefix, ".tmp", parent)
+        try {
+            FileOutputStream(temp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                if (syncFd) {
+                    runCatching { fos.fd.sync() }
+                }
             }
-        }
-        if (dest.exists()) dest.delete()
-        if (!temp.renameTo(dest)) {
-            temp.copyTo(dest, overwrite = true)
-            temp.delete()
+            try {
+                Files.move(
+                    temp.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temp.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { temp.delete() }
+            throw t
         }
     }
 

@@ -51,6 +51,7 @@ internal class FeedbinBackend(
 
     private val cycleCache = SyncCycleCache<CycleCacheKey, SharedAccountSnapshot>(
         maxEntries = MAX_CYCLE_CACHE_ENTRIES,
+        sameScope = { existing, incoming -> existing.accountId == incoming.accountId },
     )
 
     fun feedCapabilities(): BackendCapabilities = FEED_CAPABILITIES
@@ -289,7 +290,7 @@ internal class FeedbinBackend(
             }
         }
 
-        var feedBatchNextPageUrl: String? = null
+        var feedBatchTruncated = false
         val pageConsumer: (suspend (List<FeedbinEntryDto>) -> Unit)? = if (onHtmlChunk != null) {
             { page -> mapAndEmitEntries(page) }
         } else {
@@ -305,7 +306,7 @@ internal class FeedbinBackend(
                 onProgress = onProgress,
                 onPage = pageConsumer,
             )
-            feedBatchNextPageUrl = batch.nextPageUrl
+            feedBatchTruncated = batch.truncated
             if (pageConsumer == null) {
                 mapAndEmitEntries(batch.entries)
             }
@@ -323,6 +324,7 @@ internal class FeedbinBackend(
                 onProgress = onProgress,
                 onPage = pageConsumer,
             )
+            feedBatchTruncated = batch.truncated
             if (pageConsumer == null) {
                 mapAndEmitEntries(batch.entries)
             }
@@ -393,7 +395,7 @@ internal class FeedbinBackend(
                             )
                     )
         }
-        val feedTruncated = isBootstrapOrFull && (feedBatchNextPageUrl != null || missingUnreadTruncated)
+        val feedTruncated = feedBatchTruncated || missingUnreadTruncated
         return BackendSyncResult(
             items = normalized,
             authoritativeLocations = if (isBootstrapOrFull) {
@@ -407,7 +409,7 @@ internal class FeedbinBackend(
                 emptySet()
             },
             updatedExtrasJson = encodeTabSyncExtras(processedUnreadIds, starredIds),
-            syncWatermarkIsoOrMs = watermarkIso,
+            syncWatermarkIsoOrMs = if (feedTruncated) syncState?.lastSyncWatermark else watermarkIso,
             authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
             authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
         )
@@ -495,13 +497,18 @@ internal class FeedbinBackend(
                     includeHtmlContent = includeHtmlContent,
                 )
             }
+            val deltaTruncated = deltaBatch.truncated
             return BackendSyncResult(
                 items = normalized,
                 authoritativeLocations = emptySet(),
-                truncatedLocations = emptySet(),
+                truncatedLocations = if (deltaTruncated) {
+                    setOf(NormalizedArticleLocation.LATER, NormalizedArticleLocation.ARCHIVE)
+                } else {
+                    emptySet()
+                },
                 historyInitialized = false,
                 updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
-                syncWatermarkIsoOrMs = watermarkIso,
+                syncWatermarkIsoOrMs = if (deltaTruncated) syncState?.lastSyncWatermark else watermarkIso,
                 authoritativeUnreadRemoteIds = unreadIds.mapTo(HashSet(unreadIds.size)) { it.toString() },
                 authoritativeStarredRemoteIds = starredIds.mapTo(HashSet(starredIds.size)) { it.toString() },
             )
@@ -521,7 +528,7 @@ internal class FeedbinBackend(
             }
         }
 
-        val hasMoreArchive = feedBatch.nextPageUrl != null
+        val hasMoreArchive = feedBatch.truncated
         var missingUnreadTruncated = false
         if (hasMoreArchive) {
             val allMissingUnread = unreadIds

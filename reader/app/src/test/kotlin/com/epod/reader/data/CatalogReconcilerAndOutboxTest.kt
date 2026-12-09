@@ -977,7 +977,7 @@ class CatalogReconcilerAndOutboxTest {
             val accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS)
             val registry = DefaultBackendRegistry(
                 callFactory = okHttp,
-                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+                credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",
@@ -1979,7 +1979,7 @@ class CatalogReconcilerAndOutboxTest {
             )
             val registry = DefaultBackendRegistry(
                 callFactory = okHttp,
-                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+                credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",

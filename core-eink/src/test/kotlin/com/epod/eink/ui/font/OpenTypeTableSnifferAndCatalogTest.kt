@@ -237,6 +237,11 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertNull(OpenTypeTableSniffer.sniffBytes("GIF89a0123456789".toByteArray()))
         assertNull(OpenTypeTableSniffer.sniffBytes("ttcf\u0000\u0001\u0000\u0000\u0000\u0000\u0000\u0001".toByteArray()))
 
+        // SFNT_TYP1 ("typ1") is rejected consistently by both isSupportedSfntHeader and sniffBytes
+        val typ1Bytes = buildMinimalSfnt(sfntVersion = 0x74797031, family1 = "Legacy Type1")
+        assertFalse(OpenTypeTableSniffer.isSupportedSfntHeader(typ1Bytes.copyOf(12)))
+        assertNull(OpenTypeTableSniffer.sniffBytes(typ1Bytes, File("legacy.ttf")))
+
         val truncatedTable = buildMinimalSfnt(family1 = "Truncated").copyOf(20)
         assertNull(OpenTypeTableSniffer.sniffBytes(truncatedTable))
     }

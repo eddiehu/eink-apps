@@ -447,8 +447,21 @@ internal object HtmlFootnoteExtractor {
                 continue
             }
 
-            val rawCanonicalKey = outOfFlowMatch?.key ?: scopeMatch?.key ?: anchorMatch?.key ?: link.targetKey
-            val canonicalFnId = canonicalizeFootnoteKey(rawCanonicalKey)
+            val rawCanonicalKey = outOfFlowMatch?.key
+                ?: scopeMatch?.key
+                ?: anchorMatch?.key
+                ?: link.targetKey
+            val baseCanonicalFnId = canonicalizeFootnoteKey(rawCanonicalKey)
+            val existingForBase = footnotesMap[baseCanonicalFnId]
+            val canonicalFnId = if (
+                anchorlessDefIdx != null &&
+                existingForBase != null &&
+                existingForBase.targetBlockIndex != anchorlessDefIdx
+            ) {
+                canonicalizeFootnoteKey("anchorless-block-$anchorlessDefIdx")
+            } else {
+                baseCanonicalFnId
+            }
             val pillLabel = normalizePillLabel(rawLinkText)
 
             val existingDef = footnotesMap[canonicalFnId]

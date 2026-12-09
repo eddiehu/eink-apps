@@ -548,7 +548,9 @@ class ReaderViewModel(
                     downloads = downloads,
                     syncing = syncing,
                 )
-            }.collect { snap ->
+            }
+                .flowOn(defaultDispatcher)
+                .collect { snap ->
                 _uiState.update { cur ->
                     val resolvedFeed = feedSeenController.resolveFeedSlices(
                         feedDocs = snap.feedPartition.feedDocs,

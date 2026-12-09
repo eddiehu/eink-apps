@@ -2635,4 +2635,66 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun signOutAccount_unbindsEachTabUnderLockAndClearsAnimatedMediaCache() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("signout_unbind_race").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore.readwiseLegacy()
+            val docDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = "rw_1:feed_doc",
+                        tabSlot = TabSlot.FEED.name,
+                        accountId = acc.id.value,
+                        remoteId = "feed_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Doc",
+                    ),
+                    ReaderDocumentEntity(
+                        id = "rw_1:later_doc",
+                        tabSlot = TabSlot.LATER.name,
+                        accountId = acc.id.value,
+                        remoteId = "later_doc",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Later Doc",
+                    ),
+                ),
+            )
+            val outboxDao = InMemoryOutboxDao()
+            var allDisconnectedCalls = 0
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                onAllTabsDisconnected = { allDisconnectedCalls++ },
+            )
+
+            // Seed animated_media cache file to confirm it is wiped on disconnect/sign-out
+            val animDir = File(tempDir, "cache/animated_media").apply { mkdirs() }
+            val animFile = File(animDir, "sample.gif").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            assertTrue(animFile.exists())
+
+            harness.syncCoordinator.signOutAccount(acc.id)
+
+            assertEquals(1, allDisconnectedCalls)
+            assertNull(accountStore.accountFor(acc.id))
+            assertFalse(accountStore.hasAnyConfiguredTab())
+            assertTrue(docDao.getAll().isEmpty())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+            assertFalse("Expected animated_media cache to be cleared on sign-out", animFile.exists())
+
+            // Any mutation attempting to run after signOutAccount must not resurrect outbox rows
+            harness.syncCoordinator.markArticleUnseen("rw_1:feed_doc", flushImmediately = false)
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

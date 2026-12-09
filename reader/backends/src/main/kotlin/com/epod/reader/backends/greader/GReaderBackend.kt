@@ -252,7 +252,7 @@ internal class GReaderBackend(
         // without continuation, leave historyInitialized = false so Load More can still walk older read items.
         val initHistoryFromBootstrap = isBootstrapOrFull && !readStream.nextContinuation.isNullOrBlank()
 
-        val feedTruncated = isBootstrapOrFull && (unreadStream.truncated || readStream.truncated)
+        val feedTruncated = unreadStream.truncated || readStream.truncated
         return BackendSyncResult(
             items = normalized,
             authoritativeLocations = if (isBootstrapOrFull && !feedTruncated) {
@@ -269,7 +269,7 @@ internal class GReaderBackend(
             historyInitialized = initHistoryFromBootstrap,
             historyExhausted = false,
             updatedExtrasJson = encodeTabSyncExtras(unreadIds, starredIds),
-            syncWatermarkIsoOrMs = watermarkIso,
+            syncWatermarkIsoOrMs = if (feedTruncated) syncState?.lastSyncWatermark else watermarkIso,
             authoritativeUnreadRemoteIds = if (!unreadStream.truncated) unreadIds else null,
             authoritativeStarredRemoteIds = if (!starredStream.truncated) starredIds else null,
         )

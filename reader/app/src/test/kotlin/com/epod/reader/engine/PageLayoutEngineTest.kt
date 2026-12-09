@@ -3991,6 +3991,104 @@ class PageLayoutEngineTest {
         assertFalse(stampWithBullet == stampContinuation)
     }
 
+    @Test
+    fun trySplitTrailingTextSlice_movesBalancedMultiLineSuffixOntoFinalPage() {
+        // Each line is 20px tall; viewport height=260, verticalMargin=20 -> contentTop=20, contentBottom=240 (budget=220).
+        // With 10-line paragraph (200px) + finalPageFooterReservePx=120 -> availOnFinal=100 (fits 5 lines).
+        // Without rebalance all 10 lines fit on page 0 (y=20..220), leaving 20px < 120px footer reserve,
+        // so trySplitTrailingTextSlice should move 5 lines (100px <= 100px) onto page 1, not just 1 line!
+        val fixedLineMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                val lines = request.text.plainText.split('\n')
+                val lineHeight = 20
+                return object : MeasuredParagraph {
+                    override val lineCount: Int = lines.size
+                    override val totalHeightPx: Int = lines.size * lineHeight
+                    override val renderHandle: Any? = null
+                    override fun getLineTop(line: Int): Int = line * lineHeight
+                    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeight
+                    override fun getLineCharStart(line: Int): Int =
+                        lines.take(line).sumOf { it.length + 1 }
+                    override fun getLineCharEnd(line: Int): Int =
+                        getLineCharStart(line) + lines[line].length
+                }
+            }
+        }
+        val engine = PageLayoutEngine(measurer = fixedLineMeasurer)
+        val tenLines = (1..10).joinToString("\n") { "Line $it content" }
+        val doc = ParsedDocument.create(
+            docId = "trailing_balance",
+            title = "Balance",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain(tenLines))),
+        )
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 400,
+            viewportHeightPx = 260,
+            formatting = ReaderFormatting(fontSizeSp = 18, horizontalMarginDp = 16, verticalMarginDp = 20),
+            density = 1f,
+            scaledDensity = 1f,
+            finalPageFooterReservePx = 120,
+        )
+        assertEquals(2, paginated.pages.size)
+        val tailSlice = paginated.pages[1].items.filterIsInstance<PageSlice.TextSlice>().single()
+        val movedLineCount = tailSlice.lastLine - tailSlice.firstLine + 1
+        assertEquals("Expected 5 lines balanced onto final page", 5, movedLineCount)
+    }
+
+    @Test
+    fun paginate_abortsPromptlyWhenIsCancelledReturnsTrue() {
+        val engine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
+        val blocks = (1..50).map { DocBlock.Paragraph(RichText.plain("Paragraph $it with enough text.")) }
+        val doc = ParsedDocument.create("cancel_doc", "Cancel", null, blocks)
+        var checks = 0
+        val err = runCatching {
+            engine.paginate(
+                doc = doc,
+                viewportWidthPx = 480,
+                viewportHeightPx = 800,
+                formatting = ReaderFormatting(),
+                isCancelled = {
+                    checks++
+                    checks >= 5
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue("Expected CancellationException, got $err", err is kotlinx.coroutines.CancellationException)
+        assertEquals(5, checks)
+    }
+
+    @Test
+    fun computeContentStamp_distinguishesSameLengthEditsHeadingLevelsCaptionsAndStructuralBlocks() {
+        fun stamp(vararg blocks: DocBlock): Int =
+            PageLayoutEngine.computeContentStamp(ParsedDocument.create("doc", "Title", null, blocks.toList()))
+
+        // Same-length paragraph text edit
+        assertFalse(stamp(DocBlock.Paragraph(RichText.plain("aaaa"))) == stamp(DocBlock.Paragraph(RichText.plain("bbbb"))))
+        // Caption flag on Paragraph
+        assertFalse(
+            stamp(DocBlock.Paragraph(RichText.plain("Cap"), isCaption = false)) ==
+                stamp(DocBlock.Paragraph(RichText.plain("Cap"), isCaption = true)),
+        )
+        // Heading level change
+        assertFalse(
+            stamp(DocBlock.Heading(1, RichText.plain("Title"))) ==
+                stamp(DocBlock.Heading(2, RichText.plain("Title"))),
+        )
+        // Same text as Heading vs Paragraph vs Blockquote vs CodeBlock
+        val sPara = stamp(DocBlock.Paragraph(RichText.plain("Same")))
+        val sQuote = stamp(DocBlock.Blockquote(RichText.plain("Same")))
+        val sCode = stamp(DocBlock.CodeBlock("Same"))
+        val sCodeDiff = stamp(DocBlock.CodeBlock("Diff"))
+        assertFalse(sPara == sQuote)
+        assertFalse(sPara == sCode)
+        assertFalse(sCode == sCodeDiff)
+        // Structural singleton blocks
+        assertFalse(stamp(DocBlock.HorizontalRule) == stamp(DocBlock.PageBreak))
+        assertFalse(stamp(DocBlock.HorizontalRule) == stamp(DocBlock.ArticleHeaderRule))
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

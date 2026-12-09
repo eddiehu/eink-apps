@@ -1,5 +1,6 @@
 package com.epod.reader
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -118,8 +119,8 @@ class AppContainer(context: Context) {
     val backendRegistry: BackendRegistry by lazy {
         DefaultBackendRegistry(
             callFactory = lazyCallFactory,
-            credentialsUpdater = AccountCredentialsUpdater { accountId, newCredentials ->
-                accountStore.updateCredentials(accountId, newCredentials)
+            credentialsUpdater = AccountCredentialsUpdater { accountId, expectedPreviousCredentials, newCredentials ->
+                accountStore.updateRefreshedCredentials(accountId, expectedPreviousCredentials, newCredentials)
             },
             accountExtrasStore = accountStore,
             deviceModel = Build.MODEL?.trim()?.takeIf { it.isNotEmpty() },
@@ -239,6 +240,15 @@ class AppContainer(context: Context) {
     fun cancelBackgroundSync() {
         FeedSyncScheduler.cancel(appContext)
         OutboxFlushScheduler.cancel(appContext, force = true)
+    }
+
+    fun trimMemory(level: Int) {
+        if (!isCoreReadyFlow.value) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            artworkRepository.trimMemory(level)
+            faviconCacheRepository.trimMemory(level)
+            pageLayoutEngine.clearCache()
+        }
     }
 
     internal fun markCoreReadyForTest() {

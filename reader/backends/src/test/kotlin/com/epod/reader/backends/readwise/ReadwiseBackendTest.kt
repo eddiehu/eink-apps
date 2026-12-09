@@ -117,7 +117,7 @@ class ReadwiseBackendTest {
         val baseUrl = server.url("").toString().trimEnd('/')
         val registry = DefaultBackendRegistry(
             callFactory = okHttp,
-            credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+            credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
             accountExtrasStore = NoopExtrasReader(),
             deviceModel = "Mudita Kompakt",
             deviceVendor = "Mudita",
@@ -1227,5 +1227,104 @@ class ReadwiseBackendTest {
         )
         assertNull(deletedResult)
         assertEquals(listOf("GET"), req4Methods)
+    }
+
+    @Test
+    fun `Readwise REST and MCP block off-origin 307 redirects, classify MCP RPC codes, and require exact docId`() = runTest {
+        val evilServer = MockWebServer()
+        evilServer.start()
+        try {
+            val guardedClient = okHttp.newBuilder()
+                .addNetworkInterceptor(
+                    com.epod.reader.backends.api.StrictTransportGuardInterceptor(
+                        isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                        allowLoopbackHttpForTest = true,
+                    ),
+                )
+                .build()
+            val baseUrl = server.url("").toString().trimEnd('/')
+            val api = ReadwiseReaderApiClient(guardedClient, baseUrl = baseUrl)
+            val mcp = ReadwiseMcpClient(guardedClient, endpointUrl = "$baseUrl/mcp")
+            val account = testAccount()
+
+            // 1. REST saveDocumentUrl 307 off-origin redirect blocked before evilServer sees request
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", evilServer.url("/steal-save").toString()),
+            )
+            val saveErr = runCatching { api.saveDocumentUrl(account, "https://example.com/a") }.exceptionOrNull()
+            assertNotNull(saveErr)
+            assertEquals(0, evilServer.requestCount)
+
+            // 2. MCP POST 307 off-origin redirect blocked before evilServer sees request
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", evilServer.url("/steal-mcp").toString()),
+            )
+            val mcpRedirectErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+            assertNotNull(mcpRedirectErr)
+            assertEquals(0, evilServer.requestCount)
+
+            // 3. MCP JSON-RPC error classification: -32050 is TransientServer, -32602 is PermanentProtocol
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"jsonrpc":"2.0","id":2,"error":{"code":-32050,"message":"server busy"}}"""),
+            )
+            val transientErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+            assertTrue("Expected TransientServer for -32050, got $transientErr", transientErr is BackendException.TransientServer)
+
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"invalid params"}}"""),
+            )
+            val permErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+            assertTrue("Expected PermanentProtocol for -32602, got $permErr", permErr is BackendException.PermanentProtocol)
+
+            // 4. fetchDocumentById returns null if API returns a different document ID
+            server.enqueue(
+                MockResponse().setResponseCode(200)
+                    .setBody("""{"count":1,"nextPageCursor":null,"results":[{"id":"wrong_id","url":"https://read.io/w"}]}"""),
+            )
+            assertNull(api.fetchDocumentById(account, "expected_id"))
+        } finally {
+            evilServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `Readwise incremental delta truncation propagates truncatedLocations and retains previous watermark`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl = baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, endpointUrl = "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp, nowMs = { 1_704_067_500_000L })
+        val account = testAccount()
+        val prevWatermark = "2024-01-01T00:00:00Z"
+
+        // Return a cursor cycle on page 2 -> truncated = true
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"count":200,"nextPageCursor":"c1","results":[{"id":"d1","url":"https://read.io/1","location":"feed","category":"rss"}]}"""),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"count":200,"nextPageCursor":"c1","results":[{"id":"d2","url":"https://read.io/2","location":"feed","category":"rss"}]}"""),
+        )
+
+        val res = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                backfillCompleted = true,
+                lastSyncWatermark = prevWatermark,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+        )
+        assertEquals(setOf(NormalizedArticleLocation.FEED), res.truncatedLocations)
+        assertEquals(prevWatermark, res.syncWatermarkIsoOrMs)
     }
 }

@@ -57,7 +57,37 @@ class SafeKeyAndBoundedMemoryCacheTest {
             val noSyncFile = SafeKey.resolveChildFile(tempDir, "doc-nosync", ".html")
             SafeKey.writeTextAtomically(noSyncFile, "<p>No fsync</p>", syncFd = false)
             assertEquals("<p>No fsync</p>", noSyncFile.readText())
-            assertFalse(File(tempDir, "${noSyncFile.name}.tmp").exists())
+            assertTrue(tempDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
+
+            // Single-char filename succeeds with unique temp prefix and leaves no .tmp remnants
+            val shortFile = SafeKey.resolveChildFile(tempDir, "a")
+            SafeKey.writeBytesAtomically(shortFile, byteArrayOf(7, 8, 9), syncFd = false)
+            assertArrayEquals(byteArrayOf(7, 8, 9), shortFile.readBytes())
+            assertTrue(tempDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
+
+            // Concurrent atomic writes to the same destination never fail or leave .tmp files
+            val sharedTarget = SafeKey.resolveChildFile(tempDir, "shared-target", ".bin")
+            val payloadA = ByteArray(1024) { 0x1A }
+            val payloadB = ByteArray(1024) { 0x2B }
+            val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val threads = (0 until 4).map { idx ->
+                Thread {
+                    val data = if (idx % 2 == 0) payloadA else payloadB
+                    repeat(15) {
+                        try {
+                            SafeKey.writeBytesAtomically(sharedTarget, data, syncFd = false)
+                        } catch (t: Throwable) {
+                            errors.add(t)
+                        }
+                    }
+                }
+            }
+            threads.forEach { it.start() }
+            threads.forEach { it.join() }
+            assertTrue("Unexpected concurrent write errors: $errors", errors.isEmpty())
+            val finalBytes = sharedTarget.readBytes()
+            assertTrue(finalBytes.contentEquals(payloadA) || finalBytes.contentEquals(payloadB))
+            assertTrue(tempDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
         } finally {
             tempDir.deleteRecursively()
         }

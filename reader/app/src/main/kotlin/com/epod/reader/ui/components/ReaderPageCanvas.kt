@@ -1121,11 +1121,7 @@ private fun decodeAnimatedImageDrawable(
             }
         } as? AnimatedImageDrawable
     }.getOrNull()
-    val resolved = resized ?: runCatching {
-        val source = ImageDecoder.createSource(file)
-        ImageDecoder.decodeDrawable(source) as? AnimatedImageDrawable
-    }.getOrNull()
-    return resolved?.apply {
+    return resized?.apply {
         repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
     }
 }

@@ -311,6 +311,10 @@ class MonochromeArtworkRepository(
         )
     }
 
+    fun clearMemoryCache() = cache.clearMemoryCache()
+
+    fun trimMemory(level: Int) = cache.trimMemory(level)
+
     suspend fun clearAllCovers() = cache.clearCache()
 
     suspend fun clearCache() = clearAllCovers()

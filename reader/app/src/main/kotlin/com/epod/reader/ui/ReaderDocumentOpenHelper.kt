@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -451,6 +452,7 @@ internal class ReaderDocumentOpenHelper(
                     cutoutInsets = cutoutInsets,
                     dualPane = effectiveDualPane,
                     enableWideTableHorizontalScroll = !effectiveReaderPaginated,
+                    isCancelled = { !coroutineContext.isActive },
                 )
             }
             val rawResolvedPage = targetCharOffset?.let { paginated.pageIndexForCharOffset(it) }

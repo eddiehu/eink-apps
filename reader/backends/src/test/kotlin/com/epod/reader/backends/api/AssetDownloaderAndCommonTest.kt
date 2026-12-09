@@ -428,4 +428,17 @@ class AssetDownloaderAndCommonTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `HtmlEntities preserves case sensitivity, decodes Greek and math symbols, and maps C1 numeric refs`() {
+        // Case-sensitive accented Latin letters
+        assertEquals("À Ä É Ç Ñ Œ à ä é ç ñ œ", HtmlEntities.decode("&Agrave; &Auml; &Eacute; &Ccedil; &Ntilde; &OElig; &agrave; &auml; &eacute; &ccedil; &ntilde; &oelig;"))
+        // Unknown wrong-case entity must NOT silently fold to lowercase
+        assertEquals("É &eAcUtE;", HtmlEntities.decode("&Eacute; &eAcUtE;"))
+        // Greek, math, and common typography
+        assertEquals("α β γ δ π ≤ ≥ ≠ ✓ × ÷ ± ° µ ¶ §", HtmlEntities.decode("&alpha; &beta; &gamma; &delta; &pi; &le; &ge; &ne; &check; &times; &divide; &plusmn; &deg; &micro; &para; &sect;"))
+        // HTML5 Windows-1252 C1 numeric character references (0x80..0x9F)
+        assertEquals("’ “ ” – — € … ™", HtmlEntities.decode("&#146; &#147; &#148; &#150; &#151; &#128; &#133; &#153;"))
+        assertEquals("’ “ ” – —", HtmlEntities.decode("&#x92; &#x93; &#x94; &#x96; &#x97;"))
+    }
 }

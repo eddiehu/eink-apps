@@ -1351,4 +1351,62 @@ class FeedbinBackendTest {
         val idsIdx = reqPaths.indexOfFirst { it.contains("ids=") }
         assertTrue(sinceIdx >= 0 && idsIdx > sinceIdx)
     }
+
+    @Test
+    fun `Feedbin createPage blocks off-origin 307 redirect and incremental truncation retains previous watermark`() = runTest {
+        val evilServer = MockWebServer()
+        evilServer.start()
+        try {
+            val api = FeedbinApiClient(okHttp, baseUrl())
+            val account = testAccount()
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", evilServer.url("/steal-feedbin").toString()),
+            )
+            val err = runCatching { api.createPage(account, "https://example.com/article") }.exceptionOrNull()
+            assertNotNull(err)
+            assertEquals(0, evilServer.requestCount)
+        } finally {
+            evilServer.shutdown()
+        }
+
+        // Incremental syncFeed with Link cycle -> truncatedLocations = {FEED} and retains previous watermark
+        val account = testAccount()
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_500_000L },
+        )
+        val prevWatermark = "2024-01-01T00:00:00Z"
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        // entries?since= returns self-looping Link rel="next" -> cycleDetected -> truncated
+        val loopUrl = "${baseUrl()}/v2/entries.json?page=2"
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .addHeader("Link", """<$loopUrl>; rel="next"""")
+                .setBody("""[{"id":1,"feed_id":10,"title":"E1"}]"""),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .addHeader("Link", """<$loopUrl>; rel="next"""")
+                .setBody("""[{"id":2,"feed_id":10,"title":"E2"}]"""),
+        )
+
+        val res = backend.asFeedBackend().syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                backfillCompleted = true,
+                lastSyncWatermark = prevWatermark,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+        )
+        assertEquals(setOf(NormalizedArticleLocation.FEED), res.truncatedLocations)
+        assertEquals(prevWatermark, res.syncWatermarkIsoOrMs)
+    }
 }

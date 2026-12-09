@@ -86,6 +86,7 @@ internal data class ReaderPageBatch(
     val documents: List<ReaderApiDocument>,
     val nextPageCursor: String?,
     val reportedTotal: Int = 0,
+    val truncated: Boolean = nextPageCursor != null,
 )
 
 @Serializable

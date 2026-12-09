@@ -132,4 +132,27 @@ class SyncCycleCacheTest {
         assertEquals("refetched-k1", refetchedK1.payload)
         assertTrue(fetchCalls.get() >= 3)
     }
+
+    @Test
+    fun `sameScope evicts older cycles for the same account while preserving other accounts`() = runTest {
+        val cache = SyncCycleCache<Pair<String, String>, String>(
+            maxEntries = 8,
+            sameScope = { existing, incoming -> existing.first == incoming.first },
+        )
+        val fetches = AtomicInteger(0)
+
+        assertEquals("a-c1", cache.getOrFetch("accA" to "cycle1") { fetches.incrementAndGet(); "a-c1" })
+        assertEquals("b-c1", cache.getOrFetch("accB" to "cycle1") { fetches.incrementAndGet(); "b-c1" })
+        // Starting cycle2 for accA must evict (accA, cycle1) without touching (accB, cycle1)
+        assertEquals("a-c2", cache.getOrFetch("accA" to "cycle2") { fetches.incrementAndGet(); "a-c2" })
+        assertEquals(3, fetches.get())
+
+        // accB cycle1 is still cached
+        assertEquals("b-c1", cache.getOrFetch("accB" to "cycle1") { fetches.incrementAndGet(); "b-c1-miss" })
+        assertEquals(3, fetches.get())
+
+        // accA cycle1 was evicted, so requesting it re-fetches
+        assertEquals("a-c1-refetched", cache.getOrFetch("accA" to "cycle1") { fetches.incrementAndGet(); "a-c1-refetched" })
+        assertEquals(4, fetches.get())
+    }
 }

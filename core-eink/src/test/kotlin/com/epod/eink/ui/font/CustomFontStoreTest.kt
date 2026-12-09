@@ -379,14 +379,17 @@ class CustomFontStoreTest {
         val goodFont = buildMinimalSfnt(family1 = "First Font")
         val oversizedSecondFont = buildMinimalSfnt(family1 = "Second Font")
         val fakeGarbageFont = ("GIF89a" + "X".repeat(64 * 1024)).toByteArray(StandardCharsets.ISO_8859_1)
+        val typ1Font = buildMinimalSfnt(sfntVersion = 0x74797031, family1 = "Legacy Typ1")
 
         source.childrenByKey[uri to "root"] = listOf(
             CustomFontTreeEntry("too_big_reported", "Huge.ttf", isDirectory = false, reportedSize = CustomFontStore.MAX_FONT_FILE_BYTES + 1L),
             CustomFontTreeEntry("garbage", "Fake.ttf", isDirectory = false, reportedSize = fakeGarbageFont.size.toLong()),
+            CustomFontTreeEntry("typ1", "LegacyTyp1.ttf", isDirectory = false, reportedSize = typ1Font.size.toLong()),
             CustomFontTreeEntry("good1", "First.ttf", isDirectory = false, reportedSize = goodFont.size.toLong()),
             CustomFontTreeEntry("good2", "Second.ttf", isDirectory = false, reportedSize = -1L),
         )
         source.streamsByKey[uri to "garbage"] = fakeGarbageFont
+        source.streamsByKey[uri to "typ1"] = typ1Font
         source.streamsByKey[uri to "good1"] = goodFont
         source.streamsByKey[uri to "good2"] = oversizedSecondFont
 
@@ -405,6 +408,8 @@ class CustomFontStoreTest {
         assertFalse("too_big_reported" in source.openedDocIds)
         val garbageBytesRead = source.bytesReadByDocId["garbage"] ?: 0
         assertTrue("Expected <= 12 bytes read for invalid SFNT header, got $garbageBytesRead", garbageBytesRead <= 12)
+        val typ1BytesRead = source.bytesReadByDocId["typ1"] ?: 0
+        assertTrue("Expected <= 12 bytes read for rejected typ1 SFNT header, got $typ1BytesRead", typ1BytesRead <= 12)
         assertTrue(cacheDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
     }
 }

@@ -1,5 +1,6 @@
 package com.epod.reader.backends.readwise
 
+import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
@@ -155,7 +156,7 @@ internal class ReadwiseReaderApiClient(
             opName = "Reader fetchDocumentById",
             returnNullOn404 = true,
         ) ?: return@withContext null
-        parsed.results.firstOrNull { it.id == docId } ?: parsed.results.firstOrNull()
+        parsed.results.firstOrNull { it.id == docId }
     }
 
     suspend fun updateDocument(
@@ -486,7 +487,14 @@ internal class ReadwiseReaderApiClient(
         return try {
             rateLimitExecutor.execute(
                 key = key,
-                buildRequest = buildRequest,
+                buildRequest = {
+                    buildRequest().newBuilder()
+                        .tag(
+                            SameOriginOnlyTag::class.java,
+                            SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
+                        )
+                        .build()
+                },
                 callFactory = callFactory,
                 onResponse = onResponse,
             )
@@ -553,6 +561,7 @@ internal class ReadwiseReaderApiClient(
             }
             var pageCount = 0
             var reportedTotal = 0
+            var cycleDetected = false
             val maxBoundedItems = maxPages.toLong()
                 .times(READWISE_PAGE_SIZE)
                 .coerceAtMost(Int.MAX_VALUE.toLong())
@@ -564,10 +573,19 @@ internal class ReadwiseReaderApiClient(
                 if (page.count > reportedTotal) {
                     reportedTotal = page.count
                 }
-                val next = page.nextPageCursor
+                val rawNext = page.nextPageCursor
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
-                    ?.takeIf { seenCursors.add(it) }
+                val next = if (rawNext != null) {
+                    if (seenCursors.add(rawNext)) {
+                        rawNext
+                    } else {
+                        cycleDetected = true
+                        null
+                    }
+                } else {
+                    null
+                }
                 val progressTotal = if (normalizedStart != null && next == null) {
                     collected.size
                 } else {
@@ -583,6 +601,7 @@ internal class ReadwiseReaderApiClient(
                 documents = collected,
                 nextPageCursor = cursor,
                 reportedTotal = reportedTotal,
+                truncated = cursor != null || cycleDetected,
             )
         }
     }

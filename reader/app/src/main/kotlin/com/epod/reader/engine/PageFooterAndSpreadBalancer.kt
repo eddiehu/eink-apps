@@ -461,18 +461,20 @@ internal object PageFooterAndSpreadBalancer {
         availOnFinal: Int,
     ): Boolean {
         val mp = textSlice.measuredParagraph
-        var splitAfter = textSlice.lastLine - 1
-        while (splitAfter > textSlice.firstLine) {
-            val tailTop = mp.getLineTop(splitAfter + 1)
-            val tailHeight = mp.getLineBottom(textSlice.lastLine) - tailTop
+        var chosenSplitAfter = -1
+        for (candidate in (textSlice.lastLine - 1) downTo textSlice.firstLine) {
+            val tailTop = mp.getLineTop(candidate + 1)
+            val tailHeight = (mp.getLineBottom(textSlice.lastLine) - tailTop).coerceAtLeast(1)
             if (tailHeight <= availOnFinal) {
+                chosenSplitAfter = candidate
+            } else {
                 break
             }
-            splitAfter--
         }
+        if (chosenSplitAfter < 0) return false
+        val splitAfter = chosenSplitAfter
         val tailTop = mp.getLineTop(splitAfter + 1)
         val tailHeight = (mp.getLineBottom(textSlice.lastLine) - tailTop).coerceAtLeast(1)
-        if (tailHeight > availOnFinal) return false
 
         val top0 = mp.getLineTop(textSlice.firstLine)
         val headHeight = (mp.getLineBottom(splitAfter) - top0).coerceAtLeast(1)

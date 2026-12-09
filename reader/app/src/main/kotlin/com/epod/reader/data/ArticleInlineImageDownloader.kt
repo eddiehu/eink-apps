@@ -130,12 +130,8 @@ internal class ArticleInlineImageDownloader(
             doc.providerId != ProviderType.READWISE.id
 
     fun targetFullResInlineDims(doc: ReaderDocumentEntity?): Pair<Int, Int> {
-        return if (doc != null && isRssFeedArticle(doc)) {
-            val metrics = screenMetricsProvider()
-            metrics.fullResInlineWidthPx to metrics.fullResInlineHeightPx
-        } else {
-            MonochromeArtworkRepository.MAX_INLINE_WIDTH_PX to MonochromeArtworkRepository.MAX_INLINE_HEIGHT_PX
-        }
+        val metrics = screenMetricsProvider()
+        return metrics.fullResInlineWidthPx to metrics.fullResInlineHeightPx
     }
 
     fun feedImagePrefetchMarkerFile(docId: String, colorMode: Boolean): File =

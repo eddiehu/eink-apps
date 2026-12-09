@@ -155,35 +155,37 @@ internal class SyncMutationDelegate(
                 if (!progressChanged && !enqueueSync) {
                     return@withLock false
                 }
-                if (progressChanged) {
-                    documentDao.updateLocalProgress(
-                        id = cleanId,
-                        readingProgress = persistedProgress,
-                        lastReadAtMs = now,
-                    )
-                }
-                if (enqueueSync && supportsProgress && !existing.isDoneBook) {
-                    val mutationTimestampMs = if (progressChanged) {
-                        now
-                    } else {
-                        existing.lastReadAtMs.takeIf { it > 0L } ?: now
+                var enqueued = false
+                runInTransaction {
+                    if (progressChanged) {
+                        documentDao.updateLocalProgress(
+                            id = cleanId,
+                            readingProgress = persistedProgress,
+                            lastReadAtMs = now,
+                        )
                     }
-                    outboxProcessor.enqueueMutationLocked(
-                        tabSlot = tab,
-                        accountId = accountId,
-                        docId = cleanId,
-                        replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),
-                        mutationType = MutationTypes.UPDATE_PROGRESS,
-                        payloadJson = SharedJson.json.encodeToString(
-                            ProgressMutationPayload.serializer(),
-                            ProgressMutationPayload(clamped),
-                        ),
-                        createdAtMs = mutationTimestampMs,
-                    )
-                    true
-                } else {
-                    false
+                    if (enqueueSync && supportsProgress && !existing.isDoneBook) {
+                        val mutationTimestampMs = if (progressChanged) {
+                            now
+                        } else {
+                            existing.lastReadAtMs.takeIf { it > 0L } ?: now
+                        }
+                        outboxProcessor.enqueueMutationLocked(
+                            tabSlot = tab,
+                            accountId = accountId,
+                            docId = cleanId,
+                            replaceTypes = listOf(MutationTypes.UPDATE_PROGRESS),
+                            mutationType = MutationTypes.UPDATE_PROGRESS,
+                            payloadJson = SharedJson.json.encodeToString(
+                                ProgressMutationPayload.serializer(),
+                                ProgressMutationPayload(clamped),
+                            ),
+                            createdAtMs = mutationTimestampMs,
+                        )
+                        enqueued = true
+                    }
                 }
+                enqueued
             }
             if (enqueuedSync && !networkMonitor.isOnline) {
                 onOutboxPending?.invoke(0L)
@@ -309,25 +311,27 @@ internal class SyncMutationDelegate(
                 val existing = documentDao.getById(cleanId) ?: return@withLock false
                 if (existing.tabSlot != TabSlot.FEED.name) return@withLock false
                 val now = nowMs()
-                documentDao.upsert(
-                    existing.copy(
-                        isSeen = false,
-                        seenAtMs = 0L,
-                        readingProgress = 0f,
-                    ),
-                )
-                outboxProcessor.enqueueMutationLocked(
-                    tabSlot = TabSlot.FEED,
-                    accountId = accountId,
-                    docId = cleanId,
-                    replaceTypes = listOf(
-                        MutationTypes.MARK_SEEN,
-                        MutationTypes.MARK_UNSEEN,
-                        MutationTypes.UPDATE_PROGRESS,
-                    ),
-                    mutationType = MutationTypes.MARK_UNSEEN,
-                    createdAtMs = now,
-                )
+                runInTransaction {
+                    documentDao.upsert(
+                        existing.copy(
+                            isSeen = false,
+                            seenAtMs = 0L,
+                            readingProgress = 0f,
+                        ),
+                    )
+                    outboxProcessor.enqueueMutationLocked(
+                        tabSlot = TabSlot.FEED,
+                        accountId = accountId,
+                        docId = cleanId,
+                        replaceTypes = listOf(
+                            MutationTypes.MARK_SEEN,
+                            MutationTypes.MARK_UNSEEN,
+                            MutationTypes.UPDATE_PROGRESS,
+                        ),
+                        mutationType = MutationTypes.MARK_UNSEEN,
+                        createdAtMs = now,
+                    )
+                }
                 true
             }
             if (updated && !networkMonitor.isOnline) {
@@ -352,30 +356,32 @@ internal class SyncMutationDelegate(
                 val account = accountStore.accountFor(accountId) ?: return@withLock null
                 if (!backendRegistry.capabilitiesFor(account, tab).supportsArchive) return@withLock null
                 val now = nowMs()
-                documentDao.upsert(
-                    existing.copy(
-                        location = DocumentLocations.ARCHIVE,
-                        readingProgress = 1f,
-                        isSeen = true,
-                        seenAtMs = if (existing.isSeen && existing.seenAtMs > 0L) existing.seenAtMs else now,
-                        isDownloaded = false,
-                        localContentPath = null,
-                        lastReadAtMs = now,
-                        sortTimestampMs = maxOf(now, existing.addedAtMs),
-                    ),
-                )
-                outboxProcessor.enqueueMutationLocked(
-                    tabSlot = tab,
-                    accountId = accountId,
-                    docId = cleanId,
-                    replaceTypes = listOf(
-                        MutationTypes.UPDATE_PROGRESS,
-                        MutationTypes.MOVE_TO_LATER,
-                        MutationTypes.MARK_UNSEEN,
-                    ),
-                    mutationType = MutationTypes.ARCHIVE_ARTICLE,
-                    createdAtMs = now,
-                )
+                runInTransaction {
+                    documentDao.upsert(
+                        existing.copy(
+                            location = DocumentLocations.ARCHIVE,
+                            readingProgress = 1f,
+                            isSeen = true,
+                            seenAtMs = if (existing.isSeen && existing.seenAtMs > 0L) existing.seenAtMs else now,
+                            isDownloaded = false,
+                            localContentPath = null,
+                            lastReadAtMs = now,
+                            sortTimestampMs = maxOf(now, existing.addedAtMs),
+                        ),
+                    )
+                    outboxProcessor.enqueueMutationLocked(
+                        tabSlot = tab,
+                        accountId = accountId,
+                        docId = cleanId,
+                        replaceTypes = listOf(
+                            MutationTypes.UPDATE_PROGRESS,
+                            MutationTypes.MOVE_TO_LATER,
+                            MutationTypes.MARK_UNSEEN,
+                        ),
+                        mutationType = MutationTypes.ARCHIVE_ARTICLE,
+                        createdAtMs = now,
+                    )
+                }
                 Triple(tab, callerEpoch, accountId)
             } ?: return@withContext
             val (tab, callerEpoch, accountId) = target
@@ -419,36 +425,38 @@ internal class SyncMutationDelegate(
                     addedAtMs = existing.addedAtMs.takeIf { it > 0L } ?: now,
                     sortTimestampMs = maxOf(now, existing.addedAtMs),
                 )
-                documentDao.upsert(next)
-                if (wasFeed) {
-                    outboxDao.deleteByDocAndTypes(
+                runInTransaction {
+                    documentDao.upsert(next)
+                    if (wasFeed) {
+                        outboxDao.deleteByDocAndTypes(
+                            docId = cleanId,
+                            types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                        )
+                    }
+                    outboxDao.rebindDocTabAndAccount(
                         docId = cleanId,
-                        types = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                        tabSlot = TabSlot.LATER.name,
+                        accountId = laterAccountId.value,
                     )
-                }
-                outboxDao.rebindDocTabAndAccount(
-                    docId = cleanId,
-                    tabSlot = TabSlot.LATER.name,
-                    accountId = laterAccountId.value,
-                )
-                if (wasFeed && !existing.isSeen) {
+                    if (wasFeed && !existing.isSeen) {
+                        outboxProcessor.enqueueMutationLocked(
+                            tabSlot = TabSlot.LATER,
+                            accountId = laterAccountId,
+                            docId = cleanId,
+                            replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
+                            mutationType = MutationTypes.MARK_SEEN,
+                            createdAtMs = now,
+                        )
+                    }
                     outboxProcessor.enqueueMutationLocked(
                         tabSlot = TabSlot.LATER,
                         accountId = laterAccountId,
                         docId = cleanId,
-                        replaceTypes = listOf(MutationTypes.MARK_SEEN, MutationTypes.MARK_UNSEEN),
-                        mutationType = MutationTypes.MARK_SEEN,
+                        replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
+                        mutationType = MutationTypes.MOVE_TO_LATER,
                         createdAtMs = now,
                     )
                 }
-                outboxProcessor.enqueueMutationLocked(
-                    tabSlot = TabSlot.LATER,
-                    accountId = laterAccountId,
-                    docId = cleanId,
-                    replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
-                    mutationType = MutationTypes.MOVE_TO_LATER,
-                    createdAtMs = now,
-                )
                 next
             } ?: return@withContext
 
@@ -493,35 +501,37 @@ internal class SyncMutationDelegate(
                     it.isArticle && resolveExternalHttpUrl(it.sourceUrl) == normalizedUrl
                 }
                 if (matchingLaterArticles.isNotEmpty()) {
-                    outboxDao.deleteByDocsAndTypesForTab(
-                        tabSlot = TabSlot.LATER.name,
-                        docIds = listOf(syntheticDocId),
-                        types = listOf(MutationTypes.SAVE_URL_TO_LATER),
-                    )
                     val updatedList = ArrayList<ReaderDocumentEntity>(matchingLaterArticles.size)
-                    for (existing in matchingLaterArticles) {
-                        if (existing.location == DocumentLocations.LATER) {
-                            updatedList.add(existing)
-                            continue
-                        }
-                        if (existing.location == DocumentLocations.ARCHIVE && laterCaps.supportsArchive) {
-                            val hasValidLocal = downloadManager.hasValidLocalContent(existing)
-                            val updated = existing.copy(
-                                location = DocumentLocations.LATER,
-                                isDownloaded = hasValidLocal,
-                                localContentPath = if (hasValidLocal) existing.localContentPath else null,
-                                sortTimestampMs = maxOf(now, existing.sortTimestampMs, existing.addedAtMs),
-                            )
-                            documentDao.upsert(updated)
-                            outboxProcessor.enqueueMutationLocked(
-                                tabSlot = TabSlot.LATER,
-                                accountId = laterAccountId,
-                                docId = existing.id,
-                                replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
-                                mutationType = MutationTypes.MOVE_TO_LATER,
-                                createdAtMs = now,
-                            )
-                            updatedList.add(updated)
+                    runInTransaction {
+                        outboxDao.deleteByDocsAndTypesForTab(
+                            tabSlot = TabSlot.LATER.name,
+                            docIds = listOf(syntheticDocId),
+                            types = listOf(MutationTypes.SAVE_URL_TO_LATER),
+                        )
+                        for (existing in matchingLaterArticles) {
+                            if (existing.location == DocumentLocations.LATER) {
+                                updatedList.add(existing)
+                                continue
+                            }
+                            if (existing.location == DocumentLocations.ARCHIVE && laterCaps.supportsArchive) {
+                                val hasValidLocal = downloadManager.hasValidLocalContent(existing)
+                                val updated = existing.copy(
+                                    location = DocumentLocations.LATER,
+                                    isDownloaded = hasValidLocal,
+                                    localContentPath = if (hasValidLocal) existing.localContentPath else null,
+                                    sortTimestampMs = maxOf(now, existing.sortTimestampMs, existing.addedAtMs),
+                                )
+                                documentDao.upsert(updated)
+                                outboxProcessor.enqueueMutationLocked(
+                                    tabSlot = TabSlot.LATER,
+                                    accountId = laterAccountId,
+                                    docId = existing.id,
+                                    replaceTypes = listOf(MutationTypes.ARCHIVE_ARTICLE, MutationTypes.MOVE_TO_LATER),
+                                    mutationType = MutationTypes.MOVE_TO_LATER,
+                                    createdAtMs = now,
+                                )
+                                updatedList.add(updated)
+                            }
                         }
                     }
                     updatedList
@@ -693,82 +703,86 @@ internal class SyncMutationDelegate(
 
             val updatedEntity = outboxDbMutex.withLock {
                 if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withLock null
-                if (closedSession != null) {
+                var nextEntity: ReaderDocumentEntity? = null
+                runInTransaction {
+                    if (closedSession != null) {
+                        outboxProcessor.enqueueMutationLocked(
+                            tabSlot = TabSlot.BOOKS,
+                            accountId = accountId,
+                            docId = closedSession.docId,
+                            replaceTypes = emptyList(),
+                            mutationType = MutationTypes.CREATE_BOOK_SESSION,
+                            payloadJson = SharedJson.json.encodeToString(
+                                CompletedBookSession.serializer(),
+                                closedSession,
+                            ),
+                        )
+                    }
+                    val existing = documentDao.getById(cleanId) ?: return@runInTransaction
+                    val now = nowMs()
+                    val shouldResetProgress = when (status) {
+                        BookStatus.FINISHED -> true
+                        BookStatus.READING -> preserveProgressOverride == false ||
+                            (existing.isDoneBook && preserveProgressOverride != true)
+                        BookStatus.WANT_TO_READ -> preserveProgressOverride == false ||
+                            (existing.isFinishedBook && preserveProgressOverride != true)
+                        BookStatus.DID_NOT_FINISH -> preserveProgressOverride == false
+                    }
+                    val targetProgress = when (status) {
+                        BookStatus.FINISHED -> 1f
+                        BookStatus.DID_NOT_FINISH, BookStatus.WANT_TO_READ -> if (shouldResetProgress) {
+                            0f
+                        } else {
+                            (closedSession?.endProgress ?: existing.readingProgress).coerceIn(0f, 1f)
+                        }
+                        BookStatus.READING -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
+                    }
+                    val keepLocalEpub = (status == BookStatus.READING || status == BookStatus.WANT_TO_READ) &&
+                        downloadManager.hasValidLocalContent(existing)
+                    val nextLastReadAtMs = when (status) {
+                        BookStatus.FINISHED, BookStatus.DID_NOT_FINISH, BookStatus.READING -> now
+                        BookStatus.WANT_TO_READ -> if (existing.isDoneBook) now else existing.lastReadAtMs
+                    }
+                    val next = existing.copy(
+                        location = status.targetLocation,
+                        shelf = status.mcpShelf,
+                        readingProgress = targetProgress,
+                        isDownloaded = keepLocalEpub,
+                        localContentPath = if (keepLocalEpub) existing.localContentPath else null,
+                        lastReadAtMs = nextLastReadAtMs,
+                        sortTimestampMs = maxOf(nextLastReadAtMs, existing.addedAtMs),
+                    )
+                    documentDao.upsert(next)
+
+                    val replaceTypes = buildList {
+                        add(MutationTypes.SET_BOOK_STATUS)
+                        add(MutationTypes.FINISH_BOOK)
+                        add(MutationTypes.RESTART_BOOK)
+                        if (shouldResetProgress) {
+                            add(MutationTypes.UPDATE_PROGRESS)
+                        }
+                    }
+                    val payload = SetBookStatusMutationPayload(
+                        status = status,
+                        targetProgress = targetProgress,
+                        resetProgress = shouldResetProgress,
+                        remoteBookId = existing.remoteBookId,
+                        title = existing.title,
+                        author = existing.author,
+                        pageCount = existing.pageCount,
+                    )
                     outboxProcessor.enqueueMutationLocked(
                         tabSlot = TabSlot.BOOKS,
                         accountId = accountId,
-                        docId = closedSession.docId,
-                        replaceTypes = emptyList(),
-                        mutationType = MutationTypes.CREATE_BOOK_SESSION,
-                        payloadJson = SharedJson.json.encodeToString(
-                            CompletedBookSession.serializer(),
-                            closedSession,
-                        ),
+                        docId = cleanId,
+                        replaceTypes = replaceTypes,
+                        mutationType = MutationTypes.SET_BOOK_STATUS,
+                        payloadJson = SharedJson.json.encodeToString(SetBookStatusMutationPayload.serializer(), payload),
+                        createdAtMs = now,
                     )
+                    nextEntity = next
                 }
-                val existing = documentDao.getById(cleanId) ?: return@withLock null
-                val now = nowMs()
-                val shouldResetProgress = when (status) {
-                    BookStatus.FINISHED -> true
-                    BookStatus.READING -> preserveProgressOverride == false ||
-                        (existing.isDoneBook && preserveProgressOverride != true)
-                    BookStatus.WANT_TO_READ -> preserveProgressOverride == false ||
-                        (existing.isFinishedBook && preserveProgressOverride != true)
-                    BookStatus.DID_NOT_FINISH -> preserveProgressOverride == false
-                }
-                val targetProgress = when (status) {
-                    BookStatus.FINISHED -> 1f
-                    BookStatus.DID_NOT_FINISH, BookStatus.WANT_TO_READ -> if (shouldResetProgress) {
-                        0f
-                    } else {
-                        (closedSession?.endProgress ?: existing.readingProgress).coerceIn(0f, 1f)
-                    }
-                    BookStatus.READING -> if (shouldResetProgress) 0f else existing.readingProgress.coerceIn(0f, 1f)
-                }
-                val keepLocalEpub = (status == BookStatus.READING || status == BookStatus.WANT_TO_READ) &&
-                    downloadManager.hasValidLocalContent(existing)
-                val nextLastReadAtMs = when (status) {
-                    BookStatus.FINISHED, BookStatus.DID_NOT_FINISH, BookStatus.READING -> now
-                    BookStatus.WANT_TO_READ -> if (existing.isDoneBook) now else existing.lastReadAtMs
-                }
-                val next = existing.copy(
-                    location = status.targetLocation,
-                    shelf = status.mcpShelf,
-                    readingProgress = targetProgress,
-                    isDownloaded = keepLocalEpub,
-                    localContentPath = if (keepLocalEpub) existing.localContentPath else null,
-                    lastReadAtMs = nextLastReadAtMs,
-                    sortTimestampMs = maxOf(nextLastReadAtMs, existing.addedAtMs),
-                )
-                documentDao.upsert(next)
-
-                val replaceTypes = buildList {
-                    add(MutationTypes.SET_BOOK_STATUS)
-                    add(MutationTypes.FINISH_BOOK)
-                    add(MutationTypes.RESTART_BOOK)
-                    if (shouldResetProgress) {
-                        add(MutationTypes.UPDATE_PROGRESS)
-                    }
-                }
-                val payload = SetBookStatusMutationPayload(
-                    status = status,
-                    targetProgress = targetProgress,
-                    resetProgress = shouldResetProgress,
-                    remoteBookId = existing.remoteBookId,
-                    title = existing.title,
-                    author = existing.author,
-                    pageCount = existing.pageCount,
-                )
-                outboxProcessor.enqueueMutationLocked(
-                    tabSlot = TabSlot.BOOKS,
-                    accountId = accountId,
-                    docId = cleanId,
-                    replaceTypes = replaceTypes,
-                    mutationType = MutationTypes.SET_BOOK_STATUS,
-                    payloadJson = SharedJson.json.encodeToString(SetBookStatusMutationPayload.serializer(), payload),
-                    createdAtMs = now,
-                )
-                next
+                nextEntity
             } ?: return@withContext null
 
             if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withContext updatedEntity
@@ -814,26 +828,28 @@ internal class SyncMutationDelegate(
                 if (!backendRegistry.capabilitiesFor(account, tab).supportsFavorites) return@withLock null
 
                 val now = nowMs()
-                documentDao.updateFavoriteState(
-                    id = cleanId,
-                    isFavorite = isFavorite,
-                    tagsJson = existing.tagsJson,
-                )
-                outboxProcessor.enqueueMutationLocked(
-                    tabSlot = tab,
-                    accountId = accountId,
-                    docId = cleanId,
-                    replaceTypes = listOf(MutationTypes.SET_FAVORITE),
-                    mutationType = MutationTypes.SET_FAVORITE,
-                    payloadJson = SharedJson.json.encodeToString(
-                        SetFavoriteMutationPayload.serializer(),
-                        SetFavoriteMutationPayload(
-                            isFavorite = isFavorite,
-                            opaqueTagsJson = existing.tagsJson,
+                runInTransaction {
+                    documentDao.updateFavoriteState(
+                        id = cleanId,
+                        isFavorite = isFavorite,
+                        tagsJson = existing.tagsJson,
+                    )
+                    outboxProcessor.enqueueMutationLocked(
+                        tabSlot = tab,
+                        accountId = accountId,
+                        docId = cleanId,
+                        replaceTypes = listOf(MutationTypes.SET_FAVORITE),
+                        mutationType = MutationTypes.SET_FAVORITE,
+                        payloadJson = SharedJson.json.encodeToString(
+                            SetFavoriteMutationPayload.serializer(),
+                            SetFavoriteMutationPayload(
+                                isFavorite = isFavorite,
+                                opaqueTagsJson = existing.tagsJson,
+                            ),
                         ),
-                    ),
-                    createdAtMs = now,
-                )
+                        createdAtMs = now,
+                    )
+                }
                 Triple(tab, callerEpoch, accountId)
             } ?: return@withContext
             flushOutboxIfIdleForTab(target.first, target.second, target.third)
@@ -875,13 +891,13 @@ internal class SyncMutationDelegate(
     }
 
     suspend fun disconnectTab(tab: TabSlot) {
-        disconnectTabInternal(tab = tab, unbindInAccountStore = true)
+        disconnectTabInternal(tab = tab, notifyAllTabsDisconnected = true)
     }
 
     suspend fun signOutAccount(accountId: AccountId) {
         val boundTabs = TabSlot.entries.filter { accountStore.bindingFor(it) == accountId }
         for (tab in boundTabs) {
-            disconnectTabInternal(tab = tab, unbindInAccountStore = false)
+            disconnectTabInternal(tab = tab, notifyAllTabsDisconnected = false)
         }
         val removedProvider = accountStore.accountFor(accountId)?.provider
         if (removedProvider != null) {
@@ -889,13 +905,14 @@ internal class SyncMutationDelegate(
         }
         accountStore.removeAccount(accountId)
         if (!accountStore.hasAnyConfiguredTab()) {
+            downloadManager.clearAnimatedMediaCache()
             onAllTabsDisconnected?.invoke()
         }
     }
 
     private suspend fun disconnectTabInternal(
         tab: TabSlot,
-        unbindInAccountStore: Boolean,
+        notifyAllTabsDisconnected: Boolean,
     ) {
         val prevAccountId = accountStore.bindingFor(tab)
         tabEpochs.getValue(tab).incrementAndGet()
@@ -930,9 +947,7 @@ internal class SyncMutationDelegate(
                                 }
                             }
                         }
-                        if (unbindInAccountStore) {
-                            accountStore.unbindTab(tab)
-                        }
+                        accountStore.unbindTab(tab)
                         ids
                     }
 
@@ -948,6 +963,7 @@ internal class SyncMutationDelegate(
                     if (tab == TabSlot.BOOKS) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
                     } else if (tab == TabSlot.FEED || tab == TabSlot.LATER) {
+                        downloadManager.clearAnimatedMediaCache()
                         pruneOrphanedFaviconsSnapshot(
                             faviconCacheRepository = faviconCacheRepository,
                             outboxDbMutex = outboxDbMutex,
@@ -961,7 +977,8 @@ internal class SyncMutationDelegate(
                     }
                 }
             }
-            if (unbindInAccountStore && !accountStore.hasAnyConfiguredTab()) {
+            if (notifyAllTabsDisconnected && !accountStore.hasAnyConfiguredTab()) {
+                downloadManager.clearAnimatedMediaCache()
                 onAllTabsDisconnected?.invoke()
             }
         }

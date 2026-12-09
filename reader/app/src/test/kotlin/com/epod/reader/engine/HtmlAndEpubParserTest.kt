@@ -3698,6 +3698,33 @@ class HtmlAndEpubParserTest {
         assertEquals("Heading line 1\nHeading line 2", h2.text.plainText)
     }
 
+    @Test
+    fun anchorlessFootnotes_sharingGenericFragmentKey_produceDistinctDefinitionsAndReuseRepeatedRef() {
+        val html = """
+            <p>First claim<a href="#footnote">[1]</a> and second claim<a href="#footnote">[2]</a> and repeat<a href="#footnote">[1]</a>.</p>
+            <p>[1] First note body.</p>
+            <p>[2] Second note body.</p>
+        """.trimIndent()
+        val parsed = HtmlBlockParser.parseDocument(docId = "fn_test", title = "T", author = null, html = html)
+        val bodyPara = parsed.blocks.first() as DocBlock.Paragraph
+        assertEquals(3, bodyPara.text.footnotes.size)
+
+        val fn1 = bodyPara.text.footnotes[0]
+        val fn2 = bodyPara.text.footnotes[1]
+        val fn1Repeat = bodyPara.text.footnotes[2]
+
+        assertFalse("Expected distinct footnoteId for [1] and [2]", fn1.footnoteId == fn2.footnoteId)
+        assertEquals("Expected repeated [1] to reuse same footnoteId", fn1.footnoteId, fn1Repeat.footnoteId)
+
+        val def1 = parsed.footnotes[fn1.footnoteId]
+        val def2 = parsed.footnotes[fn2.footnoteId]
+        assertNotNull(def1)
+        assertNotNull(def2)
+        assertTrue(def1!!.paragraphs.joinToString(" ") { it.plainText }.contains("First note body"))
+        assertTrue(def2!!.paragraphs.joinToString(" ") { it.plainText }.contains("Second note body"))
+        assertFalse(def1.targetBlockIndex == def2.targetBlockIndex)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

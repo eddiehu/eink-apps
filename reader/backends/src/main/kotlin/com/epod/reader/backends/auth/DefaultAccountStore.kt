@@ -284,32 +284,51 @@ class DefaultAccountStore(
         mutex.withLock {
             val existing = currentSnapshot.accounts.firstOrNull { it.id == accountId }
                 ?: throw IllegalArgumentException("Unknown accountId: ${accountId.value}")
-            val normalized = ensureCredentialHashes(newCredentials)
-            val updatedLabel = when (normalized) {
-                is AuthCredentials.ReadwiseToken -> maskReadwiseToken(normalized.token)
-                is AuthCredentials.FeedbinBasic -> normalized.email.trim().ifEmpty { existing.displayLabel }
-                is AuthCredentials.GReaderAuth -> normalized.username.trim().ifEmpty { existing.displayLabel }
-            }
-            val updatedHost = when (normalized) {
-                is AuthCredentials.ReadwiseToken -> existing.serverHost ?: READWISE_DEFAULT_HOST
-                is AuthCredentials.FeedbinBasic -> existing.serverHost ?: "api.feedbin.com"
-                is AuthCredentials.GReaderAuth ->
-                    normalized.serverBaseUrl.toHttpUrlOrNull()?.host ?: existing.serverHost
-            }
-            val nextAccounts = currentSnapshot.accounts.map { record ->
-                if (record.id == accountId) {
-                    record.copy(
-                        displayLabel = updatedLabel,
-                        serverHost = updatedHost,
-                        credentials = normalized,
-                        needsReauth = false,
-                    )
-                } else {
-                    record
-                }
-            }
-            commitLocked(currentSnapshot.copy(accounts = nextAccounts))
+            applyCredentialsUpdateLocked(existing, newCredentials)
         }
+    }
+
+    override suspend fun updateRefreshedCredentials(
+        accountId: AccountId,
+        expectedPreviousCredentials: AuthCredentials,
+        newCredentials: AuthCredentials,
+    ): Boolean = mutex.withLock {
+        val existing = currentSnapshot.accounts.firstOrNull { it.id == accountId }
+            ?: return@withLock false
+        val expectedNormalized = ensureCredentialHashes(expectedPreviousCredentials)
+        if (existing.credentials != expectedNormalized) {
+            return@withLock false
+        }
+        applyCredentialsUpdateLocked(existing, newCredentials)
+        true
+    }
+
+    private fun applyCredentialsUpdateLocked(existing: AccountRecord, newCredentials: AuthCredentials) {
+        val normalized = ensureCredentialHashes(newCredentials)
+        val updatedLabel = when (normalized) {
+            is AuthCredentials.ReadwiseToken -> maskReadwiseToken(normalized.token)
+            is AuthCredentials.FeedbinBasic -> normalized.email.trim().ifEmpty { existing.displayLabel }
+            is AuthCredentials.GReaderAuth -> normalized.username.trim().ifEmpty { existing.displayLabel }
+        }
+        val updatedHost = when (normalized) {
+            is AuthCredentials.ReadwiseToken -> existing.serverHost ?: READWISE_DEFAULT_HOST
+            is AuthCredentials.FeedbinBasic -> existing.serverHost ?: "api.feedbin.com"
+            is AuthCredentials.GReaderAuth ->
+                normalized.serverBaseUrl.toHttpUrlOrNull()?.host ?: existing.serverHost
+        }
+        val nextAccounts = currentSnapshot.accounts.map { record ->
+            if (record.id == existing.id) {
+                record.copy(
+                    displayLabel = updatedLabel,
+                    serverHost = updatedHost,
+                    credentials = normalized,
+                    needsReauth = false,
+                )
+            } else {
+                record
+            }
+        }
+        commitLocked(currentSnapshot.copy(accounts = nextAccounts))
     }
 
     override suspend fun markNeedsReauth(accountId: AccountId, needsReauth: Boolean) {

@@ -211,8 +211,9 @@ class GReaderBackendTest {
     fun `ClientLogin parses JSON and Auth= text fallback and handles 401 and 403 unauthorized`() = runTest {
         val provider = createGReaderProvider(
             callFactory = okHttp,
-            credentialsUpdater = AccountCredentialsUpdater { id, creds ->
+            credentialsUpdater = AccountCredentialsUpdater { id, _, creds ->
                 updatedCreds.add(id to (creds as AuthCredentials.GReaderAuth))
+                true
             },
         )
         assertTrue(provider.descriptor.capabilitiesByTab[TabSlot.FEED]!!.supportsLoadMoreHistory)
@@ -267,8 +268,9 @@ class GReaderBackendTest {
 
     @Test
     fun `transparent 1x ClientLogin re-auth works across sync, loadMoreFeedHistory, fetchArticleHtml, and writes before throwing Unauthorized`() = runTest {
-        val updater = AccountCredentialsUpdater { id, creds ->
+        val updater = AccountCredentialsUpdater { id, _, creds ->
             updatedCreds.add(id to (creds as AuthCredentials.GReaderAuth))
+            true
         }
         val api = GReaderApiClient(okHttp, updater)
         val backend = GReaderBackend(api)
@@ -333,8 +335,9 @@ class GReaderBackendTest {
         var fakeNow = 100_000L
         val api = GReaderApiClient(
             callFactory = okHttp,
-            credentialsUpdater = AccountCredentialsUpdater { id, creds ->
+            credentialsUpdater = AccountCredentialsUpdater { id, _, creds ->
                 updatedCreds.add(id to (creds as AuthCredentials.GReaderAuth))
+                true
             },
             nowMs = { fakeNow },
         )
@@ -400,7 +403,7 @@ class GReaderBackendTest {
     @Test
     fun `syncFeed resolves relative iconUrl, falls back to GET on 405 stream contents, handles historyInitialized and loadMoreFeedHistory`() = runTest {
         val backend = GReaderBackend(
-            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_200_000L },
         )
         val account = testAccount(token = "tok_main")
@@ -488,7 +491,7 @@ class GReaderBackendTest {
     @Test
     fun `readStream truncation marks FEED truncated, loadMore uses page size 100, extras strip prefix with backward-compat decode, and off-origin redirects throw Unauthorized`() = runTest {
         val backend = GReaderBackend(
-            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_200_000L },
         )
         val account = testAccount(token = "tok_main")
@@ -585,7 +588,7 @@ class GReaderBackendTest {
         offOriginServer.start()
         val plainClient = OkHttpClient.Builder().build()
         try {
-            val plainApi = GReaderApiClient(plainClient, AccountCredentialsUpdater { _, _ -> })
+            val plainApi = GReaderApiClient(plainClient, AccountCredentialsUpdater { _, _, _ -> true })
             server.enqueue(
                 MockResponse()
                     .setResponseCode(302)
@@ -622,7 +625,7 @@ class GReaderBackendTest {
 
     @Test
     fun `setFavorite mutates STATE_STARRED tag and maps permanent 400 and transient 503 failures`() = runTest {
-        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }))
+        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }))
         val account = testAccount(token = "auth_tok")
         val itemId = "tag:google.com,2005:reader/item/0000000000000042"
 
@@ -666,7 +669,7 @@ class GReaderBackendTest {
     @Test
     fun `incremental syncFeed computes otSeconds and thresholdUsec and fetches only delta unread, starred, and read items`() = runTest {
         val backend = GReaderBackend(
-            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_500_000L },
         )
         val account = testAccount(token = "tok_inc")
@@ -766,7 +769,7 @@ class GReaderBackendTest {
 
     @Test
     fun `loadMoreFeedHistory skips known page 1 to return page 2, guards duplicate continuation, and stops on historyExhausted`() = runTest {
-        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }))
+        val backend = GReaderBackend(GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }))
         val account = testAccount(token = "tok_hist")
         val knownId = "tag:google.com,2005:reader/item/0000000000000001"
         val newId = "tag:google.com,2005:reader/item/0000000000000002"
@@ -868,10 +871,11 @@ class GReaderBackendTest {
             }
         }
 
-        val updater = AccountCredentialsUpdater { id, creds ->
+        val updater = AccountCredentialsUpdater { id, _, creds ->
             synchronized(updatedCreds) {
                 updatedCreds.add(id to (creds as AuthCredentials.GReaderAuth))
             }
+            true
         }
         val api = GReaderApiClient(okHttp, updater)
         val account = testAccount(token = "stale_concurrent_tok")
@@ -919,7 +923,7 @@ class GReaderBackendTest {
         try {
             val provider = createGReaderProvider(
                 callFactory = prodClient,
-                credentialsUpdater = AccountCredentialsUpdater { _, _ -> },
+                credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },
             )
             val lanBaseUrl = "http://freshrss.lan:${server.port}"
 
@@ -977,7 +981,7 @@ class GReaderBackendTest {
     @Test
     fun `incremental syncFeed preserves all-digit 16-hex IDs starting with 1-9 across extras roundtrip without re-fetching contents`() = runTest {
         val backend = GReaderBackend(
-            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_200_000L },
         )
         val account = testAccount()
@@ -1047,7 +1051,7 @@ class GReaderBackendTest {
     @Test
     fun `syncFeed fetches unread oldest-first with r=o across maxUnreadIdPages, sorts timestampUsec asc, streams 100-item chunks, recovers missing knownLocal unread, and fetchArticlesHtmlByIds works`() = runTest {
         val backend = GReaderBackend(
-            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_200_000L },
             maxUnreadIdPages = 3,
         )
@@ -1143,7 +1147,7 @@ class GReaderBackendTest {
     @Test
     fun `syncFeed unread up to maxStoredExtraIds stores all IDs in extras and incremental skips churn without refetch`() = runTest {
         val backend = GReaderBackend(
-            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> }),
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
             nowMs = { 1_704_067_500_000L },
             maxUnreadIdPages = 4,
             maxStoredExtraIds = 15,
@@ -1239,7 +1243,7 @@ class GReaderBackendTest {
         val evilServer = MockWebServer()
         evilServer.start()
         try {
-            val api = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _ -> })
+            val api = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true })
             val account = testAccount(token = "valid_tok")
 
             // 1. ClientLogin 307 redirect to different origin (different port on loopback)
@@ -1281,5 +1285,73 @@ class GReaderBackendTest {
         } finally {
             evilServer.shutdown()
         }
+    }
+
+    @Test
+    fun `refreshAuthTokenAfter401 CAS rejection evicts cached token and throws Unauthorized`() = runTest {
+        var allowCas = false
+        val api = GReaderApiClient(
+            callFactory = okHttp,
+            credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> allowCas },
+        )
+        val account = testAccount(token = "old_tok")
+
+        // 401 -> ClientLogin returns fresh_tok -> CAS returns false -> Unauthorized (no retry with fresh_tok)
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("Auth=fresh_tok\n"))
+
+        val err = runCatching { api.listSubscriptions(account) }.exceptionOrNull()
+        assertTrue("Expected Unauthorized on CAS rejection, got $err", err is BackendException.Unauthorized)
+        assertEquals(2, serverRequestCount())
+
+        // Subsequent call must NOT use cached fresh_tok (it was evicted)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}"""))
+        api.listSubscriptions(account)
+        server.takeRequest() // 401
+        server.takeRequest() // ClientLogin
+        val nextReq = server.takeRequest()
+        assertEquals("GoogleLogin auth=old_tok", nextReq.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `incremental GReader sync retains previous watermark when unread or read stream is truncated`() = runTest {
+        val backend = GReaderBackend(
+            apiClient = GReaderApiClient(okHttp, AccountCredentialsUpdater { _, _, _ -> true }),
+            nowMs = { 1_704_067_500_000L },
+        )
+        val account = testAccount()
+        val prevWatermark = "2024-01-01T00:00:00Z"
+
+        // subscriptions, unread (20 pages with continuation -> truncated), starred (empty), read (empty)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.startsWith("/reader/api/0/subscription/list") ->
+                        MockResponse().setResponseCode(200).setBody("""{"subscriptions":[]}""")
+                    p.startsWith("/reader/api/0/stream/items/ids") &&
+                        request.requestUrl?.queryParameter("xt") == "user/-/state/com.google/read" -> {
+                        val c = request.requestUrl?.queryParameter("c")?.toIntOrNull() ?: 0
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"itemRefs":[],"continuation":"${c + 1}"}""",
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"itemRefs":[]}""")
+                }
+            }
+        }
+
+        val res = backend.syncFeed(
+            account = account,
+            syncState = TabSyncState(
+                accountId = account.id.value,
+                backfillCompleted = true,
+                lastSyncWatermark = prevWatermark,
+            ),
+            forceFullSync = false,
+            feedWindowCutoffMs = 1_700_000_000_000L,
+        )
+        assertEquals(setOf(NormalizedArticleLocation.FEED), res.truncatedLocations)
+        assertEquals(prevWatermark, res.syncWatermarkIsoOrMs)
     }
 }

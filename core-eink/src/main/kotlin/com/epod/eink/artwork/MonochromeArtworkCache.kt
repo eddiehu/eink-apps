@@ -1,5 +1,6 @@
 package com.epod.eink.artwork
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import com.epod.eink.storage.BoundedMemoryCache
 import com.epod.eink.storage.SafeKey
@@ -295,6 +296,16 @@ class MonochromeArtworkCache(
                 onClearedLocked?.invoke()
                 cacheDir.listFiles()?.forEach { it.delete() }
             }
+        }
+    }
+
+    fun clearMemoryCache() {
+        memoryBitmapCache.clear()
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            memoryBitmapCache.clear()
         }
     }
 

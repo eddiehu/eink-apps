@@ -696,15 +696,25 @@ internal class GReaderApiClient(
                 password = creds.password,
                 attachLocalProbeTag = false,
             )
+            val expectedPrevious = creds.copy(authToken = latest)
+            val persisted = credentialsUpdater.updateRefreshedCredentials(
+                accountId = account.id,
+                expectedPreviousCredentials = expectedPrevious,
+                newCredentials = creds.copy(authToken = newToken),
+            )
+            if (!persisted) {
+                cachedAuthTokenByAccount.remove(account.id)
+                writeTokenByAccount.remove(account.id)
+                throw BackendException.Unauthorized(
+                    401,
+                    "GReader account credentials changed or removed during token refresh",
+                )
+            }
             cachedAuthTokenByAccount[account.id] = CachedAuthToken(
                 sourceToken = creds.authToken,
                 activeToken = newToken,
             )
             writeTokenByAccount.remove(account.id)
-            credentialsUpdater.updateRefreshedCredentials(
-                accountId = account.id,
-                newCredentials = creds.copy(authToken = newToken),
-            )
             newToken
         }
     }

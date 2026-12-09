@@ -1352,4 +1352,53 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun deleteDocumentLocalFilesIf_skipsShouldDeleteWhenNoLocalFilesExistAndInvokesWhenPresent() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_delete_if_shortcircuit").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = File(filesDir, "covers").apply { mkdirs() },
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+            )
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = InMemoryReaderDocumentDao(),
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            // 1. No local files -> shouldDelete must NOT be called
+            var calledForEmpty = 0
+            dm.deleteDocumentLocalFilesIf("doc_no_files") {
+                calledForEmpty++
+                true
+            }
+            assertEquals(0, calledForEmpty)
+
+            // 2. Local file exists -> shouldDelete IS called and file is deleted
+            val existingFile = dm.articleHtmlFile("doc_with_file").apply {
+                parentFile?.mkdirs()
+                writeText("<p>cached</p>")
+            }
+            assertTrue(existingFile.exists())
+            var calledForPresent = 0
+            dm.deleteDocumentLocalFilesIf("doc_with_file") {
+                calledForPresent++
+                true
+            }
+            assertEquals(1, calledForPresent)
+            assertFalse(existingFile.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

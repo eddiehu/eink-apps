@@ -6,6 +6,7 @@ import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterBacklinksForRang
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterFootnotesForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterLinksForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.rebalanceFinalPageForFooter
+import kotlinx.coroutines.CancellationException
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -487,6 +488,7 @@ class PageLayoutEngine(
         dualPane: Boolean = false,
         centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
         enableWideTableHorizontalScroll: Boolean = false,
+        isCancelled: () -> Boolean = { false },
     ): PaginatedDocument {
         val safeWidth = viewportWidthPx.coerceAtLeast(160)
         val safeHeight = viewportHeightPx.coerceAtLeast(200)
@@ -539,6 +541,7 @@ class PageLayoutEngine(
             dualPane = dualPane,
             centerGutterDp = safeCenterGutterDp,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            isCancelled = isCancelled,
         )
         synchronized(lruCache) {
             if (maxCachedLayouts <= 0) {
@@ -614,6 +617,7 @@ class PageLayoutEngine(
         dualPane: Boolean,
         centerGutterDp: Float,
         enableWideTableHorizontalScroll: Boolean,
+        isCancelled: () -> Boolean = { false },
     ): PaginatedDocument {
         val symCutoutHPx = maxOf(cutoutInsets.leftPx.coerceAtLeast(0), cutoutInsets.rightPx.coerceAtLeast(0))
         val cutoutTopPx = cutoutInsets.topPx.coerceAtLeast(0)
@@ -727,6 +731,9 @@ class PageLayoutEngine(
         }
 
         for ((blockIndex, block) in doc.blocks.withIndex()) {
+            if (isCancelled()) {
+                throw CancellationException("Pagination cancelled")
+            }
             val blockGlobalStart = doc.blockStartOffsets[blockIndex]
             val blockCharLen = block.charLength()
             val blockGlobalEnd = blockGlobalStart + blockCharLen
@@ -1901,6 +1908,7 @@ class PageLayoutEngine(
             for (block in doc.blocks) {
                 when (block) {
                     is DocBlock.ImageBlock -> {
+                        h = 31 * h + 1
                         h = 31 * h + block.src.hashCode()
                         h = 31 * h + (block.alt?.hashCode() ?: 0)
                         h = 31 * h + (block.title?.hashCode() ?: 0)
@@ -1912,6 +1920,7 @@ class PageLayoutEngine(
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                     }
                     is DocBlock.EmbedBlock -> {
+                        h = 31 * h + 2
                         h = 31 * h + block.kind.ordinal
                         h = 31 * h + block.url.hashCode()
                         h = 31 * h + (block.thumbnailLocalPath?.hashCode() ?: 0)
@@ -1924,12 +1933,16 @@ class PageLayoutEngine(
                         }
                     }
                     is DocBlock.ArticleMeta -> {
+                        h = 31 * h + 3
                         h = 31 * h + block.text.plainText.hashCode()
                         h = hashLinks(h, block.text.links)
                         h = hashFootnotes(h, block.text.footnotes)
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Heading -> {
+                        h = 31 * h + 4
+                        h = 31 * h + block.level
+                        h = 31 * h + block.text.plainText.hashCode()
                         h = 31 * h + block.quoteGroupId
                         h = 31 * h + (block.linkUrl?.hashCode() ?: 0)
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
@@ -1939,6 +1952,9 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Paragraph -> {
+                        h = 31 * h + 5
+                        h = 31 * h + block.text.plainText.hashCode()
+                        h = 31 * h + if (block.isCaption) 1 else 0
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
                         h = hashLinks(h, block.text.links)
@@ -1946,6 +1962,8 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.Blockquote -> {
+                        h = 31 * h + 6
+                        h = 31 * h + block.text.plainText.hashCode()
                         h = 31 * h + block.quoteGroupId
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)
@@ -1954,6 +1972,8 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.ListItem -> {
+                        h = 31 * h + 7
+                        h = 31 * h + block.text.plainText.hashCode()
                         h = 31 * h + block.prefix.hashCode()
                         h = 31 * h + block.depth
                         h = 31 * h + block.quoteGroupId
@@ -1964,6 +1984,7 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.TableBlock -> {
+                        h = 31 * h + 8
                         h = 31 * h + (block.caption?.plainText?.hashCode() ?: 0)
                         if (block.caption != null) {
                             h = hashSpans(h, block.caption.spans)
@@ -1995,11 +2016,19 @@ class PageLayoutEngine(
                             }
                         }
                     }
-                    is DocBlock.CodeBlock,
-                    DocBlock.HorizontalRule,
-                    DocBlock.ArticleHeaderRule,
-                    DocBlock.PageBreak,
-                    -> Unit
+                    is DocBlock.CodeBlock -> {
+                        h = 31 * h + 9
+                        h = 31 * h + block.code.hashCode()
+                    }
+                    DocBlock.HorizontalRule -> {
+                        h = 31 * h + 10
+                    }
+                    DocBlock.ArticleHeaderRule -> {
+                        h = 31 * h + 11
+                    }
+                    DocBlock.PageBreak -> {
+                        h = 31 * h + 12
+                    }
                 }
             }
             return h

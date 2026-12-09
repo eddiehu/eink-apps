@@ -256,10 +256,12 @@ internal class ReadwiseBackend(
     private data class CachedDeltaSnapshot(
         val withRawSourceUrl: Boolean,
         val docs: List<ReaderApiDocument>,
+        val truncated: Boolean,
     )
 
     private val deltaCycleCache = SyncCycleCache<DeltaCacheKey, CachedDeltaSnapshot>(
         maxEntries = MAX_DELTA_CACHE_ENTRIES,
+        sameScope = { existing, incoming -> existing.accountId == incoming.accountId },
     )
     private val mcpBooksCacheByAccount = ConcurrentHashMap<AccountId, List<ReadwiseBook>>()
 
@@ -278,14 +280,14 @@ internal class ReadwiseBackend(
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
 
         if (isInitialFullSweep) {
-            val feedDocs = apiClient.listAllDocuments(
+            val feedBatch = apiClient.listDocumentsBatch(
                 account = account,
                 location = LOC_FEED,
                 updatedAfter = IsoTimestamps.formatEpochMs(feedWindowCutoffMs),
                 withHtmlContent = false,
                 onProgress = onProgress,
             )
-            val normalized = feedDocs
+            val normalized = feedBatch.documents
                 .asSequence()
                 .filter(::isArticleCandidate)
                 .map { it.toNormalizedArticle(TabSlot.FEED, NormalizedArticleLocation.FEED) }
@@ -293,12 +295,17 @@ internal class ReadwiseBackend(
             return BackendSyncResult(
                 items = normalized,
                 authoritativeLocations = setOf(NormalizedArticleLocation.FEED),
-                syncWatermarkIsoOrMs = watermarkIso,
+                truncatedLocations = if (feedBatch.truncated) {
+                    setOf(NormalizedArticleLocation.FEED)
+                } else {
+                    emptySet()
+                },
+                syncWatermarkIsoOrMs = if (feedBatch.truncated) syncState?.lastSyncWatermark else watermarkIso,
             )
         }
 
         val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-        val deltaDocs = getOrFetchDeltaDocs(
+        val delta = getOrFetchDeltaDocs(
             account = account,
             syncCycleId = syncCycleId,
             updatedAfter = updatedAfter,
@@ -308,7 +315,7 @@ internal class ReadwiseBackend(
 
         val items = ArrayList<NormalizedDocument>()
         val movedOutIds = HashSet<String>()
-        for (doc in deltaDocs) {
+        for (doc in delta.docs) {
             if (!isArticleCandidate(doc)) continue
             when (doc.location?.trim()?.lowercase()) {
                 LOC_FEED -> items.add(doc.toNormalizedArticle(TabSlot.FEED, NormalizedArticleLocation.FEED))
@@ -319,7 +326,12 @@ internal class ReadwiseBackend(
             items = items,
             deletedOrMovedOutRemoteIds = movedOutIds,
             authoritativeLocations = emptySet(),
-            syncWatermarkIsoOrMs = watermarkIso,
+            truncatedLocations = if (delta.truncated) {
+                setOf(NormalizedArticleLocation.FEED)
+            } else {
+                emptySet()
+            },
+            syncWatermarkIsoOrMs = if (delta.truncated) syncState?.lastSyncWatermark else watermarkIso,
         )
     }
 
@@ -339,15 +351,16 @@ internal class ReadwiseBackend(
         val isRoutine24hFull = !isBootstrapOrForced && isFullIntervalDue(syncState, syncStartedMs)
 
         if (isBootstrapOrForced || isRoutine24hFull) {
-            val laterDocs = apiClient.listAllDocuments(
+            val laterBatch = apiClient.listDocumentsBatch(
                 account = account,
                 location = LOC_LATER,
                 withHtmlContent = false,
                 onProgress = onProgress,
             )
+            val laterTruncated = laterBatch.truncated
             val laterArticleDocs = ArrayList<ReaderApiDocument>()
             val merged = LinkedHashMap<String, NormalizedDocument>()
-            for (doc in laterDocs) {
+            for (doc in laterBatch.documents) {
                 if (isArticleCandidate(doc)) {
                     laterArticleDocs.add(doc)
                     merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.LATER)
@@ -355,6 +368,7 @@ internal class ReadwiseBackend(
             }
 
             var archiveBatch: ReaderPageBatch? = null
+            var deltaTruncated = false
             val movedOutIds = HashSet<String>()
             if (isBootstrapOrForced) {
                 val batch = apiClient.listDocumentsBatch(
@@ -373,14 +387,15 @@ internal class ReadwiseBackend(
             } else {
                 // Routine 24h sync: Later was swept authoritatively above; keep Archive incremental via delta.
                 val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-                val deltaDocs = getOrFetchDeltaDocs(
+                val delta = getOrFetchDeltaDocs(
                     account = account,
                     syncCycleId = syncCycleId,
                     updatedAfter = updatedAfter,
                     withRawSourceUrl = includeRawBookUrlsInDelta,
                     onProgress = onProgress,
                 )
-                for (doc in deltaDocs) {
+                deltaTruncated = delta.truncated
+                for (doc in delta.docs) {
                     if (!isArticleCandidate(doc)) continue
                     when (doc.location?.trim()?.lowercase()) {
                         LOC_LATER -> Unit // Authoritative Later sweep already captured latest state
@@ -407,36 +422,45 @@ internal class ReadwiseBackend(
 
             val completedArchiveBatch = archiveBatch
             if (completedArchiveBatch != null) {
-                val archiveTruncated = completedArchiveBatch.nextPageCursor != null
+                val archiveTruncated = completedArchiveBatch.truncated
+                val truncatedLocations = buildSet {
+                    if (laterTruncated) add(NormalizedArticleLocation.LATER)
+                    if (archiveTruncated) add(NormalizedArticleLocation.ARCHIVE)
+                }
                 return BackendSyncResult(
                     items = merged.values.toList(),
                     authoritativeLocations = setOf(
                         NormalizedArticleLocation.LATER,
                         NormalizedArticleLocation.ARCHIVE,
                     ),
-                    truncatedLocations = if (archiveTruncated) {
-                        setOf(NormalizedArticleLocation.ARCHIVE)
-                    } else {
-                        emptySet()
-                    },
+                    truncatedLocations = truncatedLocations,
                     nextHistoryCursor = completedArchiveBatch.nextPageCursor,
                     historyInitialized = true,
                     historyExhausted = !archiveTruncated,
-                    syncWatermarkIsoOrMs = watermarkIso,
+                    syncWatermarkIsoOrMs = if (laterTruncated) syncState?.lastSyncWatermark else watermarkIso,
                 )
             }
 
+            val truncatedLocations = buildSet {
+                if (laterTruncated) add(NormalizedArticleLocation.LATER)
+                if (deltaTruncated) add(NormalizedArticleLocation.ARCHIVE)
+            }
             return BackendSyncResult(
                 items = merged.values.toList(),
                 deletedOrMovedOutRemoteIds = movedOutIds,
                 authoritativeLocations = setOf(NormalizedArticleLocation.LATER),
-                syncWatermarkIsoOrMs = watermarkIso,
+                truncatedLocations = truncatedLocations,
+                syncWatermarkIsoOrMs = if (laterTruncated || deltaTruncated) {
+                    syncState?.lastSyncWatermark
+                } else {
+                    watermarkIso
+                },
             )
         }
 
         // Incremental delta sync
         val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-        val deltaDocs = getOrFetchDeltaDocs(
+        val delta = getOrFetchDeltaDocs(
             account = account,
             syncCycleId = syncCycleId,
             updatedAfter = updatedAfter,
@@ -445,7 +469,7 @@ internal class ReadwiseBackend(
         )
         val merged = LinkedHashMap<String, NormalizedDocument>()
         val movedOutIds = HashSet<String>()
-        for (doc in deltaDocs) {
+        for (doc in delta.docs) {
             if (!isArticleCandidate(doc)) continue
             when (doc.location?.trim()?.lowercase()) {
                 LOC_LATER -> merged[doc.id] = doc.toNormalizedArticle(TabSlot.LATER, NormalizedArticleLocation.LATER)
@@ -457,7 +481,12 @@ internal class ReadwiseBackend(
             items = merged.values.toList(),
             deletedOrMovedOutRemoteIds = movedOutIds,
             authoritativeLocations = emptySet(),
-            syncWatermarkIsoOrMs = watermarkIso,
+            truncatedLocations = if (delta.truncated) {
+                setOf(NormalizedArticleLocation.LATER, NormalizedArticleLocation.ARCHIVE)
+            } else {
+                emptySet()
+            },
+            syncWatermarkIsoOrMs = if (delta.truncated) syncState?.lastSyncWatermark else watermarkIso,
         )
     }
 
@@ -479,37 +508,40 @@ internal class ReadwiseBackend(
             return performAuthoritativeBooksSweep(
                 account = account,
                 watermarkIso = watermarkIso,
+                previousWatermark = syncState?.lastSyncWatermark,
                 onProgress = onProgress,
             )
         }
 
         val updatedAfter = computeDeltaUpdatedAfter(sharedMinWatermark ?: syncState?.lastSyncWatermark)
-        val deltaDocs = getOrFetchDeltaDocs(
+        val delta = getOrFetchDeltaDocs(
             account = account,
             syncCycleId = syncCycleId,
             updatedAfter = updatedAfter,
             withRawSourceUrl = includeRawBookUrlsInDelta,
             onProgress = onProgress,
         )
-        val epubs = deltaDocs.filter(::isEpubCandidate)
+        val epubs = delta.docs.filter(::isEpubCandidate)
         if (epubs.isNotEmpty()) {
             return performAuthoritativeBooksSweep(
                 account = account,
                 watermarkIso = watermarkIso,
+                previousWatermark = syncState?.lastSyncWatermark,
                 onProgress = onProgress,
             )
         }
         return BackendSyncResult(
             items = emptyList(),
             isAuthoritativeBookSnapshot = false,
-            isTruncatedBookSnapshot = false,
-            syncWatermarkIsoOrMs = watermarkIso,
+            isTruncatedBookSnapshot = delta.truncated,
+            syncWatermarkIsoOrMs = if (delta.truncated) syncState?.lastSyncWatermark else watermarkIso,
         )
     }
 
     private suspend fun performAuthoritativeBooksSweep(
         account: AccountRecord,
         watermarkIso: String,
+        previousWatermark: String?,
         onProgress: ((loaded: Int, total: Int) -> Unit)?,
     ): BackendSyncResult<NormalizedBook> {
         val epubBatch = apiClient.listDocumentsBatch(
@@ -527,9 +559,9 @@ internal class ReadwiseBackend(
         return BackendSyncResult(
             items = merged,
             isAuthoritativeBookSnapshot = true,
-            isTruncatedBookSnapshot = epubBatch.nextPageCursor != null,
+            isTruncatedBookSnapshot = epubBatch.truncated,
             includesAllRawBookUrls = true,
-            syncWatermarkIsoOrMs = watermarkIso,
+            syncWatermarkIsoOrMs = if (epubBatch.truncated) previousWatermark else watermarkIso,
         )
     }
 
@@ -993,15 +1025,22 @@ internal class ReadwiseBackend(
         updatedAfter: String,
         withRawSourceUrl: Boolean,
         onProgress: ((loaded: Int, total: Int) -> Unit)?,
-    ): List<ReaderApiDocument> {
+    ): CachedDeltaSnapshot {
         val cycleId = syncCycleId?.takeIf { it.isNotBlank() }
-            ?: return apiClient.listAllDocuments(
-                account = account,
-                updatedAfter = updatedAfter,
-                withHtmlContent = false,
-                withRawSourceUrl = withRawSourceUrl,
-                onProgress = onProgress,
-            )
+            ?: run {
+                val batch = apiClient.listDocumentsBatch(
+                    account = account,
+                    updatedAfter = updatedAfter,
+                    withHtmlContent = false,
+                    withRawSourceUrl = withRawSourceUrl,
+                    onProgress = onProgress,
+                )
+                return CachedDeltaSnapshot(
+                    withRawSourceUrl = withRawSourceUrl,
+                    docs = batch.documents,
+                    truncated = batch.truncated,
+                )
+            }
 
         return deltaCycleCache.getOrFetch(
             key = DeltaCacheKey(account.id, cycleId),
@@ -1011,17 +1050,19 @@ internal class ReadwiseBackend(
                 !withRawSourceUrl || (inFlightWithRaw as? Boolean == true)
             },
         ) {
+            val batch = apiClient.listDocumentsBatch(
+                account = account,
+                updatedAfter = updatedAfter,
+                withHtmlContent = false,
+                withRawSourceUrl = withRawSourceUrl,
+                onProgress = onProgress,
+            )
             CachedDeltaSnapshot(
                 withRawSourceUrl = withRawSourceUrl,
-                docs = apiClient.listAllDocuments(
-                    account = account,
-                    updatedAfter = updatedAfter,
-                    withHtmlContent = false,
-                    withRawSourceUrl = withRawSourceUrl,
-                    onProgress = onProgress,
-                ),
+                docs = batch.documents,
+                truncated = batch.truncated,
             )
-        }.docs
+        }
     }
 
     private suspend fun rewalkStaleCursorBatch(

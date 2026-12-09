@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
  */
 internal class SyncCycleCache<K : Any, V : Any>(
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val sameScope: (existingKey: K, newKey: K) -> Boolean = { _, _ -> false },
 ) {
     init {
         require(maxEntries > 0) { "maxEntries must be > 0" }
@@ -55,6 +56,7 @@ internal class SyncCycleCache<K : Any, V : Any>(
                     }
                     null
                 } else {
+                    evictOlderSameScopeLocked(key)
                     val created = InFlightEntry(
                         metadata = inFlightMetadata,
                         deferred = CompletableDeferred<V>(),
@@ -104,6 +106,7 @@ internal class SyncCycleCache<K : Any, V : Any>(
                     mutex.withLock {
                         val result = fetched
                         if (result != null) {
+                            evictOlderSameScopeLocked(key)
                             if (key !in cache && cache.size >= maxEntries) {
                                 val oldestKey = cache.keys.firstOrNull()
                                 if (oldestKey != null) cache.remove(oldestKey)
@@ -123,6 +126,16 @@ internal class SyncCycleCache<K : Any, V : Any>(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    private fun evictOlderSameScopeLocked(newKey: K) {
+        val iter = cache.keys.iterator()
+        while (iter.hasNext()) {
+            val existing = iter.next()
+            if (existing != newKey && sameScope(existing, newKey)) {
+                iter.remove()
             }
         }
     }

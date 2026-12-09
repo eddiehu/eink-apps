@@ -283,6 +283,33 @@ class OutboxFlushSchedulerTest {
             assertEquals(listOf(true, false), outcomes)
             assertTrue(ops.scheduledSpecs.isEmpty())
             assertTrue(ops.cancelledJobIds.isEmpty())
+
+            // 3. Schedule requested during a finishing run triggers recheck after endServiceRun()
+            //    so a newly enqueued mutation is never lost.
+            var checkCount = 0
+            val lateOutcomes = ArrayList<Boolean>()
+            service.launchFlushJob(
+                scope = this,
+                dispatcher = ioDispatcher,
+                hasConfiguredTab = { true },
+                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+                flushFn = { true },
+                hasPendingRetryableOutboxFn = {
+                    checkCount++
+                    if (checkCount == 1) {
+                        // Simulate a concurrent foreground mutation calling schedule() right after the first check
+                        OutboxFlushScheduler.schedule(component, ops, minLatencyMs = 0L)
+                        false
+                    } else {
+                        true
+                    }
+                },
+                onFinished = { lateOutcomes.add(it) },
+            )
+            runCurrent()
+            assertEquals(listOf(true), lateOutcomes)
+            assertEquals(2, checkCount)
+            assertFalse(OutboxFlushScheduler.isServiceRunning)
         } finally {
             tempDir.deleteRecursively()
         }

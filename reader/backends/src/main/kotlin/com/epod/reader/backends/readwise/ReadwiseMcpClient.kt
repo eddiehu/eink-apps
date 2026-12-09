@@ -1,5 +1,6 @@
 package com.epod.reader.backends.readwise
 
+import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.RateLimitExecutor
@@ -48,7 +49,8 @@ internal class ReadwiseMcpClient(
     private val deviceModel: String? = null,
     private val deviceVendor: String? = null,
 ) {
-    private val endpointHost = endpointUrl.trimEnd('/').toHttpUrl().host
+    private val endpointHttpUrl = endpointUrl.trimEnd('/').toHttpUrl()
+    private val endpointHost = endpointHttpUrl.host
     private val nextRequestId = AtomicLong(1L)
     private val sessionsByAccount = ConcurrentHashMap<AccountId, AccountSessionState>()
 
@@ -454,7 +456,7 @@ internal class ReadwiseMcpClient(
             if (errorObj != null) {
                 val code = (errorObj["code"] as? JsonPrimitive)?.intOrNull ?: -32000
                 val msg = (errorObj["message"] as? JsonPrimitive)?.contentOrNull ?: "MCP RPC error"
-                if (code == -32000 || code <= -32099) {
+                if (code in -32099..-32000) {
                     throw BackendException.TransientServer(502, "MCP RPC error $code: $msg")
                 }
                 throw BackendException.PermanentProtocol(422, "MCP RPC error $code: $msg")
@@ -472,7 +474,14 @@ internal class ReadwiseMcpClient(
         return try {
             rateLimitExecutor.execute(
                 key = RateLimitKey.of(ProviderType.READWISE, endpointHost, account.id),
-                buildRequest = buildRequest,
+                buildRequest = {
+                    buildRequest().newBuilder()
+                        .tag(
+                            SameOriginOnlyTag::class.java,
+                            SameOriginOnlyTag(endpointHttpUrl.scheme, endpointHttpUrl.host, endpointHttpUrl.port),
+                        )
+                        .build()
+                },
                 callFactory = callFactory,
                 onResponse = onResponse,
             )

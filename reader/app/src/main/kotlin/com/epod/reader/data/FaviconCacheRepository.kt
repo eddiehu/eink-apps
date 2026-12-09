@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import com.epod.eink.storage.BoundedMemoryCache
 import com.epod.eink.storage.SafeKey
@@ -297,6 +298,16 @@ class FaviconCacheRepository(
             !isKnownFailedForMode(tier2.cacheKey, colorMode, now) &&
             !hasFreshFailMarkerForKey(tier2.cacheKey, colorMode, now) &&
             !isInTransientCooldown(tier2.cacheKey, now)
+    }
+
+    fun clearMemoryCache() {
+        memoryBitmapCache.clear()
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            memoryBitmapCache.clear()
+        }
     }
 
     fun clearGReaderAuthCooldowns(accountId: AccountId) {

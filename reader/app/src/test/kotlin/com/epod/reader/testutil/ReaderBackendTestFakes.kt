@@ -255,6 +255,27 @@ class InMemoryAccountStore(
         }
     }
 
+    override suspend fun updateRefreshedCredentials(
+        accountId: AccountId,
+        expectedPreviousCredentials: AuthCredentials,
+        newCredentials: AuthCredentials,
+    ): Boolean = mutex.withLock {
+        val current = _stateFlow.value
+        val existing = current.accounts.firstOrNull { it.id == accountId } ?: return@withLock false
+        val expectedNormalized = normalizeCredentials(expectedPreviousCredentials)
+        if (existing.credentials != expectedNormalized) return@withLock false
+        val normalized = normalizeCredentials(newCredentials)
+        val nextAccounts = current.accounts.map { acc ->
+            if (acc.id == accountId) {
+                acc.copy(credentials = normalized, needsReauth = false)
+            } else {
+                acc
+            }
+        }
+        publish(current.copy(accounts = nextAccounts))
+        true
+    }
+
     override suspend fun markNeedsReauth(accountId: AccountId, needsReauth: Boolean) {
         markNeedsReauthCalls.add(accountId to needsReauth)
         mutex.withLock {

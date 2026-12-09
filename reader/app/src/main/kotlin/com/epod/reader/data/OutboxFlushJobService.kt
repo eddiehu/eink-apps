@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.NetworkCapabilities
 import com.epod.reader.ReaderApplication
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -39,20 +40,27 @@ object OutboxFlushScheduler {
     const val BACKOFF_INITIAL_MS = 30_000L
 
     private val activeServiceRuns = AtomicInteger(0)
+    private val rescheduleRequestedDuringRun = AtomicBoolean(false)
 
     internal val isServiceRunning: Boolean
         get() = activeServiceRuns.get() > 0
 
     internal fun beginServiceRun() {
-        activeServiceRuns.incrementAndGet()
+        if (activeServiceRuns.incrementAndGet() == 1) {
+            rescheduleRequestedDuringRun.set(false)
+        }
     }
 
-    internal fun endServiceRun() {
-        activeServiceRuns.updateAndGet { current -> if (current > 0) current - 1 else 0 }
+    internal fun endServiceRun(): Boolean {
+        val remaining = activeServiceRuns.updateAndGet { current -> if (current > 0) current - 1 else 0 }
+        return if (remaining == 0) rescheduleRequestedDuringRun.getAndSet(false) else false
     }
 
     fun schedule(context: Context, minLatencyMs: Long = 0L) {
-        if (isServiceRunning) return
+        if (isServiceRunning) {
+            rescheduleRequestedDuringRun.set(true)
+            return
+        }
         runCatching {
             val appContext = context.applicationContext
             val scheduler = appContext.getSystemService(JobScheduler::class.java) ?: return
@@ -70,7 +78,10 @@ object OutboxFlushScheduler {
         ops: OutboxJobSchedulerOps,
         minLatencyMs: Long = 0L,
     ) {
-        if (isServiceRunning) return
+        if (isServiceRunning) {
+            rescheduleRequestedDuringRun.set(true)
+            return
+        }
         val safeLatencyMs = minLatencyMs.coerceAtLeast(0L)
         val target = PendingOutboxJobSpec(
             jobId = JOB_ID,
@@ -111,6 +122,9 @@ object OutboxFlushScheduler {
 
     internal fun cancel(ops: OutboxJobSchedulerOps, force: Boolean = false) {
         if (!force && isServiceRunning) return
+        if (force) {
+            rescheduleRequestedDuringRun.set(false)
+        }
         ops.cancel(JOB_ID)
     }
 
@@ -195,7 +209,10 @@ class OutboxFlushJobService : JobService() {
                     wantsReschedule = hasPendingRetryableOutboxFn()
                 }
             } finally {
-                OutboxFlushScheduler.endServiceRun()
+                val requestedDuringRun = OutboxFlushScheduler.endServiceRun()
+                if (requestedDuringRun && !wantsReschedule && hasConfiguredTab()) {
+                    wantsReschedule = runCatching { hasPendingRetryableOutboxFn() }.getOrDefault(true)
+                }
                 onFinished(wantsReschedule)
             }
         }

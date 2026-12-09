@@ -24,7 +24,6 @@ object OpenTypeTableSniffer {
     private const val SFNT_TTF = 0x00010000
     private const val SFNT_TRUE = 0x74727565 // "true"
     private const val SFNT_OTTO = 0x4F54544F // "OTTO"
-    private const val SFNT_TYP1 = 0x74797031 // "typ1"
 
     private const val MAX_TABLES = 256
     private const val MAX_NAME_TABLE_BYTES = 256 * 1024
@@ -42,8 +41,7 @@ object OpenTypeTableSniffer {
         val sfntVersion = readInt32(header, 0)
         if (sfntVersion != SFNT_TTF &&
             sfntVersion != SFNT_TRUE &&
-            sfntVersion != SFNT_OTTO &&
-            sfntVersion != SFNT_TYP1
+            sfntVersion != SFNT_OTTO
         ) {
             return false
         }
@@ -151,12 +149,8 @@ object OpenTypeTableSniffer {
         val totalLen = source.length
         if (totalLen < 12L) return null
         val header = source.readRange(0L, 12) ?: return null
-        val sfntVersion = readInt32(header, 0)
-        if (sfntVersion != SFNT_TTF && sfntVersion != SFNT_TRUE && sfntVersion != SFNT_OTTO) {
-            return null
-        }
+        if (!isSupportedSfntHeader(header)) return null
         val numTables = readUInt16(header, 4)
-        if (numTables <= 0 || numTables > MAX_TABLES) return null
 
         val dirBytesLen = numTables * 16
         if (12L + dirBytesLen > totalLen) return null

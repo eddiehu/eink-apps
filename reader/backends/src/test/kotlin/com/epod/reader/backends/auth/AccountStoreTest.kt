@@ -454,6 +454,34 @@ class AccountStoreTest {
         assertEquals("alice_new", updated.displayLabel)
         assertEquals("news.newdomain.org", updated.serverHost)
         assertEquals("tok2", (updated.credentials as AuthCredentials.GReaderAuth).authToken)
+
+        // updateRefreshedCredentials CAS succeeds only when expectedPreviousCredentials matches,
+        // and returns false without mutating or throwing on mismatch or missing account.
+        val currentCreds = updated.credentials
+        val casOk = store.updateRefreshedCredentials(
+            accountId = greader.id,
+            expectedPreviousCredentials = currentCreds,
+            newCredentials = (currentCreds as AuthCredentials.GReaderAuth).copy(authToken = "tok3"),
+        )
+        assertTrue(casOk)
+        assertEquals("tok3", (store.accountFor(greader.id)!!.credentials as AuthCredentials.GReaderAuth).authToken)
+
+        val casStale = store.updateRefreshedCredentials(
+            accountId = greader.id,
+            expectedPreviousCredentials = currentCreds, // stale tok2
+            newCredentials = currentCreds.copy(authToken = "tok_stale_overwrite"),
+        )
+        assertFalse(casStale)
+        assertEquals("tok3", (store.accountFor(greader.id)!!.credentials as AuthCredentials.GReaderAuth).authToken)
+
+        store.removeAccount(greader.id)
+        val casRemoved = store.updateRefreshedCredentials(
+            accountId = greader.id,
+            expectedPreviousCredentials = currentCreds.copy(authToken = "tok3"),
+            newCredentials = currentCreds.copy(authToken = "tok_zombie"),
+        )
+        assertFalse(casRemoved)
+        assertNull(store.accountFor(greader.id))
     }
 
     @Test

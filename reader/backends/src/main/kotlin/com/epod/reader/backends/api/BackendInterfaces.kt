@@ -22,7 +22,11 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 
 fun interface AccountCredentialsUpdater {
-    suspend fun updateRefreshedCredentials(accountId: AccountId, newCredentials: AuthCredentials)
+    suspend fun updateRefreshedCredentials(
+        accountId: AccountId,
+        expectedPreviousCredentials: AuthCredentials,
+        newCredentials: AuthCredentials,
+    ): Boolean
 }
 
 interface FeedBackend {

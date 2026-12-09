@@ -531,11 +531,22 @@ class ContentDownloadManager(
     ) {
         withContext(ioDispatcher) {
             mutexFor(docId).withLock {
+                if (!hasAnyLocalFilesUnlocked(docId)) return@withLock
                 if (shouldDelete()) {
                     deleteDocumentLocalFilesUnlocked(docId)
                 }
             }
         }
+    }
+
+    private fun hasAnyLocalFilesUnlocked(docId: String): Boolean {
+        val htmlFile = articleHtmlFile(docId)
+        return htmlFile.exists() ||
+            File(articlesDir, "${htmlFile.name}.tmp").exists() ||
+            articleImagesDir(docId).exists() ||
+            bookEpubFile(docId).exists() ||
+            bookEpubPartFile(docId).exists() ||
+            SafeKey.resolveChildDir(epubAssetsCacheDir, docId).exists()
     }
 
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
@@ -585,6 +596,12 @@ class ContentDownloadManager(
             if (dir.name !in allowedStems) dir.deleteRecursively()
         }
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    suspend fun clearAnimatedMediaCache() = withContext(ioDispatcher) {
+        runCatching {
+            animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
     }
 
     fun invalidateTabDownloads(tab: TabSlot) {

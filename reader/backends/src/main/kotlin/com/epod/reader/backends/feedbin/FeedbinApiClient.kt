@@ -1,5 +1,6 @@
 package com.epod.reader.backends.feedbin
 
+import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.common.BoundedResponseReader
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
@@ -31,6 +32,7 @@ import okhttp3.Response
 internal data class FeedbinEntriesPageResult(
     val entries: List<FeedbinEntryDto>,
     val nextPageUrl: String?,
+    val truncated: Boolean = nextPageUrl != null,
 )
 
 internal sealed interface FeedbinExtractedFetchResult {
@@ -397,9 +399,11 @@ internal class FeedbinApiClient(
         val seenUrls = HashSet<String>()
         var currentUrl: HttpUrl? = initialUrl
         var pageCount = 0
+        var cycleDetected = false
         while (currentUrl != null && pageCount < maxPages) {
             val urlKey = currentUrl.toString()
             if (!seenUrls.add(urlKey)) {
+                cycleDetected = true
                 currentUrl = null
                 break
             }
@@ -424,7 +428,12 @@ internal class FeedbinApiClient(
             }
             loadedCount += pageEntries.size
             pageCount++
-            currentUrl = nextUrl?.takeUnless { it.toString() in seenUrls }
+            if (nextUrl != null && nextUrl.toString() in seenUrls) {
+                cycleDetected = true
+                currentUrl = null
+            } else {
+                currentUrl = nextUrl
+            }
             val progressTotal = if (currentUrl == null) {
                 loadedCount
             } else {
@@ -435,6 +444,7 @@ internal class FeedbinApiClient(
         return FeedbinEntriesPageResult(
             entries = collected ?: emptyList(),
             nextPageUrl = currentUrl?.toString(),
+            truncated = currentUrl != null || cycleDetected,
         )
     }
 
@@ -522,6 +532,10 @@ internal class FeedbinApiClient(
     private fun attachSameOriginAuth(builder: Request.Builder, targetUrl: HttpUrl, authHeader: String) {
         if (targetUrl.isSameOriginAs(baseHttpUrl)) {
             builder.header("Authorization", authHeader)
+            builder.tag(
+                SameOriginOnlyTag::class.java,
+                SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
+            )
         }
     }
 

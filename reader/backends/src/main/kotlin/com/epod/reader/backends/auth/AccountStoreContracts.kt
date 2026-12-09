@@ -81,5 +81,10 @@ interface AccountStore : AccountExtrasReader {
     suspend fun unbindTab(tab: TabSlot)
     suspend fun removeAccount(accountId: AccountId): Set<TabSlot>
     suspend fun updateCredentials(accountId: AccountId, newCredentials: AuthCredentials)
+    suspend fun updateRefreshedCredentials(
+        accountId: AccountId,
+        expectedPreviousCredentials: AuthCredentials,
+        newCredentials: AuthCredentials,
+    ): Boolean
     suspend fun markNeedsReauth(accountId: AccountId, needsReauth: Boolean)
 }
