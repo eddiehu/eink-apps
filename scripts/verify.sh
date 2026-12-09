@@ -160,6 +160,7 @@ run_module() {
 
   # Phase 1: non-Roborazzi tasks (kept strictly separate so isRoborazziRun stays false)
   local phase1_tasks=()
+  local test_results_root="$mod_dir"
   if [ "$RUN_COMPILE" -eq 1 ]; then
     phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
     if [ "$mod" = "reader" ]; then
@@ -167,9 +168,20 @@ run_module() {
     fi
   fi
   if [ "$run_phase1_unit" -eq 1 ]; then
-    phase1_tasks+=(testDebugUnitTest)
-    if [ -n "$TEST_FILTER" ]; then
-      phase1_tasks+=(--tests "$TEST_FILTER")
+    if [ -n "$TEST_FILTER" ] && [ "$mod" != "core-eink" ]; then
+      if [[ "$TEST_FILTER" == *common* ]]; then
+        phase1_tasks+=(":core-common:test" --tests "$TEST_FILTER")
+        test_results_root="${REPO_ROOT}/core-common"
+      elif [ "$mod" = "reader" ] && [[ "$TEST_FILTER" == *backends* ]]; then
+        phase1_tasks+=(":reader-backends:test" --tests "$TEST_FILTER")
+      else
+        phase1_tasks+=(":app:testDebugUnitTest" --tests "$TEST_FILTER")
+      fi
+    else
+      phase1_tasks+=(testDebugUnitTest)
+      if [ -n "$TEST_FILTER" ]; then
+        phase1_tasks+=(--tests "$TEST_FILTER")
+      fi
     fi
   fi
   if [ "$RUN_LINT" -eq 1 ]; then
@@ -178,8 +190,9 @@ run_module() {
 
   verify_matched_tests() {
     local filter="$1"
+    local search_root="${2:-$mod_dir}"
     local total=0
-    total=$(python3 - "$mod_dir" <<'PY'
+    total=$(python3 - "$search_root" <<'PY'
 import sys, xml.etree.ElementTree as ET
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -200,19 +213,20 @@ PY
   }
 
   clear_test_results() {
-    find "$mod_dir" -type d -path "*/build/test-results" -exec rm -rf {} + 2>/dev/null || true
+    local clear_root="${1:-$mod_dir}"
+    find "$clear_root" -type d -path "*/build/test-results" -exec rm -rf {} + 2>/dev/null || true
   }
 
   if [ "${#phase1_tasks[@]}" -gt 0 ]; then
     if [ -n "$TEST_FILTER" ] && [ "$run_phase1_unit" -eq 1 ]; then
-      clear_test_results
+      clear_test_results "$test_results_root"
     fi
     (
       cd "$mod_dir"
       ./gradlew "${EXTRA_GRADLE_ARGS[@]}" "${phase1_tasks[@]}"
     )
     if [ -n "$TEST_FILTER" ] && [ "$run_phase1_unit" -eq 1 ]; then
-      verify_matched_tests "$TEST_FILTER"
+      verify_matched_tests "$TEST_FILTER" "$test_results_root"
     fi
   fi
 

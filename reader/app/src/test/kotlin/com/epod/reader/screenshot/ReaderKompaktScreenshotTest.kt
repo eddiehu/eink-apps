@@ -646,25 +646,53 @@ class ReaderKompaktScreenshotTest {
         RenderFormattingSheetSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
     }
 
-    @Test
-    fun tocScreen_einkDay() = captureFullScreen {
-        RenderTocScreenSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    private fun captureTocScreen(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        composeRule.setContent {
+            RenderTocScreenSample(
+                nightMode = nightMode,
+                nonEInkMode = nonEInkMode,
+                uiFontScalePercent = uiFontScalePercent,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Prologue: The Expanse").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
     }
 
     @Test
-    fun tocScreen_einkNight() = captureFullScreen {
-        RenderTocScreenSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
+    fun tocScreen_einkDay() = captureTocScreen(
+        nightMode = false,
+        nonEInkMode = false,
+        uiFontScalePercent = 100,
+    )
 
     @Test
-    fun tocScreen_nonEInkTonal() = captureFullScreen {
-        RenderTocScreenSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-    }
+    fun tocScreen_einkNight() = captureTocScreen(
+        nightMode = true,
+        nonEInkMode = false,
+        uiFontScalePercent = 100,
+    )
 
     @Test
-    fun tocScreen_140Scale_einkDay() = captureFullScreen {
-        RenderTocScreenSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
-    }
+    fun tocScreen_nonEInkTonal() = captureTocScreen(
+        nightMode = false,
+        nonEInkMode = true,
+        uiFontScalePercent = 100,
+    )
+
+    @Test
+    fun tocScreen_140Scale_einkDay() = captureTocScreen(
+        nightMode = false,
+        nonEInkMode = false,
+        uiFontScalePercent = 140,
+    )
 
     @Test
     fun settingsScreen_einkDay() = captureFullScreen {

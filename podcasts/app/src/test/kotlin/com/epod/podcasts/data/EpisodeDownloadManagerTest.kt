@@ -1171,4 +1171,100 @@ class EpisodeDownloadManagerTest {
             assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-404")?.downloadStatus)
             assertEquals(null, server.takeRequest(10, TimeUnit.MILLISECONDS))
         }
+
+    @Test
+    fun `HTTP 200 full restart without ETag, Last-Modified, or Content-Length clears stale part meta`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val recordedIfRangeHeaders = mutableListOf<String?>()
+        val recordedRangeHeaders = mutableListOf<String?>()
+        var requestIndex = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                recordedIfRangeHeaders += req.header("If-Range")
+                recordedRangeHeaders += req.header("Range")
+                if (requestIndex++ == 0) {
+                    val stream = object : InputStream() {
+                        private var step = 0
+                        override fun read(): Int = 0
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            return when (step++) {
+                                0 -> {
+                                    val chunk = minOf(len, 64)
+                                    java.util.Arrays.fill(b, off, off + chunk, 'A'.code.toByte())
+                                    network.setState(isConnected = false, isUnmeteredWifi = false)
+                                    chunk
+                                }
+                                else -> -1
+                            }
+                        }
+                    }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            object : ResponseBody() {
+                                override fun contentType() = "audio/mpeg".toMediaType()
+                                override fun contentLength(): Long = -1L
+                                override fun source(): BufferedSource = stream.source().buffer()
+                            },
+                        )
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(206)
+                        .message("Partial Content")
+                        .addHeader("Content-Range", "bytes 64-99/100")
+                        .body(ByteArray(36) { 'B'.code.toByte() }.toResponseBody("audio/mpeg".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val manager = EpisodeDownloadManager(
+            episodesDir = tempDir,
+            localStore = localStore,
+            appPreferences = prefs,
+            networkMonitor = network,
+            httpClient = client,
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+
+        File(tempDir, "ep-reset.part").writeBytes("OLD-PART".encodeToByteArray())
+        File(tempDir, "ep-reset.part.meta").writeText("validator=\"etag-old\"\ntotal=100\n")
+        localStore.replaceQueue(
+            listOf(
+                QueuedEpisodeEntity(
+                    uuid = "ep-reset",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = "https://cdn.example.com/ep-reset.mp3",
+                ),
+            ),
+        )
+
+        manager.downloadPendingNow()
+
+        assertEquals(listOf("\"etag-old\""), recordedIfRangeHeaders)
+        assertEquals(listOf("bytes=8-"), recordedRangeHeaders)
+        assertFalse(File(tempDir, "ep-reset.part.meta").exists())
+        assertEquals(64L, File(tempDir, "ep-reset.part").length())
+        assertEquals(DownloadStatus.PENDING, localStore.getEpisode("ep-reset")?.downloadStatus)
+
+        network.setState(isConnected = true, isUnmeteredWifi = true)
+        manager.downloadPendingNow()
+
+        assertEquals(listOf("\"etag-old\"", null), recordedIfRangeHeaders)
+        assertEquals(listOf("bytes=8-", "bytes=64-"), recordedRangeHeaders)
+        assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-reset")?.downloadStatus)
+        assertEquals(100L, File(tempDir, "ep-reset.audio").length())
+    }
 }

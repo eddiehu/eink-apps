@@ -169,9 +169,9 @@ jobs:
             -Pkotlin.daemon.jvmargs="-Xmx1536m"
           )
           if [ "$APP_DIR" = "reader" ]; then
-            UNIT_TASKS=(:app:testDebugUnitTest :reader-backends:test :app:lintDebug)
+            UNIT_TASKS=(:app:testDebugUnitTest :reader-backends:test :core-common:test :app:lintDebug)
           else
-            UNIT_TASKS=(:app:testDebugUnitTest :app:lintDebug)
+            UNIT_TASKS=(:app:testDebugUnitTest :core-common:test :app:lintDebug)
           fi
           ./gradlew "${UNIT_TASKS[@]}" "${GRADLE_OPTS_ARGS[@]}"
           ./gradlew :app:verifyRoborazziDebug "${GRADLE_OPTS_ARGS[@]}"

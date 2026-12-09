@@ -460,9 +460,11 @@ class EpisodeDownloadManager(
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() && !it.startsWith("W/") }
                             ?: response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: savedPartMeta?.validator
+                            ?: if (isPartial) savedPartMeta?.validator else null
                         if (validator != null || totalBytes > 0L) {
                             writePartMeta(partMetaFile, PartMeta(validator = validator, expectedTotalBytes = totalBytes))
+                        } else if (!isPartial) {
+                            partMetaFile.delete()
                         }
 
                         var bytesWritten = if (isPartial) existingBytes else 0L
