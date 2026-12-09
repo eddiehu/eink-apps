@@ -160,6 +160,7 @@ android {
 
 dependencies {
     implementation(project(":core-eink"))
+    implementation(project(":core-common"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

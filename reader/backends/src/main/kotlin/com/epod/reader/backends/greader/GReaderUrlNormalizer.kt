@@ -1,6 +1,6 @@
 package com.epod.reader.backends.greader
 
-import com.epod.reader.backends.common.isAllowedLocalCleartextHost
+import com.epod.common.isAllowedLocalCleartextHost
 import com.epod.reader.backends.model.GReaderPreset
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull

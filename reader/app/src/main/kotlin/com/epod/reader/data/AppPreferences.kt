@@ -3,7 +3,9 @@ package com.epod.reader.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearancePreferences
 import com.epod.eink.storage.SafeKey
+import com.epod.eink.storage.SharedPrefsEInkAppearancePreferences
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.LauncherIconStyle
@@ -58,29 +60,17 @@ enum class HomeTabKey {
     }
 }
 
-interface AppPreferences : TabSyncStateStore {
-    val nightModeSettingFlow: StateFlow<NightModeSetting>
-    val darkAppIconFlow: StateFlow<Boolean>
-    val launcherIconStyleFlow: StateFlow<LauncherIconStyle>
-    val wifiOnlyDownloadsFlow: StateFlow<Boolean>
+interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     val postSessionsToFeedFlow: StateFlow<Boolean>
     val selectedHomeTabFlow: StateFlow<HomeTabKey>
-    val nonEInkModeFlow: StateFlow<Boolean>
-    val lightColorThemeFlow: StateFlow<LightColorTheme>
-    val darkColorThemeFlow: StateFlow<DarkColorTheme>
-    val uiFontSelectionFlow: StateFlow<EInkFontSelection>
-    val uiFontScalePercentFlow: StateFlow<Int>
     val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>>
     val fontFamilyFlow: StateFlow<ReaderFontFamily>
     val formattingByBucketFlow: StateFlow<Map<DisplayConfigBucket, ReaderFormatting>>
     val footerMetricModesFlow: StateFlow<Map<HomeTabKey, ReaderFooterMetricMode>>
     val compactBookFooterShowClockFlow: StateFlow<Boolean>
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
-    val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode>
         get() = MutableStateFlow(CutoutOverlayMode.OFF)
-    val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
-        get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
     val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
         get() = MutableStateFlow(MuditaDisplayMode.READER_DEFAULT)
     val lastSyncEpochMsFlow: StateFlow<Long?>
@@ -101,15 +91,8 @@ interface AppPreferences : TabSyncStateStore {
 
     var persistedBookSessionJson: String?
 
-    fun setNightModeSetting(setting: NightModeSetting)
-    fun setDarkAppIcon(darkIcon: Boolean)
-    fun setLauncherIconStyle(style: LauncherIconStyle)
-    fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setPostSessionsToFeed(postToFeed: Boolean)
     fun setSelectedHomeTab(tab: HomeTabKey)
-    fun setNonEInkMode(enabled: Boolean)
-    fun setLightColorTheme(theme: LightColorTheme)
-    fun setDarkColorTheme(theme: DarkColorTheme)
     fun formattingFor(bucket: DisplayConfigBucket): ReaderFormatting =
         formattingByBucketFlow.value[bucket] ?: ReaderFormatting.defaultsFor(bucket, fontFamilyFlow.value)
     fun formattingFor(
@@ -149,8 +132,6 @@ interface AppPreferences : TabSyncStateStore {
     fun readingFontSelectionFor(tabKey: HomeTabKey): EInkFontSelection =
         readingFontSelectionsFlow.value[tabKey]
             ?: EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID, EInkFontWeight.REGULAR)
-    fun setUiFontSelection(selection: EInkFontSelection)
-    fun setUiFontScalePercent(percent: Int)
     fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection)
     fun setFontFamily(family: ReaderFontFamily)
     fun setFontSizeSp(bucket: DisplayConfigBucket, sizeSp: Int)
@@ -167,9 +148,7 @@ interface AppPreferences : TabSyncStateStore {
     fun isReaderPaginationEnabled(itemType: HomeTabKey): Boolean =
         readerPaginationEnabledFlow.value[itemType] ?: false
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
-    fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
-    fun setMuditaDisplayMode(mode: MuditaDisplayMode) {}
     fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
@@ -202,11 +181,24 @@ interface AppPreferences : TabSyncStateStore {
     }
 }
 
-class SharedPrefsAppPreferences internal constructor(
+class SharedPrefsAppPreferences private constructor(
     private val prefs: SharedPreferences,
-    private val tabSyncStateDir: File? = null,
-    private val onApplyLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
-) : AppPreferences {
+    private val tabSyncStateDir: File?,
+    private val appearancePrefs: EInkAppearancePreferences,
+) : AppPreferences, EInkAppearancePreferences by appearancePrefs {
+    internal constructor(
+        prefs: SharedPreferences,
+        tabSyncStateDir: File? = null,
+        onApplyLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
+    ) : this(
+        prefs = prefs,
+        tabSyncStateDir = tabSyncStateDir,
+        appearancePrefs = SharedPrefsEInkAppearancePreferences(
+            prefs = prefs,
+            onApplyLauncherIconStyle = onApplyLauncherIconStyle,
+        ),
+    )
+
     constructor(context: Context) : this(
         prefs = createSharedPrefs(context.applicationContext),
         onApplyLauncherIconStyle = { style ->
@@ -217,21 +209,10 @@ class SharedPrefsAppPreferences internal constructor(
 
     private val tabSyncStateLock = Any()
 
-    private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
-    private val _launcherIconStyleFlow = MutableStateFlow(LauncherIconStyle.readFromPrefs(prefs))
-    private val _darkAppIconFlow = MutableStateFlow(_launcherIconStyleFlow.value == LauncherIconStyle.BLACK)
-    private val _wifiOnlyDownloadsFlow = MutableStateFlow(prefs.getBoolean(KEY_WIFI_ONLY, true))
     private val _postSessionsToFeedFlow = MutableStateFlow(prefs.getBoolean(KEY_POST_SESSIONS_TO_FEED, false))
     private val _selectedHomeTabFlow = MutableStateFlow(
         HomeTabKey.fromStorageKey(prefs.getString(KEY_SELECTED_HOME_TAB, null)),
     )
-    private val _nonEInkModeFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_NON_EINK_MODE, false),
-    )
-    private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.readFromPrefs(prefs))
-    private val _darkColorThemeFlow = MutableStateFlow(DarkColorTheme.readFromPrefs(prefs))
-    private val _uiFontSelectionFlow = MutableStateFlow(readUiFontFromPrefs(prefs))
-    private val _uiFontScalePercentFlow = MutableStateFlow(readUiFontScalePercentFromPrefs(prefs))
     private val _fontFamilyFlow = MutableStateFlow(
         ReaderFontFamily.fromStorageKey(prefs.getString(KEY_FONT_FAMILY, null)),
     )
@@ -246,14 +227,8 @@ class SharedPrefsAppPreferences internal constructor(
         prefs.getBoolean(KEY_COMPACT_BOOK_FOOTER_SHOW_CLOCK, false),
     )
     private val _readerPaginationEnabledFlow by lazy { MutableStateFlow(loadReaderPaginationEnabled()) }
-    private val _kompaktPreviewModeFlow = MutableStateFlow(
-        KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
-    )
     private val _cutoutOverlayModeFlow = MutableStateFlow(
         CutoutOverlayMode.fromStorageKey(prefs.getString(KEY_CUTOUT_OVERLAY_MODE, null)),
-    )
-    private val _muditaDisplayModeFlow = MutableStateFlow(
-        MuditaDisplayMode.readFromPrefs(prefs),
     )
     private val _readerMuditaDisplayModeFlow = MutableStateFlow(
         MuditaDisplayMode.readFromPrefs(
@@ -309,17 +284,8 @@ class SharedPrefsAppPreferences internal constructor(
         MutableStateFlow(synchronized(publisherStyleOverridesLock) { _bookPublisherStyleOverridesMap.toMap() })
     }
 
-    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
-    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
-    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
-    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
-    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
-    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
-    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
-    override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
-    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
     override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> by lazy {
         _readingFontSelectionsFlow.asStateFlow()
     }
@@ -335,9 +301,7 @@ class SharedPrefsAppPreferences internal constructor(
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> by lazy {
         _readerPaginationEnabledFlow.asStateFlow()
     }
-    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
-    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
     override val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
         _readerMuditaDisplayModeFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -466,27 +430,6 @@ class SharedPrefsAppPreferences internal constructor(
         }
     }
 
-    override fun setNightModeSetting(setting: NightModeSetting) {
-        NightModeSetting.writeToPrefs(prefs, setting)
-        _nightModeSettingFlow.value = setting
-    }
-
-    override fun setDarkAppIcon(darkIcon: Boolean) {
-        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
-    }
-
-    override fun setLauncherIconStyle(style: LauncherIconStyle) {
-        LauncherIconStyle.writeToPrefs(prefs, style)
-        _launcherIconStyleFlow.value = style
-        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
-        onApplyLauncherIconStyle(style)
-    }
-
-    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
-        prefs.edit().putBoolean(KEY_WIFI_ONLY, wifiOnly).apply()
-        _wifiOnlyDownloadsFlow.value = wifiOnly
-    }
-
     override fun setPostSessionsToFeed(postToFeed: Boolean) {
         prefs.edit().putBoolean(KEY_POST_SESSIONS_TO_FEED, postToFeed).apply()
         _postSessionsToFeedFlow.value = postToFeed
@@ -495,33 +438,6 @@ class SharedPrefsAppPreferences internal constructor(
     override fun setSelectedHomeTab(tab: HomeTabKey) {
         prefs.edit().putString(KEY_SELECTED_HOME_TAB, tab.name).apply()
         _selectedHomeTabFlow.value = tab
-    }
-
-    override fun setNonEInkMode(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_NON_EINK_MODE, enabled).apply()
-        _nonEInkModeFlow.value = enabled
-    }
-
-    override fun setLightColorTheme(theme: LightColorTheme) {
-        LightColorTheme.writeToPrefs(prefs, theme)
-        _lightColorThemeFlow.value = theme
-    }
-
-    override fun setDarkColorTheme(theme: DarkColorTheme) {
-        DarkColorTheme.writeToPrefs(prefs, theme)
-        _darkColorThemeFlow.value = theme
-    }
-
-    override fun setUiFontSelection(selection: EInkFontSelection) {
-        val normalized = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
-        writeUiFontToPrefs(prefs, normalized)
-        _uiFontSelectionFlow.value = normalized
-    }
-
-    override fun setUiFontScalePercent(percent: Int) {
-        val normalized = EInkUiFontScale.normalizePercent(percent)
-        writeUiFontScalePercentToPrefs(prefs, normalized)
-        _uiFontScalePercentFlow.value = normalized
     }
 
     override fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
@@ -607,19 +523,9 @@ class SharedPrefsAppPreferences internal constructor(
         _readerPaginationEnabledFlow.value = _readerPaginationEnabledFlow.value + (itemType to enabled)
     }
 
-    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
-        prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
-        _kompaktPreviewModeFlow.value = mode
-    }
-
     override fun setCutoutOverlayMode(mode: CutoutOverlayMode) {
         prefs.edit().putString(KEY_CUTOUT_OVERLAY_MODE, mode.storageKey).apply()
         _cutoutOverlayModeFlow.value = mode
-    }
-
-    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
-        MuditaDisplayMode.writeToPrefs(prefs, mode)
-        _muditaDisplayModeFlow.value = mode
     }
 
     override fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {
@@ -1166,10 +1072,8 @@ class SharedPrefsAppPreferences internal constructor(
         const val MAX_BOOK_PUBLISHER_STYLE_OVERRIDES = AppPreferences.MAX_BOOK_PUBLISHER_STYLE_OVERRIDES
         private const val KEY_DEFAULT_BOOK_PUBLISHER_STYLES = "default_book_publisher_styles"
         private const val KEY_BOOK_PUBLISHER_STYLE_OVERRIDES = "book_publisher_style_overrides"
-        private const val KEY_WIFI_ONLY = "wifi_only_downloads"
         private const val KEY_POST_SESSIONS_TO_FEED = "post_sessions_to_feed"
         private const val KEY_SELECTED_HOME_TAB = "selected_home_tab"
-        private const val KEY_NON_EINK_MODE = "non_eink_mode"
         private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_READING_FONT_ID_FEED = "reading_font_id_feed"
         private const val KEY_READING_FONT_WEIGHT_FEED = "reading_font_weight_feed"
@@ -1189,7 +1093,6 @@ class SharedPrefsAppPreferences internal constructor(
         private const val KEY_READER_PAGINATION_FEED = "reader_pagination_feed"
         private const val KEY_READER_PAGINATION_LATER = "reader_pagination_later"
         private const val KEY_READER_PAGINATION_BOOKS = "reader_pagination_books"
-        private const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
         private const val KEY_CUTOUT_OVERLAY_MODE = "cutout_overlay_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"

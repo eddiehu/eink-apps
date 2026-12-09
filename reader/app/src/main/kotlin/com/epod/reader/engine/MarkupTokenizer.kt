@@ -1,6 +1,6 @@
 package com.epod.reader.engine
 
-import com.epod.reader.backends.common.HtmlEntities
+import com.epod.common.HtmlEntities
 
 internal sealed interface MarkupToken {
     data class Text(val text: String) : MarkupToken

@@ -24,3 +24,5 @@ rootProject.name = "podcasts"
 include(":app")
 include(":core-eink")
 project(":core-eink").projectDir = file("../core-eink")
+include(":core-common")
+project(":core-common").projectDir = file("../core-common")

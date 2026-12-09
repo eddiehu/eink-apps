@@ -1,4 +1,4 @@
-package com.epod.reader.backends.common
+package com.epod.common
 
 object HtmlEntities {
     private val NAMED_ENTITIES: Map<String, String> = mapOf(
@@ -267,7 +267,7 @@ object HtmlEntities {
         return out.toString()
     }
 
-    fun decode(input: String): String {
+    fun decode(input: String, nbspAsSpace: Boolean = false): String {
         val firstAmp = input.indexOf('&')
         if (firstAmp < 0) return input
 
@@ -302,7 +302,7 @@ object HtmlEntities {
             }
 
             val token = input.substring(i + 1, semi)
-            val decoded = decodeEntityToken(token)
+            val decoded = decodeEntityToken(token, nbspAsSpace)
             if (decoded != null) {
                 out.append(decoded)
                 i = semi + 1
@@ -314,7 +314,7 @@ object HtmlEntities {
         return out.toString()
     }
 
-    private fun decodeEntityToken(token: String): String? {
+    private fun decodeEntityToken(token: String, nbspAsSpace: Boolean): String? {
         if (token.startsWith("#")) {
             val codePoint = if (token.length > 2 && (token[1] == 'x' || token[1] == 'X')) {
                 token.substring(2).toIntOrNull(16)
@@ -332,6 +332,9 @@ object HtmlEntities {
                 return String(Character.toChars(mapped))
             }
             return null
+        }
+        if (nbspAsSpace && token.equals("nbsp", ignoreCase = true)) {
+            return " "
         }
         return NAMED_ENTITIES[token]
     }

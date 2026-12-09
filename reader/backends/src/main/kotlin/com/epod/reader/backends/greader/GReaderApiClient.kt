@@ -3,13 +3,13 @@ package com.epod.reader.backends.greader
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.LocalOriginAuthProbeTag
 import com.epod.reader.backends.api.SameOriginOnlyTag
-import com.epod.reader.backends.common.BoundedResponseReader
+import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
-import com.epod.reader.backends.common.isAllowedLocalCleartextHost
-import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.common.isAllowedLocalCleartextHost
+import com.epod.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountId

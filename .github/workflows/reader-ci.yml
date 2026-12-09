@@ -7,11 +7,13 @@ on:
     paths:
       - 'reader/**'
       - 'core-eink/**'
+      - 'core-common/**'
       - '.github/workflows/reader-ci.yml'
   pull_request:
     paths:
       - 'reader/**'
       - 'core-eink/**'
+      - 'core-common/**'
       - '.github/workflows/reader-ci.yml'
 
 concurrency:
@@ -42,7 +44,7 @@ jobs:
           gradle-home-cache-strict-match: true
 
       - name: Run unit tests and Android lint
-        run: ./gradlew :app:testDebugUnitTest :reader-backends:test :app:lintDebug
+        run: ./gradlew :app:testDebugUnitTest :reader-backends:test :core-common:test :app:lintDebug
 
       - name: Run JVM screenshot regression tests
         run: ./gradlew :app:verifyRoborazziDebug

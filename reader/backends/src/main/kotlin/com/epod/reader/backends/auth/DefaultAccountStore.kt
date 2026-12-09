@@ -2,8 +2,8 @@ package com.epod.reader.backends.auth
 
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.backends.common.isAllowedLocalCleartextHost
-import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.common.isAllowedLocalCleartextHost
+import com.epod.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountId

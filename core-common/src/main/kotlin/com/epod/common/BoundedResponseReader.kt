@@ -1,17 +1,18 @@
-package com.epod.reader.backends.common
+package com.epod.common
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import okhttp3.ResponseBody
 
-internal class ResponseTooLargeException(
+class ResponseTooLargeException(
     val maxBytes: Long,
     val actualBytes: Long? = null,
     message: String = "Response exceeded max size ($maxBytes bytes)",
 ) : IOException(message)
 
-internal object BoundedResponseReader {
+object BoundedResponseReader {
     fun readBytes(
         body: ResponseBody?,
         maxBytes: Int,
@@ -96,5 +97,46 @@ internal object BoundedResponseReader {
             }
             String(out.toByteArray(), StandardCharsets.UTF_8)
         }
+    }
+}
+
+class BoundedInputStream(
+    private val delegate: InputStream,
+    private val maxBytes: Long,
+) : InputStream() {
+    private var totalRead: Long = 0L
+
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b != -1) {
+            totalRead += 1L
+            if (totalRead > maxBytes) {
+                throw ResponseTooLargeException(
+                    maxBytes = maxBytes,
+                    actualBytes = totalRead,
+                    message = "Response stream exceeds limit ($maxBytes bytes)",
+                )
+            }
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = delegate.read(b, off, len)
+        if (n > 0) {
+            totalRead += n.toLong()
+            if (totalRead > maxBytes) {
+                throw ResponseTooLargeException(
+                    maxBytes = maxBytes,
+                    actualBytes = totalRead,
+                    message = "Response stream exceeds limit ($maxBytes bytes)",
+                )
+            }
+        }
+        return n
+    }
+
+    override fun close() {
+        delegate.close()
     }
 }

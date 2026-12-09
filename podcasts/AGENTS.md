@@ -1,9 +1,9 @@
 # Podcasts (`com.epod.podcasts`)
 
 ## Map (`podcasts/app/src/`)
-- `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkScrollable`, `EInkBottomTabBar`, `EInkInlineActionRow`, `EInkSwipeActionRow`, `EInkResponsivePadding`, `EInkCutoutOverlay`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`.
+- `:core-eink` (`core-eink/AGENTS.md`): `EInkTheme`, `EInkPrimitives`, `EInkAppearancePreferences`, `EInkSettingsScaffold`, `KompaktPreview`, `MonochromeArtworkCache`; `:core-common`: `HostGuardUtils`, `BoundedResponseReader`, `HtmlEntities`, `UrlRedactor`.
 - Root (`main/`): `baseline-prof.txt`, `PodcastsApplication`, `AppContainer`, `MainActivity`.
-- `api/`: `AuthStore`, `AuthInterceptorAndAuthenticator`, `HostGuardUtils`, `PocketCastsApiClient`, `PocketCastsModels`, `PodcastsTransportGuardInterceptor`.
+- `api/`: `AuthStore`, `AuthInterceptorAndAuthenticator`, `PocketCastsApiClient`, `PocketCastsModels`, `PodcastsTransportGuardInterceptor`.
 - `data/`: `PodcastsDatabase`, `PodcastsEntities`, `PodcastLocalStore`, `SyncCoordinator`, `UpNextReconciler`, `PodcastFeedSyncHelper`, `EpisodeDownloadManager`, `ChapterExtractor`, `BinaryMediaChapterParser`, `ChapterTextDecoding`, `ShowNotesParser`, `MonochromeArtworkRepository`, `AppPreferences`.
 - `playback/`: `PlaybackService`, `PlayerController` (`AudioPlayerController`), `OkHttpStreamDataSource`, `BatteryOptimizationHelper`.
 - `ui/`: `PodcastsViewModel`, `components/` (`EInkFormatters`, `ArtworkTintExtractor`), `screens/` (`LoginScreen`, `QueueScreen`, `PinnedNowPlayingBar`, `QueueEpisodeRows`, `PagedEpisodeSlotList`, `PodcastPlayerSheet`, `NowPlayingScreen`, `ChaptersScreen`, `DescriptionScreen`, `SettingsScreen`).

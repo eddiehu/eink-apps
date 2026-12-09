@@ -1,8 +1,10 @@
 package com.epod.podcasts.api
 
+import com.epod.common.BoundedInputStream
+import com.epod.common.BoundedResponseReader
+import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.podcasts.data.ChapterTextDecoding
 import java.io.IOException
-import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -520,21 +522,11 @@ class PocketCastsApiClient(
             return true
         }
 
-        internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
-            val reportedLength = contentLength()
-            if (reportedLength > maxBytes) {
-                throw IOException("Response content-length ($reportedLength) exceeds limit ($maxBytes bytes)")
-            }
-            val src = source()
-            if (src.request(maxBytes + 1L) && src.buffer.size > maxBytes) {
-                throw IOException("Response body exceeds limit ($maxBytes bytes)")
-            }
-            return src.readByteArray()
-        }
+        internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray =
+            BoundedResponseReader.readBytes(this, maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
 
-        internal fun ResponseBody.readBoundedUtf8(maxBytes: Long): String {
-            return readBoundedBytes(maxBytes).toString(Charsets.UTF_8)
-        }
+        internal fun ResponseBody.readBoundedUtf8(maxBytes: Long): String =
+            BoundedResponseReader.readUtf8(this, maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
 
         fun defaultJson(): Json = Json {
             ignoreUnknownKeys = true
@@ -559,80 +551,7 @@ class PocketCastsApiClient(
                 )
                 .build()
 
-        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String {
-            val httpUrl = parsed ?: rawUrl.trim().toHttpUrlOrNull()
-            if (httpUrl != null) {
-                return httpUrl.newBuilder()
-                    .username("")
-                    .password("")
-                    .query(null)
-                    .fragment(null)
-                    .build()
-                    .toString()
-            }
-            val trimmed = rawUrl.trim()
-            if (trimmed.isEmpty()) return ""
-            val cutIdx = trimmed.indexOfAny(charArrayOf('?', '#'))
-            val withoutQueryOrFrag = if (cutIdx >= 0) trimmed.substring(0, cutIdx) else trimmed
-            val schemeEnd = withoutQueryOrFrag.indexOf("://")
-            if (schemeEnd >= 0) {
-                val authStart = schemeEnd + 3
-                val slashIdx = withoutQueryOrFrag.indexOf('/', authStart)
-                val authEnd = if (slashIdx >= 0) slashIdx else withoutQueryOrFrag.length
-                val authority = withoutQueryOrFrag.substring(authStart, authEnd)
-                val atIdx = authority.lastIndexOf('@')
-                if (atIdx >= 0) {
-                    return withoutQueryOrFrag.substring(0, authStart) +
-                        authority.substring(atIdx + 1) +
-                        withoutQueryOrFrag.substring(authEnd)
-                }
-                return withoutQueryOrFrag
-            }
-            val authorityPrefix = if (withoutQueryOrFrag.startsWith("//")) "//" else ""
-            val authorityCandidate = if (authorityPrefix.isNotEmpty()) {
-                withoutQueryOrFrag.substring(2)
-            } else {
-                withoutQueryOrFrag
-            }
-            val slashIdx = authorityCandidate.indexOf('/')
-            val atIdx = authorityCandidate.indexOf('@')
-            if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
-                return authorityPrefix + authorityCandidate.substring(atIdx + 1)
-            }
-            return withoutQueryOrFrag
-        }
-    }
-}
-
-private class BoundedInputStream(
-    private val delegate: InputStream,
-    private val maxBytes: Long,
-) : InputStream() {
-    private var totalRead: Long = 0L
-
-    override fun read(): Int {
-        val b = delegate.read()
-        if (b != -1) {
-            totalRead += 1L
-            if (totalRead > maxBytes) {
-                throw IOException("Response stream exceeds limit ($maxBytes bytes)")
-            }
-        }
-        return b
-    }
-
-    override fun read(b: ByteArray, off: Int, len: Int): Int {
-        val n = delegate.read(b, off, len)
-        if (n > 0) {
-            totalRead += n.toLong()
-            if (totalRead > maxBytes) {
-                throw IOException("Response stream exceeds limit ($maxBytes bytes)")
-            }
-        }
-        return n
-    }
-
-    override fun close() {
-        delegate.close()
+        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String =
+            sharedRedactUrlForError(rawUrl, parsed)
     }
 }

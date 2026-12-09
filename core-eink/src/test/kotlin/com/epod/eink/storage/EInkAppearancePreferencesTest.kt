@@ -1,0 +1,66 @@
+package com.epod.eink.storage
+
+import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.security.EphemeralMemorySharedPreferences
+import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.font.EInkFontWeight
+import com.epod.eink.ui.theme.DarkColorTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EInkAppearancePreferencesTest {
+    @Test
+    fun `shared prefs appearance delegate persists updates and syncs bootstrap snapshot`() {
+        val backing = EphemeralMemorySharedPreferences()
+        var appliedStyle: LauncherIconStyle? = null
+        val prefs = SharedPrefsEInkAppearancePreferences(
+            prefs = backing,
+            onApplyLauncherIconStyle = { appliedStyle = it },
+        )
+
+        prefs.setNightModeSetting(NightModeSetting.ON)
+        prefs.setDarkAppIcon(true)
+        prefs.setNonEInkMode(true)
+        prefs.setLightColorTheme(LightColorTheme.SEPIA)
+        prefs.setDarkColorTheme(DarkColorTheme.NAVY)
+        prefs.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM))
+        prefs.setUiFontScalePercent(120)
+        prefs.setWifiOnlyDownloads(false)
+        prefs.setKompaktPreviewMode(KompaktPreviewMode.PHYSICAL_4_3)
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.QUALITY)
+
+        assertEquals(LauncherIconStyle.BLACK, appliedStyle)
+        assertTrue(prefs.darkAppIconFlow.value)
+        assertEquals(NightModeSetting.ON, prefs.nightModeSettingFlow.value)
+        assertTrue(prefs.nonEInkModeFlow.value)
+        assertEquals(LightColorTheme.SEPIA, prefs.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, prefs.darkColorThemeFlow.value)
+        assertEquals(120, prefs.uiFontScalePercentFlow.value)
+        assertFalse(prefs.wifiOnlyDownloadsFlow.value)
+        assertEquals(KompaktPreviewMode.PHYSICAL_4_3, prefs.kompaktPreviewModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
+
+        val bootstrap = EInkBootstrapAppearance()
+        bootstrap.syncFrom(prefs)
+        assertEquals(NightModeSetting.ON, bootstrap.nightModeFlow.value)
+        assertTrue(bootstrap.nonEInkModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, bootstrap.muditaDisplayModeFlow.value)
+        assertEquals(LightColorTheme.SEPIA, bootstrap.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, bootstrap.darkColorThemeFlow.value)
+
+        // Reloading from the same SharedPreferences preserves persisted values
+        val reloaded = SharedPrefsEInkAppearancePreferences(backing)
+        assertEquals(NightModeSetting.ON, reloaded.nightModeSettingFlow.value)
+        assertEquals(LauncherIconStyle.BLACK, reloaded.launcherIconStyleFlow.value)
+        assertTrue(reloaded.nonEInkModeFlow.value)
+        assertFalse(reloaded.wifiOnlyDownloadsFlow.value)
+        assertEquals(KompaktPreviewMode.PHYSICAL_4_3, reloaded.kompaktPreviewModeFlow.value)
+        assertEquals(MuditaDisplayMode.QUALITY, reloaded.muditaDisplayModeFlow.value)
+    }
+}

@@ -1,12 +1,15 @@
-package com.epod.reader.backends.common
+package com.epod.common
 
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.Locale
 
-fun isLocalOrPrivateHost(host: String?): Boolean {
-    val raw = normalizeHostCandidate(host) ?: return false
+fun isLocalOrPrivateHost(
+    host: String?,
+    failClosedOnBlank: Boolean = false,
+): Boolean {
+    val raw = normalizeHostCandidate(host) ?: return failClosedOnBlank
     if (raw == "localhost" ||
         raw == "localhost.localdomain" ||
         raw == "ip6-localhost" ||

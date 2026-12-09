@@ -160,6 +160,7 @@ android {
 
 dependencies {
     implementation(project(":core-eink"))
+    implementation(project(":core-common"))
     implementation(project(":reader-backends"))
 
     implementation(libs.androidx.core.ktx)

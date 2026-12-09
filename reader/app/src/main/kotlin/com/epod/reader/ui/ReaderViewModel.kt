@@ -910,21 +910,11 @@ class ReaderViewModel(
                     cur.route
                 }
                 clearTabFieldsFromUiState(
-                    cur.copy(
+                    cur.clearReaderOverlays().copy(
                         route = targetRoute,
                         activeDoc = null,
                         parsedDocument = null,
                         paginatedDocument = null,
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                        confirmAction = ConfirmAction.NONE,
-                        selectedLinkUrl = null,
-                        activeTableBlockIndex = null,
-                        activeTableColPage = 0,
-                        activeTableTotalColPages = 1,
-                        activeTableRowPage = 0,
-                        activeTableTotalRowPages = 1,
-                        activeTableTitle = null,
                         isLoadingDocument = false,
                         isDownloadingDocument = false,
                         isFetchingFullArticle = false,
@@ -993,48 +983,63 @@ class ReaderViewModel(
     }
 
     fun setFeedArticlesPerPage(itemsPerPage: Int) {
-        val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-        _uiState.update { cur ->
-            val oldSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-            if (oldSize == clampedSize) return@update cur
-            val reanchoredUnseen = HomePaginationHelper.clampPage(
-                page = (cur.feedUnseenPage * oldSize) / clampedSize,
-                itemCount = cur.feedUnseenArticles.size,
-                pageSize = clampedSize,
-            )
-            val reanchoredSeen = HomePaginationHelper.clampPage(
-                page = (cur.feedSeenPage * oldSize) / clampedSize,
-                itemCount = cur.feedSeenArticles.size,
-                pageSize = clampedSize,
-            )
+        updateTabArticlesPerPage(
+            itemsPerPage = itemsPerPage,
+            currentSize = { it.feedArticlesPerPage },
+            firstPage = { it.feedUnseenPage },
+            firstCount = { it.feedUnseenArticles.size },
+            secondPage = { it.feedSeenPage },
+            secondCount = { it.feedSeenArticles.size },
+        ) { cur, clampedSize, reanchoredFirst, reanchoredSecond ->
             cur.copy(
                 feedArticlesPerPage = clampedSize,
-                feedUnseenPage = reanchoredUnseen,
-                feedSeenPage = reanchoredSeen,
+                feedUnseenPage = reanchoredFirst,
+                feedSeenPage = reanchoredSecond,
             )
         }
     }
 
     fun setLaterArticlesPerPage(itemsPerPage: Int) {
-        val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-        _uiState.update { cur ->
-            val oldSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-            if (oldSize == clampedSize) return@update cur
-            val reanchoredLater = HomePaginationHelper.clampPage(
-                page = (cur.laterPage * oldSize) / clampedSize,
-                itemCount = cur.laterArticles.size,
-                pageSize = clampedSize,
-            )
-            val reanchoredArchive = HomePaginationHelper.clampPage(
-                page = (cur.archivePage * oldSize) / clampedSize,
-                itemCount = cur.archiveArticles.size,
-                pageSize = clampedSize,
-            )
+        updateTabArticlesPerPage(
+            itemsPerPage = itemsPerPage,
+            currentSize = { it.laterArticlesPerPage },
+            firstPage = { it.laterPage },
+            firstCount = { it.laterArticles.size },
+            secondPage = { it.archivePage },
+            secondCount = { it.archiveArticles.size },
+        ) { cur, clampedSize, reanchoredFirst, reanchoredSecond ->
             cur.copy(
                 laterArticlesPerPage = clampedSize,
-                laterPage = reanchoredLater,
-                archivePage = reanchoredArchive,
+                laterPage = reanchoredFirst,
+                archivePage = reanchoredSecond,
             )
+        }
+    }
+
+    private fun updateTabArticlesPerPage(
+        itemsPerPage: Int,
+        currentSize: (ReaderUiState) -> Int,
+        firstPage: (ReaderUiState) -> Int,
+        firstCount: (ReaderUiState) -> Int,
+        secondPage: (ReaderUiState) -> Int,
+        secondCount: (ReaderUiState) -> Int,
+        applyUpdate: (ReaderUiState, Int, Int, Int) -> ReaderUiState,
+    ) {
+        val clampedSize = itemsPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+        _uiState.update { cur ->
+            val oldSize = currentSize(cur).coerceAtLeast(MIN_ARTICLES_PER_PAGE)
+            if (oldSize == clampedSize) return@update cur
+            val reanchoredFirst = HomePaginationHelper.clampPage(
+                page = (firstPage(cur) * oldSize) / clampedSize,
+                itemCount = firstCount(cur),
+                pageSize = clampedSize,
+            )
+            val reanchoredSecond = HomePaginationHelper.clampPage(
+                page = (secondPage(cur) * oldSize) / clampedSize,
+                itemCount = secondCount(cur),
+                pageSize = clampedSize,
+            )
+            applyUpdate(cur, clampedSize, reanchoredFirst, reanchoredSecond)
         }
     }
 
@@ -1290,33 +1295,44 @@ class ReaderViewModel(
         }
     }
 
-    private fun getOrLaunchArchiveLoadMoreJob(): Deferred<Int>? {
-        val existing = archiveLoadMoreJob
-        if (existing != null && existing.isActive) return existing
-        if (accountStore.bindingFor(TabSlot.LATER) == null || !syncCoordinator.canLoadMoreArchiveFlow.value) return null
-        _uiState.update { it.copy(isLoadingMoreArchive = true) }
-        val deferred = viewModelScope.async { syncCoordinator.loadMoreArchivePage() }
-        archiveLoadMoreJob = deferred
-        deferred.invokeOnCompletion {
-            if (archiveLoadMoreJob === deferred) {
-                archiveLoadMoreJob = null
-                _uiState.update { it.copy(isLoadingMoreArchive = false) }
-            }
-        }
-        return deferred
-    }
+    private fun getOrLaunchArchiveLoadMoreJob(): Deferred<Int>? =
+        getOrLaunchLoadMoreJob(
+            tab = TabSlot.LATER,
+            canLoadMore = { syncCoordinator.canLoadMoreArchiveFlow.value },
+            getJob = { archiveLoadMoreJob },
+            setJob = { archiveLoadMoreJob = it },
+            setLoading = { loading -> _uiState.update { it.copy(isLoadingMoreArchive = loading) } },
+            loadPage = { syncCoordinator.loadMoreArchivePage() },
+        )
 
-    private fun getOrLaunchFeedLoadMoreJob(): Deferred<Int>? {
-        val existing = feedLoadMoreJob
+    private fun getOrLaunchFeedLoadMoreJob(): Deferred<Int>? =
+        getOrLaunchLoadMoreJob(
+            tab = TabSlot.FEED,
+            canLoadMore = { syncCoordinator.canLoadMoreFeedFlow.value },
+            getJob = { feedLoadMoreJob },
+            setJob = { feedLoadMoreJob = it },
+            setLoading = { loading -> _uiState.update { it.copy(isLoadingMoreFeed = loading) } },
+            loadPage = { syncCoordinator.loadMoreFeedPage() },
+        )
+
+    private fun getOrLaunchLoadMoreJob(
+        tab: TabSlot,
+        canLoadMore: () -> Boolean,
+        getJob: () -> Deferred<Int>?,
+        setJob: (Deferred<Int>?) -> Unit,
+        setLoading: (Boolean) -> Unit,
+        loadPage: suspend () -> Int,
+    ): Deferred<Int>? {
+        val existing = getJob()
         if (existing != null && existing.isActive) return existing
-        if (accountStore.bindingFor(TabSlot.FEED) == null || !syncCoordinator.canLoadMoreFeedFlow.value) return null
-        _uiState.update { it.copy(isLoadingMoreFeed = true) }
-        val deferred = viewModelScope.async { syncCoordinator.loadMoreFeedPage() }
-        feedLoadMoreJob = deferred
+        if (accountStore.bindingFor(tab) == null || !canLoadMore()) return null
+        setLoading(true)
+        val deferred = viewModelScope.async { loadPage() }
+        setJob(deferred)
         deferred.invokeOnCompletion {
-            if (feedLoadMoreJob === deferred) {
-                feedLoadMoreJob = null
-                _uiState.update { it.copy(isLoadingMoreFeed = false) }
+            if (getJob() === deferred) {
+                setJob(null)
+                setLoading(false)
             }
         }
         return deferred
@@ -2187,17 +2203,12 @@ class ReaderViewModel(
     fun setNonEInkMode(enabled: Boolean) {
         if (appearanceCoordinator.setNonEInkMode(enabled)) {
             _uiState.update { cur ->
-                cur.copy(
-                    nonEInkMode = enabled,
-                    selectedLinkUrl = if (enabled) null else cur.selectedLinkUrl,
-                    activeTableBlockIndex = null,
-                    activeTableColPage = 0,
-                    activeTableTotalColPages = 1,
-                    activeTableRowPage = 0,
-                    activeTableTotalRowPages = 1,
-                    activeTableTitle = null,
-                    activeImageAlt = null,
-                )
+                cur.clearReaderOverlays(
+                    showOverlay = cur.showOverlay,
+                    showFormattingSheet = cur.showFormattingSheet,
+                    confirmAction = cur.confirmAction,
+                    clearSelectedLink = enabled,
+                ).copy(nonEInkMode = enabled)
             }
             sessionController.notifyReaderVisibilityChanged(_uiState.value)
             documentOpenHelper.repaginateLastViewportIfOpen()

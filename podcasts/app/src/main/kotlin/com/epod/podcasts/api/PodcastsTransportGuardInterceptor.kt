@@ -1,5 +1,8 @@
 package com.epod.podcasts.api
 
+import com.epod.common.isLocalOrPrivateHost
+import com.epod.common.isLocalOrPrivateInetAddress
+import com.epod.common.isLoopbackHost
 import java.io.IOException
 import java.net.InetSocketAddress
 import okhttp3.Interceptor
@@ -53,7 +56,9 @@ class PodcastsTransportGuardInterceptor(
                         "${initialUrl.scheme}://${initialUrl.host} -> ${hopUrl.scheme}://${hopUrl.host}",
                 )
             }
-            if (isLocalOrPrivateHost(initialUrl.host) || isLocalOrPrivateHost(hopUrl.host)) {
+            if (isLocalOrPrivateHost(initialUrl.host, failClosedOnBlank = true) ||
+                isLocalOrPrivateHost(hopUrl.host, failClosedOnBlank = true)
+            ) {
                 throw IOException(
                     "Blocked request targeting local or private host: ${hopUrl.host}",
                 )

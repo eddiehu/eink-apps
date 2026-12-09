@@ -1,6 +1,6 @@
 package com.epod.reader.engine
 
-import com.epod.reader.backends.common.HtmlEntities
+import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.engine.HtmlBlockParser.ActiveBlockKind
 import com.epod.reader.engine.HtmlBlockParser.AsideCaptureState

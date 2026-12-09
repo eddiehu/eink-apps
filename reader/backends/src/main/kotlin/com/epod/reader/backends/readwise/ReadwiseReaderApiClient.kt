@@ -1,11 +1,11 @@
 package com.epod.reader.backends.readwise
 
 import com.epod.reader.backends.api.SameOriginOnlyTag
-import com.epod.reader.backends.common.BoundedResponseReader
+import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.reader.backends.common.ResponseTooLargeException
+import com.epod.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.model.AccountRecord

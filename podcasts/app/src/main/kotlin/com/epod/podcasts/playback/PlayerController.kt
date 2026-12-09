@@ -17,8 +17,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import com.epod.podcasts.api.PocketCastsApiClient
-import com.epod.podcasts.api.isLocalOrPrivateHost
-import com.epod.podcasts.api.isLoopbackHost
+import com.epod.common.isLocalOrPrivateHost
+import com.epod.common.isLoopbackHost
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.FeedEpisodeEntity
@@ -1505,7 +1505,7 @@ class AudioPlayerController internal constructor(
             ) {
                 return true
             }
-            return scheme == "https" && !isLocalOrPrivateHost(host)
+            return scheme == "https" && !isLocalOrPrivateHost(host, failClosedOnBlank = true)
         }
     }
 }

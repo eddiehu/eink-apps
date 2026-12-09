@@ -7,11 +7,13 @@ on:
     paths:
       - 'podcasts/**'
       - 'core-eink/**'
+      - 'core-common/**'
       - '.github/workflows/podcasts-ci.yml'
   pull_request:
     paths:
       - 'podcasts/**'
       - 'core-eink/**'
+      - 'core-common/**'
       - '.github/workflows/podcasts-ci.yml'
 
 concurrency:
@@ -42,7 +44,7 @@ jobs:
           gradle-home-cache-strict-match: true
 
       - name: Run unit tests and Android lint
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
+        run: ./gradlew :app:testDebugUnitTest :core-common:test :app:lintDebug
 
       - name: Run JVM screenshot regression tests
         run: ./gradlew :app:verifyRoborazziDebug

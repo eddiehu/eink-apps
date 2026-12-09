@@ -3,7 +3,7 @@ package com.epod.reader.backends.feedbin
 import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.auth.AccountExtrasReader
-import com.epod.reader.backends.common.HtmlEntities
+import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.SharedJson

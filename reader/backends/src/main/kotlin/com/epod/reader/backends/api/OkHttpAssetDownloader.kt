@@ -1,9 +1,10 @@
 package com.epod.reader.backends.api
 
-import com.epod.reader.backends.common.BoundedResponseReader
+import com.epod.common.BoundedResponseReader
+import com.epod.common.ResponseTooLargeException
+import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.reader.backends.common.ResponseTooLargeException
 import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -405,48 +406,8 @@ class OkHttpAssetDownloader internal constructor(
         const val DEFAULT_FEEDBIN_BASE_URL = "https://api.feedbin.com"
         const val MAX_RANGE_200_FALLBACK_BYTES = 1024 * 1024
 
-        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String {
-            val httpUrl = parsed ?: rawUrl.trim().toHttpUrlOrNull()
-            if (httpUrl != null) {
-                return httpUrl.newBuilder()
-                    .username("")
-                    .password("")
-                    .query(null)
-                    .fragment(null)
-                    .build()
-                    .toString()
-            }
-            val trimmed = rawUrl.trim()
-            if (trimmed.isEmpty()) return ""
-            val cutIdx = trimmed.indexOfAny(charArrayOf('?', '#'))
-            val withoutQueryOrFrag = if (cutIdx >= 0) trimmed.substring(0, cutIdx) else trimmed
-            val schemeEnd = withoutQueryOrFrag.indexOf("://")
-            if (schemeEnd >= 0) {
-                val authStart = schemeEnd + 3
-                val slashIdx = withoutQueryOrFrag.indexOf('/', authStart)
-                val authEnd = if (slashIdx >= 0) slashIdx else withoutQueryOrFrag.length
-                val authority = withoutQueryOrFrag.substring(authStart, authEnd)
-                val atIdx = authority.lastIndexOf('@')
-                if (atIdx >= 0) {
-                    return withoutQueryOrFrag.substring(0, authStart) +
-                        authority.substring(atIdx + 1) +
-                        withoutQueryOrFrag.substring(authEnd)
-                }
-                return withoutQueryOrFrag
-            }
-            val authorityPrefix = if (withoutQueryOrFrag.startsWith("//")) "//" else ""
-            val authorityCandidate = if (authorityPrefix.isNotEmpty()) {
-                withoutQueryOrFrag.substring(2)
-            } else {
-                withoutQueryOrFrag
-            }
-            val slashIdx = authorityCandidate.indexOf('/')
-            val atIdx = authorityCandidate.indexOf('@')
-            if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
-                return authorityPrefix + authorityCandidate.substring(atIdx + 1)
-            }
-            return withoutQueryOrFrag
-        }
+        internal fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String =
+            sharedRedactUrlForError(rawUrl, parsed)
 
         internal fun parseContentRangeTotal(header: String?): Long? {
             if (header.isNullOrBlank()) return null

@@ -1,5 +1,6 @@
 package com.epod.reader.backends.common
 
+import com.epod.common.HtmlEntities
 import kotlin.math.roundToInt
 
 object PlainTextSanitizer {

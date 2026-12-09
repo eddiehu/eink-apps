@@ -1,11 +1,11 @@
 package com.epod.reader.backends.api
 
-import com.epod.reader.backends.common.HtmlEntities
+import com.epod.common.HtmlEntities
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
-import com.epod.reader.backends.common.isAllowedLocalCleartextHost
-import com.epod.reader.backends.common.isLocalOrPrivateHost
-import com.epod.reader.backends.common.isLoopbackHost
+import com.epod.common.isAllowedLocalCleartextHost
+import com.epod.common.isLocalOrPrivateHost
+import com.epod.common.isLoopbackHost
 import com.epod.reader.backends.common.resolveExternalHttpUrl
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord

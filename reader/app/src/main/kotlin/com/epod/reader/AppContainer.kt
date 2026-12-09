@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import androidx.room.withTransaction
+import com.epod.eink.storage.EInkBootstrapAppearance
 import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
 import com.epod.eink.system.MuditaDisplayMode
@@ -66,21 +67,13 @@ class AppContainer(context: Context) {
     private val _isCoreReadyFlow = MutableStateFlow(false)
     val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
 
-    private val _bootstrapNightModeFlow = MutableStateFlow(NightModeSetting.AUTO)
-    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = _bootstrapNightModeFlow.asStateFlow()
-
-    private val _bootstrapNonEInkModeFlow = MutableStateFlow(false)
-    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = _bootstrapNonEInkModeFlow.asStateFlow()
-
-    private val _bootstrapMuditaDisplayModeFlow = MutableStateFlow(MuditaDisplayMode.DEFAULT)
+    private val bootstrapAppearance = EInkBootstrapAppearance()
+    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = bootstrapAppearance.nightModeFlow
+    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrapAppearance.nonEInkModeFlow
     val bootstrapMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
-        _bootstrapMuditaDisplayModeFlow.asStateFlow()
-
-    private val _bootstrapLightColorThemeFlow = MutableStateFlow(LightColorTheme.WHITE)
-    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = _bootstrapLightColorThemeFlow.asStateFlow()
-
-    private val _bootstrapDarkColorThemeFlow = MutableStateFlow(DarkColorTheme.BLACK)
-    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = _bootstrapDarkColorThemeFlow.asStateFlow()
+        bootstrapAppearance.muditaDisplayModeFlow
+    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrapAppearance.lightColorThemeFlow
+    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrapAppearance.darkColorThemeFlow
 
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
     val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
@@ -278,11 +271,7 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { okHttpClient }
                 appPreferences
-                _bootstrapNightModeFlow.value = appPreferences.nightModeSettingFlow.value
-                _bootstrapNonEInkModeFlow.value = appPreferences.nonEInkModeFlow.value
-                _bootstrapMuditaDisplayModeFlow.value = appPreferences.muditaDisplayModeFlow.value
-                _bootstrapLightColorThemeFlow.value = appPreferences.lightColorThemeFlow.value
-                _bootstrapDarkColorThemeFlow.value = appPreferences.darkColorThemeFlow.value
+                bootstrapAppearance.syncFrom(appPreferences)
                 LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
                 accountWarm.join()

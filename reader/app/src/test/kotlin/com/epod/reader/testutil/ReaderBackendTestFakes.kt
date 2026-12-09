@@ -25,7 +25,7 @@ import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.auth.LegacyReadwiseMigrationSource
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
-import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.common.isLocalOrPrivateHost
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.readwise.maskReadwiseToken

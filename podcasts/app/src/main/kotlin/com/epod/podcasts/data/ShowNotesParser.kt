@@ -1,5 +1,7 @@
 package com.epod.podcasts.data
 
+import com.epod.common.HtmlEntities
+
 data class TimestampSpan(
     val startIndex: Int,
     val endIndex: Int,
@@ -26,8 +28,6 @@ object ShowNotesParser {
     const val MAX_SHOW_NOTES_CHARS = 512 * 1024
 
     private val HORIZONTAL_WHITESPACE_REGEX = Regex("[ \\t\\x0B\\f\\r]+")
-    private val ENTITY_REGEX =
-        Regex("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,7})|([A-Za-z][A-Za-z0-9]{1,15}));")
 
     /**
      * Matches standalone `mm:ss`, `mmm:ss`, or `h:mm:ss` / `hh:mm:ss` timestamps
@@ -414,52 +414,6 @@ object ShowNotesParser {
         return spans
     }
 
-    fun decodeHtmlEntities(input: String): String {
-        if ('&' !in input) return input
-        return ENTITY_REGEX.replace(input) { m ->
-            val decGroup = m.groups[1]?.value
-            val hexGroup = m.groups[2]?.value
-            val namedGroup = m.groups[3]?.value
-            when {
-                decGroup != null -> {
-                    val codePoint = decGroup.toIntOrNull()
-                    if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
-                        String(Character.toChars(ChapterTextDecoding.remapC1CodePoint(codePoint)))
-                    } else {
-                        m.value
-                    }
-                }
-                hexGroup != null -> {
-                    val codePoint = hexGroup.toIntOrNull(16)
-                    if (codePoint != null && isValidUnicodeCodePoint(codePoint)) {
-                        String(Character.toChars(ChapterTextDecoding.remapC1CodePoint(codePoint)))
-                    } else {
-                        m.value
-                    }
-                }
-                namedGroup != null -> when (namedGroup.lowercase()) {
-                    "nbsp" -> " "
-                    "lt" -> "<"
-                    "gt" -> ">"
-                    "quot" -> "\""
-                    "apos" -> "'"
-                    "ndash" -> "–"
-                    "mdash" -> "—"
-                    "lsquo" -> "‘"
-                    "rsquo" -> "’"
-                    "ldquo" -> "“"
-                    "rdquo" -> "”"
-                    "hellip" -> "…"
-                    "bull" -> "•"
-                    "copy" -> "©"
-                    "amp" -> "&"
-                    else -> m.value
-                }
-                else -> m.value
-            }
-        }
-    }
-
-    private fun isValidUnicodeCodePoint(codePoint: Int): Boolean =
-        codePoint in 1..0x10FFFF && codePoint !in 0xD800..0xDFFF
+    fun decodeHtmlEntities(input: String): String =
+        HtmlEntities.decode(input, nbspAsSpace = true)
 }

@@ -2,7 +2,7 @@ package com.epod.reader.data
 
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.common.PlainTextSanitizer
-import com.epod.reader.backends.common.isLocalOrPrivateHost
+import com.epod.common.isLocalOrPrivateHost
 import com.epod.reader.backends.model.ProviderType
 import java.net.IDN
 import java.text.Normalizer

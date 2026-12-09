@@ -1,7 +1,7 @@
 package com.epod.reader.backends.feedbin
 
 import com.epod.reader.backends.api.SameOriginOnlyTag
-import com.epod.reader.backends.common.BoundedResponseReader
+import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey

@@ -18,6 +18,7 @@ kotlin {
 }
 
 dependencies {
+    api(project(":core-common"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)

@@ -1,9 +1,9 @@
 package com.epod.reader.backends.api
 
-import com.epod.reader.backends.common.isAllowedLocalCleartextHost
-import com.epod.reader.backends.common.isLocalOrPrivateHost
-import com.epod.reader.backends.common.isLocalOrPrivateInetAddress
-import com.epod.reader.backends.common.isLoopbackHost
+import com.epod.common.isAllowedLocalCleartextHost
+import com.epod.common.isLocalOrPrivateHost
+import com.epod.common.isLocalOrPrivateInetAddress
+import com.epod.common.isLoopbackHost
 import com.epod.reader.backends.common.isSameOriginAs
 import java.io.IOException
 import java.net.InetSocketAddress
