@@ -162,6 +162,9 @@ run_module() {
   local phase1_tasks=()
   if [ "$RUN_COMPILE" -eq 1 ]; then
     phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
+    if [ "$mod" = "reader" ]; then
+      phase1_tasks+=(":reader-backends:compileTestKotlin")
+    fi
   fi
   if [ "$run_phase1_unit" -eq 1 ]; then
     phase1_tasks+=(testDebugUnitTest)
@@ -173,11 +176,44 @@ run_module() {
     phase1_tasks+=(lintDebug)
   fi
 
+  verify_matched_tests() {
+    local filter="$1"
+    local total=0
+    total=$(python3 - "$mod_dir" <<'PY'
+import sys, xml.etree.ElementTree as ET
+from pathlib import Path
+root = Path(sys.argv[1])
+count = 0
+for xml_path in root.glob("**/build/test-results/**/TEST-*.xml"):
+    try:
+        t = int(ET.parse(xml_path).getroot().attrib.get("tests", "0"))
+        count += t
+    except Exception:
+        pass
+print(count)
+PY
+)
+    if [ "${total:-0}" -le 0 ]; then
+      echo "Error: --tests '$filter' matched 0 tests in ${mod}" >&2
+      exit 1
+    fi
+  }
+
+  clear_test_results() {
+    find "$mod_dir" -type d -path "*/build/test-results" -exec rm -rf {} + 2>/dev/null || true
+  }
+
   if [ "${#phase1_tasks[@]}" -gt 0 ]; then
+    if [ -n "$TEST_FILTER" ] && [ "$run_phase1_unit" -eq 1 ]; then
+      clear_test_results
+    fi
     (
       cd "$mod_dir"
       ./gradlew "${EXTRA_GRADLE_ARGS[@]}" "${phase1_tasks[@]}"
     )
+    if [ -n "$TEST_FILTER" ] && [ "$run_phase1_unit" -eq 1 ]; then
+      verify_matched_tests "$TEST_FILTER"
+    fi
   fi
 
   # Phase 2: Roborazzi screenshot tasks (always a separate Gradle invocation)
@@ -189,11 +225,15 @@ run_module() {
     local phase2_tasks=("$shot_task")
     if [ -n "$TEST_FILTER" ]; then
       phase2_tasks+=(--tests "$TEST_FILTER")
+      clear_test_results
     fi
     (
       cd "$mod_dir"
       ./gradlew "${EXTRA_GRADLE_ARGS[@]}" "${phase2_tasks[@]}"
     )
+    if [ -n "$TEST_FILTER" ]; then
+      verify_matched_tests "$TEST_FILTER"
+    fi
   fi
 
   if [ "$STOP_DAEMONS" -eq 1 ] && [ "$NO_DAEMON" -eq 0 ]; then

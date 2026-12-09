@@ -796,7 +796,8 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(2, harness.viewModel.uiState.value.laterPage)
         assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
-        harness.viewModel.setArticlesPerPage(6)
+        harness.viewModel.setFeedArticlesPerPage(6)
+        harness.viewModel.setLaterArticlesPerPage(6)
         assertEquals(6, harness.viewModel.uiState.value.feedArticlesPerPage)
         assertEquals(6, harness.viewModel.uiState.value.laterArticlesPerPage)
         assertEquals(3, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.feedArticlesPerPage))
@@ -806,7 +807,8 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(1, harness.viewModel.uiState.value.archivePage)
 
         // Shrinks to MIN_ARTICLES_PER_PAGE (3) cleanly and clamps values below 3 to 3
-        harness.viewModel.setArticlesPerPage(3)
+        harness.viewModel.setFeedArticlesPerPage(3)
+        harness.viewModel.setLaterArticlesPerPage(3)
         assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.feedArticlesPerPage)
         assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.laterArticlesPerPage)
         assertEquals(5, ReaderViewModel.homePageCount(15, harness.viewModel.uiState.value.feedArticlesPerPage))
@@ -815,7 +817,8 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertEquals(2, harness.viewModel.uiState.value.laterPage)
         assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
-        harness.viewModel.setArticlesPerPage(2)
+        harness.viewModel.setFeedArticlesPerPage(2)
+        harness.viewModel.setLaterArticlesPerPage(2)
         assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.feedArticlesPerPage)
         assertEquals(ReaderViewModel.MIN_ARTICLES_PER_PAGE, harness.viewModel.uiState.value.laterArticlesPerPage)
         assertEquals(2, harness.viewModel.uiState.value.feedUnseenPage) // (2 * 3) / 3 = 2
@@ -831,7 +834,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         )
         advanceUntilIdle()
 
-        markHarness.viewModel.setArticlesPerPage(6)
+        markHarness.viewModel.setFeedArticlesPerPage(6)
         assertEquals(3, ReaderViewModel.homePageCount(15, markHarness.viewModel.uiState.value.feedArticlesPerPage))
 
         markHarness.viewModel.setFeedUnseenPage(1)

@@ -1,3 +1,5 @@
+> **SHIPPED / Historical Spec**: Implemented and superseded by [reader/AGENTS.md](../AGENTS.md) and [reader/backends/AGENTS.md](../backends/AGENTS.md) (Room is now v9). Kept for historical design context.
+
 # Reader Multi-Backend Architecture & Implementation Specification
 
 **Target Codebase:** `epod-apps/reader` (inspected at commit `2afb049`)  

@@ -6,25 +6,31 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -39,12 +45,14 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
@@ -57,21 +65,27 @@ import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.ui.screens.BookDetailsSheet
+import com.epod.reader.ui.screens.BooksTwoByTwoGridPage
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
 import com.epod.reader.ui.screens.ReaderBottomStatusStrip
+import com.epod.reader.ui.screens.ReaderFootnoteBox
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderImageAltBox
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
+import com.epod.reader.ui.screens.computeFootnoteChromeReserveDp
+import com.epod.reader.ui.screens.computeFootnotePagerBarHeightDp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -989,5 +1003,527 @@ class ReaderUiInteractionTest {
         metricNode.performClick()
         assertEquals(1, toggleCalls)
         assertEquals(1, cycleCalls)
+    }
+
+    @Test
+    fun `ReaderTopOverlayBar book status button fits within 320dp at 100pct 140pct and 200pct scales`() {
+        var uiFontScalePercent by mutableIntStateOf(100)
+        var systemFontScale by mutableFloatStateOf(1.0f)
+
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = systemFontScale),
+            ) {
+                EInkTheme(nightMode = false, uiFontScalePercent = uiFontScalePercent) {
+                    ReaderTopOverlayBar(
+                        doc = ReaderDocumentEntity(
+                            id = "book_top_bar",
+                            kind = DocumentKinds.BOOK,
+                            location = DocumentLocations.ARCHIVE,
+                            shelf = "finished",
+                            title = "Leviathan Wakes",
+                            isFavorite = true,
+                        ),
+                        hasToc = true,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        onBack = {},
+                    )
+                }
+            }
+        }
+
+        val statusNode = composeRule.onNodeWithContentDescription("Book status: Finished")
+        statusNode.assertIsDisplayed()
+        composeRule.onNodeWithText("Finished").assertIsDisplayed()
+        val bounds100 = statusNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected Finished button within 320dp at 100%, got ${bounds100.right}", bounds100.right <= 320.5.dp)
+
+        uiFontScalePercent = 140
+        composeRule.waitForIdle()
+        statusNode.assertIsDisplayed()
+        val bounds140 = statusNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected Book status button within 320dp at 140%, got ${bounds140.right}", bounds140.right <= 320.5.dp)
+        assertTrue("Expected >=36dp touch target height at 140%", (bounds140.bottom - bounds140.top) >= 36.dp)
+
+        uiFontScalePercent = 100
+        systemFontScale = 2.0f
+        composeRule.waitForIdle()
+        statusNode.assertIsDisplayed()
+        val bounds200 = statusNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected Book status button within 320dp at 200%, got ${bounds200.right}", bounds200.right <= 320.5.dp)
+        assertTrue("Expected >=36dp touch target height at 200%", (bounds200.bottom - bounds200.top) >= 36.dp)
+    }
+
+    @Test
+    fun `HomeBooksGrid footer retains progress bar width and single-line status at 140pct and 200pct scales`() {
+        var uiFontScalePercent by mutableIntStateOf(140)
+        var systemFontScale by mutableFloatStateOf(1.0f)
+
+        val book = ReaderDocumentEntity(
+            id = "grid_b1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "did_not_finish",
+            title = "Leviathan Wakes",
+            author = "James S. A. Corey",
+            readingProgress = 0.42f,
+            isDownloaded = true,
+            isFavorite = true,
+        )
+        val nextBook = book.copy(
+            id = "grid_b2",
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            seriesIndex = 11f,
+        )
+        val stack = BookLibraryItem.SeriesStack(
+            seriesKey = "the_expanse",
+            seriesName = "The Expanse",
+            books = listOf(book, nextBook),
+            representativeBook = nextBook,
+            totalCount = 12,
+            doneCount = 10,
+            readingCount = 1,
+            hasReadingBook = true,
+            activityTimestampMs = 1_000L,
+            addedAtMs = 1_000L,
+        )
+
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = systemFontScale),
+            ) {
+                EInkTheme(nightMode = false, uiFontScalePercent = uiFontScalePercent) {
+                    Box(modifier = Modifier.width(320.dp).height(437.dp)) {
+                        BooksTwoByTwoGridPage(
+                            items = listOf(BookLibraryItem.SingleBook(book), stack),
+                            nonEInkMode = false,
+                            activeDownloads = emptySet(),
+                            onOpenDocument = {},
+                            onOpenSeriesStack = {},
+                            onOpenBookDetails = {},
+                            peekCachedCover = { null },
+                            loadCoverBitmap = { null },
+                        )
+                    }
+                }
+            }
+        }
+
+        fun assertFooterInvariants(scaleLabel: String) {
+            val bars = composeRule.onAllNodesWithTag("book_grid_progress_bar", useUnmergedTree = true)
+            assertEquals(2, bars.fetchSemanticsNodes().size)
+            for (idx in 0 until 2) {
+                val barBounds = bars[idx].getUnclippedBoundsInRoot()
+                assertTrue(
+                    "Expected progress bar #$idx >= 24.dp at $scaleLabel, got ${barBounds.right - barBounds.left}",
+                    (barBounds.right - barBounds.left) >= 23.5.dp,
+                )
+            }
+            val bookLabelNode = composeRule.onNodeWithText("DNF · 42%", useUnmergedTree = true)
+            bookLabelNode.assertIsDisplayed()
+            val bookLabelBounds = bookLabelNode.getUnclippedBoundsInRoot()
+            assertTrue(
+                "Expected single-line DNF · 42% height <= 36.dp at $scaleLabel, got ${bookLabelBounds.bottom - bookLabelBounds.top}",
+                (bookLabelBounds.bottom - bookLabelBounds.top) <= 36.dp,
+            )
+            val stackMetaNode = composeRule.onNodeWithText("10/12 · #11", useUnmergedTree = true)
+            stackMetaNode.assertIsDisplayed()
+            val stackBounds = stackMetaNode.getUnclippedBoundsInRoot()
+            assertTrue(
+                "Expected single-line stack meta height <= 36.dp at $scaleLabel, got ${stackBounds.bottom - stackBounds.top}",
+                (stackBounds.bottom - stackBounds.top) <= 36.dp,
+            )
+            assertTrue("Expected stack meta within 320dp at $scaleLabel", stackBounds.right <= 320.5.dp)
+        }
+
+        assertFooterInvariants("140%")
+
+        uiFontScalePercent = 100
+        systemFontScale = 2.0f
+        composeRule.waitForIdle()
+        assertFooterInvariants("200%")
+    }
+
+    @Test
+    fun `ReaderTableViewerSheet pin toggle meets 48x36dp target and updates contentDescription`() {
+        var pinFirstColumn by mutableStateOf(true)
+        val wideTable = DocBlock.TableBlock(
+            caption = RichText.plain("Latency Matrix"),
+            columnCount = 5,
+            columnAlignments = List(5) { TableColumnAlign.START },
+            hasExplicitHeader = true,
+            rows = listOf(
+                TableRow(
+                    isHeaderRow = true,
+                    cells = listOf("Name", "C1", "C2", "C3", "C4").map { TableCell(RichText.plain(it), isHeader = true) },
+                ),
+                TableRow(
+                    cells = listOf("Row1", "10", "20", "30", "40").map { TableCell(RichText.plain(it)) },
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderTableViewerSheet(
+                    table = wideTable,
+                    titleLabel = "Latency Matrix",
+                    colPage = 0,
+                    rowPage = 0,
+                    pinFirstColumn = pinFirstColumn,
+                    nonEInkMode = false,
+                    formatting = ReaderFormatting(),
+                    userFonts = emptyList(),
+                    horizontalCutoutInset = 0.dp,
+                    canOpenExternalUrls = true,
+                    allowLinkActionSheetWithoutBrowser = true,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onTogglePinFirstColumn = { pinFirstColumn = !pinFirstColumn },
+                    onReportPageBounds = { _, _ -> },
+                    onOpenFootnote = {},
+                    onJumpToBacklink = { _, _ -> },
+                    onOpenLink = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        val unpinNode = composeRule.onNodeWithContentDescription("Unpin column 1")
+        unpinNode.assertIsDisplayed()
+        val unpinBounds = unpinNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected >=48dp pin target width, got ${unpinBounds.right - unpinBounds.left}", (unpinBounds.right - unpinBounds.left) >= 47.5.dp)
+        assertTrue("Expected >=36dp pin target height, got ${unpinBounds.bottom - unpinBounds.top}", (unpinBounds.bottom - unpinBounds.top) >= 35.5.dp)
+
+        unpinNode.performClick()
+        composeRule.waitForIdle()
+        assertFalse(pinFirstColumn)
+
+        val pinNode = composeRule.onNodeWithContentDescription("Pin column 1")
+        pinNode.assertIsDisplayed()
+        val pinBounds = pinNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected >=48dp Pin 1 width, got ${pinBounds.right - pinBounds.left}", (pinBounds.right - pinBounds.left) >= 47.5.dp)
+        assertTrue("Expected >=36dp Pin 1 height, got ${pinBounds.bottom - pinBounds.top}", (pinBounds.bottom - pinBounds.top) >= 35.5.dp)
+    }
+
+    @Test
+    fun `ReaderFootnoteBox E-Ink pagination chrome stays unclipped at 200pct system font scale`() {
+        var currentPage by mutableIntStateOf(0)
+        var totalPages by mutableIntStateOf(1)
+        val longFootnote = FootnoteDefinition(
+            id = "fn_200",
+            label = "1",
+            targetBlockIndex = 4,
+            paragraphs = (1..8).map { idx ->
+                RichText.plain("Footnote paragraph $idx explains why paginated E-Ink chrome reserves must scale when system font scale reaches 200 percent.")
+            },
+        )
+
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density, fontScale = 2.0f),
+            ) {
+                EInkTheme(nightMode = false) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ReaderFootnoteBox(
+                            footnote = longFootnote,
+                            currentPage = currentPage,
+                            nonEInkMode = false,
+                            formatting = ReaderFormatting(fontSizeSp = 18),
+                            readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
+                            userFonts = emptyList(),
+                            onPageChange = { currentPage = it },
+                            onTotalPagesChanged = { totalPages = it },
+                            onJumpToNote = {},
+                            onClickExternalUrl = {},
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        assertTrue("Expected multi-page footnote at 200% scale, got $totalPages", totalPages > 1)
+        val nextBtn = composeRule.onNodeWithContentDescription("Next footnote page")
+        nextBtn.assertIsDisplayed().assertIsEnabled()
+        val nextBounds = nextBtn.getUnclippedBoundsInRoot()
+        assertTrue("Expected pager bar inside 533dp viewport bottom, got ${nextBounds.bottom}", nextBounds.bottom <= 533.5.dp)
+        assertTrue(computeFootnoteChromeReserveDp(2.0f) > computeFootnoteChromeReserveDp(1.0f))
+        assertTrue(computeFootnotePagerBarHeightDp(2.0f) > computeFootnotePagerBarHeightDp(1.0f))
+
+        nextBtn.performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, currentPage)
+        composeRule.onNodeWithText("2 / $totalPages").assertIsDisplayed()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `continuousScroll repagination preserves scroll position across dense reflow and explicit jump resets`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val docEntity = ReaderDocumentEntity(
+            id = "continuous-scroll-reflow",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Continuous Scroll Font Switch Article",
+        )
+        val rawParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..24).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain(
+                        "Section $idx demonstrates continuous scroll anchoring across font switches between tall variable Jost and compact static Lato without jumping back to the very top of the article.",
+                    ),
+                )
+            },
+        )
+        val parsed = rawParsed.withArticleHeader(docEntity.title, "Author · 5 min read")
+
+        var formatting by mutableStateOf(
+            ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.6f),
+        )
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var currentPage by mutableIntStateOf(0)
+        var jumpSeq by mutableLongStateOf(0L)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = currentPage,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    readerJumpSeq = jumpSeq,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        val next = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                            enableWideTableHorizontalScroll = true,
+                        )
+                        val anchoredChar = paginated?.pages?.getOrNull(currentPage)?.startCharOffset ?: 0
+                        paginated = next
+                        currentPage = next.pageIndexForCharOffset(anchoredChar)
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onScrollPageChanged = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val initialJostPages = paginated!!.pageCount
+        assertTrue("Expected multi-page Jost layout", initialJostPages >= 3)
+
+        fun progressValue(): Float {
+            val node = composeRule.onNode(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+            ).fetchSemanticsNode()
+            return node.config[SemanticsProperties.ProgressBarRangeInfo].current
+        }
+
+        fun verticalScrollValue(): Float {
+            val node = composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode()
+            return node.config[SemanticsProperties.VerticalScrollAxisRange].value()
+        }
+
+        // Scroll partway down inside Jost (around Page 1 / lower Page 0)
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + (bottom - top) * 0.15f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        val jostProgress = progressValue()
+        val jostScrollAxis = verticalScrollValue()
+        assertTrue("Expected scrolled progress > 0 after swipe (was $jostProgress)", jostProgress > 0.05f)
+        assertTrue("Expected non-zero scroll axis after swipe (was $jostScrollAxis)", jostScrollAxis > 0f)
+
+        // Switch to denser Lato layout -> must NOT jump to top (0, 0) even if currentPage drops toward 0
+        formatting = formatting.copy(fontId = "lato", lineHeightMultiplier = 1.1f)
+        composeRule.waitForIdle()
+        assertTrue(
+            "Expected denser Lato pageCount (${paginated!!.pageCount}) < Jost ($initialJostPages)",
+            paginated!!.pageCount < initialJostPages,
+        )
+        val latoProgress = progressValue()
+        val latoScrollAxis = verticalScrollValue()
+        assertTrue("Expected Lato switch to preserve progress > 0 (was $latoProgress)", latoProgress > 0.03f)
+        assertTrue("Expected Lato switch not to snap scroll to 0 (was $latoScrollAxis)", latoScrollAxis > 0f)
+
+        // Round-trip back to Jost without user scrolling must stay near original Jost scroll axis
+        formatting = formatting.copy(fontId = "jost", lineHeightMultiplier = 1.6f)
+        composeRule.waitForIdle()
+        val restoredJostScrollAxis = verticalScrollValue()
+        assertTrue(
+            "Expected round-trip Jost scroll axis ($restoredJostScrollAxis) close to $jostScrollAxis",
+            kotlin.math.abs(restoredJostScrollAxis - jostScrollAxis) < 0.25f * jostScrollAxis.coerceAtLeast(1f) ||
+                kotlin.math.abs(restoredJostScrollAxis - jostScrollAxis) < 1f,
+        )
+
+        // Explicit jump to Page 0 resets scroll cleanly to top (0f)
+        currentPage = 0
+        jumpSeq += 1L
+        composeRule.waitForIdle()
+        assertEquals(0f, verticalScrollValue(), 0.01f)
+    }
+
+    @Test
+    fun `continuousScroll contentStamp replacement resets scroll without jumpSeq`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val docEntity = ReaderDocumentEntity(
+            id = "feed-fetch-full-scroll",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Snippet Before Full Fetch",
+        )
+        val snippetParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..16).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain("Feed snippet paragraph $idx with enough length to span multiple continuous pages."),
+                )
+            },
+        ).withArticleHeader(docEntity.title, "Author · 2 min read")
+        val fullParsed = ParsedDocument.create(
+            docId = docEntity.id,
+            title = docEntity.title,
+            author = "Author",
+            blocks = (1..24).map { idx ->
+                DocBlock.Paragraph(
+                    RichText.plain("Fetched full article body paragraph $idx replacing the initial feed teaser completely."),
+                )
+            },
+        ).withArticleHeader(docEntity.title, "Author · 6 min read")
+
+        var parsed by mutableStateOf(snippetParsed)
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var currentPage by mutableIntStateOf(0)
+        val formatting = ReaderFormatting(fontId = "jost", fontSizeSp = 18, lineHeightMultiplier = 1.5f)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = docEntity,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = currentPage,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.TIME_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    readerJumpSeq = 0L,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        paginated = engine.paginate(
+                            doc = parsed,
+                            viewportWidthPx = w,
+                            viewportHeightPx = h,
+                            formatting = formatting,
+                            density = d,
+                            scaledDensity = sd,
+                            finalPageFooterReservePx = footerReserve,
+                            cutoutInsets = cutouts,
+                            dualPane = false,
+                            enableWideTableHorizontalScroll = true,
+                        )
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onScrollPageChanged = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeUp(startY = bottom * 0.8f, endY = top + (bottom - top) * 0.15f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        val beforeAxis = composeRule.onNode(hasScrollToIndexAction())
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        assertTrue("Expected scrolled position before full-article fetch", beforeAxis > 0f)
+
+        // Simulate onFetchFullArticle: same docId & readerJumpSeq=0L, new parsedDocument + currentPage=0
+        val oldStamp = paginated!!.contentStamp
+        currentPage = 0
+        parsed = fullParsed
+        composeRule.waitForIdle()
+        assertNotEquals("Expected contentStamp to change on full-article replacement", oldStamp, paginated!!.contentStamp)
+        val afterAxis = composeRule.onNode(hasScrollToIndexAction())
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        assertEquals(0f, afterAxis, 0.01f)
     }
 }

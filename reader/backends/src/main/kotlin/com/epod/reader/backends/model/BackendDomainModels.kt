@@ -8,12 +8,7 @@ import kotlinx.serialization.Serializable
 enum class TabSlot(val label: String) {
     FEED("Feed"),
     LATER("Later"),
-    BOOKS("Books");
-
-    fun toDocumentKind(): String = when (this) {
-        FEED, LATER -> "ARTICLE"
-        BOOKS -> "BOOK"
-    }
+    BOOKS("Books"),
 }
 
 @Serializable
@@ -24,12 +19,7 @@ enum class ProviderType(
 ) {
     READWISE("readwise", "Readwise", setOf(TabSlot.FEED, TabSlot.LATER, TabSlot.BOOKS)),
     FEEDBIN("feedbin", "Feedbin", setOf(TabSlot.FEED, TabSlot.LATER)),
-    GREADER("greader", "Google Reader", setOf(TabSlot.FEED));
-
-    companion object {
-        fun fromId(id: String?): ProviderType? =
-            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
-    }
+    GREADER("greader", "Google Reader", setOf(TabSlot.FEED)),
 }
 
 @JvmInline

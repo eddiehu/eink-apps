@@ -469,15 +469,11 @@ internal fun ReaderTopOverlayBar(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            Spacer(
-                modifier = Modifier
-                    .weight(1f)
-                    .widthIn(min = 6.dp)
-                    .height(minRowContentHeightDp),
-            )
+            Spacer(modifier = Modifier.width(6.dp))
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+                horizontalArrangement = Arrangement.spacedBy(buttonSpacing, Alignment.End),
             ) {
                 if (hasToc) {
                     EInkIconButton(
@@ -555,6 +551,7 @@ internal fun ReaderTopOverlayBar(
                         textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                         pickerId = pickerId,
                         contentDescription = "Book status: ${currentStatus.label}",
+                        modifier = Modifier.weight(1f, fill = false),
                         onClick = {
                             if (!isOpen) {
                                 onOpenBookStatusPicker()

@@ -1,6 +1,8 @@
 package com.epod.podcasts.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -479,5 +482,51 @@ class QueueScreenTest {
         composeRule.onNodeWithText("Play Next").assertIsDisplayed()
         composeRule.onNodeWithText("Play Last").assertIsDisplayed()
         composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+    }
+
+    @Test
+    fun `nonEInk floating PinnedNowPlayingBar renders artwork tint and handles Play-Pause and Expand taps`() {
+        val queue = sampleQueue(upNextCount = 2)
+        val artwork = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(20, 128, 136))
+        }
+        var isPlaying by mutableStateOf(true)
+        var toggleCalls = 0
+        var expandCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = isPlaying,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    artworkBitmap = artwork,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 12 * 60_000L,
+                    playbackDurationMs = 30 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = { expandCalls++ },
+                    onTogglePlayPause = {
+                        toggleCalls++
+                        isPlaying = !isPlaying
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, toggleCalls)
+        composeRule.onNodeWithContentDescription("Play").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, toggleCalls)
+
+        composeRule.onNodeWithContentDescription("Expand Now Playing").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, expandCalls)
     }
 }

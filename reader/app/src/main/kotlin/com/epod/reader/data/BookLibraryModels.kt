@@ -45,14 +45,6 @@ enum class BookStatus(
                 else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
             }
         }
-
-        fun fromNormalizedShelf(shelf: NormalizedBookShelf?): BookStatus? = when (shelf) {
-            NormalizedBookShelf.WANT_TO_READ -> WANT_TO_READ
-            NormalizedBookShelf.CURRENTLY_READING -> READING
-            NormalizedBookShelf.FINISHED -> FINISHED
-            NormalizedBookShelf.DID_NOT_FINISH -> DID_NOT_FINISH
-            null -> null
-        }
     }
 }
 

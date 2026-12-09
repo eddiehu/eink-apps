@@ -1038,11 +1038,6 @@ class ReaderViewModel(
         }
     }
 
-    fun setArticlesPerPage(itemsPerPage: Int) {
-        setFeedArticlesPerPage(itemsPerPage)
-        setLaterArticlesPerPage(itemsPerPage)
-    }
-
     fun setFeedUnseenPage(targetPage: Int) {
         val state = _uiState.value
         val feedPageSize = state.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)

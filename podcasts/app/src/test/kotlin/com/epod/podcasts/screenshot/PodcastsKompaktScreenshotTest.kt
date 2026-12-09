@@ -877,6 +877,338 @@ class PodcastsKompaktScreenshotTest {
         composeRule.onRoot().captureRoboImage()
     }
 
+    @Test
+    fun queueScreen_kompakt_nonEInkTonal() {
+        val queue = sampleQueue()
+        val artwork = createColoredArtworkBitmap(
+            primaryRgb = Color.rgb(16, 132, 138),
+            accentRgb = Color.rgb(240, 248, 248),
+        )
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    isSyncing = false,
+                    artworkBitmap = artwork,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun queueScreen_kompakt_nonEInkTonal_140Scale() {
+        val queue = sampleQueue()
+        val artwork = createColoredArtworkBitmap(
+            primaryRgb = Color.rgb(104, 48, 176),
+            accentRgb = Color.rgb(220, 236, 62),
+        )
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.LIGHT_GRAY,
+                uiFontScalePercent = 140,
+            ) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    isSyncing = false,
+                    artworkBitmap = artwork,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun loginScreen_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                LoginScreen(
+                    loginState = LoginUiState(),
+                    onSignIn = { _, _ -> },
+                    onInputChanged = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun loginScreen_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                LoginScreen(
+                    loginState = LoginUiState(),
+                    onSignIn = { _, _ -> },
+                    onInputChanged = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun loginScreen_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                LoginScreen(
+                    loginState = LoginUiState(),
+                    onSignIn = { _, _ -> },
+                    onInputChanged = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun chaptersScreen_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                ChaptersScreen(
+                    chapters = sampleChapters(),
+                    episodeUuid = "ep-1",
+                    isLoading = false,
+                    activeChapterIndex = 1,
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onChapterClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun chaptersScreen_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                ChaptersScreen(
+                    chapters = sampleChapters(),
+                    episodeUuid = "ep-1",
+                    isLoading = false,
+                    activeChapterIndex = 1,
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onChapterClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun chaptersScreen_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                ChaptersScreen(
+                    chapters = sampleChapters(),
+                    episodeUuid = "ep-1",
+                    isLoading = false,
+                    activeChapterIndex = 1,
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onChapterClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    private fun sampleNotesState(): NotesChaptersUiState {
+        val blocks = listOf(
+            ShowNotesBlock(text = "Overview", isHeading = true),
+            ShowNotesBlock(
+                text = "At 04:15 we examine waveform tuning for Carta 1300 panels and why zero-animation transitions avoid ghosting.",
+                timestamps = listOf(
+                    TimestampSpan(
+                        startIndex = 3,
+                        endIndex = 8,
+                        label = "04:15",
+                        positionMs = 255_000L,
+                    ),
+                ),
+            ),
+            ShowNotesBlock(
+                text = "At 16:30 we cover 0 Hz screen-off lifecycle gating and offline chapter extraction from ID3 and MP4 atoms.",
+                timestamps = listOf(
+                    TimestampSpan(
+                        startIndex = 3,
+                        endIndex = 8,
+                        label = "16:30",
+                        positionMs = 990_000L,
+                    ),
+                ),
+            ),
+        )
+        return NotesChaptersUiState(
+            episodeUuid = "ep-1",
+            podcastTitle = "The E-Ink Dispatch",
+            episodeTitle = "Designing Calm Pocket Software",
+            isLoading = false,
+            showNotes = ParsedShowNotes(
+                plainText = blocks.joinToString("\n\n") { it.text },
+                blocks = blocks,
+            ),
+            chapters = sampleChapters(),
+        )
+    }
+
+    @Test
+    fun descriptionScreen_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                DescriptionScreen(
+                    notesState = sampleNotesState(),
+                    fallbackPodcastTitle = "The E-Ink Dispatch",
+                    fallbackEpisodeTitle = "Designing Calm Pocket Software",
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onTimestampClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun descriptionScreen_nonEInkTonal() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                DescriptionScreen(
+                    notesState = sampleNotesState(),
+                    fallbackPodcastTitle = "The E-Ink Dispatch",
+                    fallbackEpisodeTitle = "Designing Calm Pocket Software",
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onTimestampClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun descriptionScreen_largeScale_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                DescriptionScreen(
+                    notesState = sampleNotesState(),
+                    fallbackPodcastTitle = "The E-Ink Dispatch",
+                    fallbackEpisodeTitle = "Designing Calm Pocket Software",
+                    onCollapseToQueue = {},
+                    onSwipeToNowPlaying = {},
+                    onTimestampClick = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun settingsScreen_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                SettingsScreen(
+                    nightModeSetting = NightModeSetting.ON,
+                    wifiOnlyDownloads = true,
+                    accountEmail = "listener@example.com",
+                    nonEInkMode = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetWifiOnlyDownloads = {},
+                    onSetNonEInkMode = {},
+                    uiFontSummary = "Lato",
+                    onOpenUiFontPicker = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickFontFolder = {},
+                    onRescanFontFolder = {},
+                    onClearFontFolder = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    darkAppIcon = true,
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.BLACK,
+                    onSetLauncherIconStyle = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
     private fun sampleQueue(): List<QueuedEpisodeEntity> = listOf(
         QueuedEpisodeEntity(
             uuid = "ep-1",

@@ -3989,6 +3989,35 @@ class PageLayoutEngineTest {
             ParsedDocument.create("s", "S", null, listOf(DocBlock.ListItem("", RichText.plain("X")))),
         )
         assertFalse(stampWithBullet == stampContinuation)
+
+        // Blockquote-nested ListItem continuation keeps quoteGroupId > 0 and positive intra-item gap
+        val quoteDoc = ParsedDocument.create(
+            docId = "bq_list_cont",
+            title = "Quoted List Continuation",
+            author = null,
+            blocks = listOf(
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Quoted first bullet paragraph."), depth = 0, quoteGroupId = 3),
+                DocBlock.ListItem(prefix = "", text = RichText.plain("Quoted continuation paragraph."), depth = 0, quoteGroupId = 3),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Quoted second bullet."), depth = 0, quoteGroupId = 3),
+            ),
+        )
+        val quotePaginated = engine.paginate(
+            doc = quoteDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 18),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        val quoteSlices = quotePaginated.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(3, quoteSlices.size)
+        assertTrue(quoteSlices.all { it.quoteGroupId == 3 })
+        assertEquals(quoteSlices[0].xPx, quoteSlices[1].xPx)
+        val quotedIntraGap = quoteSlices[1].yPx - (quoteSlices[0].yPx + quoteSlices[0].heightPx)
+        val quotedInterGap = quoteSlices[2].yPx - (quoteSlices[1].yPx + quoteSlices[1].heightPx)
+        assertTrue("Expected positive gap inside quoted list continuation, got $quotedIntraGap", quotedIntraGap >= 10)
+        assertTrue("Expected quoted inter-item gap ($quotedInterGap) >= intra-item gap ($quotedIntraGap)", quotedInterGap >= quotedIntraGap)
     }
 
     @Test

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +31,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.eInkClickable
@@ -339,40 +343,26 @@ internal fun BookGridCell(
         Spacer(modifier = Modifier.height(2.dp))
 
         val progress = book.bookListProgress
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            BookCoverProgressBar(
-                progress = progress,
-                modifier = Modifier.weight(1f),
-            )
-            if (book.isFavorite) {
-                HeartGlyph(
-                    filled = true,
-                    color = colors.accent,
-                    modifier = Modifier.size(10.dp),
-                    contentDescription = "Favorite",
-                )
-            }
-            if (!book.isDownloaded && !isDownloading && progress <= 0f) {
-                CloudDownloadGlyph(
-                    color = colors.inkSecondary,
-                    modifier = Modifier.size(11.dp),
-                )
-            }
-            BasicText(
-                text = EInkFormatters.formatBookStatusLabel(book, isDownloading),
-                style = EInkTypography.caption.copy(
-                    color = colors.inkSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-        }
+        BookGridFooterRow(
+            progress = progress,
+            label = EInkFormatters.formatBookStatusLabel(book, isDownloading),
+            trailingIcons = {
+                if (book.isFavorite) {
+                    HeartGlyph(
+                        filled = true,
+                        color = colors.accent,
+                        modifier = Modifier.size(10.dp),
+                        contentDescription = "Favorite",
+                    )
+                }
+                if (!book.isDownloaded && !isDownloading && progress <= 0f) {
+                    CloudDownloadGlyph(
+                        color = colors.inkSecondary,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -507,17 +497,32 @@ internal fun SeriesStackGridCell(
             "${stack.doneCount}/${stack.totalCount}"
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
+        BookGridFooterRow(
+            progress = stackProgress,
+            label = metaLabel,
+        )
+    }
+}
+
+@Composable
+private fun BookGridFooterRow(
+    progress: Float,
+    label: String,
+    trailingIcons: (@Composable () -> Unit)? = null,
+) {
+    val colors = EInkTheme.colors
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
             BookCoverProgressBar(
-                progress = stackProgress,
-                modifier = Modifier.weight(1f),
+                progress = progress,
+                modifier = Modifier
+                    .testTag("book_grid_progress_bar")
+                    .then(if (progress > 0f) Modifier.widthIn(min = 24.dp) else Modifier),
             )
+            trailingIcons?.invoke()
             BasicText(
-                text = metaLabel,
+                text = label,
                 style = EInkTypography.caption.copy(
                     color = colors.inkSecondary,
                     fontSize = 11.sp,
@@ -525,7 +530,51 @@ internal fun SeriesStackGridCell(
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
+        },
+    ) { measurables, constraints ->
+        val totalWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+        val gapPx = 5.dp.roundToPx()
+        val totalGapsPx = gapPx * (measurables.size - 1).coerceAtLeast(0)
+        val iconMeasurables = if (measurables.size > 2) measurables.subList(1, measurables.size - 1) else emptyList()
+        val iconPlaceables = iconMeasurables.map {
+            it.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        }
+        val iconsWidth = iconPlaceables.sumOf { it.width }
+        val minBarPx = if (progress > 0f) {
+            minOf(24.dp.roundToPx(), (totalWidth - iconsWidth - totalGapsPx).coerceAtLeast(0))
+        } else {
+            0
+        }
+        val maxLabelPx = (totalWidth - iconsWidth - totalGapsPx - minBarPx).coerceAtLeast(0)
+        val labelPlaceable = measurables.last().measure(
+            constraints.copy(minWidth = 0, maxWidth = maxLabelPx, minHeight = 0),
+        )
+        val barWidth = (totalWidth - iconsWidth - totalGapsPx - labelPlaceable.width).coerceAtLeast(0)
+        val barPlaceable = measurables.first().measure(
+            Constraints(
+                minWidth = barWidth,
+                maxWidth = barWidth,
+                minHeight = 0,
+                maxHeight = constraints.maxHeight,
+            ),
+        )
+        val layoutHeight = maxOf(
+            barPlaceable.height,
+            labelPlaceable.height,
+            iconPlaceables.maxOfOrNull { it.height } ?: 0,
+        )
+        layout(totalWidth, layoutHeight) {
+            var x = 0
+            barPlaceable.placeRelative(x, (layoutHeight - barPlaceable.height) / 2)
+            x += barPlaceable.width + gapPx
+            for (icon in iconPlaceables) {
+                icon.placeRelative(x, (layoutHeight - icon.height) / 2)
+                x += icon.width + gapPx
+            }
+            labelPlaceable.placeRelative(x, (layoutHeight - labelPlaceable.height) / 2)
         }
     }
 }

@@ -213,6 +213,7 @@ fun ReaderScreen(
     onTopBarVisibleChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     overlayTopInset: Dp = 0.dp,
+    statusClockBatteryLabelOverride: String? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -220,7 +221,7 @@ fun ReaderScreen(
     val readingFontScale = EInkTheme.systemFontScale
     val isLifecycleResumed = rememberIsLifecycleResumed()
     val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
-    val statusClockBatteryLabel = rememberReaderStatusClockBatteryLabel(
+    val statusClockBatteryLabel = statusClockBatteryLabelOverride ?: rememberReaderStatusClockBatteryLabel(
         isLifecycleResumed = isLifecycleResumed,
         isScreenInteractive = isScreenInteractive,
         docId = doc?.id,

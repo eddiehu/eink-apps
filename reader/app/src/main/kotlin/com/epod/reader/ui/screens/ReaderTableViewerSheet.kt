@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -259,10 +260,14 @@ private fun TableViewerHeaderBar(
             }
             Box(
                 modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
                     .clip(pinShape)
                     .background(pinBg)
                     .border(1.dp, pinBorder, pinShape)
-                    .eInkClickable(onClick = onTogglePin)
+                    .eInkClickable(
+                        contentDescription = if (pinFirstColumn) "Unpin column 1" else "Pin column 1",
+                        onClick = onTogglePin,
+                    )
                     .padding(horizontal = 7.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -340,6 +345,14 @@ private fun TableViewerOptionalBanners(
     }
 }
 
+internal fun computeTableViewerHeaderReserveDp(
+    fontScale: Float = 1f,
+): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val extraScale = (safeScale - 1f).coerceAtLeast(0f)
+    return 52f + 24f * extraScale
+}
+
 internal fun computeTableViewerBannerReserveDp(
     hasCaption: Boolean,
     isTruncated: Boolean,
@@ -386,7 +399,9 @@ private fun EInkTableViewerBody(
         ) {
             val outerHPadPx = with(density) { 8.dp.roundToPx() }
             val outerVPadPx = with(density) { 6.dp.roundToPx() }
-            val headerReservePx = with(density) { 52.dp.roundToPx() }
+            val headerReservePx = with(density) {
+                computeTableViewerHeaderReserveDp(fontScale = density.fontScale).dp.roundToPx()
+            }
             val hasCaption = !table.caption?.plainText?.trim()?.takeIf { it.isNotEmpty() && it != title }.isNullOrEmpty()
             val bannerReservePx = with(density) {
                 computeTableViewerBannerReserveDp(

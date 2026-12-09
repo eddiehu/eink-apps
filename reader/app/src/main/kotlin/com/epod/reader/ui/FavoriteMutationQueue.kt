@@ -140,18 +140,6 @@ internal class FavoriteMutationQueue(
         }
     }
 
-    fun cancelAndClear() {
-        synchronized(favoriteWriteLock) {
-            favoritePersistJob?.cancel()
-            favoritePersistJob = null
-            inFlightTabSlot = null
-            inFlightDocId = null
-            pendingFavoriteWrites.clear()
-            pendingFavoriteOverrides.clear()
-            overrideSnapshot = emptyMap()
-        }
-    }
-
     private suspend fun drainPendingWrites() {
         val myJob = currentCoroutineContext()[Job]
         try {

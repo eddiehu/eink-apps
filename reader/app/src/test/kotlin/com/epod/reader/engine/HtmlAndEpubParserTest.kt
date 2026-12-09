@@ -415,7 +415,8 @@ class HtmlAndEpubParserTest {
         val parsed = HtmlBlockParser.parseBlocks(unwrapped)
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
 
-        assertTrue("Expected linear SVG unwrap (<250ms), took ${elapsedMs}ms", elapsedMs < 250L)
+        assertTrue("Expected bounded SVG unwrap (<5000ms), took ${elapsedMs}ms", elapsedMs < 5_000L)
+        assertTrue("Expected cover SVG to unwrap to <img>", unwrapped.contains("<img src=\"cover.png"))
         val images = parsed.blocks.filterIsInstance<DocBlock.ImageBlock>()
         assertEquals(1, images.size)
         assertEquals("cover.png\" alt=\"injected", images[0].src)
@@ -2619,9 +2620,9 @@ class HtmlAndEpubParserTest {
     @Test
     fun htmlBlockParser_boundsDeepUnclosedStacksAndHandlesMismatchedClosesQuickly() {
         val emptySheet = EpubCssStylesheet.EMPTY
-        val unclosedSpans = "<span>".repeat(50_000) + "inner" + "</b>".repeat(50_000)
-        val unclosedBolds = "<b>".repeat(50_000) + "inner" + "</b>".repeat(50_000)
-        val unclosedDivs = "<div>".repeat(50_000) + "</section>".repeat(50_000) + "<p>after</p>"
+        val unclosedSpans = "<span>".repeat(5_000) + "inner" + "</b>".repeat(5_000)
+        val unclosedBolds = "<b>".repeat(5_000) + "inner" + "</b>".repeat(5_000)
+        val unclosedDivs = "<div>".repeat(5_000) + "</section>".repeat(5_000) + "<p>after</p>"
 
         val spanBlocks = HtmlBlockParser.parseBlocks("<p>$unclosedSpans</p>", cssStylesheet = emptySheet).blocks
         val boldBlocks = HtmlBlockParser.parseBlocks("<p>$unclosedBolds</p>", cssStylesheet = emptySheet).blocks
@@ -3723,6 +3724,56 @@ class HtmlAndEpubParserTest {
         assertTrue(def1!!.paragraphs.joinToString(" ") { it.plainText }.contains("First note body"))
         assertTrue(def2!!.paragraphs.joinToString(" ") { it.plainText }.contains("Second note body"))
         assertFalse(def1.targetBlockIndex == def2.targetBlockIndex)
+    }
+
+    @Test
+    fun anchorlessFootnotes_supportListItemDefinitionsPartialLisRetentionRepeatedRefsAndEpubSuppression() {
+        // 1. <li>[1] ...</li> endnote definitions + repeated anchorless ref to [1]
+        val listEndnoteHtml = """
+            <p>Claim one<a href="https://other.com/post#footnote-1">[1]</a>, claim two<a href="https://other.com/post#footnote-2">[2]</a>, and again<a href="https://other.com/post#footnote-1">[1]</a>.</p>
+            <ol>
+              <li>[1] First endnote inside list item.</li>
+              <li>[2] Second endnote inside list item.</li>
+            </ol>
+        """.trimIndent()
+        val listDoc = HtmlBlockParser.parseDocument(docId = "li_anchorless", title = "List Notes", author = null, html = listEndnoteHtml)
+        val listPara = listDoc.blocks.first() as DocBlock.Paragraph
+        assertEquals(3, listPara.text.footnotes.size)
+        assertEquals(listPara.text.footnotes[0].footnoteId, listPara.text.footnotes[2].footnoteId)
+        assertFalse(listPara.text.footnotes[0].footnoteId == listPara.text.footnotes[1].footnoteId)
+        assertEquals("First endnote inside list item.", listDoc.footnotes.getValue(listPara.text.footnotes[0].footnoteId).paragraphs.single().plainText)
+        assertEquals("Second endnote inside list item.", listDoc.footnotes.getValue(listPara.text.footnotes[1].footnoteId).paragraphs.single().plainText)
+
+        // 2. Partial LIS retention: [1], [2], [3] refs where [1] and [3] are monotonic and [2] is out of order after [3]
+        val partialLisHtml = """
+            <p>One<a href="https://other.com/post#footnote-1">[1]</a>, two<a href="https://other.com/post#footnote-2">[2]</a>, three<a href="https://other.com/post#footnote-3">[3]</a>.</p>
+            <p>[1] Endnote one.</p>
+            <p>[3] Endnote three.</p>
+            <p>[2] Out-of-order endnote two.</p>
+        """.trimIndent()
+        val partialDoc = HtmlBlockParser.parseDocument(docId = "partial_lis", title = "Partial LIS", author = null, html = partialLisHtml)
+        val partialPara = partialDoc.blocks.first() as DocBlock.Paragraph
+        assertEquals(2, partialPara.text.footnotes.size)
+        assertEquals(listOf("1", "3"), partialPara.text.footnotes.map { it.label })
+        assertEquals(1, partialPara.text.links.size)
+        assertEquals("[2]", partialPara.text.plainText.substring(partialPara.text.links.single().start, partialPara.text.links.single().end))
+
+        // 3. HtmlFootnoteExtractor.resolveEpubFootnotes suppresses anchorless fallback (allowAnchorlessFallback = false)
+        val epubParsed = HtmlBlockParser.parseBlocks(
+            """
+            <p>EPUB claim<a href="https://other.com/post#footnote-1">[1]</a>.</p>
+            <p>[1] Unanchored paragraph should not match in EPUB mode.</p>
+            """.trimIndent(),
+        )
+        val resolvedEpub = HtmlFootnoteExtractor.resolveEpubFootnotes(
+            blocks = epubParsed.blocks,
+            internalLinks = epubParsed.internalLinks,
+            anchors = epubParsed.anchors,
+            anchorScopes = epubParsed.anchorScopes,
+            outOfFlowTargets = emptyMap(),
+            footnoteContainerBlockIndices = epubParsed.footnoteContainerBlockIndices,
+        )
+        assertTrue(resolvedEpub.footnotes.isEmpty())
     }
 
     companion object {

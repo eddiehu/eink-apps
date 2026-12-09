@@ -21,6 +21,7 @@ import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.backends.model.buildLocalDocId
 import com.epod.reader.backends.model.buildSaveUrlOutboxDocId
+import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
@@ -895,7 +896,7 @@ class CatalogReconcilerAndOutboxTest {
         val okHttp = OkHttpClient()
         server.start()
         try {
-            val now = System.currentTimeMillis()
+            val now = DEFAULT_TEST_NOW_MS
             val baseUrl = server.url("").toString().trimEnd('/')
             val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord()
             val accId = readwiseAcc.id.value
@@ -981,6 +982,7 @@ class CatalogReconcilerAndOutboxTest {
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",
+                nowMs = { now },
             )
             val harness = TestSyncHarness(
                 tempDir = tempDir,
@@ -1983,6 +1985,7 @@ class CatalogReconcilerAndOutboxTest {
                 accountExtrasStore = accountStore,
                 readwiseBaseUrl = baseUrl,
                 readwiseMcpUrl = "$baseUrl/mcp",
+                nowMs = { DEFAULT_TEST_NOW_MS },
             )
             val harness = TestSyncHarness(
                 tempDir = tempDir,

@@ -13,6 +13,7 @@ import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
+import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
@@ -154,6 +155,7 @@ class ContentDownloadManagerTest {
                 documentDao = docDao,
                 artworkRepository = artworkRepo,
                 ioDispatcher = ioDispatcher,
+                nowMs = { DEFAULT_TEST_NOW_MS },
             )
 
             val docId = "feedbin_1:77"
@@ -163,7 +165,7 @@ class ContentDownloadManagerTest {
             }
             val failMarker = dm.articleInlineFailMarkerFile(docId, imgUrl).apply {
                 parentFile?.mkdirs()
-                SafeKey.writeTextAtomically(this, System.currentTimeMillis().toString())
+                SafeKey.writeTextAtomically(this, DEFAULT_TEST_NOW_MS.toString())
             }
             assertTrue(failMarker.exists())
 

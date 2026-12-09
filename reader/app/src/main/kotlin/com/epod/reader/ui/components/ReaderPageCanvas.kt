@@ -536,27 +536,6 @@ internal fun findPageImageAltAt(
 
 private fun embedEmbedX(slice: PageSlice.EmbedSlice): Int = slice.xPx + slice.paddingPx
 
-internal fun tryHandlePageLinkOrEmbedTap(
-    context: Context,
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-    showOverlay: Boolean,
-    canOpenExternalUrls: Boolean,
-    horizontalSlopPx: Float = 0f,
-    verticalSlopPx: Float = 0f,
-): Boolean {
-    if (showOverlay || !canOpenExternalUrls) return false
-    val url = findPageLinkOrEmbedUrl(
-        page = page,
-        tapX = tapX,
-        tapY = tapY,
-        horizontalSlopPx = horizontalSlopPx,
-        verticalSlopPx = verticalSlopPx,
-    ) ?: return false
-    return tryOpenExternalUrl(context, url)
-}
-
 @Composable
 internal fun ReaderPageView(
     page: RenderedPage,

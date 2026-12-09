@@ -1,32 +1,31 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **Fast Verification Wrapper (`scripts/verify.sh`)**: Auto-exports `JAVA_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, and `PATH` (for `/tmp/android-toolchain/*`), keeps unit/lint strictly separate from Roborazzi (preventing `isRoborazziRun` from skipping unit tests), and stops daemons between modules on `all` to prevent OOM crashes:
+- **Fast Verification Wrapper (`scripts/verify.sh`)**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, keeps unit/lint separate from Roborazzi (so `isRoborazziRun` never skips unit tests), and stops daemons between modules on `all` to prevent OOM:
   ```bash
   ./scripts/verify.sh core-eink                     # default: --unit --lint
   ./scripts/verify.sh reader --unit --lint --screenshots
   ./scripts/verify.sh podcasts --record --tests 'com.epod.podcasts.screenshot.*'
   ./scripts/verify.sh all                           # core-eink -> reader -> podcasts (auto --stop-daemons)
   ```
-- **Scoped Verification**: For asset/font-only edits in `core-eink`, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` (or targeted font tests) on `reader` and `podcasts`, rather than full Roborazzi suites across all 3 apps.
-- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17 bytecode, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. Shared `core-eink/` (`include(":core-eink")` + `core-eink/gradlew`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
+- **Scoped Verification**: For `core-eink` asset/font-only edits, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` on `reader` and `podcasts` (`music/` is placeholder only).
+- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. `core-eink/` (`include(":core-eink")`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
 - **Mudita Kompakt**: 4.3" Carta 1300 E-Ink (`480×800 px`, `240 dpi`/`1.5x` = `320×533 dp`, MuditaOS K/API 31, **zero GMS**). Fit `320×533 dp` without clipping or free-scroll overflow; verify via `KompaktPreviewContainer` (`KompaktPreview.kt`).
 
-## Non-Negotiable E-Ink UI & Compose Invariants
+## Non-Negotiable UI & Compose Invariants
 - **No Material/AppCompat**: Zero `androidx.compose.material*` or `AppCompat`. Use `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`) + `EInkPrimitives.kt`.
-- **Strict 2-Token Palette**: `EInkTheme.colors` (`DayEInkColors` `#FFFFFF`/`#000000`, `NightEInkColors` `#000000`/`#FFFFFF`). Zero gray fills/borders, gradients, or shadows.
-- **Zero Motion/Ripples**: Use `eInkClickable` (`indication=null`), `LocalOverscrollConfiguration provides null` in `EInkTheme`; forbid animations/transitions/shimmers.
+- **Two-Mode Theme (`EInkTheme`)**: Strict E-Ink (`nonEInkMode = false`) uses 2-token `DayEInkColors` `#FFFFFF`/`#000000` & `NightEInkColors` `#000000`/`#FFFFFF` (`StrictEInkStyle`: no gray fills/borders, gradients, shadows, animations, ripples, overscroll). Non-E-Ink Tonal (`nonEInkMode = true`) uses `LightColorTheme`/`DarkColorTheme` & `TonalNonEInkStyle` (see `core-eink/AGENTS.md`).
 - **Static Cursors**: `cursorBrush = SolidColor(Color.Unspecified)` + manual static cursor in `drawWithContent` when focused.
 - **Paged Viewports, Icons & Settings**: Prefer fixed-cell paged screens (`InstantPageFlipContainer`). Draw icons via `Canvas` (`EInkIcons.kt`/app icons; no emoji/font glyphs). `fontFeatureSettings="tnum"` on counters/timestamps. Zero `EInkDivider`s in `*SettingsScreen*.kt`; `EInkSettingsScaffold` adds two `1.dp` dividers + pins `Dev Settings` last.
-- **Monochrome Artwork (`MonochromeArtworkRepository` + `SafeKey`)**: Alpha over white -> Rec. 601 luma + `sCurveLut`, `.v2.png` via `SafeKey` (regex/SHA-256 + traversal guard), `RGB_565` (`4 MB` LRU). **Never** photo-invert covers/inline/podcast art in Night Mode.
+- **Artwork (`MonochromeArtworkCache` + `SafeKey`)**: App `MonochromeArtworkRepository` delegates to `MonochromeArtworkCache` (alpha over white -> Rec. 601 luma + `sCurveLut`, `.v2.png`/`.color.png` via `SafeKey` regex/SHA-256 + traversal guard, `RGB_565`, `4 MB` LRU). **Never** photo-invert covers/inline/podcast art in Night Mode.
 - **List Perf**: Keep `SubcomposeLayout`/`BoxWithConstraints` off closed rows (`Layout` + placement writes); `remember`-key list slices & row actions.
 
 ## Runtime, Battery & Security Invariants
 - **0 Hz Screen-Off**: Gate UI tickers/polling on `Lifecycle.State.RESUMED` + `PowerManager.isInteractive`.
 - **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`); keep `reportFullyDrawn()` after Frame 1 in `MainActivity`.
-- **Auth Safety**: `AuthStore` uses `EncryptedSharedPreferences` + Keystore recovery (`delete`+recreate) + `EphemeralMemorySharedPreferences`—**never** plaintext disk fallback.
+- **Auth Safety**: `EncryptedSharedPreferencesFactory` (backing Reader `DefaultAccountStore` and Podcasts `AuthStore`) uses `EncryptedSharedPreferences` + Keystore recovery (`delete`+recreate) + `EphemeralMemorySharedPreferences`—no plaintext disk fallback.
 - **Unified Signing**: `debug`/`release` share `epod` signing (`keystore.properties`/`EPOD_KEYSTORE_*`) for seamless `adb`/Obtainium upgrades.
 - **Launcher Icons (`LauncherIconManager`)**: `install(app)` in `Application.onCreate()`, stop-deferred `scheduleApply` (atomic `DONT_KILL_APP` API 33+ / enable-first API 28–32), `reconcileOnStartup`; `anydpi-v26` + 5-density PNGs for all 8 aliases.
 - **Mudita E-Ink Mode (`MuditaDisplayModeController`)**: On Mudita Kompakt in foreground E-Ink mode, sets `IMeinkService` tx `5` (Dev Settings: default `CLEAR` `3`, Reader `QUALITY` `4`; `QUALITY`/`CLEAR` drop to `CONTRAST` `1` during IME) off Main; cancels on pause/focus-loss/screen-off.

@@ -126,17 +126,10 @@ jobs:
 
             while true; do
               RUNS_JSON=$(gh api "$API_URL" 2>/dev/null || echo '{"workflow_runs":[]}')
-              SUCCESS_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")][0].html_url // ""')
-              if [ -n "$SUCCESS_URL" ]; then
-                SKIP_TESTS=true
-                echo "Skipping unit tests: $CI_WORKFLOW already passed on $GITHUB_SHA ($SUCCESS_URL)."
-                break
-              fi
-
-              ACTIVE_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs[] | select(.status != "completed")][0].html_url // ""')
+              ACTIVE_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs | sort_by(.created_at) | reverse[] | select(.status != "completed")][0].html_url // ""')
               if [ -n "$ACTIVE_URL" ]; then
                 if [ "$POLL" -ge "$MAX_WAIT_POLLS" ]; then
-                  echo "Timed out waiting for $CI_WORKFLOW on $GITHUB_SHA ($ACTIVE_URL); falling back to testDebugUnitTest."
+                  echo "Timed out waiting for $CI_WORKFLOW on $GITHUB_SHA ($ACTIVE_URL); falling back to full local CI."
                   break
                 fi
                 POLL=$((POLL + 1))
@@ -145,22 +138,45 @@ jobs:
                 continue
               fi
 
-              LATEST_CONCLUSION=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs[] | select(.status == "completed")][0].conclusion // ""')
-              LATEST_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs[] | select(.status == "completed")][0].html_url // ""')
-              if [ "$LATEST_CONCLUSION" = "failure" ] || [ "$LATEST_CONCLUSION" = "timed_out" ]; then
-                echo "Error: $CI_WORKFLOW failed on $GITHUB_SHA ($LATEST_URL). Refusing to publish release." >&2
+              LATEST_CONCLUSION=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs | sort_by(.created_at) | reverse[] | select(.status == "completed")][0].conclusion // ""')
+              LATEST_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs | sort_by(.created_at) | reverse[] | select(.status == "completed")][0].html_url // ""')
+              if [ "$LATEST_CONCLUSION" = "success" ]; then
+                SKIP_TESTS=true
+                echo "Skipping unit/lint/Roborazzi fallback: latest $CI_WORKFLOW passed on $GITHUB_SHA ($LATEST_URL)."
+                break
+              fi
+              if [ "$LATEST_CONCLUSION" = "failure" ] || [ "$LATEST_CONCLUSION" = "timed_out" ] || [ "$LATEST_CONCLUSION" = "cancelled" ]; then
+                echo "Error: latest $CI_WORKFLOW ended with '$LATEST_CONCLUSION' on $GITHUB_SHA ($LATEST_URL). Refusing to publish release." >&2
                 exit 1
               fi
 
-              echo "Running testDebugUnitTest: $CI_WORKFLOW latest completed run on $GITHUB_SHA is '${LATEST_CONCLUSION:-none}'."
+              echo "Running full local CI fallback: $CI_WORKFLOW latest completed run on $GITHUB_SHA is '${LATEST_CONCLUSION:-none}'."
               break
             done
           else
-            echo "Running testDebugUnitTest: no ci_workflow specified."
+            echo "Running full local CI fallback: no ci_workflow specified."
           fi
           echo "SKIP_TESTS=$SKIP_TESTS" >> "$GITHUB_ENV"
 
-      - name: Build signed release APK (with debug unit tests if CI not green)
+      - name: Run full CI fallback (when CI not green)
+        if: env.SKIP_TESTS != 'true'
+        working-directory: ${{ inputs.app_dir }}
+        env:
+          APP_DIR: ${{ inputs.app_dir }}
+        run: |
+          GRADLE_OPTS_ARGS=(
+            -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+            -Pkotlin.daemon.jvmargs="-Xmx1536m"
+          )
+          if [ "$APP_DIR" = "reader" ]; then
+            UNIT_TASKS=(:app:testDebugUnitTest :reader-backends:test :app:lintDebug)
+          else
+            UNIT_TASKS=(:app:testDebugUnitTest :app:lintDebug)
+          fi
+          ./gradlew "${UNIT_TASKS[@]}" "${GRADLE_OPTS_ARGS[@]}"
+          ./gradlew :app:verifyRoborazziDebug "${GRADLE_OPTS_ARGS[@]}"
+
+      - name: Build signed release APK
         working-directory: ${{ inputs.app_dir }}
         env:
           EPOD_KEYSTORE_FILE: ${{ runner.temp }}/epod-release.jks
@@ -168,13 +184,7 @@ jobs:
           EPOD_KEY_ALIAS: ${{ secrets.EPOD_KEY_ALIAS }}
           EPOD_KEY_PASSWORD: ${{ secrets.EPOD_KEY_PASSWORD }}
         run: |
-          if [ "${SKIP_TESTS:-false}" = "true" ]; then
-            TASKS=(assembleRelease)
-          else
-            TASKS=(testDebugUnitTest assembleRelease)
-          fi
-          ./gradlew "${TASKS[@]}" \
-            -x lintVitalRelease \
+          ./gradlew :app:assembleRelease \
             -PversionCode="$VERSION_CODE" \
             -PversionName="$VERSION_NAME" \
             -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \

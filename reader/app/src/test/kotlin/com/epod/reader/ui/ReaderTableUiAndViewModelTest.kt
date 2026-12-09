@@ -27,6 +27,7 @@ import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
 import com.epod.reader.ui.screens.computeTableViewerBannerReserveDp
+import com.epod.reader.ui.screens.computeTableViewerHeaderReserveDp
 import com.epod.reader.ui.screens.formatViewerColumnLabel
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import com.epod.reader.ui.screens.shouldShowReaderOverlayDismissScrim
@@ -410,5 +411,13 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         assertEquals(82.8f, scaled140, 0.01f)
         val scaled200 = computeTableViewerBannerReserveDp(hasCaption = true, isTruncated = true, fontScale = 2.0f)
         assertEquals(120f, scaled200, 0.01f)
+    }
+
+    @Test
+    fun computeTableViewerHeaderReserveDp_preservesBaseAndScalesWithFontScale() {
+        assertEquals(52f, computeTableViewerHeaderReserveDp(fontScale = 1.0f), 0.001f)
+        assertEquals(52f, computeTableViewerHeaderReserveDp(fontScale = Float.NaN), 0.001f)
+        assertEquals(61.6f, computeTableViewerHeaderReserveDp(fontScale = 1.4f), 0.01f)
+        assertEquals(76f, computeTableViewerHeaderReserveDp(fontScale = 2.0f), 0.01f)
     }
 }

@@ -242,11 +242,6 @@ data class ReaderUiState(
     val activeFootnote: FootnoteDefinition?
         get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
 
-    val activeTable: DocBlock.TableBlock?
-        get() = activeTableBlockIndex?.let { idx ->
-            parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.TableBlock
-        }
-
     val hasAnyConfiguredTab: Boolean
         get() = accountSnapshot.tabBindings.values.any { it != null }
 

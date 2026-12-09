@@ -602,54 +602,6 @@ fun MoreHorizontalGlyph(
 }
 
 @Composable
-fun OpenBookGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
-        val stroke = (size.minDimension * 0.095f).coerceAtLeast(1.4.dp.toPx())
-        val w = size.width
-        val h = size.height
-        val cx = w * 0.5f
-        val leftX = w * 0.10f
-        val rightX = w * 0.90f
-        val outerTopY = h * 0.20f
-        val spineTopY = h * 0.27f
-        val outerBottomY = h * 0.78f
-        val spineBottomY = h * 0.85f
-        val strokeStyle = Stroke(
-            width = stroke,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-        )
-
-        val leftPage = Path().apply {
-            moveTo(cx, spineTopY)
-            quadraticTo(w * 0.30f, h * 0.16f, leftX, outerTopY)
-            lineTo(leftX, outerBottomY)
-            quadraticTo(w * 0.30f, h * 0.74f, cx, spineBottomY)
-        }
-        drawPath(path = leftPage, color = color, style = strokeStyle)
-
-        val rightPage = Path().apply {
-            moveTo(cx, spineTopY)
-            quadraticTo(w * 0.70f, h * 0.16f, rightX, outerTopY)
-            lineTo(rightX, outerBottomY)
-            quadraticTo(w * 0.70f, h * 0.74f, cx, spineBottomY)
-        }
-        drawPath(path = rightPage, color = color, style = strokeStyle)
-
-        drawLine(
-            color = color,
-            start = Offset(cx, spineTopY),
-            end = Offset(cx, spineBottomY),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-}
-
-@Composable
 fun ExternalLinkGlyph(
     color: Color,
     modifier: Modifier = Modifier,

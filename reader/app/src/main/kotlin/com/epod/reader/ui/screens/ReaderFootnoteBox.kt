@@ -297,6 +297,18 @@ internal fun paginateFootnoteParagraphs(
     return packWithBudget(pagedBudget)
 }
 
+internal fun computeFootnoteChromeReserveDp(fontScale: Float = 1f): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val extraScale = (safeScale - 1f).coerceAtLeast(0f)
+    return 74f + 16f * extraScale
+}
+
+internal fun computeFootnotePagerBarHeightDp(fontScale: Float = 1f): Float {
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceAtLeast(1f)
+    val extraScale = (safeScale - 1f).coerceAtLeast(0f)
+    return 44f + 12f * extraScale
+}
+
 @Composable
 internal fun ReaderFootnoteBox(
     footnote: FootnoteDefinition,
@@ -427,9 +439,9 @@ internal fun ReaderFootnoteBox(
         val cardWidthDp = minOf(maxViewportW, 680.dp)
         val hPadDp = 14.dp + horizontalCutoutInset
         val bodyWidthPx = with(density) { (cardWidthDp - hPadDp * 2).coerceAtLeast(80.dp).roundToPx() }
-        val headerAndChromeReserveDp = 74.dp
+        val headerAndChromeReserveDp = computeFootnoteChromeReserveDp(density.fontScale).dp
         val maxBodyHeightPx = with(density) { (maxCardHeight - headerAndChromeReserveDp).coerceAtLeast(72.dp).roundToPx() }
-        val pagerBarHeightPx = with(density) { 44.dp.roundToPx() }
+        val pagerBarHeightPx = with(density) { computeFootnotePagerBarHeightDp(density.fontScale).dp.roundToPx() }
         val paragraphGapPx = with(density) { 8.dp.roundToPx() }
 
         val shape = if (style.isTonal) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RectangleShape

@@ -237,23 +237,6 @@ class MonochromeArtworkCache(
         return decoded
     }
 
-    suspend fun removeEntry(
-        cacheKey: String,
-        onRemovedLocked: ((monoMemKey: String, colorMemKey: String) -> Unit)? = null,
-    ) = withContext(ioDispatcher) {
-        if (cacheKey.isBlank()) return@withContext
-        withKeyLock(SafeKey.toSafeFileStem(cacheKey)) {
-            maintenanceMutex.withLock {
-                val monoMemKey = memoryKey(cacheKey, false)
-                val colorMemKey = memoryKey(cacheKey, true)
-                memoryBitmapCache.retainIf { key -> key != monoMemKey && key != colorMemKey }
-                onRemovedLocked?.invoke(monoMemKey, colorMemKey)
-                runCatching { cachedFileFor(cacheKey, false).delete() }
-                runCatching { cachedFileFor(cacheKey, true).delete() }
-            }
-        }
-    }
-
     suspend fun removeModeEntry(
         cacheKey: String,
         colorMode: Boolean,

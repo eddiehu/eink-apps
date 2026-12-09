@@ -19,6 +19,7 @@ class DefaultBackendRegistry(
     readwiseBaseUrl: String = "https://readwise.io",
     readwiseMcpUrl: String = "https://mcp2.readwise.io/mcp",
     feedbinBaseUrl: String = "https://api.feedbin.com",
+    nowMs: () -> Long = System::currentTimeMillis,
 ) : BackendRegistry {
     private val sharedRateLimitExecutor = RateLimitExecutor()
 
@@ -32,6 +33,7 @@ class DefaultBackendRegistry(
                 deviceVendor = deviceVendor,
                 baseUrl = readwiseBaseUrl,
                 mcpUrl = readwiseMcpUrl,
+                nowMs = nowMs,
             ),
         )
         put(

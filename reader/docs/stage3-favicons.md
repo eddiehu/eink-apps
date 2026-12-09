@@ -1,3 +1,5 @@
+> **SHIPPED / Historical Spec**: Implemented and superseded by [reader/AGENTS.md](../AGENTS.md) (Room is now v9). Kept for historical design context.
+
 # Stage 3: Source Favicon Display & Caching Specification
 
 **Target Codebase:** `epod-apps/reader` (inspected at commit `d9f6bc5`)  

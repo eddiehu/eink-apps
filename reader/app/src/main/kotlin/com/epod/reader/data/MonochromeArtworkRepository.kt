@@ -237,38 +237,6 @@ class MonochromeArtworkRepository(
         return transcoded?.takeIf { it.isNotEmpty() }
     }
 
-    fun transcodeBytesToCachedFile(
-        rawBytes: ByteArray,
-        destFile: File,
-        maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
-        maxHeightPx: Int = MAX_INLINE_HEIGHT_PX,
-        colorMode: Boolean = isColorMode,
-    ): File? {
-        val transcoded = transcodeBytesToByteArray(rawBytes, maxWidthPx, maxHeightPx, colorMode)
-            ?: return null
-        SafeKey.writeBytesAtomically(destFile, transcoded, syncFd = false)
-        return destFile
-    }
-
-    fun transcodeCompressedBytesToCachedFile(
-        rawBytes: ByteArray,
-        destFile: File,
-        maxWidthPx: Int,
-        maxHeightPx: Int,
-        colorMode: Boolean = isColorMode,
-        quality: Int = PREVIEW_IMAGE_JPEG_QUALITY,
-    ): File? {
-        val transcoded = transcodeCompressedBytesToByteArray(
-            rawBytes = rawBytes,
-            maxWidthPx = maxWidthPx,
-            maxHeightPx = maxHeightPx,
-            colorMode = colorMode,
-            quality = quality,
-        ) ?: return null
-        SafeKey.writeBytesAtomically(destFile, transcoded, syncFd = false)
-        return destFile
-    }
-
     fun transcodeLocalImageInPlaceOrSibling(
         sourceFile: File,
         maxWidthPx: Int = MAX_INLINE_WIDTH_PX,
