@@ -32,10 +32,11 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 
 ## 4. Obtainium GitHub Releases (`publish-release.sh`)
 ```bash
-./reader/scripts/publish-release.sh [version]     # triggers release-reader.yml
-./podcasts/scripts/publish-release.sh [version]   # triggers release-podcasts.yml
+./reader/scripts/publish-release.sh [--no-wait] [version]     # triggers release-reader.yml
+./podcasts/scripts/publish-release.sh [--no-wait] [version]   # triggers release-podcasts.yml
 ```
 - Tag format: `reader-vN` / `podcasts-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
+- **CI Wait Gate**: `publish-release.sh` automatically checks `origin/main` for an in-progress app CI run (`reader-ci.yml` / `podcasts-ci.yml`) and waits for it to pass before triggering the release workflow (aborting if CI failed). `release-app-reusable.yml` also waits for any in-progress app CI on the target commit and falls back to `testDebugUnitTest` (not `testReleaseUnitTest`, which fails on debug-only Compose Robolectric manifests) when no CI run exists.
 - **Monitoring Releases**: When triggering and monitoring GitHub Actions release workflows, immediately reply to the user with the workflow run URL(s) as soon as they are available before waiting for completion.
 - Obtainium config: Source `https://github.com/eddiehu/epod` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
 

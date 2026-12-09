@@ -4,5 +4,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 exec "$APP_DIR/../scripts/epod-publish-release.sh" \
   --workflow "release-podcasts.yml" \
+  --ci-workflow "podcasts-ci.yml" \
   --usage-cmd "./podcasts/scripts/publish-release.sh" \
   "$@"
