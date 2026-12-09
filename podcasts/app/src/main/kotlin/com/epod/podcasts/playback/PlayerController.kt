@@ -107,6 +107,7 @@ internal interface MediaPlayerAdapter {
 
     fun setListener(listener: Listener?)
     fun setPlaybackSpeed(speed: Float)
+    fun setWakeMode(wakeMode: Int) {}
     fun setMediaItem(item: PlayerMediaRequest, startPositionMs: Long)
     fun updateMediaMetadata(item: PlayerMediaRequest)
     fun prepare()
@@ -187,6 +188,10 @@ internal class ExoPlayerAdapter(
 
     override fun setPlaybackSpeed(speed: Float) {
         exoPlayer.playbackParameters = PlaybackParameters(speed)
+    }
+
+    override fun setWakeMode(wakeMode: Int) {
+        exoPlayer.setWakeMode(wakeMode)
     }
 
     override fun setMediaItem(item: PlayerMediaRequest, startPositionMs: Long) {
@@ -320,6 +325,7 @@ class AudioPlayerController internal constructor(
     private var pendingSeekPositionMs: Long? = null
     private var suppressPausePersistence: Boolean = false
     private var lastFlushedOutgoingSnapshot: Triple<String, Long, Long>? = null
+    private var corruptLocalFallbackAttemptedForUuid: String? = null
 
     private val _playbackStateFlow = MutableStateFlow(
         PlaybackState(playbackSpeed = appPreferences.playbackSpeedFlow.value),
@@ -385,6 +391,12 @@ class AudioPlayerController internal constructor(
 
         override fun onPlayerError(message: String) {
             stopCheckpointLoop()
+            val prevState = _playbackStateFlow.value
+            val player = mediaPlayer
+            val uuid = loadedEpisodeUuid
+            val wasUsingLocal = prevState.isUsingLocalFile
+            val shouldResumePlay = pendingAutoPlay || prevState.isPlaying || prevState.isBuffering || (player?.playWhenReady == true)
+            val resumePosMs = prevState.positionMs.coerceAtLeast(0L)
             _playbackStateFlow.update {
                 it.copy(
                     isPlaying = false,
@@ -392,11 +404,21 @@ class AudioPlayerController internal constructor(
                     errorMessage = message,
                 )
             }
-            val player = mediaPlayer
-            val uuid = loadedEpisodeUuid
-            if (player != null && uuid != null && !_playbackStateFlow.value.isUsingLocalFile) {
-                appScope.launch(mainDispatcher) {
-                    maybeUpgradeToLocalFile(player, targetPositionMs = null)
+            if (player != null && uuid != null) {
+                if (wasUsingLocal && corruptLocalFallbackAttemptedForUuid != uuid) {
+                    corruptLocalFallbackAttemptedForUuid = uuid
+                    appScope.launch(mainDispatcher) {
+                        recoverFromCorruptLocalFile(
+                            player = player,
+                            episodeUuid = uuid,
+                            resumePosMs = resumePosMs,
+                            shouldAutoPlay = shouldResumePlay,
+                        )
+                    }
+                } else if (!wasUsingLocal) {
+                    appScope.launch(mainDispatcher) {
+                        maybeUpgradeToLocalFile(player, targetPositionMs = null)
+                    }
                 }
             }
         }
@@ -449,7 +471,7 @@ class AudioPlayerController internal constructor(
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .setSeekBackIncrementMs(PlayerController.SKIP_BACK_INCREMENT_MS)
             .setSeekForwardIncrementMs(PlayerController.SKIP_FORWARD_INCREMENT_MS)
             .build()
@@ -539,6 +561,7 @@ class AudioPlayerController internal constructor(
             }
 
             val player = getOrCreatePlayer()
+            player.setWakeMode(if (localFile != null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             player.setPlaybackSpeed(appPreferences.playbackSpeedFlow.value)
             _playbackStateFlow.value = PlaybackState(
                 episodeUuid = episode.uuid,
@@ -951,6 +974,7 @@ class AudioPlayerController internal constructor(
                 pendingAutoPlay = false
                 pendingSeekPositionMs = null
                 lastFlushedOutgoingSnapshot = null
+                corruptLocalFallbackAttemptedForUuid = null
                 artworkUpdateJob?.cancel()
                 artworkUpdateJob = null
                 stopCheckpointLoop()
@@ -1006,6 +1030,7 @@ class AudioPlayerController internal constructor(
         pendingAutoPlay = false
         pendingSeekPositionMs = null
         lastFlushedOutgoingSnapshot = null
+        corruptLocalFallbackAttemptedForUuid = null
         artworkUpdateJob?.cancel()
         artworkUpdateJob = null
         stopCheckpointLoop()
@@ -1061,6 +1086,7 @@ class AudioPlayerController internal constructor(
         loadedEpisodeUuid = episode.uuid
         pendingAutoPlay = autoPlay
         pendingSeekPositionMs = initialSeekPositionMs
+        corruptLocalFallbackAttemptedForUuid = null
         val fallbackDurationMs = episode.durationSec.coerceAtLeast(0L) * 1000L
         val rawResumePosMs = (initialSeekPositionMs ?: episode.playedUpToMs).coerceAtLeast(0L)
         val resumePosMs = if (fallbackDurationMs > 0L) {
@@ -1171,6 +1197,7 @@ class AudioPlayerController internal constructor(
             artworkBytes = cachedArtworkBytes,
         )
 
+        player.setWakeMode(if (usingLocal) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
         player.setPlaybackSpeed(appPreferences.playbackSpeedFlow.value)
         player.setMediaItem(mediaRequest, effectivePosMs)
         if (effectiveAutoPlay) {
@@ -1263,6 +1290,7 @@ class AudioPlayerController internal constructor(
 
         suppressPausePersistence = true
         try {
+            player.setWakeMode(C.WAKE_MODE_LOCAL)
             player.setMediaItem(request, resumePos)
             player.prepare()
             if (shouldPlay) {
@@ -1303,6 +1331,66 @@ class AudioPlayerController internal constructor(
             }
         }
         return true
+    }
+
+    private suspend fun recoverFromCorruptLocalFile(
+        player: MediaPlayerAdapter,
+        episodeUuid: String,
+        resumePosMs: Long,
+        shouldAutoPlay: Boolean,
+    ) {
+        val tokenAtStart = prepareToken
+        val episode = withContext(ioDispatcher) {
+            downloadController.invalidateCorruptLocalAudio(episodeUuid)
+            localStore.getEpisode(episodeUuid)
+        } ?: return
+
+        if (!isLoggedInProvider() ||
+            tokenAtStart != prepareToken ||
+            loadedEpisodeUuid != episodeUuid ||
+            player !== mediaPlayer
+        ) {
+            return
+        }
+
+        val streamUrl = episode.enclosureUrl.trim()
+        if (streamUrl.isBlank() || !isValidStreamUrl(streamUrl)) {
+            return
+        }
+
+        val cachedArtwork = sanitizeMediaMetadataArtworkBytes(
+            artworkRepository.getCachedPngBytesOrNull(episode.podcastUuid),
+        )
+        val request = PlayerMediaRequest(
+            mediaId = episode.uuid,
+            uri = streamUrl,
+            title = episode.title,
+            podcastTitle = episode.podcastTitle,
+            artworkBytes = cachedArtwork,
+        )
+
+        suppressPausePersistence = true
+        try {
+            player.setWakeMode(C.WAKE_MODE_NETWORK)
+            player.setMediaItem(request, resumePosMs)
+            player.prepare()
+            if (shouldAutoPlay) {
+                invokeServiceStarter()
+                player.play()
+            }
+        } finally {
+            suppressPausePersistence = false
+        }
+
+        _playbackStateFlow.update {
+            it.copy(
+                isUsingLocalFile = false,
+                isBuffering = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING,
+                positionMs = resumePosMs,
+                errorMessage = null,
+            )
+        }
+        syncSnapshotFromPlayer(player, overridePositionMs = resumePosMs)
     }
 
     private fun isPlayerActiveOrBuffering(player: MediaPlayerAdapter): Boolean =

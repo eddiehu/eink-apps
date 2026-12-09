@@ -29,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -206,8 +207,10 @@ class SyncCoordinatorTest {
                 UserPodcastEpisodeDto(uuid = "B", playedUpTo = 420.0, playingStatus = 2, duration = 2400.0),
             )
 
-            // Toggle Mudita Offline+ switch OFF -> network reconnects and flushes outbox!
+            // Toggle Mudita Offline+ switch OFF -> network reconnects and flushes outbox after debounce!
             network.setState(isConnected = true, isUnmeteredWifi = true)
+            runCurrent()
+            advanceTimeBy(SyncCoordinator.RECONNECT_SYNC_DEBOUNCE_MS + 1L)
             drainTasks()
 
             assertEquals(1, api.episodeProgressRequests.size)
@@ -2227,8 +2230,10 @@ class SyncCoordinatorTest {
                 ),
             )
 
-            // Reconnect and sync
+            // Reconnect and sync (after reconnect debounce)
             network.setState(isConnected = true, isUnmeteredWifi = true)
+            runCurrent()
+            advanceTimeBy(SyncCoordinator.RECONNECT_SYNC_DEBOUNCE_MS + 1L)
             drainTasks()
 
             // Stale ep-stale progress was DROPPED (never POSTed) and ep-stale removed; fresh ep-replay progress FLUSHED and survived!
@@ -2442,5 +2447,442 @@ class SyncCoordinatorTest {
                 "Expected offline early-return to clear awaitingResumeReconcileForUuid",
                 bridge.remoteSeeksWithForce.isEmpty(),
             )
+        }
+
+    @Test
+    fun `UpNextReconciler dedupes failing podcast metadata lookups within single pass and retries on next sync`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onFetchPodcastMetadata = { _, _ -> null }
+                onSyncUpNext = {
+                    UpNextSyncResult.Success(
+                        UpNextSyncResponse(
+                            serverModified = 100L,
+                            episodes = listOf(
+                                UpNextEpisodeDto(uuid = "ep-1", podcast = "pod-fail", title = "Ep 1"),
+                                UpNextEpisodeDto(uuid = "ep-2", podcast = "pod-fail", title = "Ep 2"),
+                                UpNextEpisodeDto(uuid = "ep-3", podcast = "pod-fail", title = "Ep 3"),
+                            ),
+                        ),
+                    )
+                }
+            }
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+
+            // Pass 1: only ep-1 attempts single + full catalog lookup; ep-2 and ep-3 skip redundant calls in same pass
+            coordinator.syncNow(silent = false, includeFeed = false).getOrThrow()
+            assertEquals(
+                listOf("pod-fail" to "ep-1", "pod-fail" to null),
+                api.metadataCalls,
+            )
+
+            // Pass 2: long-lived fullCatalogFetchedPodcasts was NOT poisoned, so next sync retries cleanly
+            api.metadataCalls.clear()
+            coordinator.syncNow(silent = false, includeFeed = false, forceEpisodeReconcile = true).getOrThrow()
+            assertEquals(
+                listOf("pod-fail" to "ep-1", "pod-fail" to null),
+                api.metadataCalls,
+            )
+        }
+
+    @Test
+    fun `stale offline progress skips push on prefetch failure and drops stale IN_PROGRESS predating last sync`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(lastSyncEpochMs = 500_000L)
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var nowMs = 600_000L
+            var failPrefetch = true
+            val api = FakePocketCastsApi(authStore).apply {
+                onFetchUserPodcastEpisodes = {
+                    if (failPrefetch) {
+                        throw java.io.IOException("Transient network error")
+                    } else {
+                        listOf(
+                            UserPodcastEpisodeDto(
+                                uuid = "ep-1",
+                                duration = 1800.0,
+                                playedUpTo = 900.0,
+                                playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                            ),
+                        )
+                    }
+                }
+            }
+            localStore.replaceQueue(listOf(makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1", playedUpToMs = 120_000L)))
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "ep-1",
+                    podcastUuid = "pod-1",
+                    positionSec = 120L,
+                    durationSec = 1800L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = 450_000L, // predates lastSyncEpochMs (500_000L) and age >= 5s
+                ),
+            )
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            // 1. Prefetch fails -> do NOT push stale progress; retain outbox entry for safe retry
+            coordinator.flushProgressOutbox()
+            assertTrue(api.episodeProgressRequests.isEmpty())
+            assertEquals(1, localStore.getOutboxEntries().size)
+
+            // 2. Prefetch succeeds with newer remote IN_PROGRESS (900s vs local 120s) -> drop stale entry without pushing
+            failPrefetch = false
+            coordinator.syncNow(silent = false, includeFeed = false).getOrThrow()
+            assertTrue(api.episodeProgressRequests.isEmpty())
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+            assertEquals(900_000L, localStore.getEpisode("ep-1")?.playedUpToMs)
+        }
+
+    @Test
+    fun `poison 4xx outbox entry is quarantined without blocking valid entries, blank podcastUuid is retained, and Up Next outbox survives missing episodes`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onUpdateEpisodeProgress = { req ->
+                    if (req.uuid == "ep-poison") {
+                        throw com.epod.podcasts.api.PocketCastsApiException(400, "Bad episode")
+                    }
+                }
+                onSyncUpNext = {
+                    UpNextSyncResult.Success(UpNextSyncResponse(serverModified = 999L, episodes = null))
+                }
+            }
+
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "ep-blank-pod",
+                    podcastUuid = "",
+                    positionSec = 10L,
+                    durationSec = 100L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = 1_000L,
+                ),
+            )
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "ep-poison",
+                    podcastUuid = "pod-1",
+                    positionSec = 20L,
+                    durationSec = 100L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = 2_000L,
+                ),
+            )
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.EPISODE_PROGRESS,
+                    episodeUuid = "ep-good",
+                    podcastUuid = "pod-1",
+                    positionSec = 30L,
+                    durationSec = 100L,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    clientModifiedMs = 3_000L,
+                ),
+            )
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.UP_NEXT_PLAY_NOW,
+                    episodeUuid = "ep-good",
+                    podcastUuid = "pod-1",
+                    clientModifiedMs = 4_000L,
+                ),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { 5_000L },
+            )
+
+            val res = coordinator.syncNow(silent = false, includeFeed = false)
+            assertTrue("Missing episodes in UpNextSyncResponse must fail sync", res.isFailure)
+
+            // ep-poison was quarantined and ep-good succeeded!
+            assertEquals(listOf("ep-poison", "ep-good"), api.episodeProgressRequests.map { it.uuid })
+            val remaining = localStore.getOutboxEntries()
+            assertTrue("Blank podcastUuid outbox row must be retained", remaining.any { it.episodeUuid == "ep-blank-pod" })
+            assertTrue("Up Next outbox row must NOT be deleted when server response is invalid", remaining.any { it.type == OutboxActionType.UP_NEXT_PLAY_NOW })
+            assertFalse("Poison 400 entry must be quarantined/deleted", remaining.any { it.episodeUuid == "ep-poison" })
+            assertFalse("Valid entry must be deleted after push", remaining.any { it.episodeUuid == "ep-good" && it.type == OutboxActionType.EPISODE_PROGRESS })
+        }
+
+    @Test
+    fun `local PLAY_NOW during feed fetch is not pruned or stomped by sync tail`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+        val localStore = InMemoryPodcastLocalStore()
+        val prefs = InMemoryAppPreferences()
+        val downloads = FakeEpisodeDownloadController()
+        val bridge = RecordingPlaybackBridge()
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val feedGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val feedStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val api = FakePocketCastsApi(authStore).apply {
+            onSyncUpNext = {
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 100L,
+                        episodes = listOf(
+                            UpNextEpisodeDto(uuid = "ep-a", podcast = "pod-1", title = "Ep A", url = "https://cdn.example.com/a.mp3"),
+                        ),
+                    ),
+                )
+            }
+            onFetchNewReleases = {
+                feedStarted.complete(Unit)
+                feedGate.await()
+                emptyList()
+            }
+        }
+
+        val epA = makeQueuedEpisode("ep-a", 0, podcastUuid = "pod-1")
+        val epNew = makeFeedEpisode("ep-new", podcastUuid = "pod-2")
+        localStore.replaceQueue(listOf(epA))
+        localStore.replaceFeed(listOf(epNew))
+
+        val coordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = prefs,
+            downloadController = downloads,
+            networkMonitor = network,
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        coordinator.playbackBridge = bridge
+
+        val syncJob = launch { coordinator.syncNow(silent = false, includeFeed = true, forceFeed = true) }
+        feedStarted.await()
+
+        // User taps PLAY_NOW on ep-new while feed sync is in flight!
+        coordinator.playFeedEpisode(epNew)
+        assertEquals(listOf("ep-new", "ep-a"), localStore.getQueue().map { it.uuid })
+        val activeChangesAfterTap = bridge.activeChanges.size
+
+        feedGate.complete(Unit)
+        syncJob.join()
+
+        // Sync tail re-read the queue: downloads reconciled WITH ep-new, and playback was NOT stomped!
+        assertEquals(listOf("ep-new", "ep-a"), downloads.reconciledQueues.last())
+        assertEquals(activeChangesAfterTap, bridge.activeChanges.size)
+        assertEquals("ep-new", bridge.activelyPlayingUuid)
+    }
+
+    @Test
+    fun `nullable remote playingStatus or playedUpTo does not reset local progress to 0 and partial fetch failure does not stamp TTL`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var nowMs = 1_000_000L
+            var failPod2 = true
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchUserPodcastEpisodes = { podId ->
+                    if (podId == "pod-2" && failPod2) {
+                        throw java.io.IOException("pod-2 transient 500")
+                    }
+                    listOf(
+                        UserPodcastEpisodeDto(
+                            uuid = "ep-null-status",
+                            duration = 1800.0,
+                            playingStatus = null,
+                            playedUpTo = null,
+                        ),
+                        UserPodcastEpisodeDto(
+                            uuid = "ep-null-pos",
+                            duration = 1800.0,
+                            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                            playedUpTo = null,
+                        ),
+                    )
+                }
+            }
+            localStore.replaceQueue(
+                listOf(
+                    makeQueuedEpisode("ep-null-status", 0, podcastUuid = "pod-1", playedUpToMs = 240_000L),
+                    makeQueuedEpisode("ep-null-pos", 1, podcastUuid = "pod-1", playedUpToMs = 360_000L),
+                    makeQueuedEpisode("ep-pod2", 2, podcastUuid = "pod-2", playedUpToMs = 100_000L),
+                ),
+            )
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            coordinator.syncNow(silent = false, includeFeed = false).getOrThrow()
+            assertEquals(240_000L, localStore.getEpisode("ep-null-status")?.playedUpToMs)
+            assertEquals(360_000L, localStore.getEpisode("ep-null-pos")?.playedUpToMs)
+
+            // Because pod-2 failed, lastFullReconcileEpochMs must NOT be stamped -> silent poll retries pod-2!
+            failPod2 = false
+            api.userEpisodesCalls.clear()
+            nowMs += 60_000L
+            coordinator.syncNow(silent = true, includeFeed = false).getOrThrow()
+            assertTrue("Expected silent poll to re-reconcile after partial fetch failure", "pod-2" in api.userEpisodesCalls)
+        }
+
+    @Test
+    fun `own EPISODE_PROGRESS outbox does not defeat 5m TTL on silent poll, fast-path skips artwork prefetch, and triggerSyncAsync coalesces`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val artDir = java.nio.file.Files.createTempDirectory("epod-sync-art-test").toFile()
+            var nowMs = 1_000_000L
+            val syncGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var gateFirstCall = false
+
+            try {
+                val api = FakePocketCastsApi(authStore).apply {
+                    onSyncUpNext = {
+                        if (gateFirstCall) {
+                            gateFirstCall = false
+                            syncGate.await()
+                        }
+                        UpNextSyncResult.NotModified
+                    }
+                    onFetchRawBytes = { throw java.io.IOException("HTTP 404") }
+                }
+                val artworkRepo = MonochromeArtworkRepository(
+                    artworkDir = artDir,
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    clockMs = { nowMs },
+                )
+                localStore.replaceQueue(listOf(makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1")))
+
+                val coordinator = SyncCoordinator(
+                    api = api,
+                    authStore = authStore,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    downloadController = downloads,
+                    networkMonitor = network,
+                    scope = backgroundScope,
+                    artworkRepository = artworkRepo,
+                    ioDispatcher = dispatcher,
+                    clockMs = { nowMs },
+                )
+
+                // Initial full sync establishes TTL and attempts artwork once
+                coordinator.syncNow(silent = false, includeFeed = false).getOrThrow()
+                drainTasks()
+                val artCallsAfterFirst = api.rawBytesCallCount
+                assertTrue(artCallsAfterFirst > 0)
+                api.userEpisodesCalls.clear()
+
+                // Record local EPISODE_PROGRESS outbox entry, then run silent 60s poll within 5m TTL
+                nowMs += 60_000L
+                coordinator.recordPlaybackProgress("ep-1", 120_000L, 1_800_000L, flushRemote = false)
+                coordinator.syncNow(silent = true, includeFeed = false).getOrThrow()
+                drainTasks()
+
+                assertEquals(1, api.episodeProgressRequests.size)
+                assertTrue(
+                    "Own EPISODE_PROGRESS outbox must not defeat 5m full reconcile TTL on silent poll",
+                    api.userEpisodesCalls.isEmpty(),
+                )
+                assertEquals(
+                    "Fast-path silent poll must not re-fetch failing artwork when no new uncached shows appeared",
+                    artCallsAfterFirst,
+                    api.rawBytesCallCount,
+                )
+
+                // Single-flight triggerSyncAsync coalescing: 5 rapid triggers while 1 is in-flight coalesce to 2 total syncs
+                api.upNextRequests.clear()
+                gateFirstCall = true
+                val firstJob = coordinator.triggerSyncAsync(silent = true)
+                runCurrent()
+                repeat(5) {
+                    coordinator.triggerSyncAsync(silent = false, forceEpisodeReconcile = true)
+                }
+                syncGate.complete(Unit)
+                firstJob.join()
+                drainTasks()
+                assertEquals(2, api.upNextRequests.size)
+
+                // Reconnect debounce & silent=true: rapid Wi-Fi flaps coalesce to 1 silent sync (respecting 5m TTL)
+                api.upNextRequests.clear()
+                api.userEpisodesCalls.clear()
+                network.setState(isConnected = false, isUnmeteredWifi = false)
+                runCurrent()
+                network.setState(isConnected = true, isUnmeteredWifi = true)
+                runCurrent()
+                advanceTimeBy(500L)
+                network.setState(isConnected = false, isUnmeteredWifi = false)
+                runCurrent()
+                network.setState(isConnected = true, isUnmeteredWifi = true)
+                runCurrent()
+                assertEquals(0, api.upNextRequests.size)
+                advanceTimeBy(SyncCoordinator.RECONNECT_SYNC_DEBOUNCE_MS + 1L)
+                drainTasks()
+                assertEquals(1, api.upNextRequests.size)
+                assertTrue(
+                    "Debounced reconnect sync must use silent=true and respect 5m reconcile TTL",
+                    api.userEpisodesCalls.isEmpty(),
+                )
+            } finally {
+                artDir.deleteRecursively()
+            }
         }
 }

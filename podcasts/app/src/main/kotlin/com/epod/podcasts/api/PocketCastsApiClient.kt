@@ -156,7 +156,10 @@ class PocketCastsApiClient(
                 val parsed = decodeBoundedJsonStreamOrNull<UpNextSyncResponse>(
                     body = body,
                     maxBytes = maxApiJsonBytes,
-                ) ?: UpNextSyncResponse()
+                ) ?: throw IOException("Empty Up Next sync response")
+                if (parsed.episodes == null) {
+                    throw IOException("Up Next sync response missing episodes list")
+                }
                 UpNextSyncResult.Success(parsed)
             }
         }
@@ -391,6 +394,7 @@ class PocketCastsApiClient(
             .build()
         val requestBuilder = Request.Builder()
             .url(url)
+            .tag(SameOriginOnlyTag::class.java, SameOriginOnlyTag)
             .post(jsonPayload.toRequestBody(JSON_MEDIA_TYPE))
         if (skipAuth) {
             requestBuilder.header(BearerAuthInterceptor.HEADER_SKIP_AUTH, "true")

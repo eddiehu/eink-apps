@@ -3,6 +3,7 @@ package com.epod.podcasts.data
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineDispatcher
@@ -46,7 +47,7 @@ class ChapterExtractor(
         if (needsRemoteFetch && episode.podcastUuid.isNotBlank()) {
             val showNotesResponse = runCatching {
                 api.fetchPodcastShowNotes(episode.podcastUuid)
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
             if (showNotesResponse != null) {
                 val siblingUuids = buildSet {
@@ -59,13 +60,13 @@ class ChapterExtractor(
                 val remoteByUuid = showNotesResponse.podcast?.episodes.orEmpty().associateBy { it.uuid }
                 val notesBatch = LinkedHashMap<String, String>(siblingUuids.size + 1)
                 for (siblingUuid in siblingUuids) {
-                    val dto = remoteByUuid[siblingUuid]
-                    if (dto?.chaptersUrl.isNullOrBlank()) {
+                    val dto = remoteByUuid[siblingUuid] ?: continue
+                    if (dto.chaptersUrl.isNullOrBlank()) {
                         notesBatch[siblingUuid] = capShowNotesHtml(
-                            dto?.showNotes?.takeIf { it.isNotBlank() }.orEmpty(),
+                            dto.showNotes?.takeIf { it.isNotBlank() }.orEmpty(),
                         )
                     }
-                    if (dto != null && !dto.chapters.isNullOrEmpty()) {
+                    if (!dto.chapters.isNullOrEmpty()) {
                         val siblingChapters = mapPodcastIndexChapters(siblingUuid, dto.chapters)
                         if (siblingChapters.isNotEmpty()) {
                             val existingSibling = localStore.getChapters(siblingUuid)
@@ -86,11 +87,13 @@ class ChapterExtractor(
                 val inlineChapters = episodeNotes?.chapters.orEmpty()
                 val mappedInlineChapters = mapPodcastIndexChapters(episode.uuid, inlineChapters)
 
-                var shouldCacheTargetNotes = true
+                var shouldCacheTargetNotes = episodeNotes != null
+                var chaptersFetchFailed = false
                 if (episodeNotes != null) {
                     var linkedChapters: List<PodcastIndexChapterDto> = emptyList()
                     if (targetChaptersUrl != null) {
                         val fetchResult = runCatching { api.fetchChaptersJson(targetChaptersUrl) }
+                            .onFailure { if (it is CancellationException) throw it }
                         if (fetchResult.isSuccess) {
                             linkedChapters = fetchResult.getOrDefault(emptyList())
                         } else if (mappedInlineChapters.isEmpty()) {
@@ -98,6 +101,7 @@ class ChapterExtractor(
                             // return parsed show notes in memory without caching episode_show_notes
                             // so reopening Chapters retries chapters_url.
                             shouldCacheTargetNotes = false
+                            chaptersFetchFailed = true
                         }
                     }
 
@@ -136,7 +140,7 @@ class ChapterExtractor(
 
                 if (shouldCacheTargetNotes) {
                     notesBatch[episode.uuid] = targetNotesHtml
-                } else {
+                } else if (chaptersFetchFailed) {
                     hasTransientFailure = true
                 }
                 if (notesBatch.isNotEmpty()) {

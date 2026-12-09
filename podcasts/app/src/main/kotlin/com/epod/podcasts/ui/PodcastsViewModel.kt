@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -177,6 +178,7 @@ class PodcastsViewModel(
     private val cachedArtworkLookup: (podcastUuid: String) -> Bitmap? = { null },
     private val artworkLoader: suspend (podcastUuid: String, fallbackUrl: String?) -> Bitmap? = { _, _ -> null },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val customFontStore: CustomFontStore? = null,
     private val networkMonitor: NetworkMonitor? = null,
 ) : ViewModel() {
@@ -308,7 +310,7 @@ class PodcastsViewModel(
             playbackState = playbackState,
             storageStats = storageStats,
         )
-    }.distinctUntilChanged()
+    }.distinctUntilChanged().flowOn(defaultDispatcher)
 
     private val localUiFlow = combine(
         _route,

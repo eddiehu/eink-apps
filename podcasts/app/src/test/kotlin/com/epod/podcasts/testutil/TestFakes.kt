@@ -177,6 +177,7 @@ class FakeEpisodeDownloadController(
     override val storageStatsFlow: StateFlow<StorageStats> = _storageStatsFlow.asStateFlow()
 
     val deletedEpisodeUuids = mutableListOf<String>()
+    val invalidatedCorruptUuids = mutableListOf<String>()
     val reconciledQueues = mutableListOf<List<String>>()
     val localFilesByUuid = mutableMapOf<String, File>()
     var deleteAllCalls = 0
@@ -188,6 +189,11 @@ class FakeEpisodeDownloadController(
     override suspend fun deleteEpisodeFiles(episodeUuid: String) {
         deletedEpisodeUuids.add(episodeUuid)
         localFilesByUuid.remove(episodeUuid)
+    }
+
+    override suspend fun invalidateCorruptLocalAudio(episodeUuid: String) {
+        invalidatedCorruptUuids.add(episodeUuid)
+        localFilesByUuid.remove(episodeUuid)?.delete()
     }
 
     override suspend fun deleteAllDownloads() {
@@ -260,6 +266,9 @@ internal class FakeMediaPlayerAdapter(
     override var playbackSpeed: Float = 1.0f
         private set
 
+    var wakeMode: Int = C.WAKE_MODE_LOCAL
+        private set
+
     override val mediaItemCount: Int
         get() = if (currentItem != null) 1 else 0
 
@@ -278,6 +287,10 @@ internal class FakeMediaPlayerAdapter(
 
     override fun setPlaybackSpeed(speed: Float) {
         playbackSpeed = speed
+    }
+
+    override fun setWakeMode(wakeMode: Int) {
+        this.wakeMode = wakeMode
     }
 
     override fun setMediaItem(item: PlayerMediaRequest, startPositionMs: Long) {
@@ -621,6 +634,8 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
     private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
     private var nextOutboxId = 1L
+
+    override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueState
 

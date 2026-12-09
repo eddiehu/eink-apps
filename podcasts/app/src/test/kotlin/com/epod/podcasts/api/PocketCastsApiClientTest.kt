@@ -1082,4 +1082,41 @@ class PocketCastsApiClientTest {
             assertEquals(1_700_000_000_000L, normalizeServerTimestampMs(1_700_000_000L))
             assertEquals(1_700_000_000_123L, normalizeServerTimestampMs(1_700_000_000_123L))
         }
+
+    @Test
+    fun `syncUpNext treats blank 200 body and missing episodes field as IOException while allowing explicit empty array`() =
+        runTest {
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = baseHttpClient,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+            )
+            val req = UpNextSyncRequest(
+                deviceTime = 1000L,
+                upNext = UpNextPayload(serverModified = 0L, changes = emptyList()),
+            )
+
+            // 1. Blank 200 body -> IOException
+            server.enqueue(MockResponse().setResponseCode(200).setBody("   "))
+            val blankErr = runCatching { client.syncUpNext(req) }.exceptionOrNull()
+            assertTrue("Expected IOException for blank 200 body, got $blankErr", blankErr is IOException)
+            server.takeRequest()
+
+            // 2. 200 JSON missing episodes field (episodes == null) -> IOException
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"serverModified":12345}"""))
+            val nullEpErr = runCatching { client.syncUpNext(req) }.exceptionOrNull()
+            assertTrue("Expected IOException for missing episodes field, got $nullEpErr", nullEpErr is IOException)
+            server.takeRequest()
+
+            // 3. Explicit empty array [] succeeds cleanly
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"serverModified":12346,"episodes":[]}"""))
+            val emptyRes = client.syncUpNext(req)
+            assertTrue(emptyRes is UpNextSyncResult.Success)
+            assertEquals(emptyList<UpNextEpisodeDto>(), (emptyRes as UpNextSyncResult.Success).response.episodes)
+            server.takeRequest()
+        }
 }

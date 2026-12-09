@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
  * and test doubles in JVM unit tests.
  */
 interface PodcastLocalStore {
+    suspend fun <T> withTransaction(block: suspend () -> T): T
     fun observeQueue(): Flow<List<QueuedEpisodeEntity>>
     suspend fun getQueue(): List<QueuedEpisodeEntity>
     suspend fun getEpisode(uuid: String): QueuedEpisodeEntity?
@@ -62,6 +63,9 @@ class RoomPodcastLocalStore(
     private val chapterDao = database.chapterDao()
     private val showNotesDao = database.episodeShowNotesDao()
     private val feedDao = database.feedEpisodeDao()
+
+    override suspend fun <T> withTransaction(block: suspend () -> T): T =
+        database.withTransaction(block)
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueDao.observeQueue()
 

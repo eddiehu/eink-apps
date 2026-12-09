@@ -79,7 +79,7 @@ class EncryptedPrefsAuthStore(context: Context) : AuthStore {
     @Synchronized
     override fun clear() {
         _sessionEpoch++
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
         runCatching { appContext.deleteSharedPreferences(LEGACY_FALLBACK_PREFS_FILE) }
         _sessionFlow.value = null
     }
@@ -90,7 +90,7 @@ class EncryptedPrefsAuthStore(context: Context) : AuthStore {
             .putString(KEY_REFRESH_TOKEN, session.refreshToken)
             .putString(KEY_EMAIL, session.email)
             .putString(KEY_UUID, session.uuid)
-            .apply()
+            .commit()
         _sessionFlow.value = session
     }
 

@@ -112,10 +112,18 @@ class AppContainer(context: Context) {
         get() = downloadManager
 
     val artworkRepository: MonochromeArtworkRepository by lazy {
+        val displayMetrics = appContext.resources.displayMetrics
+        val minDisplayDimPx = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels)
+        val maxArtworkDimensionPx = if (minDisplayDimPx in 1..MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX) {
+            MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX
+        } else {
+            MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX
+        }
         MonochromeArtworkRepository(
             artworkDir = File(appContext.filesDir, "artwork"),
             api = api,
             colorModeProvider = { appPreferences.nonEInkModeFlow.value },
+            maxArtworkDimensionPx = maxArtworkDimensionPx,
         )
     }
 
@@ -152,6 +160,11 @@ class AppContainer(context: Context) {
 
     internal fun markCoreReadyForTest() {
         _isCoreReadyFlow.value = true
+    }
+
+    fun trimMemory(level: Int) {
+        if (!isCoreReadyFlow.value) return
+        artworkRepository.trimMemory(level)
     }
 
     /**

@@ -90,6 +90,7 @@ class EpisodeDownloadManagerTest {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes 10-19/20")
                     .setBody(Buffer().write(fullEp1Bytes.copyOfRange(10, fullEp1Bytes.size))),
             )
             server.enqueue(
@@ -275,6 +276,7 @@ class EpisodeDownloadManagerTest {
             val localStore = InMemoryPodcastLocalStore()
             val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
             val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var nowMs = 1_000_000L
             val manager = EpisodeDownloadManager(
                 episodesDir = tempDir,
                 localStore = localStore,
@@ -283,6 +285,7 @@ class EpisodeDownloadManagerTest {
                 httpClient = OkHttpClient(),
                 scope = backgroundScope,
                 ioDispatcher = dispatcher,
+                clockMs = { nowMs },
             )
 
             // 1. Transient 500 marks FAILED without infinite retry loop in single pass
@@ -295,11 +298,22 @@ class EpisodeDownloadManagerTest {
             )
             localStore.replaceQueue(listOf(ep))
             manager.downloadPendingNow()
+            runCurrent()
+            advanceUntilIdle()
+            runCurrent()
 
             assertEquals(1, server.requestCount)
             assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-recover")?.downloadStatus)
 
-            // 2. Next reconcileWithQueue resets FAILED -> PENDING and downloads cleanly
+            // 2. Reconcile before backoff expires keeps FAILED; after backoff expires resets FAILED -> PENDING and downloads cleanly
+            manager.reconcileWithQueue(localStore.getQueue())
+            runCurrent()
+            advanceUntilIdle()
+            runCurrent()
+            assertEquals(1, server.requestCount)
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-recover")?.downloadStatus)
+
+            nowMs += EpisodeDownloadManager.INITIAL_RETRY_BACKOFF_MS + 1_000L
             val expectedBytes = "RECOVERED-AUDIO".encodeToByteArray()
             server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(expectedBytes)))
             manager.reconcileWithQueue(localStore.getQueue())
@@ -367,6 +381,9 @@ class EpisodeDownloadManagerTest {
                 ),
             )
             manager.downloadPendingNow()
+            runCurrent()
+            advanceUntilIdle()
+            runCurrent()
 
             assertEquals(
                 listOf(
@@ -1052,4 +1069,106 @@ class EpisodeDownloadManagerTest {
             dlJob.cancel()
         }
     }
+
+    @Test
+    fun `validates If-Range and Content-Range on 206 resume, rejects HTML error bodies, and quarantines 404 failures`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var nowMs = 5_000_000L
+            val manager = EpisodeDownloadManager(
+                episodesDir = tempDir,
+                localStore = localStore,
+                appPreferences = prefs,
+                networkMonitor = network,
+                httpClient = OkHttpClient(),
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            // 1. Mismatched Content-Range start on 206 deletes stale .part and retries cleanly without Range (sending If-Range first)
+            File(tempDir, "ep-range.part").writeBytes("0123456789".encodeToByteArray())
+            File(tempDir, "ep-range.part.meta").writeText("validator=\"etag-v1\"\ntotal=20\n")
+            val fullPayload = "FRESH-FULL-AUDIO-BYTES".encodeToByteArray()
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes 0-9/20") // Wrong start (expected 10)
+                    .setBody("0123456789"),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(Buffer().write(fullPayload)),
+            )
+            localStore.replaceQueue(
+                listOf(
+                    QueuedEpisodeEntity(
+                        uuid = "ep-range",
+                        queuePosition = 0,
+                        podcastUuid = "pod-1",
+                        enclosureUrl = server.url("/ep-range.mp3").toString(),
+                    ),
+                ),
+            )
+            manager.downloadPendingNow()
+
+            val firstReq = server.takeRequest()
+            assertEquals("bytes=10-", firstReq.getHeader("Range"))
+            assertEquals("\"etag-v1\"", firstReq.getHeader("If-Range"))
+            val retryReq = server.takeRequest()
+            assertEquals(null, retryReq.getHeader("Range"))
+            assertArrayEquals(fullPayload, File(tempDir, "ep-range.audio").readBytes())
+            assertFalse(File(tempDir, "ep-range.part.meta").exists())
+
+            // 2. HTML error page returned with HTTP 200 is rejected and never saved as .audio
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/octet-stream")
+                    .setBody("<!DOCTYPE html><html><body>CDN Captcha</body></html>"),
+            )
+            localStore.replaceQueue(
+                listOf(
+                    QueuedEpisodeEntity(
+                        uuid = "ep-html",
+                        queuePosition = 0,
+                        podcastUuid = "pod-1",
+                        enclosureUrl = server.url("/ep-html.mp3").toString(),
+                    ),
+                ),
+            )
+            manager.downloadPendingNow()
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-html")?.downloadStatus)
+            assertFalse(File(tempDir, "ep-html.audio").exists())
+            assertFalse(File(tempDir, "ep-html.part").exists())
+            server.takeRequest()
+
+            // 3. HTTP 404 applies 24h quarantine (reconcile after 1h stays FAILED; manual reset retries)
+            server.enqueue(MockResponse().setResponseCode(404))
+            localStore.replaceQueue(
+                listOf(
+                    QueuedEpisodeEntity(
+                        uuid = "ep-404",
+                        queuePosition = 0,
+                        podcastUuid = "pod-1",
+                        enclosureUrl = server.url("/ep-404.mp3").toString(),
+                    ),
+                ),
+            )
+            manager.downloadPendingNow()
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-404")?.downloadStatus)
+            server.takeRequest()
+
+            nowMs += 60 * 60_000L // +1h < 24h quarantine
+            manager.reconcileWithQueue(localStore.getQueue())
+            runCurrent()
+            advanceUntilIdle()
+            runCurrent()
+            assertEquals(DownloadStatus.FAILED, localStore.getEpisode("ep-404")?.downloadStatus)
+            assertEquals(null, server.takeRequest(10, TimeUnit.MILLISECONDS))
+        }
 }

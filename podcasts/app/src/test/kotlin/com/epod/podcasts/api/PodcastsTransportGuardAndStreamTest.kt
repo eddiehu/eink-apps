@@ -353,6 +353,75 @@ class PodcastsTransportGuardAndStreamTest {
         assertEquals(16 * 1024, bodyBytes.size)
     }
 
+    @Test
+    fun `SameOriginOnlyTag blocks 307 and 308 cross-origin redirects on PocketCastsApiClient credentialed POSTs`() {
+        val secondaryServer = MockWebServer()
+        secondaryServer.start()
+        val client = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true)
+        try {
+            val authStore = com.epod.podcasts.testutil.InMemoryAuthStore(
+                AuthSession("access-tok", "refresh-tok", "u@epod.dev", "u-1"),
+            )
+            val apiBase = server.url("/").toString().trimEnd('/')
+            val apiClient = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = client,
+                apiBaseUrl = apiBase,
+                cacheBaseUrl = apiBase,
+                staticBaseUrl = apiBase,
+            )
+
+            // 1. 307 cross-origin redirect on login POST must be blocked before hitting secondary server
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", secondaryServer.url("/steal-login").toString()),
+            )
+            val loginErr = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    apiClient.login("u@epod.dev", "secret")
+                }
+            }.exceptionOrNull()
+            assertTrue("Expected IOException on 307 cross-origin login redirect, got $loginErr", loginErr is IOException)
+            assertEquals(0, secondaryServer.requestCount)
+            server.takeRequest()
+
+            // 2. 308 cross-origin redirect on refreshTokensBlocking POST must be blocked
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(308)
+                    .addHeader("Location", secondaryServer.url("/steal-refresh").toString()),
+            )
+            val refreshErr = runCatching {
+                apiClient.refreshTokensBlocking("refresh-tok")
+            }.exceptionOrNull()
+            assertTrue("Expected IOException on 308 cross-origin refresh redirect, got $refreshErr", refreshErr is IOException)
+            assertEquals(0, secondaryServer.requestCount)
+            server.takeRequest()
+
+            // 3. 307 cross-origin redirect on authenticated POST must be blocked
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(307)
+                    .addHeader("Location", secondaryServer.url("/steal-bearer").toString()),
+            )
+            val syncErr = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    apiClient.updateEpisodeProgress(
+                        EpisodeSyncRequest("ep-1", "pod-1", 10L, 600L, EpisodePlayingStatus.IN_PROGRESS.code),
+                    )
+                }
+            }.exceptionOrNull()
+            assertTrue("Expected IOException on 307 cross-origin authenticated POST, got $syncErr", syncErr is IOException)
+            assertEquals(0, secondaryServer.requestCount)
+            server.takeRequest()
+        } finally {
+            secondaryServer.shutdown()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
     private class FakeInterceptorChain(
         private val initialRequest: Request,
         private val hopRequest: Request,

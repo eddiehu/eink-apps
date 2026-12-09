@@ -428,8 +428,9 @@ class ChapterExtractorAndShowNotesTest {
             assertEquals(listOf<Byte>(7, 8, 9, 1), fallbackBytes?.toList())
             assertTrue(!colorFile.exists())
 
-            // 3. Back online: color mode fetches and stores .color.png separately in RAM and disk
+            // 3. Back online: color mode clears failure cooldown and fetches/stores .color.png separately in RAM and disk
             online = true
+            repo.clearFailureCooldowns()
             val colorBytes = repo.getArtworkPngBytes("pod-1")
             assertEquals(listOf<Byte>(7, 8, 9, 2), colorBytes?.toList())
             assertTrue(colorFile.exists())
@@ -1415,6 +1416,50 @@ class ChapterExtractorAndShowNotesTest {
         assertEquals(-1, ChapterTextDecoding.validUtf8PrefixLength(truncated, 0, truncated.size, allowTrailingTruncate = false))
         assertEquals(6, ChapterTextDecoding.validUtf8PrefixLength(truncated, 0, truncated.size, allowTrailingTruncate = true))
         assertEquals("Hello ", ChapterTextDecoding.decodeUtf8OrWindows1252(truncated, allowTrailingTruncate = true))
+    }
+
+    @Test
+    fun `ChapterExtractor does not cache empty sentinel for episode UUIDs absent from show notes response`() = runTest {
+        val localStore = InMemoryPodcastLocalStore()
+        val fakeApi = FakePocketCastsApi().apply {
+            showNotesResponse = ShowNotesResponse(
+                podcast = ShowNotesPodcastDto(
+                    uuid = "pod-1",
+                    episodes = listOf(
+                        ShowNotesEpisodeDto(uuid = "ep-present", showNotes = "<p>Present notes</p>"),
+                    ),
+                ),
+            )
+        }
+        val extractor = ChapterExtractor(api = fakeApi, localStore = localStore)
+        val epPresent = QueuedEpisodeEntity(uuid = "ep-present", queuePosition = 0, podcastUuid = "pod-1")
+        val epAbsent = QueuedEpisodeEntity(uuid = "ep-absent", queuePosition = 1, podcastUuid = "pod-1")
+        localStore.replaceQueue(listOf(epPresent, epAbsent))
+
+        // Opening ep-present must NOT write "" sentinel for absent sibling ep-absent
+        extractor.loadNotesAndChapters(epPresent)
+        assertEquals("<p>Present notes</p>", localStore.getShowNotes("ep-present"))
+        assertNull(localStore.getShowNotes("ep-absent"))
+
+        // Opening ep-absent while still absent from catalog must NOT permanently cache "" sentinel
+        val absentRes = extractor.loadNotesAndChapters(epAbsent)
+        assertEquals(2, fakeApi.showNotesCallCount)
+        assertFalse(absentRes.hasTransientFailure)
+        assertNull(localStore.getShowNotes("ep-absent"))
+
+        // Once ep-absent appears in catalog, reopening fetches its real notes cleanly
+        fakeApi.showNotesResponse = ShowNotesResponse(
+            podcast = ShowNotesPodcastDto(
+                uuid = "pod-1",
+                episodes = listOf(
+                    ShowNotesEpisodeDto(uuid = "ep-absent", showNotes = "<p>Newly published notes</p>"),
+                ),
+            ),
+        )
+        val populatedRes = extractor.loadNotesAndChapters(epAbsent)
+        assertEquals(3, fakeApi.showNotesCallCount)
+        assertEquals("Newly published notes", populatedRes.showNotes.plainText)
+        assertEquals("<p>Newly published notes</p>", localStore.getShowNotes("ep-absent"))
     }
 
     private fun id3v23FrameWithFlags(id: String, flags: Int, payload: ByteArray): ByteArray {

@@ -118,8 +118,9 @@ class MonochromeArtworkRepositoryTest {
         assertNull(repo.getCachedPngBytesOrNull("pod-sib"))
         assertFalse(repo.cachedFileFor("pod-sib", colorMode = true).exists())
 
-        // Coming back online fetches and caches color artwork cleanly
+        // Coming back online clears cooldowns and fetches/caches color artwork cleanly
         online = true
+        repo.clearFailureCooldowns()
         assertSame(colorBmp, repo.getArtworkBitmap("pod-sib"))
         assertSame(colorBmp, repo.peekCachedBitmapOrNull("pod-sib"))
         assertTrue(repo.cachedFileFor("pod-sib", colorMode = true).exists())
@@ -359,4 +360,67 @@ class MonochromeArtworkRepositoryTest {
         compressorShouldFit = false
         assertNull(repo.getMediaMetadataArtworkBytes("pod-large"))
     }
+
+    @Test
+    fun `failure cooldown throttles transient 5m and permanent 24h 404 failures, clears on reconnect and clearCache, and supports 480px Kompakt cap and trimMemory`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 1_000_000L
+            val requestedUrls = mutableListOf<String>()
+            var mode = "404"
+            val bmp = allocateTestBitmap()
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    requestedUrls.add(url)
+                    when (mode) {
+                        "404" -> throw IOException("Failed to fetch $url: HTTP 404")
+                        "500" -> throw IOException("Failed to fetch $url: HTTP 500")
+                        else -> byteArrayOf(1, 2, 3, 4)
+                    }
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                maxArtworkDimensionPx = MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX,
+                clockMs = { nowMs },
+                imageTranscoder = { it },
+                bitmapDecoder = { bmp },
+            )
+
+            // 1. Kompakt 480px cap requests 480 first (skipping 960) and applies 24h cooldown on all-404
+            assertNull(repo.getArtworkPngBytes("pod-404"))
+            assertTrue(requestedUrls.none { "/960/" in it })
+            assertTrue(requestedUrls.first().contains("/480/"))
+            assertTrue(repo.isInFailureCooldown("pod-404"))
+
+            val callsAfter404 = api.rawBytesCallCount
+            nowMs += MonochromeArtworkRepository.TRANSIENT_FAILURE_COOLDOWN_MS + 1_000L
+            assertNull(repo.getArtworkPngBytes("pod-404"))
+            assertEquals("24h 404 cooldown must still suppress fetch after 5m", callsAfter404, api.rawBytesCallCount)
+
+            // 2. Transient 500 applies 5m cooldown and retries after 5m
+            mode = "500"
+            assertNull(repo.getArtworkPngBytes("pod-500"))
+            val callsAfter500 = api.rawBytesCallCount
+            assertNull(repo.getArtworkPngBytes("pod-500"))
+            assertEquals("5m transient cooldown must suppress immediate retry", callsAfter500, api.rawBytesCallCount)
+
+            mode = "ok"
+            nowMs += MonochromeArtworkRepository.TRANSIENT_FAILURE_COOLDOWN_MS + 1_000L
+            assertNotNull(repo.getArtworkBitmap("pod-500"))
+            assertNotNull(repo.peekCachedBitmapOrNull("pod-500"))
+            assertNotNull(repo.getCachedPngBytesOrNull("pod-500"))
+
+            // 3. trimMemory clears RAM bitmap & metadata PNG caches at TRIM_MEMORY_RUNNING_LOW
+            repo.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNull(repo.peekCachedBitmapOrNull("pod-500"))
+            assertNull(repo.getCachedPngBytesOrNull("pod-500"))
+
+            // 4. clearFailureCooldowns / clearCache allows immediate retry for pod-404
+            repo.clearFailureCooldowns()
+            assertFalse(repo.isInFailureCooldown("pod-404"))
+            assertNotNull(repo.getArtworkPngBytes("pod-404"))
+        }
 }

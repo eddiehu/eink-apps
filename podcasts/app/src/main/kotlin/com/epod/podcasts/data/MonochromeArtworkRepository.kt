@@ -1,5 +1,6 @@
 package com.epod.podcasts.data
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
@@ -15,25 +16,27 @@ class MonochromeArtworkRepository(
     private val api: PocketCastsApi,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val colorModeProvider: () -> Boolean = { false },
+    private val maxArtworkDimensionPx: Int = MAX_ARTWORK_DIMENSION_PX,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val imageTranscoder: (ByteArray) -> ByteArray? = { raw ->
         MonochromeLuminanceConverter.transcodeToMonochromePng(
             encodedImage = raw,
-            maxWidthPx = MAX_ARTWORK_DIMENSION_PX,
-            maxHeightPx = MAX_ARTWORK_DIMENSION_PX,
+            maxWidthPx = maxArtworkDimensionPx,
+            maxHeightPx = maxArtworkDimensionPx,
         )
     },
     private val colorImageTranscoder: (ByteArray) -> ByteArray? = { raw ->
         MonochromeLuminanceConverter.transcodeToColorPng(
             encodedImage = raw,
-            maxWidthPx = MAX_ARTWORK_DIMENSION_PX,
-            maxHeightPx = MAX_ARTWORK_DIMENSION_PX,
+            maxWidthPx = maxArtworkDimensionPx,
+            maxHeightPx = maxArtworkDimensionPx,
         )
     },
     private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
         MonochromeLuminanceConverter.decodeSampledRgb565(
             bytes = bytes,
-            maxWidthPx = MAX_ARTWORK_DIMENSION_PX,
-            maxHeightPx = MAX_ARTWORK_DIMENSION_PX,
+            maxWidthPx = maxArtworkDimensionPx,
+            maxHeightPx = maxArtworkDimensionPx,
         )
     },
     private val metadataCompressor: (ByteArray, Boolean) -> ByteArray? = { bytes, colorMode ->
@@ -52,9 +55,15 @@ class MonochromeArtworkRepository(
         }
     },
 ) {
-    private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(maxBytes = 2 * 1024 * 1024) { bytes ->
+    // Metadata-only encoded PNG LRU (256 KiB cap) for synchronous MediaMetadata lookup;
+    // disk files and the 4 MiB decoded RGB_565 bitmap LRU already back UI rendering.
+    private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(
+        maxBytes = METADATA_PNG_CACHE_MAX_BYTES,
+    ) { bytes ->
         bytes.size.coerceAtLeast(1)
     }
+    private val failureLock = Any()
+    private val failureCooldownUntilMs = LinkedHashMap<String, Long>(64, 0.75f, true)
     private val cache = MonochromeArtworkCache(
         cacheDir = artworkDir,
         ioDispatcher = ioDispatcher,
@@ -64,6 +73,60 @@ class MonochromeArtworkRepository(
 
     private fun transcodeForMode(rawBytes: ByteArray, colorMode: Boolean): ByteArray? =
         if (colorMode) colorImageTranscoder(rawBytes) else imageTranscoder(rawBytes)
+
+    private fun putMetadataPngIfSmall(memKey: String, bytes: ByteArray) {
+        if (bytes.size <= METADATA_PNG_CACHE_MAX_BYTES) {
+            memoryPngCache.put(memKey, bytes)
+        }
+    }
+
+    fun isInFailureCooldown(podcastUuid: String, colorMode: Boolean = colorModeProvider()): Boolean {
+        if (podcastUuid.isBlank()) return false
+        val key = cache.memoryKey(podcastUuid, colorMode)
+        val now = clockMs()
+        return synchronized(failureLock) {
+            val until = failureCooldownUntilMs[key] ?: return@synchronized false
+            if (now < until) {
+                true
+            } else {
+                failureCooldownUntilMs.remove(key)
+                false
+            }
+        }
+    }
+
+    private fun recordFailureCooldown(podcastUuid: String, colorMode: Boolean, permanentNotFound: Boolean) {
+        val key = cache.memoryKey(podcastUuid, colorMode)
+        val durationMs = if (permanentNotFound) PERMANENT_FAILURE_COOLDOWN_MS else TRANSIENT_FAILURE_COOLDOWN_MS
+        val until = clockMs() + durationMs
+        synchronized(failureLock) {
+            failureCooldownUntilMs[key] = until
+            while (failureCooldownUntilMs.size > MAX_FAILURE_COOLDOWN_ENTRIES) {
+                val eldestKey = failureCooldownUntilMs.entries.firstOrNull()?.key ?: break
+                failureCooldownUntilMs.remove(eldestKey)
+            }
+        }
+    }
+
+    private fun clearFailureCooldownFor(podcastUuid: String, colorMode: Boolean) {
+        val key = cache.memoryKey(podcastUuid, colorMode)
+        synchronized(failureLock) {
+            failureCooldownUntilMs.remove(key)
+        }
+    }
+
+    fun clearFailureCooldowns() {
+        synchronized(failureLock) {
+            failureCooldownUntilMs.clear()
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        cache.trimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            memoryPngCache.clear()
+        }
+    }
 
     /**
      * Non-blocking synchronous RAM cache lookup for immediate playback/UI switching without IO dispatch.
@@ -87,7 +150,7 @@ class MonochromeArtworkRepository(
     fun warmDiskCachedBitmapIfPresent(podcastUuid: String): Bitmap? =
         cache.warmDiskCachedBitmapIfPresent(
             cacheKey = podcastUuid,
-            onDiskBytesLoaded = { memKey, bytes -> memoryPngCache.put(memKey, bytes) },
+            onDiskBytesLoaded = { memKey, bytes -> putMetadataPngIfSmall(memKey, bytes) },
         )
 
     fun hasCachedArtworkForCurrentMode(podcastUuid: String): Boolean {
@@ -123,27 +186,49 @@ class MonochromeArtworkRepository(
         cacheKey = podcastUuid,
         colorMode = colorMode,
         peekMemoryBytes = { key -> memoryPngCache.get(key) },
-        onExactBytesLoaded = { key, bytes -> memoryPngCache.put(key, bytes) },
+        onExactBytesLoaded = { key, bytes -> putMetadataPngIfSmall(key, bytes) },
     ) { mode, expectedGen ->
+        if (isInFailureCooldown(podcastUuid, mode)) {
+            return@getOrFetchBytesWithModeMatch null
+        }
+
         val urls = buildList {
-            add(api.podcastArtworkUrl(podcastUuid, size = 960))
+            if (maxArtworkDimensionPx > KOMPAKT_ARTWORK_DIMENSION_PX) {
+                add(api.podcastArtworkUrl(podcastUuid, size = 960))
+            }
             add(api.podcastArtworkUrl(podcastUuid, size = 480))
             if (!fallbackUrl.isNullOrBlank()) add(fallbackUrl)
             add(api.podcastArtworkUrl(podcastUuid, size = 200))
             add(api.podcastArtworkJpegUrl(podcastUuid, size = 400))
         }.distinct()
 
+        var sawNetworkFailure = false
+        var allNotFound = true
         for (url in urls) {
             if (!cache.isGenerationCurrent(expectedGen)) return@getOrFetchBytesWithModeMatch null
-            val rawBytes = MonochromeArtworkCache.runCatchingCancellable {
+            val fetchResult = MonochromeArtworkCache.runCatchingCancellable {
                 api.fetchRawBytes(url)
-            }.getOrNull()
+            }
+            val rawBytes = fetchResult.getOrNull()
             if (rawBytes != null && rawBytes.isNotEmpty() && rawBytes.size <= MAX_IMAGE_DOWNLOAD_BYTES) {
                 val transcodedPng = transcodeForMode(rawBytes, mode)
                 if (transcodedPng != null && transcodedPng.isNotEmpty()) {
+                    clearFailureCooldownFor(podcastUuid, mode)
                     return@getOrFetchBytesWithModeMatch transcodedPng
                 }
+                allNotFound = false
+            } else if (fetchResult.isFailure) {
+                sawNetworkFailure = true
+                val msg = fetchResult.exceptionOrNull()?.message.orEmpty()
+                if (!msg.contains("HTTP 404") && msg.trim() != "404") {
+                    allNotFound = false
+                }
+            } else {
+                allNotFound = false
             }
+        }
+        if (sawNetworkFailure && cache.isGenerationCurrent(expectedGen)) {
+            recordFailureCooldown(podcastUuid, mode, permanentNotFound = allNotFound)
         }
         null
     }
@@ -201,13 +286,19 @@ class MonochromeArtworkRepository(
         cache.pruneOrphanedFiles(
             retainMemoryKeyPredicate = retainKeyPredicate,
             retainStemPredicate = { stem -> stem in allowedStems },
-            onPrunedLocked = { memoryPngCache.retainIf(retainKeyPredicate) },
+            onPrunedLocked = {
+                memoryPngCache.retainIf(retainKeyPredicate)
+                synchronized(failureLock) {
+                    failureCooldownUntilMs.keys.retainAll(retainKeyPredicate)
+                }
+            },
         )
     }
 
     suspend fun clearCache() {
         cache.clearCache {
             memoryPngCache.clear()
+            clearFailureCooldowns()
         }
     }
 
@@ -216,7 +307,12 @@ class MonochromeArtworkRepository(
 
     companion object {
         const val MAX_ARTWORK_DIMENSION_PX = 960
+        const val KOMPAKT_ARTWORK_DIMENSION_PX = 480
         const val METADATA_ARTWORK_DIMENSION_PX = 480
+        const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
+        const val TRANSIENT_FAILURE_COOLDOWN_MS = 5 * 60_000L
+        const val PERMANENT_FAILURE_COOLDOWN_MS = 24 * 60 * 60_000L
+        private const val MAX_FAILURE_COOLDOWN_ENTRIES = 256
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX

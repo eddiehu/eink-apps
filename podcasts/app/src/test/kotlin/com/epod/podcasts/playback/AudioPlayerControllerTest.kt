@@ -1568,4 +1568,42 @@ class AudioPlayerControllerTest {
             assertEquals(300_000L, h.adapter.currentPositionMs)
             assertEquals(300_000L, h.controller.playbackStateFlow.value.positionMs)
         }
+
+    @Test
+    fun `sets WAKE_MODE_LOCAL for downloaded files, WAKE_MODE_NETWORK for streams, and falls back once to stream on corrupt local audio error`() =
+        runTest {
+            val localFile = File(tempDir, "ep-corrupt.audio").apply { writeBytes(byteArrayOf(0x00, 0x01, 0x02)) }
+            val ep = makeQueuedEpisode(
+                uuid = "ep-corrupt",
+                pos = 0,
+                enclosureUrl = "https://cdn.example.com/ep-corrupt.mp3",
+                playedUpToMs = 42_000L,
+            )
+            val h = createPlayerHarness(initialQueue = emptyList())
+            h.downloads.localFilesByUuid["ep-corrupt"] = localFile
+            h.localStore.replaceQueue(listOf(ep))
+            h.controller.onActiveEpisodeChanged(ep, autoPlay = true)
+            drainTasks()
+
+            // Playing from local file uses WAKE_MODE_LOCAL
+            assertTrue(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals(androidx.media3.common.C.WAKE_MODE_LOCAL, h.adapter.wakeMode)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            // Simulate decoder error on corrupt local .audio -> quarantines file and falls back once to HTTPS stream with WAKE_MODE_NETWORK
+            h.adapter.simulateError("Decoder error on corrupt file")
+            drainTasks()
+
+            assertEquals(listOf("ep-corrupt"), h.downloads.invalidatedCorruptUuids)
+            assertFalse(localFile.exists())
+            assertFalse(h.controller.playbackStateFlow.value.isUsingLocalFile)
+            assertEquals("https://cdn.example.com/ep-corrupt.mp3", h.adapter.currentItem?.uri)
+            assertEquals(androidx.media3.common.C.WAKE_MODE_NETWORK, h.adapter.wakeMode)
+            assertEquals(42_000L, h.adapter.currentPositionMs)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+            assertNull(h.controller.playbackStateFlow.value.errorMessage)
+
+            h.controller.pause()
+            runCurrent()
+        }
 }

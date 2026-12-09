@@ -16,6 +16,13 @@ class PodcastsApplication : Application() {
         container = AppContainer(this).also { it.prewarmAsync() }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::container.isInitialized) {
+            container.trimMemory(level)
+        }
+    }
+
     companion object {
         private val coldStartTracker = ColdStartTracker()
 

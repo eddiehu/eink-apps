@@ -6,6 +6,12 @@ import okhttp3.Interceptor
 import okhttp3.Response
 
 /**
+ * Marker tag attached to credentialed POST requests (login, token refresh, authenticated API POSTs)
+ * so [PodcastsTransportGuardInterceptor] blocks any cross-origin redirect hop (e.g. 307/308).
+ */
+object SameOriginOnlyTag
+
+/**
  * Network-level HTTPS and SSRF transport guard for Podcasts HTTP traffic (API, downloads, and
  * ExoPlayer audio streaming). Attach via `.addNetworkInterceptor(...)` so every request hop,
  * redirect target, and resolved peer socket address is validated.
@@ -14,8 +20,23 @@ class PodcastsTransportGuardInterceptor(
     private val allowLoopbackHttpForTest: Boolean = false,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
-        val initialUrl = chain.call().request().url
+        val initialRequest = chain.call().request()
+        val initialUrl = initialRequest.url
         val hopUrl = chain.request().url
+        val requireSameOrigin = initialRequest.tag(SameOriginOnlyTag::class.java) != null
+        if (requireSameOrigin) {
+            val sameOrigin = initialUrl.scheme.equals(hopUrl.scheme, ignoreCase = true) &&
+                initialUrl.host.equals(hopUrl.host, ignoreCase = true) &&
+                initialUrl.port == hopUrl.port
+            if (!sameOrigin) {
+                throw IOException(
+                    "Blocked cross-origin redirect on credentialed request: " +
+                        "${initialUrl.scheme}://${initialUrl.host}:${initialUrl.port} -> " +
+                        "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
+                )
+            }
+        }
+
         val socketAddress = chain.connection()?.socket()?.remoteSocketAddress
             ?: chain.connection()?.route()?.socketAddress
         val peerAddress = (socketAddress as? InetSocketAddress)?.address
