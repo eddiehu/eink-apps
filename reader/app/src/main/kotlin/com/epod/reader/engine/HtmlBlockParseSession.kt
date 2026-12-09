@@ -1952,6 +1952,7 @@ internal class HtmlBlockParseSession(
                                                     isExplicitBacklink = HtmlFootnoteExtractor.isExplicitBacklinkAttr(token.attrs),
                                                     inSup = openInlineStack.any { it.style == InlineStyle.SUPERSCRIPT },
                                                     sourceAnchorId = qualifiedSourceAnchorId,
+                                                    isCrossOriginFootnoteCandidate = classified.isCrossOriginFootnoteCandidate,
                                                 ),
                                             )
                                         }

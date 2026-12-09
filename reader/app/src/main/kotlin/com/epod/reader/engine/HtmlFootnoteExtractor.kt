@@ -16,6 +16,7 @@ data class RawInternalLink(
     val sourceAnchorId: String? = null,
     val tableRowIndex: Int = -1,
     val tableCellIndex: Int = -1,
+    val isCrossOriginFootnoteCandidate: Boolean = false,
 )
 
 data class AnchorBlockScope(
@@ -62,6 +63,11 @@ internal object HtmlFootnoteExtractor {
         "^(?:fn(?:ref|r|note)?[:_-]?|footnote[:_-]?|endnote[:_-]?|rearnote[:_-]?|cite_note[:_-]?|ftn[:_-]?|note[:_-]?|en[:_-]?|nt[:_-]?|n)\\d*.*$",
         RegexOption.IGNORE_CASE,
     )
+    private val STRICT_CROSS_ORIGIN_FOOTNOTE_FRAGMENT_REGEX = Regex(
+        "^(?:footnote|fn|fnref|endnote|rearnote|cite_note|ftn)[_-]?\\d+$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val NUMERIC_LABEL_REGEX = Regex("^\\d{1,3}$")
     private val BACKLINK_WORDS = setOf("↩", "↩︎", "↩️", "↑", "^", "↵", "back", "return", "back to text")
     private val NON_FOOTNOTE_ASIDE_MARKERS = setOf("sidebar", "toc", "landmarks", "page-list", "glossary", "pullquote")
     private val FOOTNOTE_ASIDE_TYPES = setOf(
@@ -110,6 +116,9 @@ internal object HtmlFootnoteExtractor {
         "backlink",
         "endnote-backlink",
     )
+
+    fun isStrictCrossOriginFootnoteFragment(frag: String): Boolean =
+        STRICT_CROSS_ORIGIN_FOOTNOTE_FRAGMENT_REGEX.matches(frag.trim())
 
     fun isFootnoteAside(attrs: Map<String, String>, captureAnyIdAside: Boolean): Boolean {
         val epubTypeTokens = splitTokens(attrs["epub:type"] ?: attrs["type"])
@@ -215,6 +224,7 @@ internal object HtmlFootnoteExtractor {
                 )
             },
             footnoteContainerBlockIndices = result.footnoteContainerBlockIndices,
+            allowAnchorlessFallback = true,
         )
 
     fun resolveEpubFootnotes(
@@ -232,6 +242,7 @@ internal object HtmlFootnoteExtractor {
             anchorScopes = anchorScopes,
             outOfFlowTargets = outOfFlowTargets,
             footnoteContainerBlockIndices = footnoteContainerBlockIndices,
+            allowAnchorlessFallback = false,
         )
 
     private data class BlockTextTargetKey(
@@ -292,6 +303,7 @@ internal object HtmlFootnoteExtractor {
         anchorScopes: Map<String, AnchorBlockScope>,
         outOfFlowTargets: Map<String, OutOfFlowNoteTarget>,
         footnoteContainerBlockIndices: Set<Int>,
+        allowAnchorlessFallback: Boolean = false,
     ): ResolvedFootnotes {
         if (blocks.isEmpty() || internalLinks.isEmpty()) {
             return ResolvedFootnotes(blocks = blocks, footnotes = emptyMap())
@@ -322,8 +334,20 @@ internal object HtmlFootnoteExtractor {
             anchorBlockIndices.getOrPut(pos.blockIndex) { ArrayList(2) }.add(key)
         }
 
+        val anchorlessBlockByLinkIndex = if (allowAnchorlessFallback) {
+            resolveAnchorlessEndnoteMatches(
+                blocks = blocks,
+                internalLinks = internalLinks,
+                anchors = anchors,
+                anchorScopes = anchorScopes,
+                outOfFlowTargets = outOfFlowTargets,
+            )
+        } else {
+            emptyMap()
+        }
+
         // Pass 1: resolve forward footnote references
-        for (link in internalLinks) {
+        for ((linkIndex, link) in internalLinks.withIndex()) {
             if (link.blockIndex !in blocks.indices) continue
             val block = blocks[link.blockIndex]
             val blockText = extractTargetRichText(block, link) ?: continue
@@ -342,6 +366,15 @@ internal object HtmlFootnoteExtractor {
                 continue
             }
 
+            // Prose cross-origin links (e.g. <a href="https://other.com/post#footnote-1">see note</a>)
+            // must never become footnote pills and must always keep their external URL.
+            if (link.isCrossOriginFootnoteCandidate && !link.inSup && !isCompactMarker(trimmedLinkText)) {
+                link.fallbackExternalUrl?.let { fallbackUrl ->
+                    additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
+                }
+                continue
+            }
+
             val outOfFlowMatch = lookupEntryWithNormalizedKeys(outOfFlowTargets, link.targetKey)
             val scopeMatch = if (outOfFlowMatch == null) {
                 lookupEntryWithNormalizedKeys(anchorScopes, link.targetKey)
@@ -353,8 +386,13 @@ internal object HtmlFootnoteExtractor {
             } else {
                 null
             }
+            val anchorlessDefIdx = if (outOfFlowMatch == null && scopeMatch == null && anchorMatch == null) {
+                anchorlessBlockByLinkIndex[linkIndex]
+            } else {
+                null
+            }
 
-            if (outOfFlowMatch == null && scopeMatch == null && anchorMatch == null) {
+            if (outOfFlowMatch == null && scopeMatch == null && anchorMatch == null && anchorlessDefIdx == null) {
                 link.fallbackExternalUrl?.let { fallbackUrl ->
                     additionsFor(link).restoredLinks.add(InlineLinkSpan(safeStart, safeEnd, fallbackUrl))
                 }
@@ -365,6 +403,7 @@ internal object HtmlFootnoteExtractor {
                 outOfFlowMatch != null -> null
                 scopeMatch != null && scopeMatch.value.startBlockIndex in blocks.indices -> scopeMatch.value.startBlockIndex
                 anchorMatch != null && anchorMatch.value.blockIndex in blocks.indices -> anchorMatch.value.blockIndex
+                anchorlessDefIdx != null && anchorlessDefIdx in blocks.indices -> anchorlessDefIdx
                 else -> null
             }
 
@@ -462,15 +501,19 @@ internal object HtmlFootnoteExtractor {
                 targetCharOffsetForJump = 0
             } else {
                 val startIdx = resolvedLinearBlockIdx ?: continue
-                val endExclusive = resolveLinearFootnoteEndExclusive(
-                    blocks = blocks,
-                    startIdx = startIdx,
-                    scope = scopeMatch?.value,
-                    anchorScopes = anchorScopes,
-                    footnoteContainerBlockIndices = footnoteContainerBlockIndices,
-                    anchorBlockIndices = anchorBlockIndices,
-                    targetKey = canonicalFnId,
-                )
+                val endExclusive = if (anchorlessDefIdx != null) {
+                    (startIdx + 1).coerceAtMost(blocks.size)
+                } else {
+                    resolveLinearFootnoteEndExclusive(
+                        blocks = blocks,
+                        startIdx = startIdx,
+                        scope = scopeMatch?.value,
+                        anchorScopes = anchorScopes,
+                        footnoteContainerBlockIndices = footnoteContainerBlockIndices,
+                        anchorBlockIndices = anchorBlockIndices,
+                        targetKey = canonicalFnId,
+                    )
+                }
                 val sliced = sliceTargetBlocks(
                     sourceBlocks = blocks,
                     startIdx = startIdx,
@@ -580,6 +623,168 @@ internal object HtmlFootnoteExtractor {
             }
         }
         return ResolvedFootnotes(blocks = updatedBlocks, footnotes = footnotesMap)
+    }
+
+    private data class UnresolvedAnchorlessRef(
+        val linkIndex: Int,
+        val blockIndex: Int,
+        val num: Int,
+    )
+
+    private fun resolveAnchorlessEndnoteMatches(
+        blocks: List<DocBlock>,
+        internalLinks: List<RawInternalLink>,
+        anchors: Map<String, AnchorPosition>,
+        anchorScopes: Map<String, AnchorBlockScope>,
+        outOfFlowTargets: Map<String, OutOfFlowNoteTarget>,
+    ): Map<Int, Int> {
+        val candidatesByNum = HashMap<Int, ArrayList<Int>>()
+        for (idx in blocks.indices) {
+            val num = extractAnchorlessDefinitionNumber(blocks[idx]) ?: continue
+            candidatesByNum.getOrPut(num) { ArrayList(2) }.add(idx)
+        }
+        if (candidatesByNum.isEmpty()) return emptyMap()
+
+        val unresolvedRefs = ArrayList<UnresolvedAnchorlessRef>()
+        for ((linkIndex, link) in internalLinks.withIndex()) {
+            if (link.blockIndex !in blocks.indices) continue
+            val blockText = extractTargetRichText(blocks[link.blockIndex], link) ?: continue
+            val safeStart = link.start.coerceIn(0, blockText.length)
+            val safeEnd = link.end.coerceIn(safeStart, blockText.length)
+            if (safeEnd <= safeStart) continue
+
+            val rawLinkText = blockText.plainText.substring(safeStart, safeEnd)
+            val trimmedLinkText = rawLinkText.trim()
+            if (trimmedLinkText.isEmpty()) continue
+            if (link.isExplicitBacklink || isBacklinkText(trimmedLinkText)) continue
+            if (link.isCrossOriginFootnoteCandidate && !link.inSup && !isCompactMarker(trimmedLinkText)) continue
+
+            if (lookupEntryWithNormalizedKeys(outOfFlowTargets, link.targetKey) != null ||
+                lookupEntryWithNormalizedKeys(anchorScopes, link.targetKey) != null ||
+                lookupEntryWithNormalizedKeys(anchors, link.targetKey) != null
+            ) {
+                continue
+            }
+
+            val targetFragmentId = extractFragmentPart(link.targetKey)
+            val hasStrongFootnoteId = STRONG_FOOTNOTE_ID_REGEX.matches(targetFragmentId)
+            if (!(link.isExplicitNoteref || hasStrongFootnoteId || link.inSup || isCompactMarker(trimmedLinkText))) {
+                continue
+            }
+
+            val pillLabel = normalizePillLabel(rawLinkText)
+            if (!NUMERIC_LABEL_REGEX.matches(pillLabel)) continue
+            val num = pillLabel.toIntOrNull() ?: continue
+            val fragTrailingDigits = extractTrailingDigits(targetFragmentId)
+            if (fragTrailingDigits != null && fragTrailingDigits.toIntOrNull() != num) continue
+
+            unresolvedRefs.add(UnresolvedAnchorlessRef(linkIndex = linkIndex, blockIndex = link.blockIndex, num = num))
+        }
+        if (unresolvedRefs.isEmpty()) return emptyMap()
+
+        val maxGlobalRefBlockIndex = unresolvedRefs.maxOf { it.blockIndex }
+        val refsByNum = unresolvedRefs.groupBy { it.num }
+        val selectedByNum = ArrayList<Pair<Int, Int>>()
+        for (num in refsByNum.keys.sorted()) {
+            val refs = refsByNum.getValue(num)
+            val maxRefIdxForNum = refs.maxOf { it.blockIndex }
+            val candidates = candidatesByNum[num] ?: continue
+            val chosen = candidates.lastOrNull { it > maxGlobalRefBlockIndex }
+                ?: candidates.lastOrNull { it > maxRefIdxForNum }
+                ?: continue
+            selectedByNum.add(num to chosen)
+        }
+        if (selectedByNum.isEmpty()) return emptyMap()
+
+        val coherentPairs = if (selectedByNum.size >= 2) {
+            longestStrictlyIncreasingDefPairs(selectedByNum)
+        } else {
+            selectedByNum
+        }
+        if (selectedByNum.size >= 2 && coherentPairs.size < 2) {
+            return emptyMap()
+        }
+
+        val defIdxByNum = coherentPairs.toMap()
+        val result = HashMap<Int, Int>(unresolvedRefs.size)
+        for (ref in unresolvedRefs) {
+            val defIdx = defIdxByNum[ref.num] ?: continue
+            if (defIdx > ref.blockIndex) {
+                result[ref.linkIndex] = defIdx
+            }
+        }
+        return result
+    }
+
+    private fun extractAnchorlessDefinitionNumber(block: DocBlock): Int? {
+        val plain = when (block) {
+            is DocBlock.Paragraph -> block.text.plainText
+            is DocBlock.ListItem -> block.text.plainText
+            else -> return null
+        }
+        var i = 0
+        while (i < plain.length && isHorizontalNoteWs(plain[i])) {
+            i++
+        }
+        if (i >= plain.length || plain[i] != '[') return null
+        i++
+        val digitStart = i
+        while (i < plain.length && plain[i] in '0'..'9' && (i - digitStart) < 3) {
+            i++
+        }
+        if (i == digitStart || i >= plain.length || plain[i] != ']') return null
+        val num = plain.substring(digitStart, i).toIntOrNull() ?: return null
+        i++
+        var wsCount = 0
+        while (i < plain.length && isHorizontalNoteWs(plain[i])) {
+            i++
+            wsCount++
+        }
+        if (wsCount == 0) return null
+        while (i < plain.length) {
+            if (!plain[i].isWhitespace() && !isHorizontalNoteWs(plain[i])) {
+                return num
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun extractTrailingDigits(fragment: String): String? {
+        val trimmed = fragment.trim()
+        if (trimmed.isEmpty()) return null
+        var start = trimmed.length
+        while (start > 0 && trimmed[start - 1] in '0'..'9') {
+            start--
+        }
+        return if (start < trimmed.length) trimmed.substring(start) else null
+    }
+
+    private fun longestStrictlyIncreasingDefPairs(sortedByNum: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+        val n = sortedByNum.size
+        val bestLen = IntArray(n) { 1 }
+        val prevIdx = IntArray(n) { -1 }
+        var globalBestEnd = 0
+        for (i in 0 until n) {
+            val defI = sortedByNum[i].second
+            for (j in 0 until i) {
+                if (sortedByNum[j].second < defI && bestLen[j] + 1 >= bestLen[i]) {
+                    bestLen[i] = bestLen[j] + 1
+                    prevIdx[i] = j
+                }
+            }
+            if (bestLen[i] >= bestLen[globalBestEnd]) {
+                globalBestEnd = i
+            }
+        }
+        val out = ArrayList<Pair<Int, Int>>(bestLen[globalBestEnd])
+        var cur = globalBestEnd
+        while (cur >= 0) {
+            out.add(sortedByNum[cur])
+            cur = prevIdx[cur]
+        }
+        out.reverse()
+        return out
     }
 
     private fun resolveLinearFootnoteEndExclusive(

@@ -16,7 +16,7 @@
   - Favicons(ARTICLE):src->s2(30d)->mono;IcoDecoder+Transcoder(<=512px/256KB,<=64px);Cache(1MB/1k,24h .fail,epoch,40).
 
 ## Engine
-- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),resolveExternalHttpUrl,HtmlFootnoteExtractor(art/aside/linear=no/backlinks/512c/hdrShift),HtmlTableParser(TableBlock<=200r/24c,col/rowspan,sec,align,flat,cell fn/backlink),ImageBlock.linkUrl/title+resolveImageAltDisplay(gif/Substack WebP,.animfail2),ZipIndex(25k/1024c),Calibre/Range OPF,SVG,>=720w,GIF0(16MB),EmbedBlock,CSS(512KB/8k,7 opts).
+- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),resolveExternalHttpUrl,HtmlFootnoteExtractor(art/aside/linear/xOrigin+[N]/backlinks/512c/hdrShift),HtmlTableParser(TableBlock<=200r/24c,col/rowspan,sec,align,flat,cell fn/backlink),ImageBlock.linkUrl/title+resolveImageAltDisplay(gif/Substack WebP,.animfail2),ZipIndex(25k/1024c),Calibre/Range OPF,SVG,>=720w,GIF0(16MB),EmbedBlock,CSS(512KB/8k,7 opts).
 - **Layout**:Off-main,2/600k LRU(contentStamp),fonts(kern/liga/tnum,HINTING_OFF,opsz15,MONO),LinkAccent/FootnotePillSpan,Text/Image(showAltBadge)/EmbedSlice,TableSlice(GRID/WIDE_SCROLL/STACKED_CARDS,repHdr<=35%,split,expand),findPageTapHit/findPageImageAltAt,0.85em/CSS,DisplayConfigBucket,reading fontScale isolated.
 
 ## UI

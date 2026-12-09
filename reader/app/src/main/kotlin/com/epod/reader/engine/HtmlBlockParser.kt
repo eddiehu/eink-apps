@@ -309,14 +309,24 @@ object HtmlBlockParser {
                             fallbackExternalUrl = null,
                         )
                     }
-                } else if (baseHttpUrl != null) {
+                } else if (chapterZipPath == null) {
                     val resolvedFull = resolveExternalHttpUrl(trimmed, baseUrl)
                     val parsedFull = resolvedFull?.toHttpUrlOrNull()
-                    if (parsedFull != null && isSameDocumentHttpUrl(parsedFull, baseHttpUrl)) {
-                        return ClassifiedHref.Internal(
-                            targetKey = frag,
-                            fallbackExternalUrl = resolvedFull,
-                        )
+                    if (resolvedFull != null) {
+                        if (baseHttpUrl != null && parsedFull != null && isSameDocumentHttpUrl(parsedFull, baseHttpUrl)) {
+                            return ClassifiedHref.Internal(
+                                targetKey = frag,
+                                fallbackExternalUrl = resolvedFull,
+                                isCrossOriginFootnoteCandidate = false,
+                            )
+                        }
+                        if (HtmlFootnoteExtractor.isStrictCrossOriginFootnoteFragment(frag)) {
+                            return ClassifiedHref.Internal(
+                                targetKey = frag,
+                                fallbackExternalUrl = resolvedFull,
+                                isCrossOriginFootnoteCandidate = true,
+                            )
+                        }
                     }
                 }
             }
@@ -349,6 +359,7 @@ object HtmlBlockParser {
         data class Internal(
             val targetKey: String,
             val fallbackExternalUrl: String? = null,
+            val isCrossOriginFootnoteCandidate: Boolean = false,
         ) : ClassifiedHref
     }
 
@@ -361,6 +372,7 @@ object HtmlBlockParser {
         val inSup: Boolean = false,
         val sourceAnchorId: String? = null,
         val sawSupInside: Boolean = false,
+        val isCrossOriginFootnoteCandidate: Boolean = false,
     ) {
         fun toPending(endPos: Int): PendingInternalLink = PendingInternalLink(
             start = start,
@@ -371,6 +383,7 @@ object HtmlBlockParser {
             isExplicitBacklink = isExplicitBacklink,
             inSup = inSup || sawSupInside,
             sourceAnchorId = sourceAnchorId,
+            isCrossOriginFootnoteCandidate = isCrossOriginFootnoteCandidate,
         )
     }
 
@@ -383,6 +396,7 @@ object HtmlBlockParser {
         val isExplicitBacklink: Boolean = false,
         val inSup: Boolean = false,
         val sourceAnchorId: String? = null,
+        val isCrossOriginFootnoteCandidate: Boolean = false,
     ) {
         fun toRawInternalLink(blockIndex: Int): RawInternalLink = RawInternalLink(
             blockIndex = blockIndex,
@@ -394,6 +408,7 @@ object HtmlBlockParser {
             isExplicitBacklink = isExplicitBacklink,
             inSup = inSup,
             sourceAnchorId = sourceAnchorId,
+            isCrossOriginFootnoteCandidate = isCrossOriginFootnoteCandidate,
         )
     }
 

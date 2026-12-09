@@ -3376,6 +3376,134 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
+    fun htmlBlockParser_extractsCrossOriginNewsletterFootnotesWithAnchorlessBracketedEndnotes() {
+        val html = """
+            <p>Pump and dump wave.<sup><a href="https://www.bloomberg.com/opinion/newsletters/2026-12-08/example#footnote-1">[1]</a></sup> Another claim.<sup><a href="https://www.bloomberg.com/opinion/newsletters/2026-12-08/example#footnote-2">[2]</a></sup></p>
+            <p>More details<sup><a href="https://www.bloomberg.com/opinion/newsletters/2026-12-08/example#footnote-3">[3]</a></sup> and <a href="https://other.com/a#footnote-1">see note</a>.</p>
+            <p>[1] Overview based on <a href="https://example.com/net1">Network 1</a> and <em>Boustead</em>.</p>
+            <p>[3] Third defined note.</p>
+            <p>Follow Us</p>
+        """.trimIndent()
+
+        for (baseUrl in listOf(null, "https://readwise.io/reader/shared/123")) {
+            val doc = HtmlBlockParser.parseDocument(
+                docId = "newsletter_fn",
+                title = "Newsletter",
+                author = "Author",
+                html = html,
+                baseUrl = baseUrl,
+            )
+
+            assertEquals(2, doc.footnotes.size)
+            val def1 = doc.footnotes.getValue("footnote-1")
+            assertEquals("1", def1.label)
+            assertEquals(2, def1.targetBlockIndex)
+            assertEquals(0, def1.targetCharOffset)
+            val para1 = def1.paragraphs.single()
+            assertEquals("Overview based on Network 1 and Boustead.", para1.plainText)
+            assertEquals(1, para1.links.size)
+            assertEquals("https://example.com/net1", para1.links.single().url)
+            assertEquals(
+                "Network 1",
+                para1.plainText.substring(para1.links.single().start, para1.links.single().end),
+            )
+            assertTrue(
+                para1.spans.any {
+                    it.style == InlineStyle.ITALIC &&
+                        para1.plainText.substring(it.start, it.end) == "Boustead"
+                },
+            )
+
+            val def3 = doc.footnotes.getValue("footnote-3")
+            assertEquals("3", def3.label)
+            assertEquals(3, def3.targetBlockIndex)
+            assertEquals("Third defined note.", def3.paragraphs.single().plainText)
+
+            val p0 = doc.blocks[0] as DocBlock.Paragraph
+            assertEquals(1, p0.text.footnotes.size)
+            assertEquals("footnote-1", p0.text.footnotes.single().footnoteId)
+            assertEquals("1", p0.text.footnotes.single().label)
+            // Missing [2] must NOT falsely match [3] and must restore its external URL
+            assertEquals(1, p0.text.links.size)
+            assertEquals(
+                "https://www.bloomberg.com/opinion/newsletters/2026-12-08/example#footnote-2",
+                p0.text.links.single().url,
+            )
+            assertEquals(
+                "[2]",
+                p0.text.plainText.substring(p0.text.links.single().start, p0.text.links.single().end),
+            )
+
+            val p1 = doc.blocks[1] as DocBlock.Paragraph
+            assertEquals(1, p1.text.footnotes.size)
+            assertEquals("footnote-3", p1.text.footnotes.single().footnoteId)
+            // Prose link with #footnote-1 must remain a normal external link
+            assertEquals(1, p1.text.links.size)
+            assertEquals("https://other.com/a#footnote-1", p1.text.links.single().url)
+            assertEquals(
+                "see note",
+                p1.text.plainText.substring(p1.text.links.single().start, p1.text.links.single().end),
+            )
+        }
+    }
+
+    @Test
+    fun htmlBlockParser_rejectsFalsePositiveAnchorlessFootnotesAndBlockquotes() {
+        // 1. Cross-origin [1] with no [1] definition stays external link
+        val missingDefDoc = HtmlBlockParser.parseDocument(
+            docId = "missing_anchorless",
+            title = "Missing",
+            author = null,
+            html = """<p>Claim<sup><a href="https://other.com/a#footnote-1">[1]</a></sup>.</p>""",
+        )
+        assertTrue(missingDefDoc.footnotes.isEmpty())
+        val missingP0 = missingDefDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals("https://other.com/a#footnote-1", missingP0.text.links.single().url)
+
+        // 2. Blockquote [1] is NOT matched as an anchorless footnote definition
+        val blockquoteDoc = HtmlBlockParser.parseDocument(
+            docId = "blockquote_anchorless",
+            title = "Blockquote",
+            author = null,
+            html = """
+                <p>Claim<sup><a href="https://other.com/a#footnote-1">[1]</a></sup>.</p>
+                <blockquote><p>[1] Quoted text should not be treated as an endnote.</p></blockquote>
+            """.trimIndent(),
+        )
+        assertTrue(blockquoteDoc.footnotes.isEmpty())
+        val bqP0 = blockquoteDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals("https://other.com/a#footnote-1", bqP0.text.links.single().url)
+
+        // 3. Generic fragments (#notes, #section-1) do not trigger cross-origin footnote matching
+        val genericFragDoc = HtmlBlockParser.parseDocument(
+            docId = "generic_frag",
+            title = "Generic",
+            author = null,
+            html = """
+                <p>Claim<sup><a href="https://other.com/a#notes">[1]</a></sup> and<sup><a href="https://other.com/a#section-1">[2]</a></sup>.</p>
+                <p>[1] Note one.</p>
+                <p>[2] Note two.</p>
+            """.trimIndent(),
+        )
+        assertTrue(genericFragDoc.footnotes.isEmpty())
+        val genericP0 = genericFragDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals(2, genericP0.text.links.size)
+
+        // 4. Out-of-order anchorless definitions are rejected if contradictory
+        val outOfOrderDoc = HtmlBlockParser.parseDocument(
+            docId = "out_of_order",
+            title = "OutOfOrder",
+            author = null,
+            html = """
+                <p>First<sup><a href="https://other.com/a#footnote-1">[1]</a></sup> and second<sup><a href="https://other.com/a#footnote-2">[2]</a></sup>.</p>
+                <p>[2] Appears before 1.</p>
+                <p>[1] Appears after 2.</p>
+            """.trimIndent(),
+        )
+        assertTrue(outOfOrderDoc.footnotes.isEmpty())
+    }
+
+    @Test
     fun htmlBlockParser_splitsDoubleBrIntoParagraphsAndOmitsContinuationListBullets() {
         // 1. Double <br> (including whitespace, &nbsp;, and 3+ <br>) splits paragraphs; single <br> stays soft newline
         val paraHtml = """
