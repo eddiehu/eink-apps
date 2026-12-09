@@ -3375,6 +3375,63 @@ class HtmlAndEpubParserTest {
         assertEquals("Cell title", img.title)
     }
 
+    @Test
+    fun htmlBlockParser_splitsDoubleBrIntoParagraphsAndOmitsContinuationListBullets() {
+        // 1. Double <br> (including whitespace, &nbsp;, and 3+ <br>) splits paragraphs; single <br> stays soft newline
+        val paraHtml = """
+            <p>First para<br><br>Second para<br>
+            <br>Third para<br>&nbsp;<br>Fourth para<br><br><br>Fifth para<br>soft line</p>
+        """.trimIndent()
+        val paraBlocks = HtmlBlockParser.parseBlocks(paraHtml).blocks
+        assertEquals(5, paraBlocks.size)
+        assertEquals("First para", (paraBlocks[0] as DocBlock.Paragraph).text.plainText)
+        assertEquals("Second para", (paraBlocks[1] as DocBlock.Paragraph).text.plainText)
+        assertEquals("Third para", (paraBlocks[2] as DocBlock.Paragraph).text.plainText)
+        assertEquals("Fourth para", (paraBlocks[3] as DocBlock.Paragraph).text.plainText)
+        assertEquals("Fifth para\nsoft line", (paraBlocks[4] as DocBlock.Paragraph).text.plainText)
+
+        // 2. Multi-paragraph <li> via <br><br> and via nested <p> keeps bullet only on first paragraph
+        val listHtml = """
+            <ul>
+              <li>Bullet one para A<br><br>Bullet one para B</li>
+              <li><p>Bullet two para A</p><p>Bullet two para B</p></li>
+            </ul>
+            <ol>
+              <li><p>Ordered para A</p><p>Ordered para B</p></li>
+              <li>Ordered item two</li>
+            </ol>
+        """.trimIndent()
+        val listBlocks = HtmlBlockParser.parseBlocks(listHtml).blocks.filterIsInstance<DocBlock.ListItem>()
+        assertEquals(7, listBlocks.size)
+        assertEquals("•" to "Bullet one para A", listBlocks[0].prefix to listBlocks[0].text.plainText)
+        assertEquals("" to "Bullet one para B", listBlocks[1].prefix to listBlocks[1].text.plainText)
+        assertEquals("•" to "Bullet two para A", listBlocks[2].prefix to listBlocks[2].text.plainText)
+        assertEquals("" to "Bullet two para B", listBlocks[3].prefix to listBlocks[3].text.plainText)
+        assertEquals("1." to "Ordered para A", listBlocks[4].prefix to listBlocks[4].text.plainText)
+        assertEquals("" to "Ordered para B", listBlocks[5].prefix to listBlocks[5].text.plainText)
+        assertEquals("2." to "Ordered item two", listBlocks[6].prefix to listBlocks[6].text.plainText)
+
+        // 3. Double <br> inside <blockquote> keeps same quoteGroupId, preserves inline emphasis across break,
+        //    and does not split <h2> headings
+        val mixedHtml = """
+            <blockquote><em>Quote one<br><br>Quote two</em></blockquote>
+            <h2>Heading line 1<br><br>Heading line 2</h2>
+        """.trimIndent()
+        val mixedBlocks = HtmlBlockParser.parseBlocks(mixedHtml).blocks
+        assertEquals(3, mixedBlocks.size)
+        val q1 = mixedBlocks[0] as DocBlock.Blockquote
+        val q2 = mixedBlocks[1] as DocBlock.Blockquote
+        assertTrue(q1.quoteGroupId > 0)
+        assertEquals(q1.quoteGroupId, q2.quoteGroupId)
+        assertEquals("Quote one", q1.text.plainText)
+        assertEquals("Quote two", q2.text.plainText)
+        assertTrue(q1.text.spans.any { it.style == InlineStyle.ITALIC })
+        assertTrue(q2.text.spans.any { it.style == InlineStyle.ITALIC })
+        val h2 = mixedBlocks[2] as DocBlock.Heading
+        assertEquals(2, h2.level)
+        assertEquals("Heading line 1\nHeading line 2", h2.text.plainText)
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

@@ -3945,6 +3945,52 @@ class PageLayoutEngineTest {
         )
     }
 
+    @Test
+    fun listItemContinuation_preservesIndentOmitsDuplicateBulletAndAddsParagraphGap() {
+        val engine = PageLayoutEngine(DeterministicTestMeasurer())
+        val doc = ParsedDocument.create(
+            docId = "list_cont",
+            title = "List Continuation",
+            author = null,
+            blocks = listOf(
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("First paragraph inside bullet."), depth = 0),
+                DocBlock.ListItem(prefix = "", text = RichText.plain("Second paragraph inside same bullet."), depth = 0),
+                DocBlock.ListItem(prefix = "•", text = RichText.plain("Next bullet item."), depth = 0),
+            ),
+        )
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = ReaderFormatting(fontSizeSp = 18),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        val slices = paginated.pages.single().items.filterIsInstance<PageSlice.TextSlice>()
+        assertEquals(3, slices.size)
+        assertEquals("•", slices[0].listPrefix)
+        assertEquals("", slices[1].listPrefix)
+        assertEquals("•", slices[2].listPrefix)
+        // Continuation paragraph aligns horizontally with its parent bullet text
+        assertEquals(slices[0].xPx, slices[1].xPx)
+        assertEquals(slices[0].widthPx, slices[1].widthPx)
+        // Clear vertical gap between para 1 and continuation para 2, and >= gap before next bullet
+        val intraItemGap = slices[1].yPx - (slices[0].yPx + slices[0].heightPx)
+        val interItemGap = slices[2].yPx - (slices[1].yPx + slices[1].heightPx)
+        assertTrue("Expected positive gap between bullet paragraphs, got $intraItemGap", intraItemGap >= 10)
+        assertTrue("Expected inter-item gap ($interItemGap) >= intra-item gap ($intraItemGap)", interItemGap >= intraItemGap)
+
+        // Content stamp distinguishes prefix "•" vs ""
+        val stampWithBullet = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.ListItem("•", RichText.plain("X")))),
+        )
+        val stampContinuation = PageLayoutEngine.computeContentStamp(
+            ParsedDocument.create("s", "S", null, listOf(DocBlock.ListItem("", RichText.plain("X")))),
+        )
+        assertFalse(stampWithBullet == stampContinuation)
+    }
+
     private fun allocateTestTypeface(): Typeface {
         val unsafeClass = Class.forName("sun.misc.Unsafe")
         val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }

@@ -1578,8 +1578,14 @@ class PageLayoutEngine(
             is DocBlock.ListItem -> {
                 val depthIndent = (block.depth.coerceIn(0, 4) * 14f * density).roundToInt()
                 val gutterPx = (22f * density).roundToInt().coerceAtLeast(14)
+                val isFollowedByContinuation = nextBlock is DocBlock.ListItem && nextBlock.prefix.isEmpty()
                 if (block.quoteGroupId <= 0) {
                     val totalIndent = depthIndent + gutterPx
+                    val bottomGapPx = when {
+                        isFollowedByContinuation -> (paragraphGapPx * 0.75f).roundToInt().coerceAtLeast(4)
+                        block.prefix.isEmpty() -> paragraphGapPx
+                        else -> (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4)
+                    }
                     TextBlockSpec(
                         richText = block.text,
                         style = BlockTextStyle(
@@ -1597,7 +1603,7 @@ class PageLayoutEngine(
                         textLeftPx = contentLeftPx + totalIndent,
                         textWidthPx = (contentWidthPx - totalIndent).coerceAtLeast(48),
                         topGapPx = 0,
-                        bottomGapPx = (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4),
+                        bottomGapPx = bottomGapPx,
                         listPrefix = block.prefix,
                         listPrefixX = contentLeftPx + depthIndent,
                         role = TextSliceRole.BODY,
@@ -1643,6 +1649,8 @@ class PageLayoutEngine(
                     val topGapPx = if (sameAsPrev) 0 else (paragraphGapPx / 2)
                     val bottomGapPx = when {
                         !sameAsNext -> paragraphGapPx
+                        isFollowedByContinuation -> (paragraphGapPx * 0.75f).roundToInt().coerceAtLeast(4)
+                        block.prefix.isEmpty() -> paragraphGapPx
                         nextBlock is DocBlock.ListItem -> (paragraphGapPx * 0.65f).roundToInt().coerceAtLeast(4)
                         else -> (paragraphGapPx * 0.7f).roundToInt().coerceAtLeast(4)
                     }
@@ -1946,6 +1954,8 @@ class PageLayoutEngine(
                         h = hashBacklinks(h, block.text.backlinks)
                     }
                     is DocBlock.ListItem -> {
+                        h = 31 * h + block.prefix.hashCode()
+                        h = 31 * h + block.depth
                         h = 31 * h + block.quoteGroupId
                         h = 31 * h + (block.publisherStyle?.hashCode() ?: 0)
                         h = hashSpans(h, block.text.spans)

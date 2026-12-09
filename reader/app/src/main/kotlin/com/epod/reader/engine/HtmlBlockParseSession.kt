@@ -559,11 +559,13 @@ internal class HtmlBlockParseSession(
             }
             isActiveListItem -> {
                 val ctx = topList
-                val prefix = if (ctx != null && !ctx.prefixConsumed) {
-                    ctx.prefixConsumed = true
-                    ctx.currentPrefix
-                } else {
-                    "•"
+                val prefix = when {
+                    ctx == null -> "•"
+                    !ctx.prefixConsumed -> {
+                        ctx.prefixConsumed = true
+                        ctx.currentPrefix
+                    }
+                    else -> ""
                 }
                 val listDepthBase = listStack.indexOfLast { it.openedAtBlockquoteDepth < blockquoteDepth } + 1
                 val depth = (listStack.size - listDepthBase - 1).coerceAtLeast(0)
@@ -1526,8 +1528,17 @@ internal class HtmlBlockParseSession(
                                 if (!tableParser.isInsideNonCellTableGap) {
                                     if (preDepth > 0) {
                                         preBuffer.append('\n')
-                                    } else if (activeText.isNotEmpty() && activeText[activeText.length - 1] != '\n') {
-                                        if (activeText[activeText.length - 1] == ' ') {
+                                    } else if (activeText.isNotEmpty()) {
+                                        var scanIdx = activeText.length - 1
+                                        while (scanIdx >= 0 && (activeText[scanIdx] == ' ' || activeText[scanIdx] == '\u00A0')) {
+                                            scanIdx--
+                                        }
+                                        if (scanIdx >= 0 && activeText[scanIdx] == '\n') {
+                                            if (!inSocialTableCell && activeBlockKind != ActiveBlockKind.HEADING) {
+                                                activeText.setLength(scanIdx)
+                                                flushActiveBlock()
+                                            }
+                                        } else if (activeText[activeText.length - 1] == ' ') {
                                             activeText.setCharAt(activeText.length - 1, '\n')
                                         } else {
                                             activeText.append('\n')
