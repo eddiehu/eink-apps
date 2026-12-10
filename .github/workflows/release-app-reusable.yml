@@ -40,6 +40,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -113,13 +115,22 @@ jobs:
       - name: Check or wait for app CI on this commit
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_DIR: ${{ inputs.app_dir }}
           CI_WORKFLOW: ${{ inputs.ci_workflow }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           SKIP_TESTS=false
           if [ -n "$CI_WORKFLOW" ]; then
-            API_URL="repos/${GITHUB_REPOSITORY}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${GITHUB_SHA}&per_page=10"
+            TARGET_SHA=$(git log -n 1 --format=%H HEAD -- "${APP_DIR}" core-eink core-common ".github/workflows/${CI_WORKFLOW}" 2>/dev/null || true)
+            if [ -z "$TARGET_SHA" ]; then
+              TARGET_SHA="$GITHUB_SHA"
+            fi
+            if [ "$TARGET_SHA" != "$GITHUB_SHA" ]; then
+              echo "Resolved latest commit touching ${APP_DIR}, core-eink, core-common, or .github/workflows/${CI_WORKFLOW}: $TARGET_SHA (workflow head is $GITHUB_SHA)."
+            fi
+
+            API_URL="repos/${GITHUB_REPOSITORY}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${TARGET_SHA}&per_page=10"
             MAX_WAIT_POLLS=60
             POLL_INTERVAL_SECS=15
             POLL=0
@@ -129,11 +140,11 @@ jobs:
               ACTIVE_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs | sort_by(.created_at) | reverse[] | select(.status != "completed")][0].html_url // ""')
               if [ -n "$ACTIVE_URL" ]; then
                 if [ "$POLL" -ge "$MAX_WAIT_POLLS" ]; then
-                  echo "Timed out waiting for $CI_WORKFLOW on $GITHUB_SHA ($ACTIVE_URL); falling back to full local CI."
+                  echo "Timed out waiting for $CI_WORKFLOW on $TARGET_SHA ($ACTIVE_URL); falling back to full local CI."
                   break
                 fi
                 POLL=$((POLL + 1))
-                echo "Waiting for in-progress $CI_WORKFLOW on $GITHUB_SHA ($ACTIVE_URL) [poll ${POLL}/${MAX_WAIT_POLLS}]..."
+                echo "Waiting for in-progress $CI_WORKFLOW on $TARGET_SHA ($ACTIVE_URL) [poll ${POLL}/${MAX_WAIT_POLLS}]..."
                 sleep "$POLL_INTERVAL_SECS"
                 continue
               fi
@@ -142,15 +153,15 @@ jobs:
               LATEST_URL=$(printf '%s' "$RUNS_JSON" | jq -r '[.workflow_runs | sort_by(.created_at) | reverse[] | select(.status == "completed")][0].html_url // ""')
               if [ "$LATEST_CONCLUSION" = "success" ]; then
                 SKIP_TESTS=true
-                echo "Skipping unit/lint/Roborazzi fallback: latest $CI_WORKFLOW passed on $GITHUB_SHA ($LATEST_URL)."
+                echo "Skipping unit/lint/Roborazzi fallback: latest $CI_WORKFLOW passed on $TARGET_SHA ($LATEST_URL)."
                 break
               fi
               if [ "$LATEST_CONCLUSION" = "failure" ] || [ "$LATEST_CONCLUSION" = "timed_out" ] || [ "$LATEST_CONCLUSION" = "cancelled" ]; then
-                echo "Error: latest $CI_WORKFLOW ended with '$LATEST_CONCLUSION' on $GITHUB_SHA ($LATEST_URL). Refusing to publish release." >&2
+                echo "Error: latest $CI_WORKFLOW ended with '$LATEST_CONCLUSION' on $TARGET_SHA ($LATEST_URL). Refusing to publish release." >&2
                 exit 1
               fi
 
-              echo "Running full local CI fallback: $CI_WORKFLOW latest completed run on $GITHUB_SHA is '${LATEST_CONCLUSION:-none}'."
+              echo "Running full local CI fallback: $CI_WORKFLOW latest completed run on $TARGET_SHA is '${LATEST_CONCLUSION:-none}'."
               break
             done
           else

@@ -269,6 +269,8 @@ class PodcastsViewModelTest {
             playerController = player,
             cachedArtworkLookup = cachedArtworkLookup,
             artworkLoader = artworkLoader,
+            ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
             customFontStore = customFontStore,
             networkMonitor = networkMonitor,
         )
@@ -1106,6 +1108,7 @@ class PodcastsViewModelTest {
                 if (fallbackUrl != null) recoveredBmp else null
             },
             ioDispatcher = testDispatcher,
+            defaultDispatcher = testDispatcher,
         )
         advanceUntilIdle()
 
@@ -1148,6 +1151,7 @@ class PodcastsViewModelTest {
                 chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
                 playerController = FakePlayerController(syncCoordinator, prefs),
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
             )
             advanceUntilIdle()
 
@@ -1207,6 +1211,7 @@ class PodcastsViewModelTest {
                 chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
                 playerController = playerController,
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
             )
             advanceUntilIdle()
 
@@ -1622,6 +1627,7 @@ class PodcastsViewModelTest {
                 chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
                 playerController = player,
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
             )
             advanceUntilIdle()
 
@@ -1779,6 +1785,7 @@ class PodcastsViewModelTest {
                     null
                 },
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
             )
             advanceUntilIdle()
             assertEquals(listOf<String?>(null), recordedFallbacks)
@@ -1832,6 +1839,7 @@ class PodcastsViewModelTest {
                     if (returnArt) bmp else null
                 },
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
                 networkMonitor = network,
             )
             advanceUntilIdle()
@@ -1889,6 +1897,7 @@ class PodcastsViewModelTest {
                 chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
                 playerController = player,
                 ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
             )
             advanceUntilIdle()
 

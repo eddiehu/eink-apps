@@ -57,28 +57,46 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
+inspect_ci_run() {
+  local run_line="$1"
+  local context_label="$2"
+  local run_id run_status run_conclusion run_sha run_url run_short_sha
+  IFS='|' read -r run_id run_status run_conclusion run_sha run_url <<< "$run_line"
+  run_short_sha="${run_sha:0:7}"
+
+  if [ "$run_status" != "completed" ]; then
+    echo "Waiting for in-progress $CI_WORKFLOW on $context_label ($run_short_sha): $run_url"
+    gh run watch "$run_id" --exit-status
+  elif [ "$run_conclusion" = "success" ]; then
+    echo "Latest $CI_WORKFLOW passed on $context_label ($run_short_sha): $run_url"
+  elif [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+    echo "Error: latest $CI_WORKFLOW on $context_label ($run_short_sha) ended with '$run_conclusion': $run_url" >&2
+    echo "Fix CI on main before triggering a release (or pass --no-wait to bypass)." >&2
+    exit 1
+  fi
+}
+
 if [ "$WAIT_FOR_CI" = "true" ] && [ -n "$CI_WORKFLOW" ]; then
   MAIN_SHA=$(gh api "repos/{owner}/{repo}/commits/main" --jq '.sha' 2>/dev/null || true)
   if [ -n "$MAIN_SHA" ]; then
     SHORT_SHA="${MAIN_SHA:0:7}"
     RUNS_API="repos/{owner}/{repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${MAIN_SHA}&per_page=10"
-    SUCCESS_URL=$(gh api "$RUNS_API" --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")][0].html_url // ""' 2>/dev/null || true)
-    if [ -n "$SUCCESS_URL" ]; then
-      echo "$CI_WORKFLOW already passed on main ($SHORT_SHA): $SUCCESS_URL"
+    LATEST_MAIN_RUN=$(gh api "$RUNS_API" --jq '
+      (.workflow_runs | sort_by(.created_at) | reverse) as $runs
+      | ($runs | map(select(.status != "completed"))[0] // $runs[0])
+      | if . == null then "" else "\(.id)|\(.status)|\(.conclusion // "none")|\(.head_sha)|\(.html_url)" end
+    ' 2>/dev/null || true)
+
+    if [ -n "$LATEST_MAIN_RUN" ]; then
+      inspect_ci_run "$LATEST_MAIN_RUN" "main"
     else
-      ACTIVE_LINE=$(gh api "$RUNS_API" --jq '[.workflow_runs[] | select(.status != "completed")][0] | select(.) | "\(.id) \(.html_url)"' 2>/dev/null || true)
-      if [ -n "$ACTIVE_LINE" ]; then
-        ACTIVE_ID="${ACTIVE_LINE%% *}"
-        ACTIVE_URL="${ACTIVE_LINE#* }"
-        echo "Waiting for in-progress $CI_WORKFLOW on main ($SHORT_SHA): $ACTIVE_URL"
-        gh run watch "$ACTIVE_ID" --exit-status
-      else
-        FAILED_LINE=$(gh api "$RUNS_API" --jq '[.workflow_runs[] | select(.status == "completed")][0] | select(.conclusion == "failure" or .conclusion == "timed_out") | "\(.conclusion) \(.html_url)"' 2>/dev/null || true)
-        if [ -n "$FAILED_LINE" ]; then
-          echo "Error: $CI_WORKFLOW did not pass on main ($SHORT_SHA): $FAILED_LINE" >&2
-          echo "Fix CI on main before triggering a release (or pass --no-wait to bypass)." >&2
-          exit 1
-        fi
+      PUSH_RUNS_API="repos/{owner}/{repo}/actions/workflows/${CI_WORKFLOW}/runs?branch=main&event=push&per_page=10"
+      LATEST_PUSH_RUN=$(gh api "$PUSH_RUNS_API" --jq '
+        (.workflow_runs | sort_by(.created_at) | reverse)[0]
+        | if . == null then "" else "\(.id)|\(.status)|\(.conclusion // "none")|\(.head_sha)|\(.html_url)" end
+      ' 2>/dev/null || true)
+      if [ -n "$LATEST_PUSH_RUN" ]; then
+        inspect_ci_run "$LATEST_PUSH_RUN" "main (latest push; none on $SHORT_SHA)"
       fi
     fi
   fi
