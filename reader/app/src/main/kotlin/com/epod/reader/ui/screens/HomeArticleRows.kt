@@ -187,8 +187,15 @@ internal fun HomeSyncProgressBanner(
     val style = EInkTheme.style
     val label = progress.message.ifBlank { "Syncing…" }
     val countText = formatSyncCountLabel(progress)
-    val shadowMod = if (style.dropdownShadowElevation > 0.dp) {
-        Modifier.shadow(4.dp, EInkButtonShape)
+    val shadowTint = colors.shadowTint()
+    val shadowMod = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = EInkButtonShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
     } else {
         Modifier
     }

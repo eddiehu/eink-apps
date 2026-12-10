@@ -54,11 +54,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -487,6 +492,7 @@ internal fun resolveEInkButtonVisuals(
     filled: Boolean,
     enabled: Boolean,
     tone: EInkButtonTone,
+    isTonal: Boolean = false,
 ): EInkButtonVisuals = when {
     !enabled -> EInkButtonVisuals(
         background = Color.Transparent,
@@ -510,17 +516,122 @@ internal fun resolveEInkButtonVisuals(
             border = colors.danger,
         )
     }
-    else -> when (tone) {
-        EInkButtonTone.PRIMARY, EInkButtonTone.NEUTRAL -> EInkButtonVisuals(
-            background = Color.Transparent,
-            foreground = colors.ink,
-            border = colors.border,
+    else -> {
+        val bg = if (isTonal) colors.surfaceElevated else Color.Transparent
+        when (tone) {
+            EInkButtonTone.PRIMARY, EInkButtonTone.NEUTRAL -> EInkButtonVisuals(
+                background = bg,
+                foreground = colors.ink,
+                border = colors.border,
+            )
+            EInkButtonTone.DESTRUCTIVE -> EInkButtonVisuals(
+                background = bg,
+                foreground = colors.danger,
+                border = colors.danger,
+            )
+        }
+    }
+}
+
+@Composable
+fun EInkEdgeFadeShadow(
+    isTopEdge: Boolean,
+    height: Dp = 6.dp,
+    modifier: Modifier = Modifier,
+) {
+    if (!EInkTheme.style.isTonal) return
+    val alpha = if (EInkTheme.colors.isNightMode) 0.28f else 0.08f
+    val shadowColor = Color.Black.copy(alpha = alpha)
+    val brush = if (isTopEdge) {
+        Brush.verticalGradient(colors = listOf(Color.Transparent, shadowColor))
+    } else {
+        Brush.verticalGradient(colors = listOf(shadowColor, Color.Transparent))
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(brush),
+    )
+}
+
+internal fun Modifier.eInkEdgeFadeShadowOverlay(
+    isTopEdge: Boolean,
+    height: Dp = 6.dp,
+    enabled: Boolean,
+    isNightMode: Boolean,
+): Modifier = if (!enabled) {
+    this
+} else {
+    drawWithContent {
+        drawContent()
+        val fadeHeightPx = height.toPx().coerceAtLeast(0f)
+        if (size.width > 0f && fadeHeightPx > 0f) {
+            val topY = if (isTopEdge) -fadeHeightPx else size.height
+            val alpha = if (isNightMode) 0.28f else 0.08f
+            val shadowColor = Color.Black.copy(alpha = alpha)
+            val brush = if (isTopEdge) {
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, shadowColor),
+                    startY = topY,
+                    endY = topY + fadeHeightPx,
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(shadowColor, Color.Transparent),
+                    startY = topY,
+                    endY = topY + fadeHeightPx,
+                )
+            }
+            drawRect(
+                brush = brush,
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, fadeHeightPx),
+            )
+        }
+    }
+}
+
+@Composable
+fun EInkSheetHandle(modifier: Modifier = Modifier) {
+    if (!EInkTheme.style.isTonal) return
+    val colors = EInkTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 32.dp, height = 4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(colors.divider),
         )
-        EInkButtonTone.DESTRUCTIVE -> EInkButtonVisuals(
-            background = Color.Transparent,
-            foreground = colors.danger,
-            border = colors.danger,
-        )
+    }
+}
+
+fun Modifier.eInkTopEdgeHighlight(
+    color: Color,
+    enabled: Boolean,
+    topInset: Dp = 0.dp,
+    horizontalInset: Dp = 0.dp,
+): Modifier = if (!enabled || color.alpha <= 0f) {
+    this
+} else {
+    drawWithContent {
+        drawContent()
+        val strokePx = 1.dp.toPx()
+        val insetPx = topInset.toPx().coerceAtLeast(0f)
+        val horizInsetPx = horizontalInset.toPx().coerceAtLeast(0f)
+        val drawWidth = size.width - horizInsetPx * 2f
+        if (drawWidth > 0f && strokePx > 0f && insetPx < size.height) {
+            drawRect(
+                color = color,
+                topLeft = Offset(horizInsetPx, insetPx),
+                size = Size(drawWidth, strokePx.coerceAtMost(size.height - insetPx)),
+            )
+        }
     }
 }
 
@@ -583,10 +694,23 @@ fun EInkToastBanner(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val toastBg = if (style.isTonal) colors.surface else colors.ink
+    val toastBg = if (style.isTonal) colors.surfaceElevated else colors.ink
     val toastFg = if (style.isTonal) colors.ink else colors.background
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = EInkButtonShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
     Box(
         modifier = modifier
+            .then(shadowModifier)
             .clip(EInkButtonShape)
             .background(toastBg, EInkButtonShape)
             .then(
@@ -629,19 +753,40 @@ fun EInkButton(
     trailingIcon: (@Composable (Color) -> Unit)? = null,
     tone: EInkButtonTone = EInkButtonTone.PRIMARY,
 ) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val visuals = resolveEInkButtonVisuals(
-        colors = EInkTheme.colors,
+        colors = colors,
         filled = filled,
         enabled = enabled,
         tone = tone,
+        isTonal = style.isTonal,
     )
     val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (enabled && style.buttonShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.buttonShadowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
+            .then(shadowModifier)
             .clip(shape)
             .background(visuals.background, shape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = enabled && style.isTonal,
+                topInset = effectiveBorderWidth,
+            )
             .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
@@ -689,19 +834,40 @@ fun EInkIconButton(
     tone: EInkButtonTone = EInkButtonTone.PRIMARY,
     icon: @Composable (Color) -> Unit,
 ) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val visuals = resolveEInkButtonVisuals(
-        colors = EInkTheme.colors,
+        colors = colors,
         filled = filled,
         enabled = enabled,
         tone = tone,
+        isTonal = style.isTonal,
     )
     val effectiveBorderWidth = if (enabled) borderWidth else 1.dp
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (enabled && style.buttonShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.buttonShadowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = buttonSize, minHeight = buttonSize)
+            .then(shadowModifier)
             .clip(shape)
             .background(visuals.background, shape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = enabled && style.isTonal,
+                topInset = effectiveBorderWidth,
+            )
             .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
@@ -761,10 +927,32 @@ fun EInkTopBar(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val barBackground = if (style.isTonal) colors.surface else colors.background
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.barShadowElevation > 0.dp) {
+        Modifier
+            .zIndex(1f)
+            .shadow(
+                elevation = style.barShadowElevation,
+                shape = RectangleShape,
+                clip = false,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+    } else {
+        Modifier
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.background),
+            .then(shadowModifier)
+            .eInkEdgeFadeShadowOverlay(
+                isTopEdge = false,
+                height = 5.dp,
+                enabled = style.isTonal,
+                isNightMode = colors.isNightMode,
+            )
+            .background(barBackground),
     ) {
         val safeHorizPad = horizontalPadding.coerceAtLeast(0.dp)
         val rightMaxWidth = ((maxWidth - safeHorizPad * 2 - 8.dp).coerceAtLeast(120.dp)) * 0.56f
@@ -842,35 +1030,62 @@ fun EInkCollapseTopBar(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val barBackground = if (style.isTonal) colors.surface else colors.background
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.barShadowElevation > 0.dp) {
+        Modifier
+            .zIndex(1f)
+            .shadow(
+                elevation = style.barShadowElevation,
+                shape = RectangleShape,
+                clip = false,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+    } else {
+        Modifier
+    }
     val safeHorizPad = (horizontalPadding.value.takeIf { it.isFinite() } ?: 10f).coerceAtLeast(0f).dp
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 46.dp)
-            .background(colors.background)
-            .then(
-                if (enableSwipeGestures) {
-                    Modifier.eInkDirectionalSwipe(
-                        verticalThreshold = 36.dp,
-                        onSwipeDown = onCollapse,
-                        onSwipeLeft = onSwipeLeft,
-                        onSwipeRight = onSwipeRight,
-                    )
-                } else {
-                    Modifier
-                },
+            .then(shadowModifier)
+            .eInkEdgeFadeShadowOverlay(
+                isTopEdge = false,
+                height = 5.dp,
+                enabled = style.isTonal,
+                isNightMode = colors.isNightMode,
             )
-            .padding(horizontal = safeHorizPad, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(barBackground),
     ) {
-        EInkCollapseTitle(
-            title = title,
-            collapseContentDescription = collapseContentDescription,
-            onCollapse = onCollapse,
-            modifier = Modifier.weight(1f),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 46.dp)
+                .then(
+                    if (enableSwipeGestures) {
+                        Modifier.eInkDirectionalSwipe(
+                            verticalThreshold = 36.dp,
+                            onSwipeDown = onCollapse,
+                            onSwipeLeft = onSwipeLeft,
+                            onSwipeRight = onSwipeRight,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = safeHorizPad, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EInkCollapseTitle(
+                title = title,
+                collapseContentDescription = collapseContentDescription,
+                onCollapse = onCollapse,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        EInkDivider(thickness = style.barDividerWidth)
     }
-    EInkDivider(thickness = style.barDividerWidth)
 }
 
 @Composable
@@ -955,10 +1170,29 @@ private fun <T> EInkSegmentedToggleFrame(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val innerRuleWidth = style.subtleBorderWidth
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.buttonShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.buttonShadowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
     Row(
         modifier = modifier
             .height(IntrinsicSize.Min)
+            .then(shadowModifier)
             .clip(shape)
+            .background(if (style.isTonal) colors.surfaceElevated else Color.Transparent, shape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = style.isTonal,
+                topInset = style.controlBorderWidth,
+            )
             .border(width = style.controlBorderWidth, color = colors.border, shape = shape),
     ) {
         options.forEachIndexed { index, option ->

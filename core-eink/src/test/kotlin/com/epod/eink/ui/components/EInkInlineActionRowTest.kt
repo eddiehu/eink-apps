@@ -28,6 +28,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -36,9 +37,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -363,6 +366,100 @@ class EInkInlineActionRowTest {
         composeRule.onNodeWithText("Feed").performClick()
         composeRule.waitForIdle()
         assertTrue(selectedTabs == listOf("feed"))
+    }
+
+    @Test
+    fun `shouldUseFloatingBottomNavPill requires tonal non-Kompakt viewport at least 600dp`() {
+        assertFalse(shouldUseFloatingBottomNavPill(viewportWidthDp = 800f, isTonal = false, isKompaktPreview = false))
+        assertFalse(shouldUseFloatingBottomNavPill(viewportWidthDp = 800f, isTonal = true, isKompaktPreview = true))
+        assertFalse(shouldUseFloatingBottomNavPill(viewportWidthDp = 599f, isTonal = true, isKompaktPreview = false))
+        assertFalse(shouldUseFloatingBottomNavPill(viewportWidthDp = Float.NaN, isTonal = true, isKompaktPreview = false))
+        assertFalse(shouldUseFloatingBottomNavPill(viewportWidthDp = Float.POSITIVE_INFINITY, isTonal = true, isKompaktPreview = false))
+        assertTrue(shouldUseFloatingBottomNavPill(viewportWidthDp = 600f, isTonal = true, isKompaktPreview = false))
+        assertTrue(shouldUseFloatingBottomNavPill(viewportWidthDp = 840f, isTonal = true, isKompaktPreview = false))
+    }
+
+    @Test
+    fun `EInkBottomTabBar renders docked 64dp mobile bar in tonal narrow viewport`() {
+        val selectedTabs = mutableListOf<String>()
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkBottomTabBar(
+                    tabs = listOf(
+                        EInkBottomTabItem("feed", "Feed", icon = { c, m -> FeedGlyph(c, m) }),
+                        EInkBottomTabItem("later", "Later", icon = { c, m -> LaterBookmarkGlyph(c, m) }),
+                        EInkBottomTabItem("books", "Books", icon = { c, m -> BooksGlyph(c, m) }),
+                    ),
+                    selectedKey = "later",
+                    onSelectTab = { selectedTabs += it },
+                    modifier = Modifier.testTag("bottom_bar"),
+                )
+            }
+        }
+
+        val barBounds = composeRule.onNodeWithTag("bottom_bar").getUnclippedBoundsInRoot()
+        assertTrue("Expected >= 64.dp docked bar height, got ${barBounds.bottom - barBounds.top}", (barBounds.bottom - barBounds.top) >= 64.dp)
+        composeRule.onNodeWithText("Later").assert(isTabRole).assertIsSelected()
+        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsNotSelected().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("feed"), selectedTabs)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h800dp-hdpi")
+    fun `EInkBottomTabBar switches to centered floating pill at 640dp and reverts under KompaktPreview`() {
+        val selectedTabs = mutableListOf<String>()
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    EInkBottomTabBar(
+                        tabs = listOf(
+                            EInkBottomTabItem("feed", "Feed", icon = { c, m -> FeedGlyph(c, m) }),
+                            EInkBottomTabItem("up_next", "Up Next", icon = { c, m -> UpNextQueueGlyph(c, m) }),
+                        ),
+                        selectedKey = "feed",
+                        onSelectTab = { selectedTabs += it },
+                        modifier = Modifier.testTag("wide_bar"),
+                    )
+                    KompaktPreviewContainer(
+                        mode = KompaktPreviewMode.FIT_SCREEN,
+                        onExitPreview = {},
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        EInkBottomTabBar(
+                            tabs = listOf(
+                                EInkBottomTabItem("feed", "Kompakt Feed"),
+                                EInkBottomTabItem("up_next", "Kompakt Queue"),
+                            ),
+                            selectedKey = "feed",
+                            onSelectTab = {},
+                            viewportWidthDp = 640.dp,
+                            modifier = Modifier.testTag("kompakt_bar"),
+                        )
+                    }
+                }
+            }
+        }
+
+        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        val upNextBounds = composeRule.onNodeWithText("Up Next").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected centered floating pill tabs well inside 640dp viewport, feed.left=${feedBounds.left}, upNext.right=${upNextBounds.right}",
+            feedBounds.left > 100.dp && upNextBounds.right < 540.dp,
+        )
+        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
+        composeRule.onNodeWithText("Up Next").assert(isTabRole).assertIsNotSelected().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("up_next"), selectedTabs)
+
+        // Kompakt preview suppresses floating pill even on wide viewportWidthDp (renders docked >= 64.dp)
+        val kompaktBarBounds = composeRule.onNodeWithTag("kompakt_bar").getUnclippedBoundsInRoot()
+        assertTrue((kompaktBarBounds.bottom - kompaktBarBounds.top) >= 64.dp)
+        assertTrue((kompaktBarBounds.bottom - kompaktBarBounds.top) < 70.dp)
     }
 
     @Test

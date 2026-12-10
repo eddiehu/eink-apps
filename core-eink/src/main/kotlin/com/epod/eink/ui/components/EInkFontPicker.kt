@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,8 +37,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -223,6 +227,22 @@ fun EInkUiFontPickerScreen(
     onSelectUiFontScalePercent: ((Int) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val barBackground = if (style.isTonal) colors.surface else colors.background
+    val shadowTint = colors.shadowTint()
+    val barShadowModifier = if (style.barShadowElevation > 0.dp) {
+        Modifier
+            .zIndex(1f)
+            .shadow(
+                elevation = style.barShadowElevation,
+                shape = RectangleShape,
+                clip = false,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+    } else {
+        Modifier
+    }
     BackHandler(enabled = LocalEInkRouteActive.current, onBack = onBack)
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
@@ -244,18 +264,31 @@ fun EInkUiFontPickerScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        FontPickerHeaderRow(
-            title = title,
-            weight = EInkFontWeight.REGULAR,
-            showWeightToggle = false,
-            onBack = onBack,
-            onToggleWeight = {},
-            headerHeight = 44.dp,
-            toggleMinHeight = 30.dp,
-            horizontalPadding = 10.dp,
-            backTextStyle = EInkTypography.headerTitle,
-        )
-        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(barShadowModifier)
+                .eInkEdgeFadeShadowOverlay(
+                    isTopEdge = false,
+                    height = 5.dp,
+                    enabled = style.isTonal,
+                    isNightMode = colors.isNightMode,
+                )
+                .background(barBackground),
+        ) {
+            FontPickerHeaderRow(
+                title = title,
+                weight = EInkFontWeight.REGULAR,
+                showWeightToggle = false,
+                onBack = onBack,
+                onToggleWeight = {},
+                headerHeight = 44.dp,
+                toggleMinHeight = 30.dp,
+                horizontalPadding = 10.dp,
+                backTextStyle = EInkTypography.headerTitle,
+            )
+            EInkDivider(thickness = style.barDividerWidth)
+        }
 
         // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
         val sampleFontFamily = rememberResolvedComposeFontFamily(
@@ -362,6 +395,21 @@ fun EInkCompactFontPickerSheet(
     maxSheetHeight: Dp? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val sheetShape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
+    val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
+    val shadowTint = colors.shadowTint()
+    val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = sheetShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
     BackHandler(enabled = LocalEInkRouteActive.current, onBack = onBack)
 
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
@@ -378,22 +426,31 @@ fun EInkCompactFontPickerSheet(
         EInkFontCatalog.fontsForCategory(selectedCategory, userFonts)
     }
 
-    val outerModifier = if (maxSheetHeight != null) {
+    val baseModifier = if (maxSheetHeight != null) {
         modifier
             .fillMaxWidth()
             .heightIn(max = maxSheetHeight)
-            .background(colors.surface)
     } else {
-        modifier
-            .fillMaxWidth()
-            .background(colors.surface)
+        modifier.fillMaxWidth()
     }
+    val outerModifier = baseModifier
+        .then(sheetShadowModifier)
+        .background(sheetBg, sheetShape)
+        .eInkTopEdgeHighlight(
+            color = colors.edgeHighlight,
+            enabled = style.isTonal,
+            horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+        )
 
     Column(
         modifier = outerModifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        EInkDivider(thickness = EInkTheme.style.barDividerWidth)
+        if (style.isTonal) {
+            EInkSheetHandle()
+        } else {
+            EInkDivider(thickness = style.barDividerWidth)
+        }
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)

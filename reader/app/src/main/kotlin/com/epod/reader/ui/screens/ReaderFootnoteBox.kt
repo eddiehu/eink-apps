@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.ChevronGlyph
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -420,7 +421,9 @@ internal fun ReaderFootnoteBox(
     }
 
     val containerModifier = if (hostedInSheet) {
-        modifier.fillMaxWidth()
+        modifier
+            .fillMaxWidth()
+            .then(if (style.isTonal) Modifier.padding(10.dp) else Modifier)
     } else {
         modifier
             .fillMaxSize()
@@ -428,6 +431,7 @@ internal fun ReaderFootnoteBox(
             .pointerInput(Unit) {
                 detectTapGestures { latestOnDismiss() }
             }
+            .then(if (style.isTonal) Modifier.padding(10.dp) else Modifier)
     }
     BoxWithConstraints(
         modifier = containerModifier,
@@ -444,8 +448,8 @@ internal fun ReaderFootnoteBox(
         val pagerBarHeightPx = with(density) { computeFootnotePagerBarHeightDp(density.fontScale).dp.roundToPx() }
         val paragraphGapPx = with(density) { 8.dp.roundToPx() }
 
-        val shape = if (style.isTonal) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RectangleShape
-        val cardSurfaceColor = if (style.isTonal) colors.surface else colors.background
+        val shape = if (style.isTonal) RoundedCornerShape(14.dp) else RectangleShape
+        val cardSurfaceColor = if (style.isTonal) colors.surfaceElevated else colors.background
         val topBorderColor = if (style.isTonal) colors.border else colors.ink
 
         val cardPages = remember(
@@ -479,23 +483,37 @@ internal fun ReaderFootnoteBox(
             latestOnTotalPagesChanged(totalPages)
         }
 
+        val shadowTint = colors.shadowTint()
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxCardHeight)
                 .then(
-                    if (style.isTonal) {
-                        Modifier
-                            .shadow(style.dropdownShadowElevation, shape, clip = false)
-                            .clip(shape)
+                    if (style.overlayShadowElevation > 0.dp) {
+                        Modifier.shadow(
+                            elevation = style.overlayShadowElevation,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = shadowTint,
+                            spotColor = shadowTint,
+                        )
                     } else {
                         Modifier
                     },
                 )
-                .background(cardSurfaceColor)
+                .background(cardSurfaceColor, shape)
                 .then(
-                    if (!style.isTonal && maxViewportW > 680.dp) {
+                    if (style.isTonal) {
+                        Modifier
+                            .eInkTopEdgeHighlight(
+                                color = colors.edgeHighlight,
+                                enabled = true,
+                                topInset = 0.5.dp,
+                                horizontalInset = 12.dp,
+                            )
+                            .border(width = 0.5.dp, color = colors.border, shape = shape)
+                    } else if (maxViewportW > 680.dp) {
                         Modifier.border(width = style.barDividerWidth, color = colors.border)
                     } else {
                         Modifier
@@ -505,12 +523,14 @@ internal fun ReaderFootnoteBox(
                     detectTapGestures { /* Consume taps inside footnote box */ }
                 },
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(style.barDividerWidth)
-                    .background(topBorderColor),
-            )
+            if (!style.isTonal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(style.barDividerWidth)
+                        .background(topBorderColor),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -716,13 +736,21 @@ internal fun ReaderFootnoteReturnPill(
     val labelText = returnAnchor.sourcePageNumber?.let { "Back to p. $it" } ?: "Back to text"
     val actionColor = if (style.isTonal) colors.accent else colors.ink
 
+    val shadowTint = colors.shadowTint()
+
     Row(
         modifier = modifier
             .widthIn(max = 280.dp)
             .defaultMinSize(minHeight = 34.dp)
             .then(
-                if (style.isTonal) {
-                    Modifier.shadow(style.dropdownShadowElevation, pillShape, clip = false)
+                if (style.overlayShadowElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = style.overlayShadowElevation,
+                        shape = pillShape,
+                        clip = false,
+                        ambientColor = shadowTint,
+                        spotColor = shadowTint,
+                    )
                 } else {
                     Modifier
                 },

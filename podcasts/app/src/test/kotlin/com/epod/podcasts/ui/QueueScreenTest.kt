@@ -9,22 +9,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.screens.QueueScreen
+import com.epod.podcasts.ui.screens.shouldUseSideBySideBottomPills
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
@@ -528,5 +534,77 @@ class QueueScreenTest {
         composeRule.onNodeWithContentDescription("Expand Now Playing").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(1, expandCalls)
+    }
+
+    @Test
+    fun `shouldUseSideBySideBottomPills requires tonal wide screen and active now playing`() {
+        assertFalse(shouldUseSideBySideBottomPills(700f, isTonal = true, isKompaktPreview = false, hasNowPlaying = false))
+        assertFalse(shouldUseSideBySideBottomPills(700f, isTonal = false, isKompaktPreview = false, hasNowPlaying = true))
+        assertFalse(shouldUseSideBySideBottomPills(700f, isTonal = true, isKompaktPreview = true, hasNowPlaying = true))
+        assertFalse(shouldUseSideBySideBottomPills(599f, isTonal = true, isKompaktPreview = false, hasNowPlaying = true))
+        assertTrue(shouldUseSideBySideBottomPills(600f, isTonal = true, isKompaktPreview = false, hasNowPlaying = true))
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h800dp-hdpi")
+    fun `QueueScreen renders side-by-side nav and now playing pills on wide Non-E-Ink screen`() {
+        val queue = sampleQueue(upNextCount = 3)
+        var selectedTab by mutableStateOf(PodcastsHomeTab.UP_NEXT)
+        var isPlaying by mutableStateOf(true)
+        var expandCalls = 0
+        var toggleCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = isPlaying,
+                    selectedTab = selectedTab,
+                    nonEInkMode = true,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 5 * 60_000L,
+                    playbackDurationMs = 30 * 60_000L,
+                    onSelectTab = { selectedTab = it },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = { expandCalls++ },
+                    onTogglePlayPause = {
+                        toggleCalls++
+                        isPlaying = !isPlaying
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Single PinnedNowPlayingBar instance (no duplicate stacked bar)
+        assertEquals(1, composeRule.onAllNodesWithContentDescription("Expand Now Playing").fetchSemanticsNodes().size)
+
+        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        val upNextBounds = composeRule.onNodeWithText("Up Next").getUnclippedBoundsInRoot()
+        val nowPlayingBounds = composeRule.onNodeWithContentDescription("Expand Now Playing").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected nav pill left of Now Playing pill (upNext.right=${upNextBounds.right}, nowPlaying.left=${nowPlayingBounds.left})",
+            upNextBounds.right < nowPlayingBounds.left,
+        )
+        assertTrue(
+            "Expected side-by-side vertical overlap (feed=[${feedBounds.top}..${feedBounds.bottom}], nowPlaying=[${nowPlayingBounds.top}..${nowPlayingBounds.bottom}])",
+            feedBounds.top < nowPlayingBounds.bottom && nowPlayingBounds.top < feedBounds.bottom,
+        )
+
+        composeRule.onNodeWithContentDescription("Pause").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, toggleCalls)
+
+        composeRule.onNodeWithContentDescription("Expand Now Playing").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, expandCalls)
+
+        composeRule.onNodeWithText("Feed").performClick()
+        composeRule.waitForIdle()
+        assertEquals(PodcastsHomeTab.FEED, selectedTab)
     }
 }

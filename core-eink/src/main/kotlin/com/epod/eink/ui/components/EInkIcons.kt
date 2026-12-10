@@ -416,3 +416,160 @@ fun TrashGlyph(
         }
     }
 }
+
+@Composable
+fun FeedGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val originX = w * 0.22f
+        val originY = h * 0.78f
+
+        drawCircle(
+            color = color,
+            radius = (stroke * 0.85f).coerceAtLeast(1.4.dp.toPx()),
+            center = Offset(originX + stroke * 0.2f, originY - stroke * 0.2f),
+        )
+
+        val innerR = size.minDimension * 0.30f
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(originX - innerR, originY - innerR),
+            size = Size(innerR * 2f, innerR * 2f),
+            style = strokeStyle,
+        )
+
+        val outerR = size.minDimension * 0.58f
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(originX - outerR, originY - outerR),
+            size = Size(outerR * 2f, outerR * 2f),
+            style = strokeStyle,
+        )
+    }
+}
+
+@Composable
+fun LaterBookmarkGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.26f, h * 0.16f)
+            lineTo(w * 0.74f, h * 0.16f)
+            lineTo(w * 0.74f, h * 0.84f)
+            lineTo(w * 0.50f, h * 0.66f)
+            lineTo(w * 0.26f, h * 0.84f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+fun BooksGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val spineTopY = h * 0.27f
+        val spineBottomY = h * 0.81f
+        val outerTopY = h * 0.20f
+        val outerBottomY = h * 0.74f
+
+        val pagesPath = Path().apply {
+            moveTo(w * 0.50f, spineTopY)
+            lineTo(w * 0.14f, outerTopY)
+            lineTo(w * 0.14f, outerBottomY)
+            lineTo(w * 0.50f, spineBottomY)
+            lineTo(w * 0.86f, outerBottomY)
+            lineTo(w * 0.86f, outerTopY)
+            close()
+        }
+        drawPath(path = pagesPath, color = color, style = strokeStyle)
+        drawLine(
+            color = color,
+            start = Offset(w * 0.50f, spineTopY),
+            end = Offset(w * 0.50f, spineBottomY),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun UpNextQueueGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val playPath = Path().apply {
+            moveTo(w * 0.16f, h * 0.21f)
+            lineTo(w * 0.33f, h * 0.31f)
+            lineTo(w * 0.16f, h * 0.41f)
+            close()
+        }
+        drawPath(path = playPath, color = color, style = strokeStyle)
+
+        drawLine(
+            color = color,
+            start = Offset(w * 0.45f, h * 0.31f),
+            end = Offset(w * 0.84f, h * 0.31f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.16f, h * 0.54f),
+            end = Offset(w * 0.84f, h * 0.54f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.16f, h * 0.77f),
+            end = Offset(w * 0.84f, h * 0.77f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}

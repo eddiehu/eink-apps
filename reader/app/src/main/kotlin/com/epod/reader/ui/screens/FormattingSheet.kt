@@ -41,6 +41,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconSegmentedOption
 import com.epod.eink.ui.components.EInkIconSegmentedToggle
 import com.epod.eink.ui.components.EInkSelectButton
+import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
@@ -132,10 +133,11 @@ fun FormattingSheet(
         }
     }
 
+    val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.surface)
+            .background(sheetBg)
             .pointerInput(Unit) {
                 detectTapGestures { /* Consume taps inside formatting sheet */ }
             },
@@ -162,7 +164,11 @@ fun FormattingSheet(
                 onBack = { showPublisherStyles = false },
             )
         } else {
-            EInkDivider(thickness = style.barDividerWidth)
+            if (style.isTonal) {
+                EInkSheetHandle()
+            } else {
+                EInkDivider(thickness = style.barDividerWidth)
+            }
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -611,7 +617,11 @@ private fun BookPublisherStylesSubSheet(
     onBack: () -> Unit,
 ) {
     val style = EInkTheme.style
-    EInkDivider(thickness = style.barDividerWidth)
+    if (style.isTonal) {
+        EInkSheetHandle()
+    } else {
+        EInkDivider(thickness = style.barDividerWidth)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

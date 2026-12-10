@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,6 +69,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastHost
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
@@ -220,6 +224,7 @@ fun ReaderScreen(
     statusClockBatteryLabelOverride: String? = null,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val context = LocalContext.current
     val density = LocalDensity.current
     val readingFontScale = EInkTheme.systemFontScale
@@ -598,9 +603,22 @@ fun ReaderScreen(
                 topBar = {
                     val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
                     val topBarBg = if (showTopBarDivider) colors.surface else colors.background
+                    val shadowTint = colors.shadowTint()
+                    val topBarShadow = if (showTopBarDivider && style.barShadowElevation > 0.dp) {
+                        Modifier.shadow(
+                            elevation = style.barShadowElevation,
+                            shape = RectangleShape,
+                            clip = false,
+                            ambientColor = shadowTint,
+                            spotColor = shadowTint,
+                        )
+                    } else {
+                        Modifier
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(topBarShadow)
                             .background(topBarBg),
                     ) {
                         if (effectiveOverlayTopInset > 0.dp) {
@@ -1297,11 +1315,35 @@ fun ReaderScreen(
                                     .fillMaxWidth()
                                     .heightIn(max = maxSheetHeight),
                             ) {
+                                val sheetShape = if (style.isTonal) {
+                                    RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                                } else {
+                                    RectangleShape
+                                }
+                                val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
+                                val sheetShadowTint = colors.shadowTint()
+                                val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+                                    Modifier.shadow(
+                                        elevation = style.overlayShadowElevation,
+                                        shape = sheetShape,
+                                        clip = false,
+                                        ambientColor = sheetShadowTint,
+                                        spotColor = sheetShadowTint,
+                                    )
+                                } else {
+                                    Modifier
+                                }
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(max = maxSheetHeight)
-                                        .background(colors.surface)
+                                        .then(sheetShadowModifier)
+                                        .background(sheetBg, sheetShape)
+                                        .eInkTopEdgeHighlight(
+                                            color = colors.edgeHighlight,
+                                            enabled = style.isTonal,
+                                            horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+                                        )
                                         .pointerInput(Unit) {
                                             detectTapGestures { /* Consume overlay taps */ }
                                         },

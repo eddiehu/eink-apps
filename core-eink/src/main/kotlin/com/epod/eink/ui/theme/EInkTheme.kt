@@ -107,6 +107,8 @@ data class EInkColors(
     val isNightMode: Boolean,
     val surface: Color = background,
     val surfaceSubtle: Color = background,
+    val surfaceElevated: Color = surface,
+    val edgeHighlight: Color = Color.Transparent,
     val inkSecondary: Color = ink,
     val inkDisabled: Color = ink,
     val divider: Color = ink,
@@ -119,7 +121,11 @@ data class EInkColors(
     val onDanger: Color = background,
     val scrim: Color = Color.Transparent,
     val pressOverlay: Color = Color.Transparent,
-)
+) {
+    fun shadowTint(): Color = Color.Black.copy(alpha = if (isNightMode) 0.85f else 0.48f)
+}
+
+fun resolveEInkShadowTint(colors: EInkColors): Color = colors.shadowTint()
 
 val DayEInkColors = EInkColors(
     background = Color(0xFFFFFFFF),
@@ -147,6 +153,8 @@ enum class LightColorTheme(
             isNightMode = false,
             surface = Color(0xFFF6F5F3),
             surfaceSubtle = Color(0xFFECEAE6),
+            surfaceElevated = Color(0xFFFFFFFF),
+            edgeHighlight = Color(0xB3FFFFFF),
             inkSecondary = Color(0xFF595754),
             inkDisabled = Color(0xFF9B9893),
             divider = Color(0xFFE2E0DC),
@@ -170,6 +178,8 @@ enum class LightColorTheme(
             isNightMode = false,
             surface = Color(0xFFF2F2F0),
             surfaceSubtle = Color(0xFFDCDCD8),
+            surfaceElevated = Color(0xFFFAFAF8),
+            edgeHighlight = Color(0x8CFFFFFF),
             inkSecondary = Color(0xFF555659),
             inkDisabled = Color(0xFF8E8F91),
             divider = Color(0xFFCFCFCC),
@@ -193,6 +203,8 @@ enum class LightColorTheme(
             isNightMode = false,
             surface = Color(0xFFFBF5E6),
             surfaceSubtle = Color(0xFFE8DEC4),
+            surfaceElevated = Color(0xFFFFFDF5),
+            edgeHighlight = Color(0x99FFFFFF),
             inkSecondary = Color(0xFF6B5846),
             inkDisabled = Color(0xFFA08E7A),
             divider = Color(0xFFDDD1B5),
@@ -248,6 +260,8 @@ enum class DarkColorTheme(
             isNightMode = true,
             surface = Color(0xFF121214),
             surfaceSubtle = Color(0xFF1E1E22),
+            surfaceElevated = Color(0xFF1C1C20),
+            edgeHighlight = Color(0x1AFFFFFF),
             inkSecondary = Color(0xFF9A9A9E),
             inkDisabled = Color(0xFF5E5E63),
             divider = Color(0xFF26262A),
@@ -271,6 +285,8 @@ enum class DarkColorTheme(
             isNightMode = true,
             surface = Color(0xFF212124),
             surfaceSubtle = Color(0xFF2C2C30),
+            surfaceElevated = Color(0xFF2B2B30),
+            edgeHighlight = Color(0x1AFFFFFF),
             inkSecondary = Color(0xFFA29F99),
             inkDisabled = Color(0xFF686662),
             divider = Color(0xFF2E2E32),
@@ -294,6 +310,8 @@ enum class DarkColorTheme(
             isNightMode = true,
             surface = Color(0xFF182338),
             surfaceSubtle = Color(0xFF22304A),
+            surfaceElevated = Color(0xFF22314D),
+            edgeHighlight = Color(0x1CDDE5F2),
             inkSecondary = Color(0xFF97A7C2),
             inkDisabled = Color(0xFF5D6D87),
             divider = Color(0xFF25344E),
@@ -356,12 +374,17 @@ data class EInkStyle(
     val barDividerWidth: Dp,
     val trackBorderWidth: Dp,
     val dropdownHaloWidth: Dp,
-    val dropdownShadowElevation: Dp,
+    val barShadowElevation: Dp,
+    val buttonShadowElevation: Dp,
+    val overlayShadowElevation: Dp,
     val useNativeCursorBlink: Boolean,
     val usePressIndication: Boolean,
     val useOverscroll: Boolean,
     val useAnimations: Boolean = false,
-)
+) {
+    val dropdownShadowElevation: Dp
+        get() = overlayShadowElevation
+}
 
 val StrictEInkStyle = EInkStyle(
     isTonal = false,
@@ -370,7 +393,9 @@ val StrictEInkStyle = EInkStyle(
     barDividerWidth = 2.dp,
     trackBorderWidth = 1.5.dp,
     dropdownHaloWidth = 2.dp,
-    dropdownShadowElevation = 0.dp,
+    barShadowElevation = 0.dp,
+    buttonShadowElevation = 0.dp,
+    overlayShadowElevation = 0.dp,
     useNativeCursorBlink = false,
     usePressIndication = false,
     useOverscroll = false,
@@ -381,10 +406,12 @@ val TonalNonEInkStyle = EInkStyle(
     isTonal = true,
     controlBorderWidth = 1.dp,
     subtleBorderWidth = 1.dp,
-    barDividerWidth = 1.dp,
+    barDividerWidth = 0.5.dp,
     trackBorderWidth = 0.dp,
     dropdownHaloWidth = 0.dp,
-    dropdownShadowElevation = 6.dp,
+    barShadowElevation = 4.dp,
+    buttonShadowElevation = 2.dp,
+    overlayShadowElevation = 10.dp,
     useNativeCursorBlink = true,
     usePressIndication = true,
     useOverscroll = true,

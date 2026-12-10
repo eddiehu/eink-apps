@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -38,8 +41,10 @@ import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
+import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.components.rememberEInkSelectionRowColors
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
@@ -94,9 +99,33 @@ fun TocScreen(
         val tocRowHorizPadDp = screenPadding.rowHorizontalDp
 
         val columnModifier = if (hostedInSheet) {
+            val sheetShape = if (style.isTonal) {
+                RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+            } else {
+                RectangleShape
+            }
+            val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.background
+            val shadowTint = colors.shadowTint()
+            val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+                Modifier.shadow(
+                    elevation = style.overlayShadowElevation,
+                    shape = sheetShape,
+                    clip = false,
+                    ambientColor = shadowTint,
+                    spotColor = shadowTint,
+                )
+            } else {
+                Modifier
+            }
             Modifier
                 .fillMaxSize()
-                .background(if (style.isTonal) colors.surface else colors.background)
+                .then(sheetShadowModifier)
+                .background(sheetBg, sheetShape)
+                .eInkTopEdgeHighlight(
+                    color = colors.edgeHighlight,
+                    enabled = style.isTonal,
+                    horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+                )
         } else {
             Modifier.fillMaxSize()
         }
@@ -105,7 +134,11 @@ fun TocScreen(
             modifier = columnModifier,
         ) {
         if (hostedInSheet) {
-            EInkDivider(thickness = style.barDividerWidth)
+            if (style.isTonal) {
+                EInkSheetHandle()
+            } else {
+                EInkDivider(thickness = style.barDividerWidth)
+            }
         }
         EInkTopBar(
             horizontalPadding = topBarHorizPadDp,

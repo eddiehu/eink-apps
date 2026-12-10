@@ -35,11 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkButton
@@ -70,6 +73,7 @@ import com.epod.eink.ui.components.EInkSeekBar
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -744,6 +748,22 @@ private fun NowPlayingTopBar(
     enableDiscreteSwipes: Boolean = true,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val barBackground = if (style.isTonal) colors.surface else colors.background
+    val shadowTint = colors.shadowTint()
+    val barShadowModifier = if (style.barShadowElevation > 0.dp) {
+        Modifier
+            .zIndex(1f)
+            .shadow(
+                elevation = style.barShadowElevation,
+                shape = RectangleShape,
+                clip = false,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+    } else {
+        Modifier
+    }
     val compactLabelStyle = EInkTypography.caption.copy(
         fontWeight = FontWeight.Bold,
         fontFeatureSettings = "tnum",
@@ -752,10 +772,16 @@ private fun NowPlayingTopBar(
     val fontScale = LocalDensity.current.fontScale
     val safeHorizPad = (horizontalPadding.value.takeIf { it.isFinite() } ?: 10f).coerceAtLeast(0f).dp
 
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(barShadowModifier)
+            .background(barBackground),
+    ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .background(barBackground)
             .then(
                 if (enableDiscreteSwipes) {
                     Modifier.eInkDirectionalSwipe(
@@ -918,7 +944,8 @@ private fun NowPlayingTopBar(
             }
         }
     }
-    EInkDivider(thickness = EInkTheme.style.barDividerWidth)
+    EInkDivider(thickness = style.barDividerWidth)
+    }
 }
 
 internal fun shouldWrapSpeedStrip(
@@ -1247,8 +1274,20 @@ internal fun PlayerSheetPagerPill(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val pillShape = RoundedCornerShape(50)
-    val pillBackground = if (style.isTonal) colors.surface else colors.background
+    val pillBackground = if (style.isTonal) colors.surfaceElevated else colors.background
     val pillBorder = if (style.isTonal) colors.border.copy(alpha = 0.65f) else colors.border
+    val shadowTint = colors.shadowTint()
+    val pillShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = pillShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
@@ -1260,8 +1299,10 @@ internal fun PlayerSheetPagerPill(
             modifier = Modifier
                 .widthIn(min = 248.dp, max = 276.dp)
                 .height(38.dp)
+                .then(pillShadowModifier)
                 .clip(pillShape)
                 .background(pillBackground, pillShape)
+                .eInkTopEdgeHighlight(colors.edgeHighlight, enabled = style.isTonal, topInset = 1.dp)
                 .border(1.dp, pillBorder, pillShape)
                 .drawBehind {
                     val trackPadPx = 4.dp.toPx()

@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +37,7 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkClickable
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -57,6 +59,7 @@ internal fun PinnedNowPlayingBar(
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
     enableDiscreteSwipe: Boolean = !LocalEInkAnimationsEnabled.current,
+    compactPillSideBySide: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -76,41 +79,63 @@ internal fun PinnedNowPlayingBar(
     }
 
     if (isFloatingPill) {
-        val pillShape = RoundedCornerShape(12.dp)
+        val pillShape = RoundedCornerShape(if (compactPillSideBySide) 28.dp else 12.dp)
+        val outerPadding = if (compactPillSideBySide) {
+            PaddingValues(0.dp)
+        } else {
+            PaddingValues(horizontal = maxOf(10.dp, horizontalPadding - 2.dp), vertical = 6.dp)
+        }
         val pillColors = remember(artworkBitmap, colors) {
             ArtworkTintExtractor.resolveFloatingPillColors(
                 artworkBitmap = artworkBitmap,
                 colors = colors,
             )
         }
-        val shadowTint = colors.ink.copy(alpha = if (colors.isNightMode) 0.35f else 0.14f)
+        val shadowTint = colors.shadowTint()
+        val pillElevation = if (compactPillSideBySide) style.overlayShadowElevation else style.barShadowElevation
+        val pillShadowModifier = if (pillElevation > 0.dp) {
+            Modifier.shadow(
+                elevation = pillElevation,
+                shape = pillShape,
+                clip = false,
+                ambientColor = shadowTint,
+                spotColor = shadowTint,
+            )
+        } else {
+            Modifier
+        }
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = maxOf(10.dp, horizontalPadding - 2.dp), vertical = 6.dp)
+                .padding(outerPadding)
                 .then(discreteSwipeModifier),
             contentAlignment = Alignment.Center,
         ) {
+            val hasTrack = expanded || playbackDurationMs > 0L
             Column(
                 modifier = Modifier
-                    .widthIn(max = 680.dp)
+                    .then(if (compactPillSideBySide) Modifier else Modifier.widthIn(max = 680.dp))
                     .fillMaxWidth()
-                    .shadow(
-                        elevation = 2.dp,
-                        shape = pillShape,
-                        clip = false,
-                        ambientColor = shadowTint,
-                        spotColor = shadowTint,
-                    )
+                    .then(if (compactPillSideBySide) Modifier.defaultMinSize(minHeight = 56.dp) else Modifier)
+                    .then(pillShadowModifier)
                     .clip(pillShape)
                     .background(pillColors.surface, pillShape)
+                    .eInkTopEdgeHighlight(
+                        color = colors.edgeHighlight,
+                        enabled = true,
+                        topInset = 0.5.dp,
+                    )
                     .border(0.5.dp, pillColors.border, pillShape),
             ) {
                 if (!expanded) {
                     CompactNowPlayingRow(
                         episodeTitle = episodeTitle,
                         isPlaying = isPlaying,
-                        minHeight = 44.dp,
+                        minHeight = if (compactPillSideBySide) {
+                            if (hasTrack) 54.dp else 56.dp
+                        } else {
+                            44.dp
+                        },
                         verticalPadding = 6.dp,
                         playButtonBg = pillColors.playButtonBackground,
                         playButtonFg = pillColors.playButtonForeground,
@@ -123,7 +148,9 @@ internal fun PinnedNowPlayingBar(
                         podcastTitle = podcastTitle,
                         artworkBitmap = artworkBitmap,
                         isPlaying = isPlaying,
-                        horizontalPadding = 10.dp,
+                        horizontalPadding = if (compactPillSideBySide) 14.dp else 10.dp,
+                        minHeight = if (compactPillSideBySide) 54.dp else 56.dp,
+                        verticalPadding = if (compactPillSideBySide) 7.dp else 8.dp,
                         playButtonBg = pillColors.playButtonBackground,
                         playButtonFg = pillColors.playButtonForeground,
                         onOpenNowPlaying = onOpenNowPlaying,
@@ -131,7 +158,7 @@ internal fun PinnedNowPlayingBar(
                     )
                 }
 
-                if (expanded || playbackDurationMs > 0L) {
+                if (hasTrack) {
                     NowPlayingProgressTrack(
                         progressFraction = progressFraction,
                         trackColor = pillColors.progressTrack,
@@ -278,6 +305,8 @@ private fun ExpandedNowPlayingRow(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
+    minHeight: Dp = 56.dp,
+    verticalPadding: Dp = 8.dp,
     playButtonBg: Color? = null,
     playButtonFg: Color? = null,
 ) {
@@ -291,8 +320,8 @@ private fun ExpandedNowPlayingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .padding(horizontal = horizontalPadding, vertical = 8.dp),
+            .defaultMinSize(minHeight = minHeight)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

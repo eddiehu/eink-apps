@@ -28,7 +28,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -119,15 +119,16 @@ internal fun ReaderImageAltBox(
             .background(colors.scrim)
             .pointerInput(Unit) {
                 detectTapGestures { latestOnDismiss() }
-            },
+            }
+            .then(if (style.isTonal) Modifier.padding(10.dp) else Modifier),
         contentAlignment = Alignment.BottomCenter,
     ) {
         val maxViewportH = maxHeight
         val maxViewportW = maxWidth
         val maxCardHeight = (maxViewportH * 0.52f).coerceIn(180.dp, 360.dp)
         val hPadDp = 14.dp + horizontalCutoutInset
-        val shape = if (style.isTonal) RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp) else RectangleShape
-        val cardSurfaceColor = if (style.isTonal) colors.surface else colors.background
+        val shape = if (style.isTonal) RoundedCornerShape(14.dp) else RectangleShape
+        val cardSurfaceColor = if (style.isTonal) colors.surfaceElevated else colors.background
         val topBorderColor = if (style.isTonal) colors.border else colors.ink
 
         val scrollState = rememberScrollState()
@@ -135,23 +136,37 @@ internal fun ReaderImageAltBox(
             scrollState.scrollTo(0)
         }
 
+        val shadowTint = colors.shadowTint()
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxCardHeight)
                 .then(
-                    if (style.isTonal) {
-                        Modifier
-                            .shadow(style.dropdownShadowElevation, shape, clip = false)
-                            .clip(shape)
+                    if (style.overlayShadowElevation > 0.dp) {
+                        Modifier.shadow(
+                            elevation = style.overlayShadowElevation,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = shadowTint,
+                            spotColor = shadowTint,
+                        )
                     } else {
                         Modifier
                     },
                 )
-                .background(cardSurfaceColor)
+                .background(cardSurfaceColor, shape)
                 .then(
-                    if (!style.isTonal && maxViewportW > 680.dp) {
+                    if (style.isTonal) {
+                        Modifier
+                            .eInkTopEdgeHighlight(
+                                color = colors.edgeHighlight,
+                                enabled = true,
+                                topInset = 0.5.dp,
+                                horizontalInset = 12.dp,
+                            )
+                            .border(width = 0.5.dp, color = colors.border, shape = shape)
+                    } else if (maxViewportW > 680.dp) {
                         Modifier.border(width = style.barDividerWidth, color = colors.border)
                     } else {
                         Modifier
@@ -161,12 +176,14 @@ internal fun ReaderImageAltBox(
                     detectTapGestures { /* Consume taps inside alt text box */ }
                 },
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(style.barDividerWidth)
-                    .background(topBorderColor),
-            )
+            if (!style.isTonal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(style.barDividerWidth)
+                        .background(topBorderColor),
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

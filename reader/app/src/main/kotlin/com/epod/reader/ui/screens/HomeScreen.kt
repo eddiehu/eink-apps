@@ -38,7 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.epod.eink.ui.components.BooksGlyph
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
+import com.epod.eink.ui.components.EInkBottomTabBar
+import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
@@ -48,6 +51,8 @@ import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
 import com.epod.eink.ui.components.EInkToastHost
+import com.epod.eink.ui.components.FeedGlyph
+import com.epod.eink.ui.components.LaterBookmarkGlyph
 import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.eInkVerticalSwipe
@@ -207,7 +212,6 @@ fun HomeScreen(
     nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
     val colors = EInkTheme.colors
-    val style = EInkTheme.style
     val articleCharsPerMinute =
         readingCharsPerMinuteByTab[HomeTabKey.LATER] ?: ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE
     var refreshToastTrigger by remember { mutableIntStateOf(0) }
@@ -681,21 +685,35 @@ fun HomeScreen(
                     }
                 },
                 bottomBar = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.background)
-                            .onSizeChanged { bottomBarHeightPx = it.height },
-                    ) {
-                        EInkDivider(thickness = style.barDividerWidth)
-                        HomeBottomTabBar(
-                            selectedTab = selectedTab,
-                            onSelectTab = {
-                                inlineActionState.dismiss()
-                                onSelectTab(it)
-                            },
+                    val bottomTabs = remember {
+                        listOf(
+                            EInkBottomTabItem(
+                                key = HomeTab.FEED,
+                                label = "Feed",
+                                icon = { color, mod -> FeedGlyph(color = color, modifier = mod) },
+                            ),
+                            EInkBottomTabItem(
+                                key = HomeTab.LATER,
+                                label = "Later",
+                                icon = { color, mod -> LaterBookmarkGlyph(color = color, modifier = mod) },
+                            ),
+                            EInkBottomTabItem(
+                                key = HomeTab.BOOKS,
+                                label = "Books",
+                                icon = { color, mod -> BooksGlyph(color = color, modifier = mod) },
+                            ),
                         )
                     }
+                    EInkBottomTabBar(
+                        tabs = bottomTabs,
+                        selectedKey = selectedTab,
+                        onSelectTab = {
+                            inlineActionState.dismiss()
+                            onSelectTab(it)
+                        },
+                        topDividerThickness = EInkTheme.style.barDividerWidth,
+                        modifier = Modifier.onSizeChanged { bottomBarHeightPx = it.height },
+                    )
                 },
             ) { chromePadding, visibleTopBarBottomPx ->
                 val chromeDensity = LocalDensity.current

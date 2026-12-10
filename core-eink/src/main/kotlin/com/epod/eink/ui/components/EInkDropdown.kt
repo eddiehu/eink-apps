@@ -390,13 +390,31 @@ fun EInkSelectButton(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val borderColor = if (isOpen) colors.accent else colors.border
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.buttonShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.buttonShadowElevation,
+            shape = EInkButtonShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .eInkPickerAnchor(pickerId)
             .defaultMinSize(minHeight = minHeight)
+            .then(shadowModifier)
             .clip(EInkButtonShape)
-            .background(colors.surface, EInkButtonShape)
+            .background(if (style.isTonal) colors.surfaceElevated else colors.surface, EInkButtonShape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = style.isTonal,
+                topInset = style.controlBorderWidth,
+            )
             .border(width = style.controlBorderWidth, color = borderColor, shape = EInkButtonShape)
             .eInkClickable(
                 role = Role.Button,
@@ -1010,8 +1028,15 @@ fun EInkAnchoredDropdownMenu(
     } else {
         modifier
     }
-    val shadowModifier = if (style.dropdownShadowElevation > 0.dp) {
-        Modifier.shadow(style.dropdownShadowElevation, EInkButtonShape)
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = EInkButtonShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
     } else {
         Modifier
     }
@@ -1021,7 +1046,12 @@ fun EInkAnchoredDropdownMenu(
                 .fillMaxWidth()
                 .then(shadowModifier)
                 .clip(EInkButtonShape)
-                .background(colors.surface, EInkButtonShape)
+                .background(if (style.isTonal) colors.surfaceElevated else colors.surface, EInkButtonShape)
+                .eInkTopEdgeHighlight(
+                    color = colors.edgeHighlight,
+                    enabled = style.isTonal,
+                    topInset = style.controlBorderWidth,
+                )
                 .border(width = style.controlBorderWidth, color = colors.border, shape = EInkButtonShape)
                 .pointerInput(picker.id) {
                     detectTapGestures { /* Consume taps inside dropdown menu */ }

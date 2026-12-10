@@ -33,9 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -422,56 +420,6 @@ internal fun HomeTopSegmentedToggle(
         maxLines = 1,
         textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
     )
-}
-
-@Composable
-internal fun HomeBottomTabBar(
-    selectedTab: HomeTab,
-    onSelectTab: (HomeTab) -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val innerRuleWidth = style.subtleBorderWidth
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .background(colors.background),
-    ) {
-        val tabs = listOf(
-            HomeTab.FEED to "Feed",
-            HomeTab.LATER to "Later",
-            HomeTab.BOOKS to "Books",
-        )
-        tabs.forEachIndexed { index, (tab, label) ->
-            if (index > 0) {
-                Box(
-                    modifier = Modifier
-                        .width(innerRuleWidth)
-                        .fillMaxHeight()
-                        .background(colors.divider),
-                )
-            }
-            val isSelected = selectedTab == tab
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(if (isSelected) colors.accent else colors.background)
-                    .semantics { selected = isSelected }
-                    .eInkClickable(role = Role.Tab) { onSelectTab(tab) },
-                contentAlignment = Alignment.Center,
-            ) {
-                BasicText(
-                    text = label,
-                    style = EInkTypography.button.copy(
-                        color = if (isSelected) colors.onAccent else colors.inkSecondary,
-                    ),
-                    maxLines = 1,
-                )
-            }
-        }
-    }
 }
 
 @Composable

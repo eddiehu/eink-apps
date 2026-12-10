@@ -2,14 +2,17 @@ package com.epod.podcasts.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
@@ -34,6 +37,7 @@ import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
+import com.epod.eink.ui.components.EInkFloatingNavPill
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkInlineAction
 import com.epod.eink.ui.components.EInkInlineActionState
@@ -43,16 +47,19 @@ import com.epod.eink.ui.components.EInkSwipeActionSpec
 import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
+import com.epod.eink.ui.components.FeedGlyph
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.QueueLastGlyph
 import com.epod.eink.ui.components.QueueNextGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.TrashGlyph
+import com.epod.eink.ui.components.UpNextQueueGlyph
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
 import com.epod.eink.ui.components.rememberEInkInlineActionState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
+import com.epod.eink.ui.components.shouldUseFloatingBottomNavPill
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
@@ -74,6 +81,17 @@ internal fun shouldUseExpandedMiniPlayerBar(
     val safeH = maxHeightDp.takeIf { it.isFinite() && it > 0f } ?: 0f
     return safeW >= 420f || safeH >= 700f
 }
+
+internal fun shouldUseSideBySideBottomPills(
+    viewportWidthDp: Float,
+    isTonal: Boolean,
+    isKompaktPreview: Boolean,
+    hasNowPlaying: Boolean,
+): Boolean = hasNowPlaying && shouldUseFloatingBottomNavPill(
+    viewportWidthDp = viewportWidthDp,
+    isTonal = isTonal,
+    isKompaktPreview = isKompaktPreview,
+)
 
 @Composable
 fun QueueScreen(
@@ -121,8 +139,16 @@ fun QueueScreen(
     val queuedByUuid = remember(queue) { queue.associateBy { it.uuid } }
     val tabs = remember {
         listOf(
-            EInkBottomTabItem(PodcastsHomeTab.FEED, PodcastsHomeTab.FEED.label),
-            EInkBottomTabItem(PodcastsHomeTab.UP_NEXT, PodcastsHomeTab.UP_NEXT.label),
+            EInkBottomTabItem(
+                key = PodcastsHomeTab.FEED,
+                label = PodcastsHomeTab.FEED.label,
+                icon = { color, mod -> FeedGlyph(color = color, modifier = mod) },
+            ),
+            EInkBottomTabItem(
+                key = PodcastsHomeTab.UP_NEXT,
+                label = PodcastsHomeTab.UP_NEXT.label,
+                icon = { color, mod -> UpNextQueueGlyph(color = color, modifier = mod) },
+            ),
         )
     }
 
@@ -215,20 +241,33 @@ fun QueueScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
+        val style = EInkTheme.style
+        val viewportWidth = maxWidth
         val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
         val screenPadding = rememberResponsiveScreenPadding(
-            viewportWidthDp = maxWidth,
+            viewportWidthDp = viewportWidth,
             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         )
         val topBarHorizPadDp = screenPadding.topBarHorizontalDp
         val rowHorizPadDp = screenPadding.rowHorizontalDp
         val expandedMiniPlayerBar = shouldUseExpandedMiniPlayerBar(
-            maxWidthDp = maxWidth.value,
+            maxWidthDp = viewportWidth.value,
             maxHeightDp = maxHeight.value,
             isKompaktPreview = isKompaktPreview,
         )
 
-        val floatingPinnedBar = nonEInkMode && nowPlaying != null
+        val useFloatingNavPill = shouldUseFloatingBottomNavPill(
+            viewportWidthDp = viewportWidth.value,
+            isTonal = style.isTonal,
+            isKompaktPreview = isKompaktPreview,
+        )
+        val useSideBySideBottomPills = shouldUseSideBySideBottomPills(
+            viewportWidthDp = viewportWidth.value,
+            isTonal = style.isTonal,
+            isKompaktPreview = isKompaktPreview,
+            hasNowPlaying = nowPlaying != null,
+        )
+        val floatingPinnedBar = style.isTonal && nowPlaying != null && !useSideBySideBottomPills
 
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -241,24 +280,83 @@ fun QueueScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .nestedScroll(barCollapseState.nestedScrollConnection),
-                bottomBar = if (floatingPinnedBar) {
-                    {
-                        PinnedNowPlayingBar(
-                            episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
-                            podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
-                            artworkBitmap = artworkBitmap,
-                            playbackPositionMs = playbackPositionMs,
-                            playbackDurationMs = playbackDurationMs,
-                            isPlaying = isPlaying,
-                            expanded = expandedMiniPlayerBar,
-                            horizontalPadding = rowHorizPadDp,
-                            onOpenNowPlaying = onOpenNowPlaying,
-                            onTogglePlayPause = onTogglePlayPause,
-                            modifier = pinnedBarModifier,
-                        )
+                bottomBar = when {
+                    useSideBySideBottomPills && nowPlaying != null -> {
+                        {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(max = 680.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = rowHorizPadDp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    EInkFloatingNavPill(
+                                        tabs = tabs,
+                                        selectedKey = selectedTab,
+                                        onSelectTab = { tab ->
+                                            inlineActionState.dismiss()
+                                            onSelectTab(tab)
+                                        },
+                                    )
+                                    PinnedNowPlayingBar(
+                                        episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
+                                        podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
+                                        artworkBitmap = artworkBitmap,
+                                        playbackPositionMs = playbackPositionMs,
+                                        playbackDurationMs = playbackDurationMs,
+                                        isPlaying = isPlaying,
+                                        expanded = expandedMiniPlayerBar,
+                                        horizontalPadding = rowHorizPadDp,
+                                        onOpenNowPlaying = onOpenNowPlaying,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        compactPillSideBySide = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(pinnedBarModifier),
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else {
-                    null
+
+                    useFloatingNavPill -> {
+                        {
+                            EInkBottomTabBar(
+                                tabs = tabs,
+                                selectedKey = selectedTab,
+                                onSelectTab = { tab ->
+                                    inlineActionState.dismiss()
+                                    onSelectTab(tab)
+                                },
+                                viewportWidthDp = viewportWidth,
+                            )
+                        }
+                    }
+
+                    floatingPinnedBar && nowPlaying != null -> {
+                        {
+                            PinnedNowPlayingBar(
+                                episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
+                                podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
+                                artworkBitmap = artworkBitmap,
+                                playbackPositionMs = playbackPositionMs,
+                                playbackDurationMs = playbackDurationMs,
+                                isPlaying = isPlaying,
+                                expanded = expandedMiniPlayerBar,
+                                horizontalPadding = rowHorizPadDp,
+                                onOpenNowPlaying = onOpenNowPlaying,
+                                onTogglePlayPause = onTogglePlayPause,
+                                modifier = pinnedBarModifier,
+                            )
+                        }
+                    }
+
+                    else -> null
                 },
                 topBar = {
                     val headerText = when (selectedTab) {
@@ -490,7 +588,7 @@ fun QueueScreen(
                 }
             }
 
-            if (!floatingPinnedBar && nowPlaying != null) {
+            if (!useFloatingNavPill && !floatingPinnedBar && nowPlaying != null) {
                 PinnedNowPlayingBar(
                     episodeTitle = nowPlayingTitle.ifBlank { nowPlaying.title },
                     podcastTitle = nowPlayingPodcastTitle.ifBlank { nowPlaying.podcastTitle },
@@ -506,14 +604,17 @@ fun QueueScreen(
                 )
             }
 
-            EInkBottomTabBar(
-                tabs = tabs,
-                selectedKey = selectedTab,
-                onSelectTab = { tab ->
-                    inlineActionState.dismiss()
-                    onSelectTab(tab)
-                },
-            )
+            if (!useFloatingNavPill) {
+                EInkBottomTabBar(
+                    tabs = tabs,
+                    selectedKey = selectedTab,
+                    onSelectTab = { tab ->
+                        inlineActionState.dismiss()
+                        onSelectTab(tab)
+                    },
+                    viewportWidthDp = viewportWidth,
+                )
+            }
         }
     }
 }

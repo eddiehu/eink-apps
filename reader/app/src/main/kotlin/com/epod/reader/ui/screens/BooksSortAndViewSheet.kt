@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -24,7 +27,9 @@ import com.epod.eink.ui.components.EInkDropdownSettingRow
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingRow
+import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwitchSettingRow
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -51,17 +56,41 @@ internal fun BooksSortAndViewSheet(
         BackHandler(enabled = true, onBack = onDismiss)
     }
 
+    val sheetShape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
+    val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
+    val shadowTint = colors.shadowTint()
+    val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+        Modifier.shadow(
+            elevation = style.overlayShadowElevation,
+            shape = sheetShape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
     val sheetColumn: @Composable (Modifier) -> Unit = { colMod ->
         Column(
             modifier = colMod
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .background(colors.surface)
+                .then(sheetShadowModifier)
+                .background(sheetBg, sheetShape)
+                .eInkTopEdgeHighlight(
+                    color = colors.edgeHighlight,
+                    enabled = style.isTonal,
+                    horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+                )
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },
         ) {
-            EInkDivider(thickness = style.barDividerWidth)
+            if (style.isTonal) {
+                EInkSheetHandle()
+            } else {
+                EInkDivider(thickness = style.barDividerWidth)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

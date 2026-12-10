@@ -248,6 +248,9 @@ class NightModeSettingTest {
         assertEquals(2.dp, strict.barDividerWidth)
         assertEquals(1.5.dp, strict.trackBorderWidth)
         assertEquals(2.dp, strict.dropdownHaloWidth)
+        assertEquals(0.dp, strict.barShadowElevation)
+        assertEquals(0.dp, strict.buttonShadowElevation)
+        assertEquals(0.dp, strict.overlayShadowElevation)
         assertEquals(0.dp, strict.dropdownShadowElevation)
         assertFalse(strict.useNativeCursorBlink)
         assertFalse(strict.usePressIndication)
@@ -258,13 +261,49 @@ class NightModeSettingTest {
         assertTrue(tonal.isTonal)
         assertEquals(1.dp, tonal.controlBorderWidth)
         assertEquals(1.dp, tonal.subtleBorderWidth)
-        assertEquals(1.dp, tonal.barDividerWidth)
+        assertEquals(0.5.dp, tonal.barDividerWidth)
         assertEquals(0.dp, tonal.trackBorderWidth)
         assertEquals(0.dp, tonal.dropdownHaloWidth)
-        assertEquals(6.dp, tonal.dropdownShadowElevation)
+        assertEquals(4.dp, tonal.barShadowElevation)
+        assertEquals(2.dp, tonal.buttonShadowElevation)
+        assertEquals(10.dp, tonal.overlayShadowElevation)
+        assertEquals(10.dp, tonal.dropdownShadowElevation)
         assertTrue(tonal.useNativeCursorBlink)
         assertTrue(tonal.usePressIndication)
         assertTrue(tonal.useOverscroll)
+    }
+
+    @Test
+    fun `shadowTint uses black alpha 0_48 in day palettes and 0_85 in night palettes`() {
+        val light = LightColorTheme.SEPIA.colors
+        assertEquals(Color.Black.copy(alpha = 0.48f), light.shadowTint())
+        assertEquals(light.shadowTint(), resolveEInkShadowTint(light))
+
+        val dark = DarkColorTheme.NAVY.colors
+        assertEquals(Color.Black.copy(alpha = 0.85f), dark.shadowTint())
+        assertEquals(dark.shadowTint(), resolveEInkShadowTint(dark))
+    }
+
+    @Test
+    fun `EInkColors exposes surfaceElevated and edgeHighlight tokens for all palettes`() {
+        assertEquals(DayEInkColors.surface, DayEInkColors.surfaceElevated)
+        assertEquals(Color.Transparent, DayEInkColors.edgeHighlight)
+        assertEquals(NightEInkColors.surface, NightEInkColors.surfaceElevated)
+        assertEquals(Color.Transparent, NightEInkColors.edgeHighlight)
+
+        assertEquals(Color(0xFFFFFFFF), LightColorTheme.WHITE.colors.surfaceElevated)
+        assertEquals(Color(0xB3FFFFFF), LightColorTheme.WHITE.colors.edgeHighlight)
+        assertEquals(Color(0xFFFAFAF8), LightColorTheme.LIGHT_GRAY.colors.surfaceElevated)
+        assertEquals(Color(0x8CFFFFFF), LightColorTheme.LIGHT_GRAY.colors.edgeHighlight)
+        assertEquals(Color(0xFFFFFDF5), LightColorTheme.SEPIA.colors.surfaceElevated)
+        assertEquals(Color(0x99FFFFFF), LightColorTheme.SEPIA.colors.edgeHighlight)
+
+        assertEquals(Color(0xFF1C1C20), DarkColorTheme.BLACK.colors.surfaceElevated)
+        assertEquals(Color(0x1AFFFFFF), DarkColorTheme.BLACK.colors.edgeHighlight)
+        assertEquals(Color(0xFF2B2B30), DarkColorTheme.DARK_GRAY.colors.surfaceElevated)
+        assertEquals(Color(0x1AFFFFFF), DarkColorTheme.DARK_GRAY.colors.edgeHighlight)
+        assertEquals(Color(0xFF22314D), DarkColorTheme.NAVY.colors.surfaceElevated)
+        assertEquals(Color(0x1CDDE5F2), DarkColorTheme.NAVY.colors.edgeHighlight)
     }
 
     @Test
@@ -355,13 +394,36 @@ class NightModeSettingTest {
         assertEquals(whiteColors.onDanger, tonalDestructive.foreground)
         assertEquals(whiteColors.danger, tonalDestructive.border)
 
+        val strictOutlinedDestructive = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = false,
+            enabled = true,
+            tone = EInkButtonTone.DESTRUCTIVE,
+            isTonal = false,
+        )
+        assertEquals(Color.Transparent, strictOutlinedDestructive.background)
+        assertEquals(whiteColors.danger, strictOutlinedDestructive.foreground)
+        assertEquals(whiteColors.danger, strictOutlinedDestructive.border)
+
+        val tonalOutlinedPrimary = resolveEInkButtonVisuals(
+            colors = whiteColors,
+            filled = false,
+            enabled = true,
+            tone = EInkButtonTone.PRIMARY,
+            isTonal = true,
+        )
+        assertEquals(whiteColors.surfaceElevated, tonalOutlinedPrimary.background)
+        assertEquals(whiteColors.ink, tonalOutlinedPrimary.foreground)
+        assertEquals(whiteColors.border, tonalOutlinedPrimary.border)
+
         val tonalOutlinedDestructive = resolveEInkButtonVisuals(
             colors = whiteColors,
             filled = false,
             enabled = true,
             tone = EInkButtonTone.DESTRUCTIVE,
+            isTonal = true,
         )
-        assertEquals(Color.Transparent, tonalOutlinedDestructive.background)
+        assertEquals(whiteColors.surfaceElevated, tonalOutlinedDestructive.background)
         assertEquals(whiteColors.danger, tonalOutlinedDestructive.foreground)
         assertEquals(whiteColors.danger, tonalOutlinedDestructive.border)
 
@@ -370,6 +432,7 @@ class NightModeSettingTest {
             filled = true,
             enabled = false,
             tone = EInkButtonTone.PRIMARY,
+            isTonal = true,
         )
         assertEquals(Color.Transparent, tonalDisabled.background)
         assertEquals(whiteColors.inkDisabled, tonalDisabled.foreground)
