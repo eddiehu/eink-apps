@@ -3,6 +3,8 @@ package com.epod.podcasts.ui
 import android.app.Application
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -129,6 +131,7 @@ class NowPlayingScreenTest {
         }
 
         composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Player").assertIsDisplayed().assertIsEnabled()
         composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("-15s").assertIsDisplayed().performClick()
         composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
@@ -162,6 +165,7 @@ class NowPlayingScreenTest {
         }
 
         composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Player").assertIsDisplayed().assertIsEnabled()
         composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("-15s").assertIsDisplayed().performClick()
         composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
@@ -188,11 +192,29 @@ class NowPlayingScreenTest {
             )
         }
 
-        composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed().assertIsNotEnabled().performClick()
+        composeRule.onNodeWithText("Player").assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.onNodeWithText("Details").assertIsDisplayed().assertIsNotEnabled().performClick()
 
         assertEquals(0, chaptersClicks)
         assertEquals(0, detailsClicks)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h860dp-xhdpi")
+    fun wideScreen_showBottomPagerFooterFalse_omitsInlinePagerPill() {
+        composeRule.setContent {
+            SampleWideNowPlaying(
+                hasEpisode = true,
+                showBottomPagerFooter = false,
+            )
+        }
+
+        composeRule.onNodeWithText("Chapters").assertDoesNotExist()
+        composeRule.onNodeWithText("Player").assertDoesNotExist()
+        composeRule.onNodeWithText("Details").assertDoesNotExist()
+        composeRule.onNodeWithText("-15s").assertIsDisplayed()
+        composeRule.onNodeWithText("+30s").assertIsDisplayed()
     }
 
     @Test
@@ -203,6 +225,7 @@ class NowPlayingScreenTest {
         }
 
         composeRule.onNodeWithText("Chapters").assertDoesNotExist()
+        composeRule.onNodeWithText("Player").assertDoesNotExist()
         composeRule.onNodeWithText("Details").assertDoesNotExist()
         composeRule.onNodeWithText("-15s").assertIsDisplayed()
         composeRule.onNodeWithText("+30s").assertIsDisplayed()
@@ -211,6 +234,7 @@ class NowPlayingScreenTest {
     @Composable
     private fun SampleWideNowPlaying(
         hasEpisode: Boolean,
+        showBottomPagerFooter: Boolean = true,
         onOpenChapters: () -> Unit = {},
         onOpenDescription: () -> Unit = {},
         onSkipBack15s: () -> Unit = {},
@@ -256,6 +280,7 @@ class NowPlayingScreenTest {
                 onMarkPlayedClicked = {},
                 onConfirmMarkPlayed = {},
                 onCancelMarkPlayed = {},
+                showBottomPagerFooter = showBottomPagerFooter,
             )
         }
     }

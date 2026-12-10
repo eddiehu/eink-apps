@@ -1122,4 +1122,156 @@ class PodcastPlayerSheetTest {
         assertEquals(AppRoute.Queue, route)
         composeRule.onNodeWithText("Up Next Episode 1").assertIsDisplayed()
     }
+
+    @Test
+    @Config(qualifiers = "w412dp-h860dp-xhdpi")
+    fun `wide sheet pins PlayerSheetPagerPill below HorizontalPager and routes clicks across panes`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        var chaptersClicks = 0
+        var playerClicks = 0
+        var detailsClicks = 0
+        val queue = sampleQueue()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = true, nonEInkMode = true) {
+                PodcastPlayerSheetHost(
+                    route = route,
+                    playbackState = samplePlaybackState(),
+                    nowPlayingEpisode = queue.first(),
+                    notesState = sampleNotes(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onExpandToNowPlaying = {
+                        playerClicks++
+                        route = AppRoute.NowPlaying
+                    },
+                    onCollapseToQueue = { route = AppRoute.Queue },
+                    onOpenChapters = {
+                        chaptersClicks++
+                        route = AppRoute.Chapters("ep-0")
+                    },
+                    onOpenDescription = {
+                        detailsClicks++
+                        route = AppRoute.Description("ep-0")
+                    },
+                    onPreloadNotesAndChapters = {},
+                    onResetTopBarMode = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                ) { miniPlayerDragModifier ->
+                    QueueScreen(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        nonEInkMode = true,
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                        onTogglePlayPause = {},
+                        pinnedBarModifier = miniPlayerDragModifier,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val initialPillBounds = composeRule.onNodeWithContentDescription("Open Player").getUnclippedBoundsInRoot()
+        composeRule.onNodeWithContentDescription("Open Chapters").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, chaptersClicks)
+        assertTrue(route is AppRoute.Chapters)
+        assertEquals(
+            initialPillBounds,
+            composeRule.onNodeWithContentDescription("Open Player").getUnclippedBoundsInRoot(),
+        )
+
+        composeRule.onNodeWithContentDescription("Open Details").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, detailsClicks)
+        assertTrue(route is AppRoute.Description)
+        assertEquals(
+            initialPillBounds,
+            composeRule.onNodeWithContentDescription("Open Player").getUnclippedBoundsInRoot(),
+        )
+
+        composeRule.onNodeWithContentDescription("Open Player").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, playerClicks)
+        assertEquals(AppRoute.NowPlaying, route)
+        assertEquals(
+            initialPillBounds,
+            composeRule.onNodeWithContentDescription("Open Player").getUnclippedBoundsInRoot(),
+        )
+    }
+
+    @Test
+    fun `kompakt sheet hides pinned PlayerSheetPagerPill`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        val queue = sampleQueue()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                PodcastPlayerSheetHost(
+                    route = route,
+                    playbackState = samplePlaybackState(),
+                    nowPlayingEpisode = queue.first(),
+                    notesState = sampleNotes(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onExpandToNowPlaying = { route = AppRoute.NowPlaying },
+                    onCollapseToQueue = { route = AppRoute.Queue },
+                    onOpenChapters = { route = AppRoute.Chapters("ep-0") },
+                    onOpenDescription = { route = AppRoute.Description("ep-0") },
+                    onPreloadNotesAndChapters = {},
+                    onResetTopBarMode = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                ) { miniPlayerDragModifier ->
+                    QueueScreen(
+                        queue = queue,
+                        nowPlayingTitle = queue.first().title,
+                        isPlaying = false,
+                        nonEInkMode = true,
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                        onTogglePlayPause = {},
+                        pinnedBarModifier = miniPlayerDragModifier,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Open Chapters").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Player").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Details").assertDoesNotExist()
+        composeRule.onNodeWithText("-15s").assertIsDisplayed()
+    }
 }

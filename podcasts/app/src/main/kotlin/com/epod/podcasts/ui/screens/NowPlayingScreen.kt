@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,7 +34,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
@@ -104,6 +108,7 @@ fun NowPlayingScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
     enableDiscreteSwipes: Boolean = !LocalEInkAnimationsEnabled.current,
     onSeekInteractionChanged: ((Boolean) -> Unit)? = null,
+    showBottomPagerFooter: Boolean = true,
 ) {
     val colors = EInkTheme.colors
 
@@ -295,6 +300,7 @@ fun NowPlayingScreen(
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipForward30s = onSkipForward30s,
                     enableDiscreteSwipes = enableDiscreteSwipes,
+                    showBottomPagerFooter = showBottomPagerFooter,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -386,6 +392,7 @@ private fun ExpandedNowPlayingBody(
     onTogglePlayPause: () -> Unit,
     onSkipForward30s: () -> Unit,
     enableDiscreteSwipes: Boolean,
+    showBottomPagerFooter: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Layout(
@@ -439,15 +446,20 @@ private fun ExpandedNowPlayingBody(
                 onSkipForward30s = onSkipForward30s,
             )
 
-            // Child 3: Bottom Pager Footer
-            NowPlayingPagerFooter(
-                hasEpisode = hasEpisode,
-                onOpenChapters = onOpenChapters,
-                onOpenDescription = onOpenDescription,
-                modifier = Modifier
-                    .padding(horizontal = expandedOuterPadDp)
-                    .widthIn(max = 520.dp),
-            )
+            // Child 3: Optional Bottom Pager Footer (omitted when PodcastPlayerSheet pins PlayerSheetPagerPill below HorizontalPager)
+            if (showBottomPagerFooter) {
+                PlayerSheetPagerPill(
+                    selectedPage = PLAYER_PAGE_NOW_PLAYING,
+                    hasEpisode = hasEpisode,
+                    onSelectChapters = onOpenChapters,
+                    onSelectPlayer = {},
+                    onSelectDetails = onOpenDescription,
+                    bottomPaddingDp = metrics.bottomFooterPaddingDp.dp,
+                    modifier = Modifier
+                        .padding(horizontal = expandedOuterPadDp)
+                        .widthIn(max = 520.dp),
+                )
+            }
         },
     ) { measurables, constraints ->
         val totalW = constraints.maxWidth
@@ -456,12 +468,11 @@ private fun ExpandedNowPlayingBody(
 
         val seekPlaceable = measurables[1].measure(childConstraints)
         val transportPlaceable = measurables[2].measure(childConstraints)
-        val footerPlaceable = measurables[3].measure(childConstraints)
+        val footerPlaceable = measurables.getOrNull(3)?.measure(childConstraints)
 
         val seekToTransportGapPx = metrics.seekToTransportGapDp.dp.roundToPx()
-        val bottomFooterPadPx = metrics.bottomFooterPaddingDp.dp.roundToPx()
         val controlsH = seekPlaceable.height + seekToTransportGapPx + transportPlaceable.height
-        val footerH = footerPlaceable.height + bottomFooterPadPx
+        val footerH = footerPlaceable?.height ?: 0
         val minSlackPx = minOf(36.dp.roundToPx(), (availableBodyH - controlsH - footerH).coerceAtLeast(0) / 4)
         val maxArtMetaH = (availableBodyH - controlsH - footerH - minSlackPx).coerceAtLeast(0)
 
@@ -483,7 +494,7 @@ private fun ExpandedNowPlayingBody(
             artMetaPlaceable.placeRelative(0, artMetaY)
             seekPlaceable.placeRelative((totalW - seekPlaceable.width) / 2, seekY)
             transportPlaceable.placeRelative((totalW - transportPlaceable.width) / 2, transportY)
-            footerPlaceable.placeRelative((totalW - footerPlaceable.width) / 2, footerY)
+            footerPlaceable?.placeRelative((totalW - footerPlaceable.width) / 2, footerY)
         }
     }
 }
@@ -1222,111 +1233,161 @@ private fun PlayPauseTransportButton(
 }
 
 @Composable
-private fun NowPlayingPagerFooter(
+internal fun PlayerSheetPagerPill(
+    selectedPage: Int,
     hasEpisode: Boolean,
-    onOpenChapters: () -> Unit,
-    onOpenDescription: () -> Unit,
+    onSelectChapters: () -> Unit,
+    onSelectPlayer: () -> Unit,
+    onSelectDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    activePositionProvider: (() -> Float)? = null,
+    bottomPaddingDp: Dp = 14.dp,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val labelColor = if (hasEpisode) colors.inkSecondary else colors.inkDisabled
-    val footerStyle = EInkTypography.caption.copy(
-        color = labelColor,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    )
+    val pillShape = RoundedCornerShape(50)
+    val pillBackground = if (style.isTonal) colors.surface else colors.background
+    val pillBorder = if (style.isTonal) colors.border.copy(alpha = 0.65f) else colors.border
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp),
+            .padding(top = 6.dp, bottom = bottomPaddingDp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .defaultMinSize(minHeight = 32.dp)
-                .eInkClickable(
+                .width(264.dp)
+                .widthIn(min = 248.dp, max = 276.dp)
+                .height(38.dp)
+                .clip(pillShape)
+                .background(pillBackground, pillShape)
+                .border(1.dp, pillBorder, pillShape)
+                .drawBehind {
+                    val trackPadPx = 4.dp.toPx()
+                    val innerWidth = (size.width - 2f * trackPadPx).coerceAtLeast(0f)
+                    val segmentWidth = innerWidth / 3f
+                    val capsuleHeight = (size.height - 2f * trackPadPx).coerceAtLeast(0f)
+                    if (segmentWidth > 0f && capsuleHeight > 0f) {
+                        val activePos = (activePositionProvider?.invoke() ?: selectedPage.toFloat()).coerceIn(0f, 2f)
+                        val capsuleLeft = trackPadPx + activePos * segmentWidth
+                        val cornerRadius = CornerRadius(capsuleHeight / 2f, capsuleHeight / 2f)
+                        if (style.isTonal) {
+                            drawRoundRect(
+                                color = colors.accent.copy(alpha = 0.20f),
+                                topLeft = Offset(capsuleLeft, trackPadPx),
+                                size = Size(segmentWidth, capsuleHeight),
+                                cornerRadius = cornerRadius,
+                            )
+                            val strokeWidthPx = 1.dp.toPx()
+                            val halfStroke = strokeWidthPx / 2f
+                            drawRoundRect(
+                                color = colors.accent.copy(alpha = 0.40f),
+                                topLeft = Offset(capsuleLeft + halfStroke, trackPadPx + halfStroke),
+                                size = Size(
+                                    (segmentWidth - strokeWidthPx).coerceAtLeast(0f),
+                                    (capsuleHeight - strokeWidthPx).coerceAtLeast(0f),
+                                ),
+                                cornerRadius = CornerRadius(
+                                    (capsuleHeight / 2f - halfStroke).coerceAtLeast(0f),
+                                    (capsuleHeight / 2f - halfStroke).coerceAtLeast(0f),
+                                ),
+                                style = Stroke(width = strokeWidthPx),
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = colors.ink,
+                                topLeft = Offset(capsuleLeft, trackPadPx),
+                                size = Size(segmentWidth, capsuleHeight),
+                                cornerRadius = cornerRadius,
+                            )
+                        }
+                    }
+                },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PagerPillSegment(
+                    label = "Chapters",
+                    isSelected = selectedPage == PLAYER_PAGE_CHAPTERS,
                     enabled = hasEpisode,
                     contentDescription = "Open Chapters",
-                    onClick = onOpenChapters,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ChevronGlyph(
-                color = labelColor,
-                directionLeft = true,
-                modifier = Modifier.size(10.dp),
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            BasicText(
-                text = "Chapters",
-                style = footerStyle,
-                maxLines = 1,
-            )
-        }
-
-        Canvas(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(width = 28.dp, height = 8.dp),
-        ) {
-            val centerY = size.height / 2f
-            val sideRadius = 2.5.dp.toPx()
-            val centerRadius = 3.dp.toPx()
-            val leftCenterX = sideRadius
-            val rightCenterX = size.width - sideRadius
-            val midCenterX = size.width / 2f
-
-            if (style.isTonal) {
-                val inactiveColor = colors.inkSecondary.copy(alpha = 0.4f)
-                drawCircle(color = inactiveColor, radius = sideRadius, center = Offset(leftCenterX, centerY))
-                drawCircle(color = inactiveColor, radius = sideRadius, center = Offset(rightCenterX, centerY))
-            } else {
-                val strokeWidth = 1.dp.toPx()
-                val strokeRadius = (sideRadius - strokeWidth / 2f).coerceAtLeast(0.5f)
-                drawCircle(
-                    color = colors.ink,
-                    radius = strokeRadius,
-                    center = Offset(leftCenterX, centerY),
-                    style = Stroke(width = strokeWidth),
+                    onClick = onSelectChapters,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
-                drawCircle(
-                    color = colors.ink,
-                    radius = strokeRadius,
-                    center = Offset(rightCenterX, centerY),
-                    style = Stroke(width = strokeWidth),
+                PagerPillSegment(
+                    label = "Player",
+                    isSelected = selectedPage == PLAYER_PAGE_NOW_PLAYING,
+                    enabled = true,
+                    contentDescription = "Open Player",
+                    onClick = onSelectPlayer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
-            }
-            drawCircle(
-                color = if (style.isTonal) colors.accent else colors.ink,
-                radius = centerRadius,
-                center = Offset(midCenterX, centerY),
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .defaultMinSize(minHeight = 32.dp)
-                .eInkClickable(
+                PagerPillSegment(
+                    label = "Details",
+                    isSelected = selectedPage == PLAYER_PAGE_DESCRIPTION,
                     enabled = hasEpisode,
                     contentDescription = "Open Details",
-                    onClick = onOpenDescription,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BasicText(
-                text = "Details",
-                style = footerStyle,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            ChevronGlyph(
-                color = labelColor,
-                directionLeft = false,
-                modifier = Modifier.size(10.dp),
-            )
+                    onClick = onSelectDetails,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun PagerPillSegment(
+    label: String,
+    isSelected: Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val textColor = when {
+        !enabled -> colors.inkDisabled
+        isSelected && style.isTonal -> colors.ink
+        isSelected -> colors.background
+        style.isTonal -> colors.inkSecondary
+        else -> colors.ink
+    }
+    val fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+    val textStyle = EInkTypography.caption.copy(
+        color = textColor,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = fontWeight,
+    )
+
+    Box(
+        modifier = modifier
+            .eInkClickable(
+                enabled = enabled,
+                contentDescription = contentDescription,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = label,
+            style = textStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

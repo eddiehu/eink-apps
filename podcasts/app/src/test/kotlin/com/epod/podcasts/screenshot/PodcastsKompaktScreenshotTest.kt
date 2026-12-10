@@ -4,7 +4,14 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -37,8 +44,11 @@ import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.LoginScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
+import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
+import com.epod.podcasts.ui.screens.PlayerSheetPagerPill
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
+import com.epod.podcasts.ui.screens.computeNowPlayingLayoutMetrics
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.time.Instant
 import java.util.Locale
@@ -799,38 +809,62 @@ class PodcastsKompaktScreenshotTest {
                 nonEInkMode = true,
                 darkColorTheme = DarkColorTheme.NAVY,
             ) {
-                NowPlayingScreen(
-                    playbackState = PlaybackState(
-                        episodeUuid = "ep-wide-1",
-                        podcastUuid = "pod-waveform",
-                        podcastTitle = "WAVEFORM: THE MKBHD PODCAST",
-                        episodeTitle = "Cybertruck Ending Production Next Year!",
-                        isPlaying = true,
-                        isBuffering = false,
-                        positionMs = (58 * 60 + 13) * 1000L,
-                        durationMs = ((58 + 43) * 60 + 50) * 1000L,
-                        playbackSpeed = 2.0f,
-                    ),
-                    nowPlayingEpisode = null,
-                    chapters = emptyList(),
-                    playbackSpeed = 2.0f,
-                    topBarMode = NowPlayingTopBarMode.Default,
-                    artworkBitmap = artwork,
-                    onOpenQueue = {},
-                    onOpenChapters = {},
-                    onOpenDescription = {},
-                    onTogglePlayPause = {},
-                    onSkipBack15s = {},
-                    onSkipForward30s = {},
-                    onPreviousChapter = {},
-                    onNextChapter = {},
-                    onSeekTo = {},
-                    onSpeedButtonClicked = {},
-                    onSpeedSelected = {},
-                    onMarkPlayedClicked = {},
-                    onConfirmMarkPlayed = {},
-                    onCancelMarkPlayed = {},
-                )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(EInkTheme.colors.background),
+                ) {
+                    val metrics = computeNowPlayingLayoutMetrics(
+                        viewportWidthDp = maxWidth.value,
+                        viewportHeightDp = maxHeight.value,
+                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        NowPlayingScreen(
+                            playbackState = PlaybackState(
+                                episodeUuid = "ep-wide-1",
+                                podcastUuid = "pod-waveform",
+                                podcastTitle = "WAVEFORM: THE MKBHD PODCAST",
+                                episodeTitle = "Cybertruck Ending Production Next Year!",
+                                isPlaying = true,
+                                isBuffering = false,
+                                positionMs = (58 * 60 + 13) * 1000L,
+                                durationMs = ((58 + 43) * 60 + 50) * 1000L,
+                                playbackSpeed = 2.0f,
+                            ),
+                            nowPlayingEpisode = null,
+                            chapters = emptyList(),
+                            playbackSpeed = 2.0f,
+                            topBarMode = NowPlayingTopBarMode.Default,
+                            artworkBitmap = artwork,
+                            onOpenQueue = {},
+                            onOpenChapters = {},
+                            onOpenDescription = {},
+                            onTogglePlayPause = {},
+                            onSkipBack15s = {},
+                            onSkipForward30s = {},
+                            onPreviousChapter = {},
+                            onNextChapter = {},
+                            onSeekTo = {},
+                            onSpeedButtonClicked = {},
+                            onSpeedSelected = {},
+                            onMarkPlayedClicked = {},
+                            onConfirmMarkPlayed = {},
+                            onCancelMarkPlayed = {},
+                            showBottomPagerFooter = false,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        )
+                        PlayerSheetPagerPill(
+                            selectedPage = PLAYER_PAGE_NOW_PLAYING,
+                            hasEpisode = true,
+                            onSelectChapters = {},
+                            onSelectPlayer = {},
+                            onSelectDetails = {},
+                            bottomPaddingDp = metrics.bottomFooterPaddingDp.dp,
+                        )
+                    }
+                }
             }
         }
         composeRule.waitForIdle()

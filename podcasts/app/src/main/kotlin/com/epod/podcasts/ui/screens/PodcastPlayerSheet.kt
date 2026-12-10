@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -490,7 +491,7 @@ fun PodcastPlayerSheetHost(
             )
 
             // Sliding player sheet with 3-pane HorizontalPager.
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(sheetCollapseDragModifier)
@@ -500,95 +501,120 @@ fun PodcastPlayerSheetHost(
                     }
                     .background(colors.background),
             ) {
-                CompositionLocalProvider(LocalEInkRouteActive provides (parentRouteActive && isExpandedRoute)) {
-                    val matchingNotes = notesState.takeIf {
-                        activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid
-                    }
-                    val activeChapters = matchingNotes?.chapters.orEmpty()
-                    val activeChapterIndex = ChapterExtractor.activeChapterIndexAt(
-                        activeChapters,
-                        playbackState.positionMs,
+                val metrics = remember(maxWidth, maxHeight) {
+                    computeNowPlayingLayoutMetrics(
+                        viewportWidthDp = maxWidth.value,
+                        viewportHeightDp = maxHeight.value,
                     )
-                    val descriptionNotesState = matchingNotes ?: NotesChaptersUiState(
-                        episodeUuid = activeEpisodeUuid,
-                        isLoading = isLoggedIn && activeEpisodeUuid != null,
-                    )
-                    val fallbackPodcastTitle = playbackState.podcastTitle
-                        .ifBlank { nowPlayingEpisode?.podcastTitle.orEmpty() }
-                    val fallbackEpisodeTitle = playbackState.episodeTitle
-                        .ifBlank { nowPlayingEpisode?.title.orEmpty() }
+                }
+                val showPinnedPagerPill = !metrics.isCompact
 
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 1,
-                        userScrollEnabled = isPlayerPagerScrollEnabled(
-                            hasEpisode = hasEpisode,
-                            topBarMode = topBarMode,
-                            isSeekBarInteracting = isSeekBarInteracting,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) { page ->
-                        when (page) {
-                            PLAYER_PAGE_CHAPTERS -> {
-                                ChaptersScreen(
-                                    chapters = activeChapters,
-                                    episodeUuid = matchingNotes?.episodeUuid ?: activeEpisodeUuid,
-                                    isLoading = matchingNotes?.isLoading ?: false,
-                                    activeChapterIndex = activeChapterIndex,
-                                    onCollapseToQueue = triggerCollapse,
-                                    onSwipeToNowPlaying = onExpandToNowPlaying,
-                                    onChapterClick = onChapterOrTimestampClick,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    nonEInkMode = nonEInkMode,
-                                    enableDiscreteSwipes = false,
-                                )
-                            }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalEInkRouteActive provides (parentRouteActive && isExpandedRoute)) {
+                        val matchingNotes = notesState.takeIf {
+                            activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid
+                        }
+                        val activeChapters = matchingNotes?.chapters.orEmpty()
+                        val activeChapterIndex = ChapterExtractor.activeChapterIndexAt(
+                            activeChapters,
+                            playbackState.positionMs,
+                        )
+                        val descriptionNotesState = matchingNotes ?: NotesChaptersUiState(
+                            episodeUuid = activeEpisodeUuid,
+                            isLoading = isLoggedIn && activeEpisodeUuid != null,
+                        )
+                        val fallbackPodcastTitle = playbackState.podcastTitle
+                            .ifBlank { nowPlayingEpisode?.podcastTitle.orEmpty() }
+                        val fallbackEpisodeTitle = playbackState.episodeTitle
+                            .ifBlank { nowPlayingEpisode?.title.orEmpty() }
 
-                            PLAYER_PAGE_NOW_PLAYING -> {
-                                NowPlayingScreen(
-                                    playbackState = playbackState,
-                                    nowPlayingEpisode = nowPlayingEpisode,
-                                    chapters = activeChapters,
-                                    playbackSpeed = playbackSpeed,
-                                    topBarMode = topBarMode,
-                                    artworkBitmap = artworkBitmap,
-                                    onOpenQueue = triggerCollapse,
-                                    onOpenChapters = onOpenChapters,
-                                    onOpenDescription = onOpenDescription,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onSkipBack15s = onSkipBack15s,
-                                    onSkipForward30s = onSkipForward30s,
-                                    onPreviousChapter = onPreviousChapter,
-                                    onNextChapter = onNextChapter,
-                                    onSeekTo = onSeekTo,
-                                    onSpeedButtonClicked = onSpeedButtonClicked,
-                                    onSpeedSelected = onSpeedSelected,
-                                    onMarkPlayedClicked = onMarkPlayedClicked,
-                                    onConfirmMarkPlayed = onConfirmMarkPlayed,
-                                    onCancelMarkPlayed = onCancelMarkPlayed,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    enableDiscreteSwipes = false,
-                                    onSeekInteractionChanged = { interacting ->
-                                        isSeekBarInteracting = interacting
-                                    },
-                                )
-                            }
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = 1,
+                            userScrollEnabled = isPlayerPagerScrollEnabled(
+                                hasEpisode = hasEpisode,
+                                topBarMode = topBarMode,
+                                isSeekBarInteracting = isSeekBarInteracting,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) { page ->
+                            when (page) {
+                                PLAYER_PAGE_CHAPTERS -> {
+                                    ChaptersScreen(
+                                        chapters = activeChapters,
+                                        episodeUuid = matchingNotes?.episodeUuid ?: activeEpisodeUuid,
+                                        isLoading = matchingNotes?.isLoading ?: false,
+                                        activeChapterIndex = activeChapterIndex,
+                                        onCollapseToQueue = triggerCollapse,
+                                        onSwipeToNowPlaying = onExpandToNowPlaying,
+                                        onChapterClick = onChapterOrTimestampClick,
+                                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                        nonEInkMode = nonEInkMode,
+                                        enableDiscreteSwipes = false,
+                                    )
+                                }
 
-                            else -> {
-                                DescriptionScreen(
-                                    notesState = descriptionNotesState,
-                                    fallbackPodcastTitle = fallbackPodcastTitle,
-                                    fallbackEpisodeTitle = fallbackEpisodeTitle,
-                                    onCollapseToQueue = triggerCollapse,
-                                    onSwipeToNowPlaying = onExpandToNowPlaying,
-                                    onTimestampClick = onChapterOrTimestampClick,
-                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    nonEInkMode = nonEInkMode,
-                                    enableDiscreteSwipes = false,
-                                )
+                                PLAYER_PAGE_NOW_PLAYING -> {
+                                    NowPlayingScreen(
+                                        playbackState = playbackState,
+                                        nowPlayingEpisode = nowPlayingEpisode,
+                                        chapters = activeChapters,
+                                        playbackSpeed = playbackSpeed,
+                                        topBarMode = topBarMode,
+                                        artworkBitmap = artworkBitmap,
+                                        onOpenQueue = triggerCollapse,
+                                        onOpenChapters = onOpenChapters,
+                                        onOpenDescription = onOpenDescription,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onSkipBack15s = onSkipBack15s,
+                                        onSkipForward30s = onSkipForward30s,
+                                        onPreviousChapter = onPreviousChapter,
+                                        onNextChapter = onNextChapter,
+                                        onSeekTo = onSeekTo,
+                                        onSpeedButtonClicked = onSpeedButtonClicked,
+                                        onSpeedSelected = onSpeedSelected,
+                                        onMarkPlayedClicked = onMarkPlayedClicked,
+                                        onConfirmMarkPlayed = onConfirmMarkPlayed,
+                                        onCancelMarkPlayed = onCancelMarkPlayed,
+                                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                        enableDiscreteSwipes = false,
+                                        onSeekInteractionChanged = { interacting ->
+                                            isSeekBarInteracting = interacting
+                                        },
+                                        showBottomPagerFooter = !showPinnedPagerPill,
+                                    )
+                                }
+
+                                else -> {
+                                    DescriptionScreen(
+                                        notesState = descriptionNotesState,
+                                        fallbackPodcastTitle = fallbackPodcastTitle,
+                                        fallbackEpisodeTitle = fallbackEpisodeTitle,
+                                        onCollapseToQueue = triggerCollapse,
+                                        onSwipeToNowPlaying = onExpandToNowPlaying,
+                                        onTimestampClick = onChapterOrTimestampClick,
+                                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                        nonEInkMode = nonEInkMode,
+                                        enableDiscreteSwipes = false,
+                                    )
+                                }
                             }
+                        }
+
+                        if (showPinnedPagerPill) {
+                            PlayerSheetPagerPill(
+                                selectedPage = pagerState.currentPage,
+                                activePositionProvider = {
+                                    (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                                },
+                                hasEpisode = hasEpisode,
+                                onSelectChapters = { if (hasEpisode) onOpenChapters() },
+                                onSelectPlayer = onExpandToNowPlaying,
+                                onSelectDetails = { if (hasEpisode) onOpenDescription() },
+                                bottomPaddingDp = metrics.bottomFooterPaddingDp.dp,
+                            )
                         }
                     }
                 }
