@@ -290,7 +290,7 @@ object BookLibraryOrganizer {
     ): List<ReaderDocumentEntity> {
         val cleanKey = normalizeSeriesKey(seriesKey)
         if (cleanKey.isEmpty() || books.isEmpty()) return emptyList()
-        return sortSeriesBooks(books.filter { normalizeSeriesKey(it.seriesName) == cleanKey })
+        return sortSeriesBooks(books.filter { it.isBook && normalizeSeriesKey(it.seriesName) == cleanKey })
     }
 
     fun resolveContinueReadingBook(
@@ -312,12 +312,13 @@ object BookLibraryOrganizer {
         books: List<ReaderDocumentEntity>,
         stackSeries: Boolean,
     ): GroupedBooks {
+        val bookOnly = books.filter { it.isBook }
         if (!stackSeries) {
-            return GroupedBooks(standaloneBooks = books, seriesGroups = emptyList())
+            return GroupedBooks(standaloneBooks = bookOnly, seriesGroups = emptyList())
         }
         val standalone = ArrayList<ReaderDocumentEntity>()
         val bySeriesKey = LinkedHashMap<String, MutableList<ReaderDocumentEntity>>()
-        for (book in books) {
+        for (book in bookOnly) {
             val key = normalizeSeriesKey(book.seriesName)
             if (key.isEmpty()) {
                 standalone.add(book)

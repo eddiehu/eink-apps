@@ -46,7 +46,16 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookLibraryOrganizer
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -70,6 +79,7 @@ import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.BooksSixRowListPage
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPage
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
+import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.ReaderBottomStatusStrip
 import com.epod.reader.ui.screens.ReaderFootnoteBox
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
@@ -1735,6 +1745,142 @@ class ReaderUiInteractionTest {
         seriesBookCount = 3
         enableSeriesAction = false
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Series (3)").assertDoesNotExist()
+    }
+
+    @Test
+    fun `HomeScreen BookDetailsSheet View Series stays stable during Non-E-Ink exit without double-firing and hides inside opened series`() {
+        val acc = AccountRecord(
+            id = AccountId("readwise_books"),
+            provider = ProviderType.READWISE,
+            displayLabel = "Token",
+            credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
+        )
+        val expanse1 = ReaderDocumentEntity(
+            id = "exp_1",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Leviathan Wakes",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 1f,
+            readingProgress = 1f,
+        )
+        val expanse2 = ReaderDocumentEntity(
+            id = "exp_2",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        val expanse3 = ReaderDocumentEntity(
+            id = "exp_3",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Abaddon's Gate",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 3f,
+        )
+        val books = listOf(expanse1, expanse2, expanse3)
+        val organized = BookLibraryOrganizer.organizeWithShelfCounts(
+            books = books,
+            shelf = BookShelfFilter.ACTIVE,
+            sortOption = BookSortOption.RECENT_ACTIVITY,
+            pinReadingFirst = true,
+            stackSeries = true,
+            continueReadingBookId = expanse2.id,
+        )
+        var openedSeriesKey by mutableStateOf<String?>(null)
+        var selectedBookForDetails by mutableStateOf<ReaderDocumentEntity?>(expanse2)
+        var closeDetailsCount = 0
+        val openSeriesCalls = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    selectedTab = HomeTab.BOOKS,
+                    articleFilter = ArticleFilter.LATER,
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = books,
+                    organizedBooks = organized.items,
+                    continueReadingBook = expanse2,
+                    openedSeriesBooks = if (openedSeriesKey != null) books else emptyList(),
+                    openedSeriesKey = openedSeriesKey,
+                    bookShelfCounts = organized.shelfCounts,
+                    selectedBookForDetails = selectedBookForDetails,
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    nonEInkMode = true,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = AccountStoreSnapshot(
+                        legacyMigrationDone = true,
+                        accounts = listOf(acc),
+                        tabBindings = mapOf(TabSlot.BOOKS to acc.id),
+                    ),
+                    onSelectTab = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onOpenSeriesStack = { key ->
+                        openSeriesCalls += key
+                        openedSeriesKey = key
+                    },
+                    onCloseSeriesStack = { openedSeriesKey = null },
+                    onCloseBookDetails = {
+                        closeDetailsCount++
+                        selectedBookForDetails = null
+                    },
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Series (3)").assertIsDisplayed()
+
+        // Pause clock during 180ms Non-E-Ink exit animation to verify stability and no double-fire
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithText("View Series (3)").performClick()
+        composeRule.mainClock.advanceTimeBy(50L)
+        assertEquals(1, closeDetailsCount)
+        assertEquals(listOf("the expanse"), openSeriesCalls)
+        assertEquals("the expanse", openedSeriesKey)
+        composeRule.onNodeWithText("View Series (3)").assertExists()
+
+        // Second tap mid-exit must not double-fire
+        composeRule.onNodeWithText("View Series (3)").performClick()
+        composeRule.mainClock.advanceTimeBy(50L)
+        assertEquals(1, closeDetailsCount)
+        assertEquals(listOf("the expanse"), openSeriesCalls)
+
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Series (3)").assertDoesNotExist()
+
+        // Reopening BookDetailsSheet inside the opened series stack omits View Series (3)
+        selectedBookForDetails = expanse2
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Open Book").assertIsDisplayed()
         composeRule.onNodeWithText("View Series (3)").assertDoesNotExist()
     }
 }

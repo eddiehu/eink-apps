@@ -1292,12 +1292,17 @@ fun HomeScreen(
             )
         }
 
+        val activeDetailsBook = if (selectedTab == HomeTab.BOOKS) selectedBookForDetails else null
+        var detailsOpenedFromSeriesKey by remember { mutableStateOf(seriesNavKey) }
+        if (activeDetailsBook != null) {
+            detailsOpenedFromSeriesKey = seriesNavKey
+        }
         EInkAnimatedBottomSheet(
-            value = if (selectedTab == HomeTab.BOOKS) selectedBookForDetails else null,
+            value = activeDetailsBook,
             onDismiss = onCloseBookDetails,
         ) { detailsBook ->
             val detailsSeriesKey = BookLibraryOrganizer.normalizeSeriesKey(detailsBook.seriesName)
-            val detailsSeriesCount = if (detailsSeriesKey.isNotEmpty()) {
+            val detailsSeriesCount = if (detailsBook.isBook && detailsSeriesKey.isNotEmpty()) {
                 seriesCountsByKey[detailsSeriesKey] ?: 0
             } else {
                 0
@@ -1316,10 +1321,12 @@ fun HomeScreen(
                 onDismiss = onCloseBookDetails,
                 hostedInSheet = true,
                 seriesBookCount = detailsSeriesCount,
-                onOpenSeries = if (detailsSeriesCount >= 2 && seriesNavKey != detailsSeriesKey) {
+                onOpenSeries = if (detailsSeriesCount >= 2 && detailsOpenedFromSeriesKey != detailsSeriesKey) {
                     {
-                        onCloseBookDetails()
-                        onOpenSeriesStack(detailsSeriesKey)
+                        if (activeDetailsBook != null) {
+                            onCloseBookDetails()
+                            onOpenSeriesStack(detailsSeriesKey)
+                        }
                     }
                 } else {
                     null

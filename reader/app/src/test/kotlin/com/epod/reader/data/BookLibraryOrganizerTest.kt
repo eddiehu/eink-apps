@@ -426,6 +426,7 @@ class BookLibraryOrganizerTest {
 
         // 5. Shelf count & organizeWithShelfCounts invariant across all combinations
         val onlyBooks = books.filter { it.isBook }
+        val expectedSeriesCounts = BookLibraryOrganizer.computeSeriesCounts(onlyBooks)
         val testIds = listOf(null, "exp_1", "duo_1", "tri_1", "wtr_a", "fin_solo", "missing")
         for (id in testIds) {
             for (shelf in BookShelfFilter.entries) {
@@ -445,6 +446,20 @@ class BookLibraryOrganizerTest {
                             assertEquals(expectedCounts, result.shelfCounts)
                             assertEquals(expectedItems.map { it.stableKey }, result.items.map { it.stableKey })
                             assertEquals(result.shelfCounts.getValue(shelf), result.items.size)
+                            for (single in result.items.filterIsInstance<BookLibraryItem.SingleBook>()) {
+                                val expectedCount = if (single.seriesKey.isNotEmpty()) {
+                                    expectedSeriesCounts[single.seriesKey] ?: 0
+                                } else {
+                                    0
+                                }
+                                assertEquals(expectedCount, single.seriesTotalCount)
+                            }
+                            assertEquals(
+                                expectedItems.filterIsInstance<BookLibraryItem.SingleBook>()
+                                    .map { it.book.id to it.seriesTotalCount },
+                                result.items.filterIsInstance<BookLibraryItem.SingleBook>()
+                                    .map { it.book.id to it.seriesTotalCount },
+                            )
                         }
                     }
                 }
@@ -472,15 +487,20 @@ class BookLibraryOrganizerTest {
 
         val counts = BookLibraryOrganizer.computeSeriesCounts(docs)
         assertEquals(mapOf("the expanse" to 3, "one book series" to 1), counts)
+        assertEquals(
+            listOf("exp_1", "exp_2", "exp_3"),
+            BookLibraryOrganizer.expandSeries(docs, "the expanse").map { it.id },
+        )
 
         val organized = BookLibraryOrganizer.organizeWithShelfCounts(
-            books = docs.filter { it.isBook },
+            books = docs,
             shelf = BookShelfFilter.ACTIVE,
             sortOption = BookSortOption.TITLE,
             pinReadingFirst = false,
             stackSeries = true,
             continueReadingBookId = "exp_2",
         ).items
+        assertTrue(organized.none { it is BookLibraryItem.SingleBook && !it.book.isBook })
         val pinned = organized.first() as BookLibraryItem.SingleBook
         assertEquals("exp_2", pinned.book.id)
         assertEquals(3, pinned.seriesTotalCount)
