@@ -314,6 +314,7 @@ class AudioPlayerController internal constructor(
 
     private var exoPlayer: ExoPlayer? = null
     private var mediaPlayer: MediaPlayerAdapter? = null
+    private var audioFocusManager: PodcastAudioFocusManager? = null
     private var checkpointJob: Job? = null
     private var prepareJob: Job? = null
     private var artworkUpdateJob: Job? = null
@@ -469,7 +470,7 @@ class AudioPlayerController internal constructor(
 
         val created = ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setSeekBackIncrementMs(PlayerController.SKIP_BACK_INCREMENT_MS)
@@ -477,6 +478,8 @@ class AudioPlayerController internal constructor(
             .build()
 
         created.playbackParameters = PlaybackParameters(appPreferences.playbackSpeedFlow.value)
+        audioFocusManager?.release()
+        audioFocusManager = PodcastAudioFocusManager(ctx, created)
         exoPlayer = created
         if (mediaPlayer == null) {
             mediaPlayer = ExoPlayerAdapter(created).also { it.setListener(adapterListener) }
@@ -703,6 +706,7 @@ class AudioPlayerController internal constructor(
         appScope.launch(mainDispatcher) {
             playActionGeneration++
             pendingAutoPlay = false
+            audioFocusManager?.onExplicitPause()
             if (isLoggedInProvider()) {
                 syncCoordinator.recordLocalInteraction()
             }
@@ -1034,6 +1038,8 @@ class AudioPlayerController internal constructor(
         artworkUpdateJob?.cancel()
         artworkUpdateJob = null
         stopCheckpointLoop()
+        audioFocusManager?.release()
+        audioFocusManager = null
         mediaPlayer?.release()
         mediaPlayer = null
         exoPlayer = null
