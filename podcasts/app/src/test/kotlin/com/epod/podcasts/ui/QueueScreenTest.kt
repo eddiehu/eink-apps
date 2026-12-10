@@ -7,8 +7,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -606,5 +611,47 @@ class QueueScreenTest {
         composeRule.onNodeWithText("Feed").performClick()
         composeRule.waitForIdle()
         assertEquals(PodcastsHomeTab.FEED, selectedTab)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h800dp-hdpi")
+    fun `QueueScreen renders centered floating nav pill without Now Playing pill when queue is empty`() {
+        var selectedTab by mutableStateOf(PodcastsHomeTab.FEED)
+        val feed = sampleFeed(count = 2)
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = selectedTab,
+                    feedEpisodes = feed,
+                    nonEInkMode = true,
+                    onSelectTab = { selectedTab = it },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithContentDescription("Expand Now Playing").fetchSemanticsNodes().size)
+
+        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        val upNextBounds = composeRule.onNodeWithText("Up Next").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected centered floating pill at 640dp without Now Playing, feed.left=${feedBounds.left}, upNext.right=${upNextBounds.right}",
+            feedBounds.left > 140.dp && upNextBounds.right < 500.dp,
+        )
+
+        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
+        composeRule.onNodeWithText("Up Next").assert(isTabRole).performClick()
+        composeRule.waitForIdle()
+        assertEquals(PodcastsHomeTab.UP_NEXT, selectedTab)
     }
 }

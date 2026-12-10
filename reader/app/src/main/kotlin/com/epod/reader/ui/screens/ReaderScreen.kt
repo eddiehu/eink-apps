@@ -1372,6 +1372,7 @@ fun ReaderScreen(
                                         onSetPublisherStyles = onSetPublisherStyles,
                                         onResetPublisherStyles = onResetPublisherStyles,
                                         fontPickerMaxSheetHeight = maxSheetHeight,
+                                        hostedInSheet = true,
                                         onSwipeDismissAllowedChanged = { canSwipeDismissFormatting = it },
                                         modifier = Modifier.fillMaxWidth(),
                                     )

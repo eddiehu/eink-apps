@@ -393,6 +393,7 @@ fun EInkCompactFontPickerSheet(
     horizontalCutoutInset: Dp = 0.dp,
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
     maxSheetHeight: Dp? = null,
+    hostedInSheet: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -433,14 +434,18 @@ fun EInkCompactFontPickerSheet(
     } else {
         modifier.fillMaxWidth()
     }
-    val outerModifier = baseModifier
-        .then(sheetShadowModifier)
-        .background(sheetBg, sheetShape)
-        .eInkTopEdgeHighlight(
-            color = colors.edgeHighlight,
-            enabled = style.isTonal,
-            horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-        )
+    val outerModifier = if (hostedInSheet) {
+        baseModifier
+    } else {
+        baseModifier
+            .then(sheetShadowModifier)
+            .background(sheetBg, sheetShape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = style.isTonal,
+                horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+            )
+    }
 
     Column(
         modifier = outerModifier,

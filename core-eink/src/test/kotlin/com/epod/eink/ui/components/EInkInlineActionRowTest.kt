@@ -463,6 +463,38 @@ class EInkInlineActionRowTest {
     }
 
     @Test
+    @Config(qualifiers = "w640dp-h800dp-hdpi")
+    fun `EInkBottomTabBar floating pill stays unclipped and clickable at 140pct font scale`() {
+        val selectedKey = androidx.compose.runtime.mutableStateOf("feed")
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true, uiFontScalePercent = 140) {
+                EInkBottomTabBar(
+                    tabs = listOf(
+                        EInkBottomTabItem("feed", "Feed", icon = { c, m -> FeedGlyph(c, m) }),
+                        EInkBottomTabItem("later", "Later", icon = { c, m -> LaterBookmarkGlyph(c, m) }),
+                        EInkBottomTabItem("books", "Books", icon = { c, m -> BooksGlyph(c, m) }),
+                    ),
+                    selectedKey = selectedKey.value,
+                    onSelectTab = { selectedKey.value = it },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val booksNode = composeRule.onNodeWithText("Books")
+        booksNode.assertIsDisplayed().assert(isTabRole)
+        val booksBounds = booksNode.getUnclippedBoundsInRoot()
+        assertTrue("Expected unclipped touch height >= 44.dp at 140%, got ${booksBounds.bottom - booksBounds.top}", (booksBounds.bottom - booksBounds.top) >= 44.dp)
+
+        booksNode.performClick()
+        composeRule.waitForIdle()
+        assertEquals("books", selectedKey.value)
+        composeRule.onNodeWithText("Books").assertIsSelected()
+    }
+
+    @Test
     fun `disabled inline action and disabled row respect enabled flag while still dismissing active strips`() {
         var enabledActionCount = 0
         var disabledActionCount = 0

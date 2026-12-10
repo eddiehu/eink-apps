@@ -599,7 +599,7 @@ fun EInkSheetHandle(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp),
+            .padding(top = 8.dp, bottom = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -922,14 +922,16 @@ fun EInkBackButton(
 fun EInkTopBar(
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 10.dp,
+    backgroundColor: Color? = null,
+    showElevationShadow: Boolean = true,
     leftContent: @Composable RowScope.() -> Unit,
     rightContent: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val barBackground = if (style.isTonal) colors.surface else colors.background
+    val barBackground = backgroundColor ?: if (style.isTonal) colors.surface else colors.background
     val shadowTint = colors.shadowTint()
-    val shadowModifier = if (style.barShadowElevation > 0.dp) {
+    val shadowModifier = if (showElevationShadow && style.barShadowElevation > 0.dp) {
         Modifier
             .zIndex(1f)
             .shadow(
@@ -949,7 +951,7 @@ fun EInkTopBar(
             .eInkEdgeFadeShadowOverlay(
                 isTopEdge = false,
                 height = 5.dp,
-                enabled = style.isTonal,
+                enabled = showElevationShadow && style.isTonal,
                 isNightMode = colors.isNightMode,
             )
             .background(barBackground),

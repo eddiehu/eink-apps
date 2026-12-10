@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,7 @@ import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.LocalEInkRouteActive
+import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -105,6 +108,7 @@ fun FormattingSheet(
     onResetPublisherStyles: () -> Unit = {},
     fontPickerMaxSheetHeight: Dp? = null,
     modifier: Modifier = Modifier,
+    hostedInSheet: Boolean = false,
     onSwipeDismissAllowedChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
@@ -133,14 +137,24 @@ fun FormattingSheet(
         }
     }
 
+    val sheetShape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
     val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
-    Column(
-        modifier = modifier
+    val containerModifier = if (hostedInSheet) {
+        modifier.fillMaxWidth()
+    } else {
+        modifier
             .fillMaxWidth()
-            .background(sheetBg)
-            .pointerInput(Unit) {
-                detectTapGestures { /* Consume taps inside formatting sheet */ }
-            },
+            .background(sheetBg, sheetShape)
+            .eInkTopEdgeHighlight(
+                color = colors.edgeHighlight,
+                enabled = style.isTonal,
+                horizontalInset = if (style.isTonal) 14.dp else 0.dp,
+            )
+    }
+    Column(
+        modifier = containerModifier.pointerInput(Unit) {
+            detectTapGestures { /* Consume taps inside formatting sheet */ }
+        },
     ) {
         if (showFontPicker) {
             EInkCompactFontPickerSheet(
@@ -151,6 +165,7 @@ fun FormattingSheet(
                 horizontalCutoutInset = horizontalCutoutInset,
                 nonEInkMode = nonEInkMode,
                 maxSheetHeight = fontPickerMaxSheetHeight,
+                hostedInSheet = true,
                 onSelect = onSetReadingFontSelection,
                 onBack = { showFontPicker = false },
             )

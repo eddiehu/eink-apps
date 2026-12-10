@@ -5,8 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -20,6 +25,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -854,5 +860,104 @@ class HomeScreenInlineActionsTest {
         }
         composeRule.waitForIdle()
         assertFalse(showBooksSortSheet)
+    }
+
+    @Test
+    fun nonEInkMobileHomeScreen_rendersDockedBottomTabBarAndSwitchesTabs() {
+        var selectedTab by mutableStateOf(HomeTab.FEED)
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    selectedTab = selectedTab,
+                    feedFilter = FeedFilter.UNSEEN,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = sampleFeed(count = 2),
+                    feedSeenArticles = emptyList(),
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    nonEInkMode = true,
+                    onSelectTab = { selectedTab = it },
+                    onSelectFeedFilter = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val feedTabBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        assertTrue("Expected docked mobile bottom tab near left edge, got ${feedTabBounds.left}", feedTabBounds.left < 80.dp)
+        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
+        composeRule.onNodeWithText("Books").assert(isTabRole).performClick()
+        composeRule.waitForIdle()
+        assertEquals(HomeTab.BOOKS, selectedTab)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h800dp-hdpi")
+    fun nonEInkWideHomeScreen_rendersCenteredFloatingBottomNavPillAndSwitchesTabs() {
+        var selectedTab by mutableStateOf(HomeTab.FEED)
+        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                HomeScreen(
+                    selectedTab = selectedTab,
+                    feedFilter = FeedFilter.UNSEEN,
+                    articleFilter = ArticleFilter.LATER,
+                    feedUnseenArticles = sampleFeed(count = 2),
+                    feedSeenArticles = emptyList(),
+                    laterArticles = emptyList(),
+                    archiveArticles = emptyList(),
+                    books = emptyList(),
+                    laterPage = 0,
+                    archivePage = 0,
+                    booksPage = 0,
+                    activeDownloads = emptySet(),
+                    accountSnapshot = accountSnapshot,
+                    nonEInkMode = true,
+                    onSelectTab = { selectedTab = it },
+                    onSelectFeedFilter = {},
+                    onSelectArticleFilter = {},
+                    onLaterPageChange = {},
+                    onArchivePageChange = {},
+                    onBooksPageChange = {},
+                    onResetPageToZero = {},
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onOpenDocument = {},
+                    peekCachedCover = { null },
+                    loadCoverBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        val booksBounds = composeRule.onNodeWithText("Books").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected centered floating pill tabs inside 640dp viewport, feed.left=${feedBounds.left}, books.right=${booksBounds.right}",
+            feedBounds.left > 100.dp && booksBounds.right < 540.dp,
+        )
+        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
+        composeRule.onNodeWithText("Books").assert(isTabRole).performClick()
+        composeRule.waitForIdle()
+        assertEquals(HomeTab.BOOKS, selectedTab)
     }
 }

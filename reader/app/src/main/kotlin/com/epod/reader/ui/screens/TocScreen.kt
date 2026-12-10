@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
@@ -140,8 +141,11 @@ fun TocScreen(
                 EInkDivider(thickness = style.barDividerWidth)
             }
         }
+        val isTonalSheet = hostedInSheet && style.isTonal
         EInkTopBar(
             horizontalPadding = topBarHorizPadDp,
+            backgroundColor = if (isTonalSheet) Color.Transparent else null,
+            showElevationShadow = !isTonalSheet,
             leftContent = {
                 EInkBackButton(
                     label = formatTocHeaderTitle(toc.size),
