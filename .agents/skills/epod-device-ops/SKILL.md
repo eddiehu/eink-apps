@@ -36,8 +36,15 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 ./podcasts/scripts/publish-release.sh [--no-wait] [version]   # triggers release-podcasts.yml
 ```
 - Tag format: `reader-vN` / `podcasts-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
-- **CI Wait Gate**: `publish-release.sh` automatically checks `origin/main` for an in-progress app CI run (`reader-ci.yml` / `podcasts-ci.yml`) and waits for it to pass before triggering the release workflow (aborting if CI failed). `release-app-reusable.yml` also waits for any in-progress app CI on the target commit and falls back to `testDebugUnitTest` (not `testReleaseUnitTest`, which fails on debug-only Compose Robolectric manifests) when no CI run exists.
-- **Monitoring Releases**: When triggering and monitoring GitHub Actions release workflows, immediately reply to the user with the workflow run URL(s) as soon as they are available before waiting for completion.
+- **Pre-Release CI Gate (Prevent Failure Emails)**:
+  - Before dispatching, confirm the target app has unreleased changes since its latest `reader-v*` / `podcasts-v*` tag and verify its latest `main` CI run (`reader-ci.yml` / `podcasts-ci.yml`) is green.
+  - Never pass `--no-wait` unless the user explicitly asks to bypass CI. `epod-publish-release.sh` checks `main`'s tip SHA first and falls back to the latest `push` CI run on `branch=main` (covering path-filtered commits when unrelated changes sit on top); `release-app-reusable.yml` resolves the latest commit touching `<app_dir>`, `core-eink`, `core-common`, or `.github/workflows/<ci_workflow>` via `git log -n 1`, waits for in-progress CI, refuses to publish on `failure`/`timed_out`/`cancelled`, and falls back to `testDebugUnitTest` (never `testReleaseUnitTest`) only when no CI run exists for that commit.
+  - If an app's latest CI run on `main` is red, **do not dispatch the release**—diagnose and fix CI on a branch, merge/push to `main`, and let `publish-release.sh` wait for the new CI run to pass before dispatching. If you just pushed to `main`, wait briefly for GitHub Actions to register the new CI run before invoking `publish-release.sh`.
+- **Monitor to Completion & Auto-Fix Failures**:
+  - Immediately share the dispatched `release-<app>.yml` run URL(s) with the user as soon as they are returned.
+  - Always monitor every dispatched release workflow until it finishes via `gh run watch <run-id> --exit-status` (run asynchronously with `NotificationTimeoutSeconds`; do not stop at dispatch).
+  - On success, confirm the published release tag (`gh release list --limit 5`) and report the final version to the user.
+  - On failure, inspect `gh run view <run-id> --log-failed`, diagnose and fix the root cause on a branch, verify locally (`./scripts/verify.sh ...`), merge and push to `main`, wait for app CI to go green, and re-run `./<app>/scripts/publish-release.sh` + monitor the new release run until it succeeds.
 - Obtainium config: Source `https://github.com/eddiehu/epod` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
 
 ## 5. Troubleshooting
