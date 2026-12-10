@@ -1019,6 +1019,8 @@ internal fun ReaderPaginatedViewport(
     val isSpreadMode = metrics.dualPane
     val animationsEnabled = LocalEInkAnimationsEnabled.current
     val latestOnGoToPage by rememberUpdatedState(onGoToPage)
+    val latestOnPrevPage by rememberUpdatedState(onPrevPage)
+    val latestOnNextPage by rememberUpdatedState(onNextPage)
     val paints = rememberReaderDrawPaints(
         inkArgb = colors.ink.toArgb(),
         secondaryInkArgb = colors.inkSecondary.toArgb(),
@@ -1128,12 +1130,20 @@ internal fun ReaderPaginatedViewport(
             var lastSyncedSpread by remember { mutableIntStateOf(targetSpread) }
             var lastHandledJumpSeq by remember { mutableLongStateOf(readerJumpSeq) }
             var lastPaginatedDoc by remember { mutableStateOf(paginatedDocument) }
+            var suppressPagerReport by remember { mutableStateOf(false) }
 
             LaunchedEffect(pagerState) {
-                snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
+                snapshotFlow {
+                    Triple(
+                        suppressPagerReport,
+                        pagerState.settledPage,
+                        pagerState.isScrollInProgress,
+                    )
+                }
                     .distinctUntilChanged()
-                    .collect { (settledSpread, isScrolling) ->
+                    .collect { (suppressed, settledSpread, isScrolling) ->
                         if (
+                            !suppressed &&
                             !isScrolling &&
                             latestPaginatedDoc === lastPaginatedDoc &&
                             latestReaderJumpSeq == lastHandledJumpSeq &&
@@ -1160,18 +1170,27 @@ internal fun ReaderPaginatedViewport(
                     isScrollInProgress = pagerState.isScrollInProgress,
                     repaginated = repaginated,
                 )
-                lastHandledJumpSeq = readerJumpSeq
-                lastPaginatedDoc = paginatedDocument
                 when (action) {
                     PaginatedPagerSyncAction.SNAP_TO_TARGET -> {
-                        lastSyncedSpread = targetSpread
-                        pagerState.scrollToPage(targetSpread)
+                        suppressPagerReport = true
+                        try {
+                            lastHandledJumpSeq = readerJumpSeq
+                            lastPaginatedDoc = paginatedDocument
+                            lastSyncedSpread = targetSpread
+                            pagerState.scrollToPage(targetSpread)
+                        } finally {
+                            suppressPagerReport = false
+                        }
                     }
                     PaginatedPagerSyncAction.ANIMATE_TO_TARGET -> {
+                        lastHandledJumpSeq = readerJumpSeq
+                        lastPaginatedDoc = paginatedDocument
                         lastSyncedSpread = targetSpread
                         pagerState.animateScrollToPage(targetSpread)
                     }
                     PaginatedPagerSyncAction.NONE -> {
+                        lastHandledJumpSeq = readerJumpSeq
+                        lastPaginatedDoc = paginatedDocument
                         lastSyncedSpread = targetSpread
                     }
                 }
@@ -1204,6 +1223,11 @@ internal fun ReaderPaginatedViewport(
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(prevSpread)
                                     }
+                                } else if (!latestPaginatedDoc.isComplete &&
+                                    pagerState.settledPage <= 0 &&
+                                    (latestPaginatedDoc.pages.firstOrNull()?.startCharOffset ?: 0) > 0
+                                ) {
+                                    latestOnPrevPage()
                                 }
                             },
                             onTapNextPage = {
@@ -1213,6 +1237,11 @@ internal fun ReaderPaginatedViewport(
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(nextSpread)
                                     }
+                                } else if (!latestPaginatedDoc.isComplete &&
+                                    pagerState.settledPage >= maxSpread &&
+                                    latestPaginatedDoc.pages.lastOrNull()?.isFinalPage == false
+                                ) {
+                                    latestOnNextPage()
                                 }
                             },
                         ),

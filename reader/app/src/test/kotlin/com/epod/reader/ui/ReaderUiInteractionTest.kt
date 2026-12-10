@@ -60,13 +60,17 @@ import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ProvisionalBookPageEstimate
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -1882,5 +1886,212 @@ class ReaderUiInteractionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Open Book").assertIsDisplayed()
         composeRule.onNodeWithText("View Series (3)").assertDoesNotExist()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `continuousScroll incomplete book hides FinalPageInlineActionBar, uses char progress bar, and upgrades without spurious onScrollPageChanged`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
+        val book = ReaderDocumentEntity(
+            id = "cont_prog_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Continuous Progressive Book",
+        )
+        fun chapterBlocks(ch: Int): List<DocBlock> = listOf(
+            DocBlock.Heading(1, RichText.plain("Chapter $ch")),
+        ) + (1..10).map { p ->
+            DocBlock.Paragraph(
+                RichText.plain(
+                    "Chapter $ch paragraph $p has enough readable text to span multiple lines and fill continuous scroll pages cleanly.",
+                ),
+            )
+        }
+        val parsed = ParsedDocument.create(
+            docId = book.id,
+            title = book.title,
+            author = "Author",
+            blocks = chapterBlocks(1) +
+                listOf(DocBlock.PageBreak) +
+                chapterBlocks(2) +
+                listOf(DocBlock.PageBreak) +
+                chapterBlocks(3),
+        )
+        val ch2BlockIdx = parsed.blocks.indexOfFirst {
+            it is DocBlock.Heading && it.text.plainText == "Chapter 2"
+        }
+        val ch2StartOffset = parsed.globalCharOffset(ch2BlockIdx, 0)
+
+        var partialPaginated by mutableStateOf<PaginatedDocument?>(null)
+        var completePaginated by mutableStateOf<PaginatedDocument?>(null)
+        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var currentPage by mutableIntStateOf(0)
+        val scrollPageCalls = mutableListOf<Int>()
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = book,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(fontSizeSp = 18, lineHeightMultiplier = 1.4f),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
+                        if (completePaginated == null) {
+                            var capturedPartial: PaginatedDocument? = null
+                            val full = kotlinx.coroutines.runBlocking {
+                                engine.paginateProgressive(
+                                    doc = parsed,
+                                    viewportWidthPx = w,
+                                    viewportHeightPx = h,
+                                    formatting = ReaderFormatting(fontSizeSp = 18, lineHeightMultiplier = 1.4f),
+                                    targetCharOffset = ch2StartOffset,
+                                    density = d,
+                                    scaledDensity = sd,
+                                    finalPageFooterReservePx = footerReserve,
+                                    cutoutInsets = cutouts,
+                                    dualPane = false,
+                                    enableWideTableHorizontalScroll = true,
+                                    onPartial = { p -> capturedPartial = p },
+                                )
+                            }
+                            partialPaginated = capturedPartial
+                            completePaginated = full
+                            paginated = capturedPartial ?: full
+                            currentPage = 0
+                        }
+                    },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onScrollPageChanged = { page ->
+                        scrollPageCalls += page
+                        currentPage = page
+                    },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        val partial = checkNotNull(partialPaginated)
+        val complete = checkNotNull(completePaginated)
+        assertFalse(partial.isComplete)
+        assertFalse(partial.pages.last().isFinalPage)
+        assertTrue(partial.pageCount >= 2)
+        assertTrue(complete.isComplete)
+
+        // Scroll to bottom of partial Chapter 2 -> FinalPageInlineActionBar must NOT appear, progress < 1f
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipeUp(startY = bottom * 0.85f, endY = top + (bottom - top) * 0.1f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Finish").assertDoesNotExist()
+        composeRule.onNodeWithText("Favorite").assertDoesNotExist()
+        val partialBarProgress = composeRule.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+        ).fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        assertTrue(
+            "Expected incomplete book progress bar < 1f at end of partial chapter, was $partialBarProgress",
+            partialBarProgress < 0.99f,
+        )
+
+        // Upgrade partial -> complete re-indexing currentPage from anchoredCharOffset; zero spurious onScrollPageChanged
+        val anchoredChar = partial.pages[currentPage.coerceIn(0, partial.pageCount - 1)].startCharOffset
+        val reindexedPage = complete.pageIndexForCharOffset(anchoredChar)
+        assertTrue("Expected global page index ($reindexedPage) > partial ($currentPage)", reindexedPage > currentPage)
+        scrollPageCalls.clear()
+        paginated = complete
+        currentPage = reindexedPage
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "Expected no spurious onScrollPageChanged on partial->complete upgrade, got $scrollPageCalls",
+            scrollPageCalls.isEmpty(),
+        )
+    }
+
+    @Test
+    fun `ReaderBottomStatusStrip compact provisional book footer fits 320dp at 140pct font scale`() {
+        val book = ReaderDocumentEntity(
+            id = "compact_prog_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Compact Progressive Book",
+        )
+        val partialPages = List(4) { idx ->
+            RenderedPage(
+                pageIndex = idx,
+                items = emptyList(),
+                startCharOffset = 1_000 + idx * 500,
+                endCharOffset = 1_000 + (idx + 1) * 500,
+                activeChapterTitle = "Chapter Two: Long Title",
+                isFinalPage = false,
+                contentBottomPx = 400,
+            )
+        }
+        val partial = PaginatedDocument(
+            docId = book.id,
+            totalChars = 20_000,
+            pages = partialPages,
+            isComplete = false,
+            provisionalBookPageEstimate = ProvisionalBookPageEstimate(pageOffset = 10, totalPages = 345),
+        )
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 1.4f),
+            ) {
+                EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                    Box(modifier = Modifier.width(320.dp)) {
+                        ReaderBottomStatusStrip(
+                            doc = book,
+                            paginatedDocument = partial,
+                            currentPage = 1,
+                            footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                            readingCharsPerMinute = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+                            statusClockBatteryLabel = "10:15 AM · 88%",
+                            isPaginated = true,
+                            onCycleMode = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val chapterNode = composeRule.onNodeWithText("Chapter Two: Long Title", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val metricNode = composeRule.onNodeWithText("~12/345 in book", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        assertTrue(chapterNode.boundsInRoot.right <= metricNode.boundsInRoot.left)
+        assertTrue(metricNode.boundsInRoot.height > 0f)
     }
 }

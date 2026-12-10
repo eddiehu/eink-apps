@@ -291,9 +291,16 @@ object EInkFormatters {
                 if (!isPaginated) {
                     null
                 } else {
-                    val cur = safeIdx + 1
-                    val total = paginated.pageCount.coerceAtLeast(1)
-                    if (isBook) "$cur/$total in book" else "page $cur / $total"
+                    val est = paginated.provisionalBookPageEstimate
+                    if (!paginated.isComplete && est != null) {
+                        val cur = est.pageOffset + safeIdx + 1
+                        val total = maxOf(est.totalPages, cur)
+                        if (isBook) "~$cur/$total in book" else "page ~$cur / $total"
+                    } else {
+                        val cur = safeIdx + 1
+                        val total = paginated.pageCount.coerceAtLeast(1)
+                        if (isBook) "$cur/$total in book" else "page $cur / $total"
+                    }
                 }
             }
 

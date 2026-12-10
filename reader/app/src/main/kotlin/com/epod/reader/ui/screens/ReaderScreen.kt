@@ -390,8 +390,12 @@ fun ReaderScreen(
         activeContinuousPaginated,
         continuousListState,
         continuousPageItemHeightsPx,
+        doc?.isBook,
     ) {
-        if (activeContinuousPaginated == null || continuousListState == null) {
+        if (activeContinuousPaginated == null ||
+            continuousListState == null ||
+            (doc?.isBook == true && !activeContinuousPaginated.isComplete)
+        ) {
             null
         } else {
             {
@@ -764,7 +768,11 @@ fun ReaderScreen(
                         ) {
                             mutableStateOf(false)
                         }
-                        var lastReportedScrollPage by remember(activePaginated, isPaginated) {
+                        var lastReportedScrollPage by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
                             mutableIntStateOf(-1)
                         }
                         var lastHandledJumpSeq by remember(
@@ -842,34 +850,46 @@ fun ReaderScreen(
                                     scrollOffsetPx = 0,
                                 )
                             }
-                            if (listState.firstVisibleItemIndex != target.pageIndex ||
-                                listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
-                            ) {
-                                listState.scrollToItem(target.pageIndex, target.scrollOffsetPx)
+                            suppressAnchorCapture = true
+                            try {
+                                if (listState.firstVisibleItemIndex != target.pageIndex ||
+                                    listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
+                                ) {
+                                    listState.scrollToItem(target.pageIndex, target.scrollOffsetPx)
+                                }
+                            } finally {
+                                suppressAnchorCapture = false
                             }
                             hasUserScrolledSinceRestore = false
                             snapshotFlow {
-                                val visiblePage = computeVisibleReaderPageIndex(
-                                    visibleItems = listState.layoutInfo.visibleItemsInfo.map {
-                                        VisiblePageItemBounds(index = it.index, offset = it.offset, size = it.size)
-                                    },
-                                    viewportStartOffset = listState.layoutInfo.viewportStartOffset,
-                                    viewportEndOffset = listState.layoutInfo.viewportEndOffset,
-                                    canScrollForward = listState.canScrollForward,
-                                    pageCount = activePaginated.pageCount,
-                                )
+                                val suppressed = suppressAnchorCapture
+                                val visiblePage = if (suppressed) {
+                                    null
+                                } else {
+                                    computeVisibleReaderPageIndex(
+                                        visibleItems = listState.layoutInfo.visibleItemsInfo.map {
+                                            VisiblePageItemBounds(index = it.index, offset = it.offset, size = it.size)
+                                        },
+                                        viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                                        viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                                        canScrollForward = listState.canScrollForward,
+                                        pageCount = activePaginated.pageCount,
+                                    )
+                                }
                                 Triple(
-                                    listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
+                                    suppressed to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset),
                                     listState.isScrollInProgress,
                                     visiblePage,
                                 )
                             }
                                 .distinctUntilChanged()
-                                .collect { (scrollPos, isScrolling, visiblePage) ->
-                                    if (isScrolling && !suppressAnchorCapture) {
+                                .collect { (suppressedAndPos, isScrolling, visiblePage) ->
+                                    val (suppressed, scrollPos) = suppressedAndPos
+                                    if (suppressed) return@collect
+                                    if (isScrolling) {
                                         hasUserScrolledSinceRestore = true
                                     }
-                                    if (hasUserScrolledSinceRestore && !suppressAnchorCapture) {
+                                    if (hasUserScrolledSinceRestore) {
                                         latestParsedDocument?.let { curParsed ->
                                             activeScrollAnchor = captureContinuousScrollAnchor(
                                                 parsed = curParsed,
@@ -880,7 +900,7 @@ fun ReaderScreen(
                                             )
                                         }
                                     }
-                                    if (visiblePage != null && visiblePage != latestCurrentPage) {
+                                    if (visiblePage != null && visiblePage != latestCurrentPage && visiblePage != lastReportedScrollPage) {
                                         lastReportedScrollPage = visiblePage
                                         latestOnScrollPageChanged(visiblePage)
                                     }
@@ -1054,7 +1074,7 @@ fun ReaderScreen(
                                         }
                                     }
                                 }
-                                if (doc != null) {
+                                if (doc != null && activePaginated.pages.lastOrNull()?.isFinalPage == true) {
                                     item(key = "final_action_bar") {
                                         FinalPageInlineActionBar(
                                             doc = doc,

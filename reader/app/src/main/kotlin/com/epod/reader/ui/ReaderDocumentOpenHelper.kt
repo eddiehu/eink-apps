@@ -23,10 +23,12 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -437,31 +439,83 @@ internal class ReaderDocumentOpenHelper(
         lastPaginationRequestKey = requestKey
         val targetCharOffset = anchoredCharOffset
         val targetProgress = state.anchoredProgress
+        val initialTargetCharOffset = targetCharOffset ?: when {
+            !targetProgress.isFinite() || targetProgress <= 0f -> 0
+            targetProgress >= 1f -> parsed.totalChars
+            else -> (targetProgress.coerceIn(0f, 1f) * parsed.totalChars.coerceAtLeast(1))
+                .roundToInt()
+                .coerceIn(0, parsed.totalChars.coerceAtLeast(0))
+        }
 
         paginateJob?.cancel()
         paginateJob = scope.launch {
+            val callerContext = coroutineContext
+            var partialDisplayed = false
             val paginated = withContext(defaultDispatcher) {
-                pageLayoutEngine.paginate(
+                pageLayoutEngine.paginateProgressive(
                     doc = parsed,
                     viewportWidthPx = viewportWidthPx,
                     viewportHeightPx = viewportHeightPx,
                     formatting = formatting,
+                    targetCharOffset = initialTargetCharOffset,
                     density = density,
                     scaledDensity = scaledDensity,
                     finalPageFooterReservePx = footerReservePx,
                     cutoutInsets = cutoutInsets,
                     dualPane = effectiveDualPane,
                     enableWideTableHorizontalScroll = !effectiveReaderPaginated,
-                    isCancelled = { !coroutineContext.isActive },
+                    layoutDispatcher = defaultDispatcher,
+                    onPartial = { partial ->
+                        withContext(callerContext) {
+                            ensureActive()
+                            if (uiState.value.parsedDocument !== parsed) return@withContext
+                            val rawResolvedPage = targetCharOffset?.let { partial.pageIndexForCharOffset(it) }
+                                ?: partial.pageIndexForProgress(targetProgress)
+                            val resolvedPage = if (effectiveDualPane) {
+                                rawResolvedPage - (rawResolvedPage % 2)
+                            } else {
+                                rawResolvedPage
+                            }
+                            var updatedStateSnapshot: ReaderUiState? = null
+                            uiState.update { cur ->
+                                if (cur.parsedDocument !== parsed) {
+                                    cur
+                                } else {
+                                    cur.copy(
+                                        paginatedDocument = partial,
+                                        currentReaderPage = resolvedPage,
+                                    ).also { updatedStateSnapshot = it }
+                                }
+                            }
+                            val updatedState = updatedStateSnapshot ?: return@withContext
+                            partialDisplayed = true
+                            val doc = updatedState.activeDoc
+                            sessionController.onPaginationDisplayed(
+                                parsedDocId = parsed.docId,
+                                activeDoc = doc,
+                                resolvedPage = resolvedPage,
+                                spreadChars = spreadCharCount(partial, resolvedPage, effectiveDualPane),
+                                state = updatedState,
+                            )
+                            if (doc != null && doc.id == parsed.docId && doc.charCount != partial.totalChars && partial.totalChars > 0) {
+                                scope.launch(ioDispatcher) {
+                                    documentDao.updateCharCount(doc.id, partial.totalChars)
+                                }
+                            }
+                        }
+                    },
                 )
             }
-            val rawResolvedPage = targetCharOffset?.let { paginated.pageIndexForCharOffset(it) }
+            ensureActive()
+            val liveTargetCharOffset = anchoredCharOffset
+            val rawResolvedPage = liveTargetCharOffset?.let { paginated.pageIndexForCharOffset(it) }
                 ?: paginated.pageIndexForProgress(targetProgress)
             val resolvedPage = if (effectiveDualPane) {
                 rawResolvedPage - (rawResolvedPage % 2)
             } else {
                 rawResolvedPage
             }
+            var updatedStateSnapshot: ReaderUiState? = null
             uiState.update { cur ->
                 if (cur.parsedDocument !== parsed) {
                     cur
@@ -469,12 +523,17 @@ internal class ReaderDocumentOpenHelper(
                     cur.copy(
                         paginatedDocument = paginated,
                         currentReaderPage = resolvedPage,
-                    )
+                    ).also { updatedStateSnapshot = it }
                 }
             }
-            val updatedState = uiState.value
+            val updatedState = updatedStateSnapshot ?: return@launch
             val doc = updatedState.activeDoc
-            if (updatedState.parsedDocument === parsed) {
+            if (partialDisplayed) {
+                sessionController.onPaginationReindexed(
+                    parsedDocId = parsed.docId,
+                    resolvedPage = resolvedPage,
+                )
+            } else {
                 sessionController.onPaginationDisplayed(
                     parsedDocId = parsed.docId,
                     activeDoc = doc,
@@ -482,10 +541,10 @@ internal class ReaderDocumentOpenHelper(
                     spreadChars = spreadCharCount(paginated, resolvedPage, effectiveDualPane),
                     state = updatedState,
                 )
-            }
-            if (doc != null && doc.id == parsed.docId && doc.charCount != paginated.totalChars && paginated.totalChars > 0) {
-                scope.launch(ioDispatcher) {
-                    documentDao.updateCharCount(doc.id, paginated.totalChars)
+                if (doc != null && doc.id == parsed.docId && doc.charCount != paginated.totalChars && paginated.totalChars > 0) {
+                    scope.launch(ioDispatcher) {
+                        documentDao.updateCharCount(doc.id, paginated.totalChars)
+                    }
                 }
             }
         }
@@ -629,8 +688,9 @@ internal class ReaderDocumentOpenHelper(
 
     fun nextReaderPage() {
         val cur = uiState.value
-        val total = cur.paginatedDocument?.pageCount ?: 0
-        if (total <= 0) {
+        val paginated = cur.paginatedDocument
+        val total = paginated?.pageCount ?: 0
+        if (paginated == null || total <= 0) {
             dismissReaderOverlayChromeIfVisible()
             return
         }
@@ -639,11 +699,24 @@ internal class ReaderDocumentOpenHelper(
             val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
             if (currentSpreadStart < lastSpreadStart) {
                 goToReaderPage(minOf(currentSpreadStart + 2, lastSpreadStart))
-            } else {
-                dismissReaderOverlayChromeIfVisible()
+                return
             }
         } else if (cur.currentReaderPage < total - 1) {
             goToReaderPage(cur.currentReaderPage + 1)
+            return
+        }
+        val lastPage = paginated.pages.lastOrNull()
+        if (!paginated.isComplete &&
+            lastPage != null &&
+            !lastPage.isFinalPage &&
+            lastPage.endCharOffset < paginated.totalChars
+        ) {
+            retargetAcrossChapterBoundary(
+                cur = cur,
+                paginated = paginated,
+                targetOffset = lastPage.endCharOffset,
+                forward = true,
+            )
         } else {
             dismissReaderOverlayChromeIfVisible()
         }
@@ -651,8 +724,9 @@ internal class ReaderDocumentOpenHelper(
 
     fun prevReaderPage() {
         val cur = uiState.value
-        val total = cur.paginatedDocument?.pageCount ?: 0
-        if (total <= 0) {
+        val paginated = cur.paginatedDocument
+        val total = paginated?.pageCount ?: 0
+        if (paginated == null || total <= 0) {
             dismissReaderOverlayChromeIfVisible()
             return
         }
@@ -660,14 +734,166 @@ internal class ReaderDocumentOpenHelper(
             val currentSpreadStart = cur.currentReaderPage - (cur.currentReaderPage % 2)
             if (currentSpreadStart > 0) {
                 goToReaderPage((currentSpreadStart - 2).coerceAtLeast(0))
-            } else {
-                dismissReaderOverlayChromeIfVisible()
+                return
             }
         } else if (cur.currentReaderPage > 0) {
             goToReaderPage(cur.currentReaderPage - 1)
+            return
+        }
+        val firstPage = paginated.pages.firstOrNull()
+        if (!paginated.isComplete && firstPage != null && firstPage.startCharOffset > 0) {
+            retargetAcrossChapterBoundary(
+                cur = cur,
+                paginated = paginated,
+                targetOffset = (firstPage.startCharOffset - 1).coerceAtLeast(0),
+                forward = false,
+            )
         } else {
             dismissReaderOverlayChromeIfVisible()
         }
+    }
+
+    private fun retargetAcrossChapterBoundary(
+        cur: ReaderUiState,
+        paginated: PaginatedDocument,
+        targetOffset: Int,
+        forward: Boolean,
+    ) {
+        val doc = cur.activeDoc
+        val keepReturnProgress = cur.footnoteReturnAnchor != null
+        val newProgress = if (keepReturnProgress) {
+            cur.anchoredProgress
+        } else {
+            progressForOutOfWindowOffset(paginated, targetOffset)
+        }
+        val shouldAutoPromoteWtr = forward &&
+            !keepReturnProgress &&
+            doc != null &&
+            doc.isBook &&
+            doc.resolvedBookStatus == BookStatus.WANT_TO_READ &&
+            autoPromotedDocId != doc.id
+        anchoredCharOffset = targetOffset
+
+        var dismissedOverlay = false
+        uiState.update { state ->
+            val promotedDoc = if (shouldAutoPromoteWtr && doc != null && state.activeDoc?.id == doc.id) {
+                val now = nowMs()
+                state.activeDoc.copy(
+                    location = DocumentLocations.LATER,
+                    shelf = BookStatus.READING.mcpShelf,
+                    lastReadAtMs = now,
+                    sortTimestampMs = maxOf(now, state.activeDoc.addedAtMs),
+                )
+            } else {
+                state.activeDoc
+            }
+            val dismissChrome = state.showOverlay ||
+                state.showFormattingSheet ||
+                state.confirmAction != ConfirmAction.NONE
+            dismissedOverlay = dismissChrome
+            state.copy(
+                activeDoc = promotedDoc,
+                anchoredProgress = newProgress,
+                showOverlay = if (dismissChrome) false else state.showOverlay,
+                showFormattingSheet = if (dismissChrome) false else state.showFormattingSheet,
+                confirmAction = if (dismissChrome) ConfirmAction.NONE else state.confirmAction,
+                activeImageAlt = null,
+            )
+        }
+
+        if (shouldAutoPromoteWtr && doc != null) {
+            autoPromotedDocId = doc.id
+            preferences.setLastReadBookId(doc.id)
+            uiState.update { state ->
+                if (state.lastReadBookId == doc.id) state else state.copy(lastReadBookId = doc.id)
+            }
+            sessionController.ensureBookSessionActive(uiState.value)
+            scope.launch {
+                syncCoordinator.setBookStatus(
+                    docId = doc.id,
+                    status = BookStatus.READING,
+                    preserveProgressOverride = true,
+                )
+            }
+        }
+
+        if (!keepReturnProgress && doc != null) {
+            if (dismissedOverlay) {
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+            }
+            val step = if (cur.isEffectiveDualPane) 2 else 1
+            val syntheticNextPage = cur.currentReaderPage + if (forward) step else -step
+            val paceUpdated = sessionController.onPageChanged(
+                doc = uiState.value.activeDoc ?: doc,
+                previousPage = cur.currentReaderPage,
+                clampedPage = syntheticNextPage,
+                newProgress = newProgress,
+                spreadChars = 0,
+                dualPane = cur.isEffectiveDualPane,
+                recordPaceSample = true,
+                isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
+            )
+            if (paceUpdated) {
+                uiState.update { resolveReaderModes(it) }
+            }
+        } else {
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+        }
+
+        lastPaginationRequestKey = null
+        repaginateLastViewportIfOpen()
+    }
+
+    private fun isCharOffsetInPaginatedRange(
+        paginated: PaginatedDocument,
+        targetOffset: Int,
+    ): Boolean {
+        if (paginated.isComplete) return true
+        val first = paginated.pages.firstOrNull() ?: return false
+        val last = paginated.pages.lastOrNull() ?: return false
+        if (targetOffset < first.startCharOffset) return false
+        if (targetOffset < last.endCharOffset) return true
+        return last.isFinalPage && targetOffset <= paginated.totalChars
+    }
+
+    private fun progressForOutOfWindowOffset(
+        paginated: PaginatedDocument,
+        targetOffset: Int,
+    ): Float {
+        val denom = paginated.totalChars.coerceAtLeast(1)
+        val clamped = targetOffset.coerceIn(0, denom)
+        val maxBeforeFinal = ((denom - 1).coerceAtLeast(0).toFloat() / denom.toFloat())
+            .coerceAtMost(0.999f)
+        val upperBound = if (clamped >= paginated.totalChars && paginated.totalChars > 0) 1f else maxBeforeFinal
+        return (clamped.toFloat() / denom.toFloat()).coerceIn(0f, upperBound)
+    }
+
+    private fun retargetJumpOutOfWindow(
+        previousPage: Int,
+        newProgress: Float,
+        dualPane: Boolean,
+    ) {
+        val state = uiState.value
+        val doc = state.activeDoc
+        sessionController.notifyReaderVisibilityChanged(state)
+        if (doc != null) {
+            val paceUpdated = sessionController.onPageChanged(
+                doc = doc,
+                previousPage = previousPage,
+                clampedPage = previousPage,
+                newProgress = newProgress,
+                spreadChars = 0,
+                dualPane = dualPane,
+                recordPaceSample = false,
+                isActivelyVisible = sessionController.isReaderPageActivelyVisible(state),
+                forceJump = true,
+            )
+            if (paceUpdated) {
+                uiState.update { resolveReaderModes(it) }
+            }
+        }
+        lastPaginationRequestKey = null
+        repaginateLastViewportIfOpen()
     }
 
     fun toggleReaderOverlay() {
@@ -923,7 +1149,11 @@ internal class ReaderDocumentOpenHelper(
 
         val currentPageObj = paginated.pages.getOrNull(state.currentReaderPage)
         val originCharOffset = currentPageObj?.startCharOffset ?: anchoredCharOffset ?: 0
-        val originPageNumber = if (state.isEffectiveReaderPaginated) state.currentReaderPage + 1 else null
+        val originPageNumber = if (state.isEffectiveReaderPaginated) {
+            (paginated.provisionalBookPageEstimate?.pageOffset ?: 0) + state.currentReaderPage + 1
+        } else {
+            null
+        }
         val anchor = state.footnoteReturnAnchor ?: ReaderReturnAnchor(
             charOffset = originCharOffset,
             sourcePageNumber = originPageNumber,
@@ -931,7 +1161,8 @@ internal class ReaderDocumentOpenHelper(
         )
 
         val targetGlobalOffset = parsed.globalCharOffset(targetBlockIndex, def.targetCharOffset)
-        val targetPage = paginated.pageIndexForCharOffset(targetGlobalOffset)
+        val inCurrentWindow = isCharOffsetInPaginatedRange(paginated, targetGlobalOffset)
+        val targetPage = if (inCurrentWindow) paginated.pageIndexForCharOffset(targetGlobalOffset) else 0
 
         uiState.update {
             it.copy(
@@ -949,20 +1180,28 @@ internal class ReaderDocumentOpenHelper(
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
         }
-        goToReaderPageInternal(
-            pageIndex = targetPage,
-            recordPaceSample = false,
-            explicitCharOffset = targetGlobalOffset,
-            suppressProgressSync = true,
-            suppressAutoPromote = true,
-        )
+        if (inCurrentWindow) {
+            goToReaderPageInternal(
+                pageIndex = targetPage,
+                recordPaceSample = false,
+                explicitCharOffset = targetGlobalOffset,
+                suppressProgressSync = true,
+                suppressAutoPromote = true,
+            )
+        } else {
+            anchoredCharOffset = targetGlobalOffset
+            sessionController.notifyReaderVisibilityChanged(uiState.value)
+            lastPaginationRequestKey = null
+            repaginateLastViewportIfOpen()
+        }
     }
 
     fun returnFromFootnoteJump() {
         val state = uiState.value
         val anchor = state.footnoteReturnAnchor ?: return
         val paginated = state.paginatedDocument
-        val targetPage = paginated?.pageIndexForCharOffset(anchor.charOffset) ?: state.currentReaderPage
+        val inCurrentWindow = paginated != null && isCharOffsetInPaginatedRange(paginated, anchor.charOffset)
+        val targetPage = if (inCurrentWindow) paginated!!.pageIndexForCharOffset(anchor.charOffset) else state.currentReaderPage
         uiState.update {
             it.copy(
                 activeFootnoteId = null,
@@ -980,11 +1219,18 @@ internal class ReaderDocumentOpenHelper(
             )
         }
         if (paginated != null) {
-            goToReaderPageInternal(
-                pageIndex = targetPage,
-                recordPaceSample = false,
-                explicitCharOffset = anchor.charOffset,
-            )
+            if (inCurrentWindow) {
+                goToReaderPageInternal(
+                    pageIndex = targetPage,
+                    recordPaceSample = false,
+                    explicitCharOffset = anchor.charOffset,
+                )
+            } else {
+                anchoredCharOffset = anchor.charOffset
+                sessionController.notifyReaderVisibilityChanged(uiState.value)
+                lastPaginationRequestKey = null
+                repaginateLastViewportIfOpen()
+            }
         } else {
             anchoredCharOffset = anchor.charOffset
             sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1011,7 +1257,9 @@ internal class ReaderDocumentOpenHelper(
         val parsed = state.parsedDocument ?: return
         val paginated = state.paginatedDocument ?: return
         val targetGlobalOffset = parsed.globalCharOffset(targetBlockIndex, targetCharOffset)
-        val targetPage = paginated.pageIndexForCharOffset(targetGlobalOffset)
+        val inCurrentWindow = isCharOffsetInPaginatedRange(paginated, targetGlobalOffset)
+        val targetPage = if (inCurrentWindow) paginated.pageIndexForCharOffset(targetGlobalOffset) else 0
+        val newProgress = if (!inCurrentWindow) progressForOutOfWindowOffset(paginated, targetGlobalOffset) else null
         uiState.update {
             it.copy(
                 activeFootnoteId = null,
@@ -1026,13 +1274,23 @@ internal class ReaderDocumentOpenHelper(
                 activeImageAlt = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
+                anchoredProgress = newProgress ?: it.anchoredProgress,
             )
         }
-        goToReaderPageInternal(
-            pageIndex = targetPage,
-            recordPaceSample = false,
-            explicitCharOffset = targetGlobalOffset,
-        )
+        if (inCurrentWindow) {
+            goToReaderPageInternal(
+                pageIndex = targetPage,
+                recordPaceSample = false,
+                explicitCharOffset = targetGlobalOffset,
+            )
+        } else {
+            anchoredCharOffset = targetGlobalOffset
+            retargetJumpOutOfWindow(
+                previousPage = state.currentReaderPage,
+                newProgress = newProgress!!,
+                dualPane = state.isEffectiveDualPane,
+            )
+        }
     }
 
     fun saveLinkUrlToLater(rawUrl: String) {
@@ -1544,21 +1802,39 @@ internal class ReaderDocumentOpenHelper(
         val globalOffset = state.parsedDocument?.globalCharOffset(entry.blockIndex, entry.charOffset)
             ?: entry.charOffset
         anchoredCharOffset = globalOffset
-        val targetPage = paginated?.pageIndexForCharOffset(globalOffset) ?: 0
+        val inCurrentWindow = paginated != null && isCharOffsetInPaginatedRange(paginated, globalOffset)
+        val targetPage = if (inCurrentWindow) paginated!!.pageIndexForCharOffset(globalOffset) else 0
+        val newProgress = if (paginated != null && !inCurrentWindow) {
+            progressForOutOfWindowOffset(paginated, globalOffset)
+        } else {
+            null
+        }
         uiState.update {
             it.clearReaderOverlays(clearSelectedLink = false, clearFootnoteReturnAnchor = true).copy(
                 route = AppRoute.Reader(docId),
                 readerJumpSeq = it.readerJumpSeq + 1L,
+                anchoredProgress = newProgress ?: it.anchoredProgress,
             )
         }
         sessionController.ensureBookSessionActive(uiState.value)
         sessionController.notifyReaderVisibilityChanged(uiState.value)
         if (paginated != null) {
-            goToReaderPageInternal(
-                pageIndex = targetPage,
-                recordPaceSample = false,
-                explicitCharOffset = globalOffset,
-            )
+            if (inCurrentWindow) {
+                goToReaderPageInternal(
+                    pageIndex = targetPage,
+                    recordPaceSample = false,
+                    explicitCharOffset = globalOffset,
+                )
+            } else {
+                retargetJumpOutOfWindow(
+                    previousPage = state.currentReaderPage,
+                    newProgress = newProgress!!,
+                    dualPane = state.isEffectiveDualPane,
+                )
+            }
+        } else if (paginateJob?.isActive == true) {
+            lastPaginationRequestKey = null
+            repaginateLastViewportIfOpen()
         }
     }
 

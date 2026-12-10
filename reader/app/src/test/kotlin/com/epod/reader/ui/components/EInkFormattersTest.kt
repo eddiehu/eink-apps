@@ -9,6 +9,7 @@ import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ProvisionalBookPageEstimate
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -1246,5 +1247,107 @@ class EInkFormattersTest {
         assertEquals("3 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(null, 3))
         assertEquals("2 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(Float.NaN, 2))
         assertEquals("5 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(-1f, 5))
+    }
+
+    @Test
+    fun formatReaderFooterRightLabel_and_progressBar_handleIncompleteProvisionalEstimate() {
+        val partialPages = List(4) { idx ->
+            RenderedPage(
+                pageIndex = idx,
+                items = emptyList(),
+                startCharOffset = 2_000 + idx * 500,
+                endCharOffset = 2_000 + (idx + 1) * 500,
+                activeChapterTitle = "Chapter 2",
+                isFinalPage = false,
+                contentBottomPx = 400,
+            )
+        }
+        val partialBookDoc = PaginatedDocument(
+            docId = "prog_book",
+            totalChars = 20_000,
+            pages = partialPages,
+            isComplete = false,
+            provisionalBookPageEstimate = ProvisionalBookPageEstimate(
+                pageOffset = 10,
+                totalPages = 120,
+            ),
+        )
+        val book = ReaderDocumentEntity(
+            id = "prog_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Progressive Book",
+        )
+        val article = book.copy(id = "prog_art", kind = DocumentKinds.ARTICLE)
+
+        // Single-pane incomplete book renders ~cur/est in book
+        assertEquals(
+            "~13/120 in book",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = book,
+                paginated = partialBookDoc,
+                pageIndex = 2,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                dualPane = false,
+            ),
+        )
+        // Article incomplete renders page ~cur / est · pct%
+        assertEquals(
+            "page ~13 / 120 · 15%",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = article,
+                paginated = partialBookDoc,
+                pageIndex = 2,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                dualPane = false,
+            ),
+        )
+        // Dual-pane incomplete accounts for pageOffset + spreadPage + 1
+        val dualStripPage = resolveStatusStripPageIndex(currentPage = 2, pageCount = 4, dualPane = true)
+        assertEquals(
+            "~14/120 in book",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = book,
+                paginated = partialBookDoc,
+                pageIndex = dualStripPage,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                dualPane = true,
+            ),
+        )
+
+        // Complete document renders exact cur/total without tilde
+        val completeDoc = partialBookDoc.copy(
+            isComplete = true,
+            provisionalBookPageEstimate = null,
+        )
+        assertEquals(
+            "3/4 in book",
+            EInkFormatters.formatReaderFooterRightLabel(
+                doc = book,
+                paginated = completeDoc,
+                pageIndex = 2,
+                mode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                dualPane = false,
+            ),
+        )
+
+        // resolveReaderBottomProgressFraction uses provisional totalPages (>= 25) for sparse 2% steps
+        // Page 1 startCharOffset = 2500 / 20000 = 0.125 -> sparse (50 buckets): floor(0.125 * 50) = 6 -> 0.12f
+        val sparseIncompleteFraction = resolveReaderBottomProgressFraction(
+            doc = book,
+            paginatedDocument = partialBookDoc,
+            statusStripPage = 1,
+            dualPane = false,
+        )
+        assertEquals(0.12f, sparseIncompleteFraction, 1e-6f)
+
+        // Same 4-page count when complete (< 25 pages) is NOT quantized to sparse 2% steps
+        val exactCompleteFraction = resolveReaderBottomProgressFraction(
+            doc = book,
+            paginatedDocument = completeDoc,
+            statusStripPage = 1,
+            dualPane = false,
+        )
+        assertEquals(0.125f, exactCompleteFraction, 1e-6f)
     }
 }

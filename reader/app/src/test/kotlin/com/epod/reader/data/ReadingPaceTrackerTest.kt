@@ -192,4 +192,32 @@ class ReadingPaceTrackerTest {
         )
         assertNull(skipped)
     }
+
+    @Test
+    fun rebasePageIndex_preservesActiveMsAndRecordsPaceAfterReindex() {
+        var now = 500_000L
+        val tracker = ReadingPaceTracker(nowMs = { now })
+
+        // Start on local page 1 of a partial chapter (1,000 chars), dwell 15s
+        tracker.onPageDisplayed(docId = "book_prog", pageIndex = 1, pageChars = 1_000, isActive = true)
+        now += 15_000L
+
+        // Mismatched docId is a safe no-op
+        tracker.rebasePageIndex(docId = "other_doc", newPageIndex = 99)
+
+        // Completion re-indexes page 1 -> global page 42 without resetting activeMs
+        tracker.rebasePageIndex(docId = "book_prog", newPageIndex = 42)
+        now += 15_000L
+
+        // Next turn 42 -> 43 has total dwell 30s -> 2,000 CPM sample -> EWMA(1280, 2000) = 1424
+        val updated = tracker.onPageChanged(
+            docId = "book_prog",
+            newPageIndex = 43,
+            newPageChars = 900,
+            currentCpm = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+            isActive = true,
+        )
+        assertNotNull(updated)
+        assertEquals(1_424f, updated!!, 0.01f)
+    }
 }
