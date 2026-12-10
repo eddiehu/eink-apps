@@ -337,6 +337,11 @@ data class PageLayoutMetrics(
     val outerBottomMarginPx: Int = outerVerticalMarginPx,
 )
 
+data class ProvisionalBookPageEstimate(
+    val pageOffset: Int,
+    val totalPages: Int,
+)
+
 data class PaginatedDocument(
     val docId: String,
     val totalChars: Int,
@@ -344,12 +349,14 @@ data class PaginatedDocument(
     val chapterStartPages: List<Int> = listOf(0),
     val layoutMetrics: PageLayoutMetrics = PageLayoutMetrics(),
     val contentStamp: Int = 0,
+    val isComplete: Boolean = true,
+    val provisionalBookPageEstimate: ProvisionalBookPageEstimate? = null,
 ) {
     val pageCount: Int
         get() = pages.size
 
     fun progressForPage(pageIndex: Int, dualPane: Boolean = false): Float =
-        progressForPage(pages, totalChars, pageIndex, dualPane)
+        progressForPage(pages, totalChars, pageIndex, dualPane, isComplete)
 
     fun pageIndexForProgress(progress: Float): Int =
         pageIndexForProgress(pages, totalChars, progress)
@@ -396,12 +403,14 @@ data class PaginatedDocument(
             totalChars: Int,
             pageIndex: Int,
             dualPane: Boolean = false,
+            isComplete: Boolean = true,
         ): Float {
-            if (pages.isEmpty() || pages.size == 1) return 1f
+            if (pages.isEmpty()) return 1f
+            if (isComplete && pages.size == 1) return 1f
             val rawIdx = pageIndex.coerceIn(0, pages.lastIndex)
             val idx = if (dualPane) rawIdx - (rawIdx % 2) else rawIdx
             val lastVisibleIdx = if (dualPane) minOf(idx + 1, pages.lastIndex) else idx
-            if (lastVisibleIdx >= pages.lastIndex || pages[lastVisibleIdx].isFinalPage) return 1f
+            if (pages[lastVisibleIdx].isFinalPage || (isComplete && lastVisibleIdx >= pages.lastIndex)) return 1f
             val denom = totalChars.coerceAtLeast(1)
             val raw = pages[idx].startCharOffset.toFloat() / denom.toFloat()
             val maxBeforeFinal = ((denom - 1).coerceAtLeast(0).toFloat() / denom.toFloat())

@@ -336,6 +336,8 @@ data class ParsedDocument(
         }
     }
 
+    val contentStamp: Int by lazy { computeContentStamp(this) }
+
     fun globalCharOffset(blockIndex: Int, localCharOffset: Int = 0): Int {
         if (blocks.isEmpty()) return 0
         val clampedIdx = blockIndex.coerceIn(0, blocks.lastIndex)

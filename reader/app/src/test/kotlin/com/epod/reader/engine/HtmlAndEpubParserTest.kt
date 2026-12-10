@@ -3776,6 +3776,87 @@ class HtmlAndEpubParserTest {
         assertTrue(resolvedEpub.footnotes.isEmpty())
     }
 
+    @Test
+    fun epubParser_honorsIsCancelledInSpineAndNonLinearEndnoteLoops() {
+        val tempDir = Files.createTempDirectory("epub_cancel_test").toFile()
+        try {
+            val epubFile = File(tempDir, "cancel.epub")
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            writeZip(
+                epubFile,
+                mapOf(
+                    "META-INF/container.xml" to """
+                        <?xml version="1.0"?>
+                        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                        </container>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/content.opf" to """
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+                          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                            <dc:title>Cancel Test</dc:title>
+                          </metadata>
+                          <manifest>
+                            <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                            <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+                            <item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine>
+                            <itemref idref="ch1"/>
+                            <itemref idref="ch2"/>
+                            <itemref idref="notes" linear="no"/>
+                          </spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/ch1.xhtml" to """
+                        <html><body><p>Chapter one with note<a href="notes.xhtml#n1">[1]</a>.</p></body></html>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/ch2.xhtml" to """
+                        <html><body><p>Chapter two body.</p></body></html>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/notes.xhtml" to """
+                        <html><body><p id="n1">Endnote one explanation.</p></body></html>
+                    """.trimIndent().toByteArray(),
+                ),
+            )
+
+            // 1. Cancel on 2nd spine item
+            var spineChecks = 0
+            val spineErr = runCatching {
+                EpubParser.parse(
+                    docId = "cancel_spine",
+                    epubFile = epubFile,
+                    assetCacheRootDir = cacheDir,
+                    isCancelled = {
+                        spineChecks++
+                        spineChecks >= 2
+                    },
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected CancellationException in spine loop, got $spineErr", spineErr is kotlinx.coroutines.CancellationException)
+            assertEquals(2, spineChecks)
+
+            // 2. Allow both spine items (checks 1 & 2), cancel on non-linear endnote loop (check 3)
+            var endnoteChecks = 0
+            val endnoteErr = runCatching {
+                EpubParser.parse(
+                    docId = "cancel_endnote",
+                    epubFile = epubFile,
+                    assetCacheRootDir = cacheDir,
+                    isCancelled = {
+                        endnoteChecks++
+                        endnoteChecks >= 3
+                    },
+                )
+            }.exceptionOrNull()
+            assertTrue("Expected CancellationException in non-linear endnote loop, got $endnoteErr", endnoteErr is kotlinx.coroutines.CancellationException)
+            assertEquals(3, endnoteChecks)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

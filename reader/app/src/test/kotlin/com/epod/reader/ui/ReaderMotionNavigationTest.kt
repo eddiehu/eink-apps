@@ -41,6 +41,7 @@ import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ProvisionalBookPageEstimate
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
@@ -872,6 +873,262 @@ class ReaderMotionNavigationTest {
         composeRule.onNodeWithText("Back to p. 3").assertIsDisplayed()
     }
 
+    @Test
+    fun `paginated Non-E-Ink HorizontalPager boundary taps on incomplete doc trigger onNextPage and onPrevPage`() {
+        val midChapterPartial = createSamplePaginatedDocument(
+            pageCount = 2,
+            dualPane = false,
+            startOffsetBase = 1_000,
+            totalChars = 5_000,
+            isFinalChapter = false,
+            isComplete = false,
+            provisionalEstimate = ProvisionalBookPageEstimate(pageOffset = 10, totalPages = 50),
+        )
+        var currentPage by mutableIntStateOf(1)
+        var nextCalls = 0
+        var prevCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = midChapterPartial,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = { prevCalls++ },
+                    onNextPage = { nextCalls++ },
+                    onGoToPage = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Tap right edge at last page of non-final partial chapter -> invokes onNextPage()
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(right * 0.9f, centerY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, nextCalls)
+        assertEquals(0, prevCalls)
+
+        // Tap left edge -> animates to page 0 inside chapter without calling onPrevPage() yet
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(right * 0.1f, centerY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, currentPage)
+        assertEquals(0, prevCalls)
+
+        // Tap left edge again at page 0 with startCharOffset > 0 -> invokes onPrevPage()
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(right * 0.1f, centerY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, prevCalls)
+    }
+
+    @Test
+    fun `paginated Non-E-Ink HorizontalPager boundary swipes on incomplete doc trigger onNextPage and onPrevPage`() {
+        val midChapterPartial = createSamplePaginatedDocument(
+            pageCount = 2,
+            dualPane = false,
+            startOffsetBase = 1_000,
+            totalChars = 5_000,
+            isFinalChapter = false,
+            isComplete = false,
+            provisionalEstimate = ProvisionalBookPageEstimate(pageOffset = 10, totalPages = 50),
+        )
+        var currentPage by mutableIntStateOf(1)
+        var nextCalls = 0
+        var prevCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = midChapterPartial,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = { prevCalls++ },
+                    onNextPage = { nextCalls++ },
+                    onGoToPage = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe left at last page of non-final partial chapter -> overscroll invokes onNextPage() once
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeLeft()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, nextCalls)
+        assertEquals(0, prevCalls)
+
+        // Swipe right -> settles on page 0 inside chapter without calling onPrevPage() yet
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeRight()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, currentPage)
+        assertEquals(0, prevCalls)
+
+        // Swipe right again at spread 0 with startCharOffset > 0 -> overscroll invokes onPrevPage() once
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeRight()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, prevCalls)
+    }
+
+    @Test
+    fun `paginated HorizontalPager active swipe settling during isComplete upgrade emits no stale onGoToPage`() {
+        val partialDoc = createSamplePaginatedDocument(
+            pageCount = 4,
+            dualPane = false,
+            startOffsetBase = 1_000,
+            totalChars = 3_000,
+            isFinalChapter = false,
+            isComplete = false,
+            provisionalEstimate = ProvisionalBookPageEstimate(pageOffset = 10, totalPages = 30),
+        )
+        val completeDoc = createSamplePaginatedDocument(
+            pageCount = 20,
+            dualPane = false,
+            startOffsetBase = 0,
+            totalChars = 2_000,
+            isFinalChapter = true,
+            isComplete = true,
+        )
+        var paginatedDoc by mutableStateOf(partialDoc)
+        var currentPage by mutableIntStateOf(1)
+        val goToCalls = mutableListOf<Int>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = paginatedDoc,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onGoToPage = { page ->
+                        goToCalls += page
+                        currentPage = page
+                    },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Start a swipe animation without letting it settle, then upgrade partialDoc -> completeDoc
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeLeft(startX = right * 0.85f, endX = right * 0.25f, durationMillis = 120L)
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        paginatedDoc = completeDoc
+        currentPage = 11
+        composeRule.mainClock.advanceTimeBy(400L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "Expected no stale onGoToPage from settled partial swipe during completion upgrade, got $goToCalls",
+            goToCalls.isEmpty(),
+        )
+        assertEquals(11, currentPage)
+    }
+
     private fun sampleArticleEntity(): ReaderDocumentEntity = ReaderDocumentEntity(
         id = "doc_pager",
         kind = DocumentKinds.ARTICLE,
@@ -892,6 +1149,11 @@ class ReaderMotionNavigationTest {
     private fun createSamplePaginatedDocument(
         pageCount: Int,
         dualPane: Boolean,
+        startOffsetBase: Int = 0,
+        totalChars: Int = pageCount * 100,
+        isFinalChapter: Boolean = true,
+        isComplete: Boolean = true,
+        provisionalEstimate: ProvisionalBookPageEstimate? = null,
     ): PaginatedDocument {
         val pages = List(pageCount) { index ->
             RenderedPage(
@@ -908,16 +1170,16 @@ class ReaderMotionNavigationTest {
                         alt = "Sample Page ${index + 1} Content",
                     ),
                 ),
-                startCharOffset = index * 100,
-                endCharOffset = (index + 1) * 100,
+                startCharOffset = startOffsetBase + index * 100,
+                endCharOffset = startOffsetBase + (index + 1) * 100,
                 activeChapterTitle = "Chapter 1",
-                isFinalPage = index == pageCount - 1,
+                isFinalPage = isFinalChapter && index == pageCount - 1,
                 contentBottomPx = 600,
             )
         }
         return PaginatedDocument(
             docId = "doc_pager",
-            totalChars = pageCount * 100,
+            totalChars = totalChars,
             pages = pages,
             layoutMetrics = PageLayoutMetrics(
                 dualPane = dualPane,
@@ -927,6 +1189,8 @@ class ReaderMotionNavigationTest {
                 paneWidthPx = if (dualPane) 200 else 448,
             ),
             contentStamp = 42,
+            isComplete = isComplete,
+            provisionalBookPageEstimate = provisionalEstimate,
         )
     }
 }

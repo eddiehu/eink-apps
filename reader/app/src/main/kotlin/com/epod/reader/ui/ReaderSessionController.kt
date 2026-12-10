@@ -141,6 +141,16 @@ internal class ReaderSessionController(
         }
     }
 
+    fun onPaginationReindexed(
+        parsedDocId: String,
+        resolvedPage: Int,
+    ) {
+        readingPaceTracker.rebasePageIndex(
+            docId = parsedDocId,
+            newPageIndex = resolvedPage,
+        )
+    }
+
     fun onPageChanged(
         doc: ReaderDocumentEntity,
         previousPage: Int,
@@ -150,6 +160,7 @@ internal class ReaderSessionController(
         dualPane: Boolean,
         recordPaceSample: Boolean,
         isActivelyVisible: Boolean,
+        forceJump: Boolean = false,
     ): Boolean {
         var paceUpdated = false
         if (!doc.updatesReadingPace()) {
@@ -181,7 +192,7 @@ internal class ReaderSessionController(
         if (doc.isBook && !doc.isDoneBook && supportsReadingSessions()) {
             val pageDelta = clampedPage - previousPage
             val maxNormalStep = if (dualPane) 4 else ReadingSessionTracker.MAX_NORMAL_PAGE_STEP
-            val isJump = kotlin.math.abs(pageDelta) > maxNormalStep ||
+            val isJump = forceJump || kotlin.math.abs(pageDelta) > maxNormalStep ||
                 (!recordPaceSample && kotlin.math.abs(pageDelta) > if (dualPane) 2 else 1)
             val splitSession = sessionTracker.onPageTurn(
                 newProgress = newProgress,
@@ -193,7 +204,7 @@ internal class ReaderSessionController(
             }
         }
 
-        if (clampedPage != previousPage) {
+        if (clampedPage != previousPage || forceJump) {
             dirtyProgressDocId = doc.id
             progressPersistJob?.cancel()
             val docId = doc.id

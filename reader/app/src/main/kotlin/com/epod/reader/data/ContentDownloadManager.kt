@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import android.content.ComponentCallbacks2
 import com.epod.eink.storage.SafeKey
 import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.api.BooksBackend
@@ -11,6 +12,8 @@ import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.engine.EpubParseResult
+import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.EpubSeriesMetadata
 import com.epod.reader.engine.HtmlBlockParser
 import com.epod.reader.engine.ParsedDocument
@@ -74,6 +77,26 @@ class ContentDownloadManager(
     private val faviconCacheRepository: FaviconCacheRepository? = null,
     private val screenMetricsProvider: () -> DeviceScreenMetricsPx = { DeviceScreenMetricsPx.KOMPAKT_DEFAULT },
     private val canUpgradeFeedImagesOnWifi: () -> Boolean = { true },
+    private val maxParsedBookCacheChars: Long = BookEpubAndSeriesDownloader.MAX_PARSED_BOOK_CACHE_CHARS,
+    private val epubParser: (
+        docId: String,
+        epubFile: File,
+        assetCacheRootDir: File,
+        fallbackTitle: String,
+        fallbackAuthor: String?,
+        preferredImageSuffix: String,
+        isCancelled: () -> Boolean,
+    ) -> EpubParseResult = { docId, epubFile, assetCacheRootDir, fallbackTitle, fallbackAuthor, preferredImageSuffix, isCancelled ->
+        EpubParser.parse(
+            docId = docId,
+            epubFile = epubFile,
+            assetCacheRootDir = assetCacheRootDir,
+            fallbackTitle = fallbackTitle,
+            fallbackAuthor = fallbackAuthor,
+            preferredImageSuffix = preferredImageSuffix,
+            isCancelled = isCancelled,
+        )
+    },
 ) {
     val articlesDir: File = File(filesRootDir, "articles")
     val articleImagesRootDir: File = File(filesRootDir, "article_images")
@@ -87,7 +110,7 @@ class ContentDownloadManager(
     private val downloadGeneration = AtomicLong(0L)
     private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
-    private val bookDownloader by lazy {
+    private val bookDownloaderDelegate = lazy {
         BookEpubAndSeriesDownloader(
             assetDownloader = assetDownloader,
             resolveBackend = resolveBackend,
@@ -103,8 +126,11 @@ class ContentDownloadManager(
             markDownloading = ::markDownloading,
             currentDownloadGeneration = { downloadGeneration.get() },
             currentTabGeneration = { tab -> tabGenerations[tab]?.get() ?: 0L },
+            maxParsedBookCacheChars = maxParsedBookCacheChars,
+            epubParser = epubParser,
         )
     }
+    private val bookDownloader: BookEpubAndSeriesDownloader by bookDownloaderDelegate
 
     private val inlineImageDownloader by lazy {
         ArticleInlineImageDownloader(
@@ -550,6 +576,7 @@ class ContentDownloadManager(
     }
 
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
+        bookDownloader.evictParsedBook(docId)
         runCatching { articleHtmlFile(docId).delete() }
         runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
         runCatching { articleImagesDir(docId).deleteRecursively() }
@@ -595,6 +622,7 @@ class ContentDownloadManager(
         epubAssetsCacheDir.listFiles()?.forEach { dir ->
             if (dir.name !in allowedStems) dir.deleteRecursively()
         }
+        bookDownloader.evictUnpinnedParsedBooks(pinnedDocIds)
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
@@ -606,6 +634,15 @@ class ContentDownloadManager(
 
     fun invalidateTabDownloads(tab: TabSlot) {
         tabGenerations[tab]?.incrementAndGet()
+        if (tab == TabSlot.BOOKS && bookDownloaderDelegate.isInitialized()) {
+            bookDownloader.clearParsedBookCache()
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && bookDownloaderDelegate.isInitialized()) {
+            bookDownloader.clearParsedBookCache()
+        }
     }
 
     private fun isGenerationValid(
@@ -892,6 +929,7 @@ class ContentDownloadManager(
 
     suspend fun clearAllLocalFiles() {
         downloadGeneration.incrementAndGet()
+        bookDownloader.clearParsedBookCache()
         withContext(ioDispatcher) {
             articlesDir.listFiles()?.forEach { it.deleteRecursively() }
             articleImagesRootDir.listFiles()?.forEach { it.deleteRecursively() }

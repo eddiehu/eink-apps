@@ -661,8 +661,9 @@ internal fun resolveReaderBottomProgressFraction(
     } else {
         doc?.readingProgress ?: 0f
     }
+    val effectivePageCount = paginatedDocument?.provisionalBookPageEstimate?.totalPages ?: pageCount
     val useSparseSteps = if (paginatedDocument != null && pageCount > 0) {
-        if (isBook) pageCount >= READER_SPARSE_BOOK_MIN_PAGES else pageCount >= READER_SPARSE_ARTICLE_MIN_PAGES
+        if (isBook) effectivePageCount >= READER_SPARSE_BOOK_MIN_PAGES else effectivePageCount >= READER_SPARSE_ARTICLE_MIN_PAGES
     } else {
         isBook
     }

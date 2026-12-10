@@ -84,6 +84,14 @@ class ReadingPaceTracker(
     }
 
     @Synchronized
+    fun rebasePageIndex(docId: String, newPageIndex: Int) {
+        val st = currentPage ?: return
+        if (st.docId == docId) {
+            st.pageIndex = newPageIndex
+        }
+    }
+
+    @Synchronized
     fun onReaderActiveChanged(isActive: Boolean) {
         val st = currentPage ?: return
         applyActiveState(st, isActive, nowMs())
@@ -129,7 +137,7 @@ class ReadingPaceTracker(
 
     private data class ActivePageState(
         val docId: String,
-        val pageIndex: Int,
+        var pageIndex: Int,
         var pageChars: Int,
         var activeMs: Long,
         var isActive: Boolean,

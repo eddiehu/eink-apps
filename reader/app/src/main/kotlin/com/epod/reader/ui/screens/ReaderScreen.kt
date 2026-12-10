@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -55,11 +56,13 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
+import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastHost
@@ -72,6 +75,7 @@ import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
@@ -363,6 +367,13 @@ fun ReaderScreen(
             )
         }
     }
+    val showIncompletePrevChapterButton = activeContinuousPaginated != null &&
+        !activeContinuousPaginated.isComplete &&
+        (activeContinuousPaginated.pages.firstOrNull()?.startCharOffset ?: 0) > 0
+    val showIncompleteNextChapterButton = activeContinuousPaginated != null &&
+        !activeContinuousPaginated.isComplete &&
+        activeContinuousPaginated.pages.lastOrNull()?.isFinalPage == false
+    val continuousPageIndexOffset = if (showIncompletePrevChapterButton) 1 else 0
     val continuousPageItemHeightsPx = remember(continuousPageMetrics) {
         IntArray(continuousPageMetrics.size) { index ->
             continuousPageMetrics[index].totalItemHeightPx
@@ -373,8 +384,13 @@ fun ReaderScreen(
             0,
             (activeContinuousPaginated.pageCount - 1).coerceAtLeast(0),
         )
+        val initialContinuousItemIndex = if (initialContinuousPageIndex == 0) {
+            0
+        } else {
+            initialContinuousPageIndex + continuousPageIndexOffset
+        }
         key(activeContinuousPaginated.docId, activeContinuousPaginated.contentStamp, isPaginated) {
-            rememberLazyListState(initialFirstVisibleItemIndex = initialContinuousPageIndex)
+            rememberLazyListState(initialFirstVisibleItemIndex = initialContinuousItemIndex)
         }
     } else {
         null
@@ -390,8 +406,13 @@ fun ReaderScreen(
         activeContinuousPaginated,
         continuousListState,
         continuousPageItemHeightsPx,
+        continuousPageIndexOffset,
+        doc?.isBook,
     ) {
-        if (activeContinuousPaginated == null || continuousListState == null) {
+        if (activeContinuousPaginated == null ||
+            continuousListState == null ||
+            (doc?.isBook == true && !activeContinuousPaginated.isComplete)
+        ) {
             null
         } else {
             {
@@ -401,10 +422,12 @@ fun ReaderScreen(
                 if (layoutInfo.totalItemsCount <= 0 || viewportHeightPx <= 0) {
                     latestFallbackProgressFraction
                 } else {
+                    val rawFirstIdx = continuousListState.firstVisibleItemIndex
+                    val rawFirstOffset = continuousListState.firstVisibleItemScrollOffset
                     computeContinuousScrollProgressFraction(
                         pageItemHeightsPx = continuousPageItemHeightsPx,
-                        firstVisibleItemIndex = continuousListState.firstVisibleItemIndex,
-                        firstVisibleItemScrollOffsetPx = continuousListState.firstVisibleItemScrollOffset,
+                        firstVisibleItemIndex = (rawFirstIdx - continuousPageIndexOffset).coerceAtLeast(0),
+                        firstVisibleItemScrollOffsetPx = if (rawFirstIdx < continuousPageIndexOffset) 0 else rawFirstOffset,
                         viewportHeightPx = viewportHeightPx,
                         canScrollForward = continuousListState.canScrollForward,
                         canScrollBackward = continuousListState.canScrollBackward,
@@ -764,7 +787,11 @@ fun ReaderScreen(
                         ) {
                             mutableStateOf(false)
                         }
-                        var lastReportedScrollPage by remember(activePaginated, isPaginated) {
+                        var lastReportedScrollPage by remember(
+                            activePaginated.docId,
+                            activePaginated.contentStamp,
+                            isPaginated,
+                        ) {
                             mutableIntStateOf(-1)
                         }
                         var lastHandledJumpSeq by remember(
@@ -842,45 +869,74 @@ fun ReaderScreen(
                                     scrollOffsetPx = 0,
                                 )
                             }
-                            if (listState.firstVisibleItemIndex != target.pageIndex ||
-                                listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
-                            ) {
-                                listState.scrollToItem(target.pageIndex, target.scrollOffsetPx)
+                            val targetItemIndex = if (target.pageIndex == 0 && target.scrollOffsetPx == 0) {
+                                0
+                            } else {
+                                target.pageIndex + continuousPageIndexOffset
+                            }
+                            suppressAnchorCapture = true
+                            try {
+                                if (listState.firstVisibleItemIndex != targetItemIndex ||
+                                    listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
+                                ) {
+                                    listState.scrollToItem(targetItemIndex, target.scrollOffsetPx)
+                                }
+                            } finally {
+                                suppressAnchorCapture = false
                             }
                             hasUserScrolledSinceRestore = false
                             snapshotFlow {
-                                val visiblePage = computeVisibleReaderPageIndex(
-                                    visibleItems = listState.layoutInfo.visibleItemsInfo.map {
-                                        VisiblePageItemBounds(index = it.index, offset = it.offset, size = it.size)
-                                    },
-                                    viewportStartOffset = listState.layoutInfo.viewportStartOffset,
-                                    viewportEndOffset = listState.layoutInfo.viewportEndOffset,
-                                    canScrollForward = listState.canScrollForward,
-                                    pageCount = activePaginated.pageCount,
-                                )
+                                val suppressed = suppressAnchorCapture
+                                val visiblePage = if (suppressed) {
+                                    null
+                                } else {
+                                    computeVisibleReaderPageIndex(
+                                        visibleItems = listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                                            val pageIdx = item.index - continuousPageIndexOffset
+                                            if (pageIdx in 0 until activePaginated.pageCount) {
+                                                VisiblePageItemBounds(index = pageIdx, offset = item.offset, size = item.size)
+                                            } else {
+                                                null
+                                            }
+                                        },
+                                        viewportStartOffset = listState.layoutInfo.viewportStartOffset,
+                                        viewportEndOffset = listState.layoutInfo.viewportEndOffset,
+                                        canScrollForward = listState.canScrollForward,
+                                        pageCount = activePaginated.pageCount,
+                                    )
+                                }
                                 Triple(
-                                    listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
+                                    suppressed to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset),
                                     listState.isScrollInProgress,
                                     visiblePage,
                                 )
                             }
                                 .distinctUntilChanged()
-                                .collect { (scrollPos, isScrolling, visiblePage) ->
-                                    if (isScrolling && !suppressAnchorCapture) {
+                                .collect { (suppressedAndPos, isScrolling, visiblePage) ->
+                                    val (suppressed, scrollPos) = suppressedAndPos
+                                    if (suppressed) return@collect
+                                    if (isScrolling) {
                                         hasUserScrolledSinceRestore = true
                                     }
-                                    if (hasUserScrolledSinceRestore && !suppressAnchorCapture) {
+                                    if (hasUserScrolledSinceRestore) {
                                         latestParsedDocument?.let { curParsed ->
+                                            val adjustedPageIdx = (scrollPos.first - continuousPageIndexOffset)
+                                                .coerceAtLeast(0)
+                                            val adjustedOffsetPx = if (scrollPos.first < continuousPageIndexOffset) {
+                                                0
+                                            } else {
+                                                scrollPos.second
+                                            }
                                             activeScrollAnchor = captureContinuousScrollAnchor(
                                                 parsed = curParsed,
                                                 paginated = activePaginated,
                                                 pageMetrics = latestContinuousPageMetrics,
-                                                firstVisibleItemIndex = scrollPos.first,
-                                                firstVisibleItemScrollOffsetPx = scrollPos.second,
+                                                firstVisibleItemIndex = adjustedPageIdx,
+                                                firstVisibleItemScrollOffsetPx = adjustedOffsetPx,
                                             )
                                         }
                                     }
-                                    if (visiblePage != null && visiblePage != latestCurrentPage) {
+                                    if (visiblePage != null && visiblePage != latestCurrentPage && visiblePage != lastReportedScrollPage) {
                                         lastReportedScrollPage = visiblePage
                                         latestOnScrollPageChanged(visiblePage)
                                     }
@@ -890,6 +946,7 @@ fun ReaderScreen(
                         LaunchedEffect(currentPage, readerJumpSeq, activePaginated, isPaginated) {
                             val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
                             val target = currentPage.coerceIn(0, maxIdx)
+                            val targetItemIndex = if (target == 0) 0 else target + continuousPageIndexOffset
                             val jumpTriggered = readerJumpSeq != lastHandledJumpSeq
                             if ((target != lastReportedScrollPage || jumpTriggered) &&
                                 (!listState.isScrollInProgress || jumpTriggered)
@@ -900,7 +957,7 @@ fun ReaderScreen(
                                 lastHandledJumpSeq = readerJumpSeq
                                 suppressAnchorCapture = true
                                 try {
-                                    listState.scrollToItem(target)
+                                    listState.scrollToItem(targetItemIndex)
                                 } finally {
                                     suppressAnchorCapture = false
                                 }
@@ -925,6 +982,34 @@ fun ReaderScreen(
                                 contentPadding = PaddingValues(top = chromePadding.calculateTopPadding()),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
+                                if (showIncompletePrevChapterButton) {
+                                    item(key = "prev_chapter_button") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = scrollHorizPadDp,
+                                                    end = scrollHorizPadDp,
+                                                    top = 8.dp,
+                                                    bottom = 4.dp,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            EInkButton(
+                                                text = "Previous chapter",
+                                                contentDescription = "Previous chapter",
+                                                onClick = onPrevPage,
+                                                filled = false,
+                                                minHeight = 40.dp,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                                modifier = Modifier
+                                                    .widthIn(max = 360.dp)
+                                                    .fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
                                 itemsIndexed(
                                     items = activePaginated.pages,
                                     key = { index, _ -> "page_$index" },
@@ -1054,7 +1139,7 @@ fun ReaderScreen(
                                         }
                                     }
                                 }
-                                if (doc != null) {
+                                if (doc != null && activePaginated.pages.lastOrNull()?.isFinalPage == true) {
                                     item(key = "final_action_bar") {
                                         FinalPageInlineActionBar(
                                             doc = doc,
@@ -1073,6 +1158,33 @@ fun ReaderScreen(
                                                     bottom = scrollBottomPadDp,
                                                 ),
                                         )
+                                    }
+                                } else if (showIncompleteNextChapterButton) {
+                                    item(key = "next_chapter_button") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = scrollHorizPadDp,
+                                                    end = scrollHorizPadDp,
+                                                    top = 12.dp,
+                                                    bottom = scrollBottomPadDp,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            EInkButton(
+                                                text = "Next chapter",
+                                                contentDescription = "Next chapter",
+                                                onClick = onNextPage,
+                                                filled = false,
+                                                minHeight = 40.dp,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                                modifier = Modifier
+                                                    .widthIn(max = 360.dp)
+                                                    .fillMaxWidth(),
+                                            )
+                                        }
                                     }
                                 } else {
                                     item(key = "scroll_bottom_spacer") {
