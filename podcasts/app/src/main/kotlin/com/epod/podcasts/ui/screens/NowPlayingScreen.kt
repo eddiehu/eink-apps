@@ -1,6 +1,7 @@
 package com.epod.podcasts.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,17 +22,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -44,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CheckmarkGlyph
@@ -136,6 +144,12 @@ fun NowPlayingScreen(
         )
         val topBarHorizPadDp = screenPadding.topBarHorizontalDp
         val expandedOuterPadDp = screenPadding.expandedOuterHorizontalDp
+        val metrics = remember(maxWidth, maxHeight) {
+            computeNowPlayingLayoutMetrics(
+                viewportWidthDp = maxWidth.value,
+                viewportHeightDp = maxHeight.value,
+            )
+        }
 
         Column(modifier = Modifier.fillMaxSize()) {
             NowPlayingTopBar(
@@ -192,13 +206,68 @@ fun NowPlayingScreen(
             }
 
             // Main non-scrolling artwork + metadata + playback controls
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ArtworkAndMetadataSection(
+            if (metrics.isCompact) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ArtworkAndMetadataSection(
+                        podcastTitle = podcastTitle,
+                        displayTitle = displayTitle,
+                        statusOverride = statusOverride,
+                        isErrorStatus = !playbackState.errorMessage.isNullOrBlank(),
+                        hasChapters = hasChapters,
+                        canPrevChapter = canPrevChapter,
+                        canNextChapter = canNextChapter,
+                        imageBitmap = imageBitmap,
+                        hasEpisode = hasEpisode,
+                        metrics = metrics,
+                        expandedOuterPadDp = expandedOuterPadDp,
+                        onOpenQueue = onOpenQueue,
+                        onOpenChapters = onOpenChapters,
+                        onOpenDescription = onOpenDescription,
+                        onPreviousChapter = onPreviousChapter,
+                        onNextChapter = onNextChapter,
+                        enableDiscreteSwipes = enableDiscreteSwipes,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+
+                    // 1. Inline Playback Bar: isolated composable so 5s ticks skip artwork, metadata, and transport rows
+                    NowPlayingSeekRow(
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        leftSlotWidthDp = leftSlotWidthDp,
+                        rightSlotWidthDp = rightSlotWidthDp,
+                        enabled = hasEpisode && durationMs > 0L,
+                        onSeekTo = onSeekTo,
+                        onSeekInteractionChanged = onSeekInteractionChanged,
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier
+                            .padding(horizontal = expandedOuterPadDp)
+                            .widthIn(max = 520.dp),
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 2. Primary Transport Row (-15s, Play/Pause, +30s) with bottom breathing room
+                    NowPlayingTransportRow(
+                        isPlaying = playbackState.isPlaying || playbackState.isBuffering,
+                        hasEpisode = hasEpisode,
+                        metrics = metrics,
+                        expandedOuterPadDp = expandedOuterPadDp,
+                        onSkipBack15s = onSkipBack15s,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onSkipForward30s = onSkipForward30s,
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            } else {
+                ExpandedNowPlayingBody(
                     podcastTitle = podcastTitle,
                     displayTitle = displayTitle,
                     statusOverride = statusOverride,
@@ -208,74 +277,348 @@ fun NowPlayingScreen(
                     canNextChapter = canNextChapter,
                     imageBitmap = imageBitmap,
                     hasEpisode = hasEpisode,
+                    isPlaying = playbackState.isPlaying || playbackState.isBuffering,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    leftSlotWidthDp = leftSlotWidthDp,
+                    rightSlotWidthDp = rightSlotWidthDp,
+                    metrics = metrics,
                     expandedOuterPadDp = expandedOuterPadDp,
                     onOpenQueue = onOpenQueue,
                     onOpenChapters = onOpenChapters,
                     onOpenDescription = onOpenDescription,
                     onPreviousChapter = onPreviousChapter,
                     onNextChapter = onNextChapter,
+                    onSeekTo = onSeekTo,
+                    onSeekInteractionChanged = onSeekInteractionChanged,
+                    onSkipBack15s = onSkipBack15s,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipForward30s = onSkipForward30s,
                     enableDiscreteSwipes = enableDiscreteSwipes,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 )
-
-                // 1. Inline Playback Bar: isolated composable so 5s ticks skip artwork, metadata, and transport rows
-                NowPlayingSeekRow(
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    leftSlotWidthDp = leftSlotWidthDp,
-                    rightSlotWidthDp = rightSlotWidthDp,
-                    enabled = hasEpisode && durationMs > 0L,
-                    onSeekTo = onSeekTo,
-                    onSeekInteractionChanged = onSeekInteractionChanged,
-                    modifier = Modifier
-                        .padding(horizontal = expandedOuterPadDp)
-                        .widthIn(max = 520.dp),
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // 2. Primary Transport Row (-15s, Play/Pause, +30s) with bottom breathing room
-                Row(
-                    modifier = Modifier
-                        .padding(horizontal = expandedOuterPadDp)
-                        .widthIn(max = 520.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EInkButton(
-                        text = "-15s",
-                        onClick = onSkipBack15s,
-                        enabled = hasEpisode,
-                        minHeight = 44.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    PlayPauseTransportButton(
-                        isPlaying = playbackState.isPlaying || playbackState.isBuffering,
-                        enabled = hasEpisode,
-                        onClick = onTogglePlayPause,
-                        minHeight = 44.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    EInkButton(
-                        text = "+30s",
-                        onClick = onSkipForward30s,
-                        enabled = hasEpisode,
-                        minHeight = 44.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
             }
         }
+    }
+}
+
+@Immutable
+internal data class NowPlayingLayoutMetrics(
+    val isCompact: Boolean,
+    val heightT: Float,
+    val skipButtonSizeDp: Float,
+    val playButtonSizeDp: Float,
+    val playGlyphSizeDp: Float,
+    val skipFontSizeSp: Float,
+    val transportSpacingDp: Float,
+    val seekToTransportGapDp: Float,
+    val titleFontSizeSp: Float,
+    val titleLineHeightSp: Float,
+    val artToMetaGapDp: Float,
+    val maxArtSideDp: Float,
+    val bottomFooterPaddingDp: Float,
+    val sideInsetDp: Float,
+    val seekHorizontalPaddingDp: Float,
+)
+
+internal fun computeNowPlayingLayoutMetrics(
+    viewportWidthDp: Float,
+    viewportHeightDp: Float,
+): NowPlayingLayoutMetrics {
+    val safeW = viewportWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
+    val safeH = viewportHeightDp.takeIf { it.isFinite() && it > 0f } ?: 533f
+    val isCompact = safeW < 360f
+    val heightT = if (isCompact) {
+        0f
+    } else {
+        ((safeH - 650f) / (860f - 650f)).coerceIn(0f, 1f)
+    }
+    return NowPlayingLayoutMetrics(
+        isCompact = isCompact,
+        heightT = heightT,
+        skipButtonSizeDp = lerpMetric(64f, 72f, heightT),
+        playButtonSizeDp = lerpMetric(74f, 84f, heightT),
+        playGlyphSizeDp = lerpMetric(26f, 30f, heightT),
+        skipFontSizeSp = lerpMetric(14f, 15f, heightT),
+        transportSpacingDp = lerpMetric(20f, 24f, heightT),
+        seekToTransportGapDp = lerpMetric(16f, 26f, heightT),
+        titleFontSizeSp = lerpMetric(18f, 20f, heightT),
+        titleLineHeightSp = lerpMetric(23f, 25f, heightT),
+        artToMetaGapDp = lerpMetric(16f, 28f, heightT),
+        maxArtSideDp = lerpMetric(324f, 372f, heightT),
+        bottomFooterPaddingDp = lerpMetric(14f, 20f, heightT),
+        sideInsetDp = 20f,
+        seekHorizontalPaddingDp = 18f,
+    )
+}
+
+private fun lerpMetric(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
+
+@Composable
+private fun ExpandedNowPlayingBody(
+    podcastTitle: String,
+    displayTitle: String,
+    statusOverride: String?,
+    isErrorStatus: Boolean,
+    hasChapters: Boolean,
+    canPrevChapter: Boolean,
+    canNextChapter: Boolean,
+    imageBitmap: ImageBitmap?,
+    hasEpisode: Boolean,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    leftSlotWidthDp: Dp,
+    rightSlotWidthDp: Dp,
+    metrics: NowPlayingLayoutMetrics,
+    expandedOuterPadDp: Dp,
+    onOpenQueue: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
+    onPreviousChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSeekInteractionChanged: ((Boolean) -> Unit)?,
+    onSkipBack15s: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipForward30s: () -> Unit,
+    enableDiscreteSwipes: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            // Child 0: Artwork + Metadata with swipe gesture zone
+            ArtworkAndMetadataSection(
+                podcastTitle = podcastTitle,
+                displayTitle = displayTitle,
+                statusOverride = statusOverride,
+                isErrorStatus = isErrorStatus,
+                hasChapters = hasChapters,
+                canPrevChapter = canPrevChapter,
+                canNextChapter = canNextChapter,
+                imageBitmap = imageBitmap,
+                hasEpisode = hasEpisode,
+                metrics = metrics,
+                expandedOuterPadDp = expandedOuterPadDp,
+                onOpenQueue = onOpenQueue,
+                onOpenChapters = onOpenChapters,
+                onOpenDescription = onOpenDescription,
+                onPreviousChapter = onPreviousChapter,
+                onNextChapter = onNextChapter,
+                enableDiscreteSwipes = enableDiscreteSwipes,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            // Child 1: Isolated Seek Row (5s position ticks recompose only this child)
+            NowPlayingSeekRow(
+                positionMs = positionMs,
+                durationMs = durationMs,
+                leftSlotWidthDp = leftSlotWidthDp,
+                rightSlotWidthDp = rightSlotWidthDp,
+                enabled = hasEpisode && durationMs > 0L,
+                onSeekTo = onSeekTo,
+                onSeekInteractionChanged = onSeekInteractionChanged,
+                horizontalPadding = metrics.seekHorizontalPaddingDp.dp,
+                modifier = Modifier
+                    .padding(horizontal = expandedOuterPadDp)
+                    .widthIn(max = 520.dp),
+            )
+
+            // Child 2: Circular Transport Row
+            NowPlayingTransportRow(
+                isPlaying = isPlaying,
+                hasEpisode = hasEpisode,
+                metrics = metrics,
+                expandedOuterPadDp = expandedOuterPadDp,
+                onSkipBack15s = onSkipBack15s,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipForward30s = onSkipForward30s,
+            )
+
+            // Child 3: Bottom Pager Footer
+            NowPlayingPagerFooter(
+                hasEpisode = hasEpisode,
+                onOpenChapters = onOpenChapters,
+                onOpenDescription = onOpenDescription,
+                modifier = Modifier
+                    .padding(horizontal = expandedOuterPadDp)
+                    .widthIn(max = 520.dp),
+            )
+        },
+    ) { measurables, constraints ->
+        val totalW = constraints.maxWidth
+        val availableBodyH = constraints.maxHeight
+        val childConstraints = constraints.copy(minWidth = 0, maxWidth = totalW, minHeight = 0, maxHeight = availableBodyH)
+
+        val seekPlaceable = measurables[1].measure(childConstraints)
+        val transportPlaceable = measurables[2].measure(childConstraints)
+        val footerPlaceable = measurables[3].measure(childConstraints)
+
+        val seekToTransportGapPx = metrics.seekToTransportGapDp.dp.roundToPx()
+        val bottomFooterPadPx = metrics.bottomFooterPaddingDp.dp.roundToPx()
+        val controlsH = seekPlaceable.height + seekToTransportGapPx + transportPlaceable.height
+        val footerH = footerPlaceable.height + bottomFooterPadPx
+        val minSlackPx = minOf(36.dp.roundToPx(), (availableBodyH - controlsH - footerH).coerceAtLeast(0) / 4)
+        val maxArtMetaH = (availableBodyH - controlsH - footerH - minSlackPx).coerceAtLeast(0)
+
+        val artMetaPlaceable = measurables[0].measure(
+            constraints.copy(minWidth = totalW, maxWidth = totalW, minHeight = 0, maxHeight = maxArtMetaH),
+        )
+
+        val slack = (availableBodyH - artMetaPlaceable.height - controlsH - footerH).coerceAtLeast(0)
+        val topGap = (slack * 0.30f).toInt()
+        val midGap = (slack * 0.37f).toInt()
+        val bottomGap = (slack - topGap - midGap).coerceAtLeast(0)
+
+        val artMetaY = topGap
+        val seekY = artMetaY + artMetaPlaceable.height + midGap
+        val transportY = seekY + seekPlaceable.height + seekToTransportGapPx
+        val footerY = transportY + transportPlaceable.height + bottomGap
+
+        layout(totalW, availableBodyH) {
+            artMetaPlaceable.placeRelative(0, artMetaY)
+            seekPlaceable.placeRelative((totalW - seekPlaceable.width) / 2, seekY)
+            transportPlaceable.placeRelative((totalW - transportPlaceable.width) / 2, transportY)
+            footerPlaceable.placeRelative((totalW - footerPlaceable.width) / 2, footerY)
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingTransportRow(
+    isPlaying: Boolean,
+    hasEpisode: Boolean,
+    metrics: NowPlayingLayoutMetrics,
+    expandedOuterPadDp: Dp,
+    onSkipBack15s: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipForward30s: () -> Unit,
+) {
+    if (!metrics.isCompact) {
+        val skipSize = metrics.skipButtonSizeDp.dp
+        val skipFontSize = metrics.skipFontSizeSp.sp
+        val playSize = metrics.playButtonSizeDp.dp
+        val glyphSize = metrics.playGlyphSizeDp.dp
+        val spacing = metrics.transportSpacingDp.dp
+
+        Row(
+            modifier = Modifier
+                .padding(horizontal = expandedOuterPadDp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularSkipTransportButton(
+                text = "-15s",
+                enabled = hasEpisode,
+                onClick = onSkipBack15s,
+                size = skipSize,
+                fontSize = skipFontSize,
+            )
+
+            PlayPauseTransportButton(
+                isPlaying = isPlaying,
+                enabled = hasEpisode,
+                onClick = onTogglePlayPause,
+                minHeight = playSize,
+                glyphSize = glyphSize,
+                shape = CircleShape,
+                modifier = Modifier.size(playSize),
+            )
+
+            CircularSkipTransportButton(
+                text = "+30s",
+                enabled = hasEpisode,
+                onClick = onSkipForward30s,
+                size = skipSize,
+                fontSize = skipFontSize,
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = expandedOuterPadDp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EInkButton(
+                text = "-15s",
+                onClick = onSkipBack15s,
+                enabled = hasEpisode,
+                minHeight = 44.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f),
+            )
+
+            PlayPauseTransportButton(
+                isPlaying = isPlaying,
+                enabled = hasEpisode,
+                onClick = onTogglePlayPause,
+                minHeight = 44.dp,
+                glyphSize = 18.dp,
+                modifier = Modifier.weight(1f),
+            )
+
+            EInkButton(
+                text = "+30s",
+                onClick = onSkipForward30s,
+                enabled = hasEpisode,
+                minHeight = 44.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CircularSkipTransportButton(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    size: Dp,
+    fontSize: TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val textColor = if (enabled) colors.ink else colors.inkDisabled
+    val borderWidth = if (enabled) style.controlBorderWidth else 1.dp
+    val borderColor = if (enabled) colors.border else colors.borderDisabled
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Color.Transparent, CircleShape)
+            .border(width = borderWidth, color = borderColor, shape = CircleShape)
+            .eInkClickable(
+                enabled = enabled,
+                contentDescription = text,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = text,
+            style = EInkTypography.button.copy(
+                color = textColor,
+                fontSize = fontSize,
+                lineHeight = (fontSize.value + 4f).sp,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -288,6 +631,7 @@ private fun NowPlayingSeekRow(
     enabled: Boolean,
     onSeekTo: (Long) -> Unit,
     onSeekInteractionChanged: ((Boolean) -> Unit)? = null,
+    horizontalPadding: Dp = 8.dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
@@ -342,7 +686,7 @@ private fun NowPlayingSeekRow(
         modifier = modifier
             .fillMaxWidth()
             .then(pagerLockoutModifier)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -585,6 +929,7 @@ private fun ArtworkAndMetadataSection(
     canNextChapter: Boolean,
     imageBitmap: ImageBitmap?,
     hasEpisode: Boolean,
+    metrics: NowPlayingLayoutMetrics,
     expandedOuterPadDp: Dp = 0.dp,
     onOpenQueue: () -> Unit,
     onOpenChapters: () -> Unit,
@@ -597,6 +942,8 @@ private fun ArtworkAndMetadataSection(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val safeExpandedOuterPadDp = (expandedOuterPadDp.value.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f).dp
+    val isWideScreen = !metrics.isCompact
+    val useRoundedArtwork = isWideScreen && style.isTonal
 
     // Instant E-Ink gesture zone: down -> Queue, right -> Chapters (left pane), left -> Description (right pane)
     Layout(
@@ -638,7 +985,20 @@ private fun ArtworkAndMetadataSection(
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp),
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(if (isWideScreen) 4.dp else 2.dp))
+                    val titleStyle = if (isWideScreen) {
+                        EInkTypography.rowTitle.copy(
+                            color = colors.ink,
+                            fontSize = metrics.titleFontSizeSp.sp,
+                            lineHeight = metrics.titleLineHeightSp.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    } else {
+                        EInkTypography.rowTitle.copy(
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                     if (hasChapters) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -670,10 +1030,7 @@ private fun ArtworkAndMetadataSection(
 
                             BasicText(
                                 text = displayTitle,
-                                style = EInkTypography.rowTitle.copy(
-                                    color = colors.ink,
-                                    textAlign = TextAlign.Center,
-                                ),
+                                style = titleStyle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
@@ -708,10 +1065,7 @@ private fun ArtworkAndMetadataSection(
                     } else {
                         BasicText(
                             text = displayTitle,
-                            style = EInkTypography.rowTitle.copy(
-                                color = colors.ink,
-                                textAlign = TextAlign.Center,
-                            ),
+                            style = titleStyle,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -726,6 +1080,7 @@ private fun ArtworkAndMetadataSection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (useRoundedArtwork) Modifier.clip(RoundedCornerShape(9.dp)) else Modifier)
                     .background(if (imageBitmap != null) colors.background else colors.surface),
                 contentAlignment = Alignment.Center,
             ) {
@@ -748,7 +1103,11 @@ private fun ArtworkAndMetadataSection(
             // Child 2: Bottom divider (edge-to-edge)
             Box(modifier = Modifier.background(colors.divider))
             // Child 3: 4-sided frame (inset)
-            Box(modifier = Modifier.background(colors.border))
+            Box(
+                modifier = Modifier
+                    .then(if (useRoundedArtwork) Modifier.clip(RoundedCornerShape(10.dp)) else Modifier)
+                    .background(colors.border),
+            )
         },
     ) { measurables, constraints ->
         val totalW = constraints.maxWidth
@@ -761,7 +1120,7 @@ private fun ArtworkAndMetadataSection(
 
         val maxArtSidePx = minOf(totalW, 480.dp.roundToPx())
         val strokePx = style.barDividerWidth.roundToPx().coerceAtLeast(1)
-        val isEdgeToEdge = totalW <= maxArtSidePx && remainingForArt >= totalW + strokePx
+        val isEdgeToEdge = !isWideScreen && totalW <= maxArtSidePx && remainingForArt >= totalW + strokePx
 
         if (isEdgeToEdge) {
             val artPlaceable = measurables[1].measure(Constraints.fixed(totalW, totalW))
@@ -776,21 +1135,41 @@ private fun ArtworkAndMetadataSection(
                 metaPlaceable.placeRelative(0, metaY)
             }
         } else {
-            val insetPadPx = 4.dp.roundToPx()
-            val outerSide = minOf(
-                maxArtSidePx,
-                (remainingForArt - insetPadPx * 2).coerceAtLeast(0),
-            )
+            val artToMetaGapPx = metrics.artToMetaGapDp.dp.roundToPx()
+            val outerSide = if (isWideScreen) {
+                val sideInsetPx = metrics.sideInsetDp.dp.roundToPx() + safeExpandedOuterPadDp.roundToPx()
+                minOf(
+                    (totalW - sideInsetPx * 2).coerceAtLeast(0),
+                    metrics.maxArtSideDp.dp.roundToPx(),
+                    (remainingForArt - artToMetaGapPx).coerceAtLeast(0),
+                )
+            } else {
+                val insetPadPx = 4.dp.roundToPx()
+                minOf(
+                    maxArtSidePx,
+                    (remainingForArt - insetPadPx * 2).coerceAtLeast(0),
+                )
+            }
             val innerSide = (outerSide - strokePx * 2).coerceAtLeast(0)
             val framePlaceable = measurables[3].measure(Constraints.fixed(outerSide, outerSide))
             val artPlaceable = measurables[1].measure(Constraints.fixed(innerSide, innerSide))
 
             val spareH = (totalH - outerSide - metaPlaceable.height).coerceAtLeast(0)
             val artX = (totalW - outerSide) / 2
-            val artY = (spareH * 0.4f).toInt()
-            val metaY = artY + outerSide + ((spareH - artY) / 2)
+            val artY: Int
+            val metaY: Int
+            val layoutH: Int
+            if (isWideScreen) {
+                artY = 0
+                metaY = outerSide + artToMetaGapPx
+                layoutH = (metaY + metaPlaceable.height).coerceAtMost(totalH)
+            } else {
+                artY = (spareH * 0.4f).toInt()
+                metaY = artY + outerSide + ((spareH - artY) / 2)
+                layoutH = totalH
+            }
 
-            layout(totalW, totalH) {
+            layout(totalW, layoutH) {
                 if (outerSide > 0) {
                     framePlaceable.placeRelative(artX, artY)
                 }
@@ -810,6 +1189,8 @@ private fun PlayPauseTransportButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     minHeight: Dp = 40.dp,
+    glyphSize: Dp = 18.dp,
+    shape: Shape = EInkButtonShape,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -821,9 +1202,9 @@ private fun PlayPauseTransportButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
-            .clip(EInkButtonShape)
-            .background(fill, EInkButtonShape)
-            .border(width = borderWidth, color = borderColor, shape = EInkButtonShape)
+            .clip(shape)
+            .background(fill, shape)
+            .border(width = borderWidth, color = borderColor, shape = shape)
             .eInkClickable(
                 enabled = enabled,
                 contentDescription = if (isPlaying) "Pause" else "Play",
@@ -835,7 +1216,117 @@ private fun PlayPauseTransportButton(
         PlayPauseGlyph(
             isPlaying = isPlaying,
             color = glyphColor,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(glyphSize),
         )
+    }
+}
+
+@Composable
+private fun NowPlayingPagerFooter(
+    hasEpisode: Boolean,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val labelColor = if (hasEpisode) colors.inkSecondary else colors.inkDisabled
+    val footerStyle = EInkTypography.caption.copy(
+        color = labelColor,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .defaultMinSize(minHeight = 32.dp)
+                .eInkClickable(
+                    enabled = hasEpisode,
+                    contentDescription = "Open Chapters",
+                    onClick = onOpenChapters,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChevronGlyph(
+                color = labelColor,
+                directionLeft = true,
+                modifier = Modifier.size(10.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            BasicText(
+                text = "Chapters",
+                style = footerStyle,
+                maxLines = 1,
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(width = 28.dp, height = 8.dp),
+        ) {
+            val centerY = size.height / 2f
+            val sideRadius = 2.5.dp.toPx()
+            val centerRadius = 3.dp.toPx()
+            val leftCenterX = sideRadius
+            val rightCenterX = size.width - sideRadius
+            val midCenterX = size.width / 2f
+
+            if (style.isTonal) {
+                val inactiveColor = colors.inkSecondary.copy(alpha = 0.4f)
+                drawCircle(color = inactiveColor, radius = sideRadius, center = Offset(leftCenterX, centerY))
+                drawCircle(color = inactiveColor, radius = sideRadius, center = Offset(rightCenterX, centerY))
+            } else {
+                val strokeWidth = 1.dp.toPx()
+                val strokeRadius = (sideRadius - strokeWidth / 2f).coerceAtLeast(0.5f)
+                drawCircle(
+                    color = colors.ink,
+                    radius = strokeRadius,
+                    center = Offset(leftCenterX, centerY),
+                    style = Stroke(width = strokeWidth),
+                )
+                drawCircle(
+                    color = colors.ink,
+                    radius = strokeRadius,
+                    center = Offset(rightCenterX, centerY),
+                    style = Stroke(width = strokeWidth),
+                )
+            }
+            drawCircle(
+                color = if (style.isTonal) colors.accent else colors.ink,
+                radius = centerRadius,
+                center = Offset(midCenterX, centerY),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .defaultMinSize(minHeight = 32.dp)
+                .eInkClickable(
+                    enabled = hasEpisode,
+                    contentDescription = "Open Details",
+                    onClick = onOpenDescription,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = "Details",
+                style = footerStyle,
+                maxLines = 1,
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            ChevronGlyph(
+                color = labelColor,
+                directionLeft = false,
+                modifier = Modifier.size(10.dp),
+            )
+        }
     }
 }

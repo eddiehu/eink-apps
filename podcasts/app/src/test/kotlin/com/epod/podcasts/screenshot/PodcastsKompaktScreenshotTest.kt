@@ -774,6 +774,64 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w412dp-h650dp-xhdpi")
+    fun nowPlayingScreen_wideCoverScreen_tonalDark() {
+        captureWaveformWideNowPlayingTonalDark()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h860dp-xhdpi")
+    fun nowPlayingScreen_slabPhone_tonalDark() {
+        captureWaveformWideNowPlayingTonalDark()
+    }
+
+    private fun captureWaveformWideNowPlayingTonalDark() {
+        val artwork = createWaveformArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = true,
+                nonEInkMode = true,
+                darkColorTheme = DarkColorTheme.NAVY,
+            ) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = "ep-wide-1",
+                        podcastUuid = "pod-waveform",
+                        podcastTitle = "WAVEFORM: THE MKBHD PODCAST",
+                        episodeTitle = "Cybertruck Ending Production Next Year!",
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = (58 * 60 + 13) * 1000L,
+                        durationMs = ((58 + 43) * 60 + 50) * 1000L,
+                        playbackSpeed = 2.0f,
+                    ),
+                    nowPlayingEpisode = null,
+                    chapters = emptyList(),
+                    playbackSpeed = 2.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun feedScreen_nonEInkTonal() {
         val queue = sampleQueue()
         val feed = sampleFeedEpisodes()
@@ -1403,6 +1461,42 @@ class PodcastsKompaktScreenshotTest {
                         setPixel(x, y, accentRgb)
                     }
                 }
+            }
+        }
+
+    private fun createWaveformArtworkBitmap(): Bitmap =
+        Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888).apply {
+            val canvas = android.graphics.Canvas(this)
+            canvas.drawColor(Color.rgb(212, 30, 30))
+
+            val blackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(18, 18, 18)
+                style = android.graphics.Paint.Style.FILL
+            }
+            val whitePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = android.graphics.Paint.Style.FILL
+            }
+
+            // Bold black circle badge with white geometric waveform bars in the center
+            canvas.drawCircle(240f, 240f, 136f, blackPaint)
+            val barWidth = 22f
+            val barGap = 16f
+            val barHeights = floatArrayOf(72f, 124f, 172f, 124f, 72f)
+            val totalSpan = barHeights.size * barWidth + (barHeights.size - 1) * barGap
+            val startX = 240f - totalSpan / 2f
+            barHeights.forEachIndexed { index, height ->
+                val left = startX + index * (barWidth + barGap)
+                val top = 240f - height / 2f
+                canvas.drawRoundRect(
+                    left,
+                    top,
+                    left + barWidth,
+                    top + height,
+                    barWidth / 2f,
+                    barWidth / 2f,
+                    whitePaint,
+                )
             }
         }
 }
