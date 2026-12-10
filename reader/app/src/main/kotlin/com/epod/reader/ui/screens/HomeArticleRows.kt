@@ -159,22 +159,34 @@ internal fun HomeTabEmptyBody(
     }
 }
 
-internal const val ROUTINE_SYNC_BANNER_DELAY_MS = 1_500L
-internal const val ROUTINE_SYNC_BANNER_MAX_START_FRACTION = 0.60f
+internal const val ROUTINE_SYNC_BANNER_DELAY_MS = 2_000L
+internal const val ROUTINE_SYNC_BANNER_MIN_REMAINING_MS = 3_000L
+internal const val ROUTINE_SYNC_BANNER_ZERO_COMPLETED_DELAY_MS = 3_500L
+internal const val ROUTINE_SYNC_BANNER_ZERO_COMPLETED_MIN_ITEMS = 4
+internal const val ROUTINE_SYNC_BANNER_MAX_START_FRACTION = 0.50f
 
 internal fun shouldShowHomeSyncBanner(
     isListEmpty: Boolean,
     progress: SyncProgress,
-    routineDelayElapsed: Boolean,
+    elapsedMs: Long,
     routineBannerLatched: Boolean,
 ): Boolean {
     if (isListEmpty || !progress.active) return false
     if (progress.isInitialSync) return true
     if (progress.total <= 0) return false
     if (routineBannerLatched) return true
-    if (!routineDelayElapsed) return false
-    val fraction = progress.fraction ?: 0f
-    return fraction < ROUTINE_SYNC_BANNER_MAX_START_FRACTION
+    if (elapsedMs < ROUTINE_SYNC_BANNER_DELAY_MS) return false
+    val completed = progress.completed.coerceIn(0, progress.total)
+    val remainingItems = progress.total - completed
+    if (remainingItems <= 0) return false
+    val fraction = completed.toFloat() / progress.total.toFloat()
+    if (fraction >= ROUTINE_SYNC_BANNER_MAX_START_FRACTION) return false
+    if (completed == 0) {
+        return progress.total >= ROUTINE_SYNC_BANNER_ZERO_COMPLETED_MIN_ITEMS ||
+            elapsedMs >= ROUTINE_SYNC_BANNER_ZERO_COMPLETED_DELAY_MS
+    }
+    val estimatedRemainingMs = (elapsedMs.toDouble() / completed.toDouble()) * remainingItems.toDouble()
+    return estimatedRemainingMs >= ROUTINE_SYNC_BANNER_MIN_REMAINING_MS
 }
 
 @Composable
@@ -200,11 +212,13 @@ internal fun HomeSyncProgressBanner(
         Modifier
     }
 
+    val bannerBg = if (style.isTonal) colors.surfaceElevated else colors.surface
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding, vertical = 8.dp),
-        contentAlignment = Alignment.TopCenter,
+        contentAlignment = Alignment.BottomCenter,
     ) {
         Column(
             modifier = Modifier
@@ -212,7 +226,7 @@ internal fun HomeSyncProgressBanner(
                 .fillMaxWidth()
                 .then(shadowMod)
                 .clip(EInkButtonShape)
-                .background(colors.surface, EInkButtonShape)
+                .background(bannerBg, EInkButtonShape)
                 .border(width = style.subtleBorderWidth, color = colors.border, shape = EInkButtonShape)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),

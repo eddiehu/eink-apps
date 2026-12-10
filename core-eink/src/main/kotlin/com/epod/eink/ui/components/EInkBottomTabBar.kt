@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -370,15 +371,28 @@ fun <T> EInkFloatingNavPill(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 tab.icon?.invoke(fgColor, Modifier.size(20.dp))
-                BasicText(
-                    text = tab.label,
-                    style = EInkTypography.button.copy(
-                        color = fgColor,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    // Reserve Bold width so switching active tab never shifts the pill or sibling Now Playing bar.
+                    BasicText(
+                        text = tab.label,
+                        style = EInkTypography.button.copy(
+                            color = Color.Transparent,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                    BasicText(
+                        text = tab.label,
+                        style = EInkTypography.button.copy(
+                            color = fgColor,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.epod.reader.ui.screens
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -249,6 +250,8 @@ fun HomeScreen(
         if (isTabConfigured) latestReadSyncProgress(activeTabSlot) else SyncProgress()
     }
     var displayedSyncProgress by remember(activeTabSlot) { mutableStateOf(readActiveSyncProgress()) }
+    var syncStartedAtMs by remember(activeTabSlot) { mutableLongStateOf(0L) }
+    var syncElapsedMs by remember(activeTabSlot) { mutableLongStateOf(0L) }
     LaunchedEffect(
         activeTabSlot,
         isTabSyncing,
@@ -266,29 +269,41 @@ fun HomeScreen(
         )
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             displayedSyncProgress = readActiveSyncProgress()
+            if (syncStartedAtMs > 0L) {
+                syncElapsedMs = (SystemClock.elapsedRealtime() - syncStartedAtMs).coerceAtLeast(0L)
+            }
             while (isActive) {
                 delay(pollIntervalMs)
                 displayedSyncProgress = readActiveSyncProgress()
+                if (syncStartedAtMs > 0L) {
+                    syncElapsedMs = (SystemClock.elapsedRealtime() - syncStartedAtMs).coerceAtLeast(0L)
+                }
             }
         }
     }
 
     val syncSessionActive = isTabSyncing || displayedSyncProgress.active
-    var routineDelayElapsed by remember(activeTabSlot) { mutableStateOf(false) }
     var routineBannerLatched by remember(activeTabSlot) { mutableStateOf(false) }
     LaunchedEffect(activeTabSlot, syncSessionActive, isScreenInteractive, lifecycleOwner) {
         if (!syncSessionActive) {
-            routineDelayElapsed = false
+            syncStartedAtMs = 0L
+            syncElapsedMs = 0L
             routineBannerLatched = false
             return@LaunchedEffect
         }
+        if (syncStartedAtMs == 0L) {
+            syncStartedAtMs = SystemClock.elapsedRealtime()
+            syncElapsedMs = 0L
+        }
         if (!isScreenInteractive) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (!routineDelayElapsed) {
-                delay(ROUTINE_SYNC_BANNER_DELAY_MS)
-                displayedSyncProgress = readActiveSyncProgress()
-                routineDelayElapsed = true
+            val remainingDelay = (ROUTINE_SYNC_BANNER_DELAY_MS - (SystemClock.elapsedRealtime() - syncStartedAtMs))
+                .coerceAtLeast(0L)
+            if (remainingDelay > 0L) {
+                delay(remainingDelay)
             }
+            displayedSyncProgress = readActiveSyncProgress()
+            syncElapsedMs = (SystemClock.elapsedRealtime() - syncStartedAtMs).coerceAtLeast(0L)
         }
     }
 
@@ -458,18 +473,18 @@ fun HomeScreen(
                 HomeTab.BOOKS -> activeBookLibraryItems.size
             }
             val currentListIsEmpty = activeSliceItemCount == 0
-            val showTopSyncBanner = isTabConfigured && shouldShowHomeSyncBanner(
+            val showBottomSyncBanner = isTabConfigured && shouldShowHomeSyncBanner(
                 isListEmpty = currentListIsEmpty,
                 progress = displayedSyncProgress,
-                routineDelayElapsed = routineDelayElapsed,
+                elapsedMs = syncElapsedMs,
                 routineBannerLatched = routineBannerLatched,
             )
-            LaunchedEffect(showTopSyncBanner, displayedSyncProgress.isInitialSync) {
-                if (showTopSyncBanner && !displayedSyncProgress.isInitialSync) {
+            LaunchedEffect(showBottomSyncBanner, displayedSyncProgress.isInitialSync) {
+                if (showBottomSyncBanner && !displayedSyncProgress.isInitialSync) {
                     routineBannerLatched = true
                 }
             }
-            val isRefreshingIndicator = isTabSyncing && !showTopSyncBanner
+            val isRefreshingIndicator = isTabSyncing && !showBottomSyncBanner
 
             val activeFeedSlice = when (feedFilter) {
                 FeedFilter.UNSEEN -> HomeSlice.FEED_UNSEEN
@@ -569,7 +584,7 @@ fun HomeScreen(
                 enabled = useScrollableList,
                 lockExpanded = !isTabConfigured ||
                     pickerState.activePicker != null ||
-                    showTopSyncBanner ||
+                    showBottomSyncBanner ||
                     selectedBookForDetails != null ||
                     showBooksSortSheet ||
                     inlineActionState.isAnyActive,
@@ -723,7 +738,7 @@ fun HomeScreen(
                     } else {
                         with(chromeDensity) { bottomBarHeightPx.toDp() }
                     }
-                    toastBottomPadDp = bottomChromeDp + 12.dp
+                    toastBottomPadDp = bottomChromeDp + if (showBottomSyncBanner) 68.dp else 12.dp
                 }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
@@ -1265,13 +1280,13 @@ fun HomeScreen(
                         }
                         }
 
-                        if (showTopSyncBanner) {
+                        if (showBottomSyncBanner) {
                             HomeSyncProgressBanner(
                                 progress = displayedSyncProgress,
                                 horizontalPadding = rowHorizPadDp,
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .offset { IntOffset(0, visibleTopBarBottomPx()) },
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = chromePadding.calculateBottomPadding()),
                             )
                         }
                     }

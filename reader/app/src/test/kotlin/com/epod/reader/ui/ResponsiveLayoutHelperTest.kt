@@ -1078,39 +1078,54 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
-    fun `shouldShowHomeSyncBanner enforces empty list, initial sync, 1_5s delay, under-60 percent rule, and latch`() {
+    fun `shouldShowHomeSyncBanner enforces empty list, initial sync, 2s delay, ETA and fraction gates, and latch`() {
         val initialEarly = SyncProgress(active = true, isInitialSync = true, completed = 0, total = 0)
         val initialLate = SyncProgress(active = true, isInitialSync = true, completed = 80, total = 100)
         val routineNoTotal = SyncProgress(active = true, isInitialSync = false, completed = 0, total = 0)
-        val routine59 = SyncProgress(active = true, isInitialSync = false, completed = 59, total = 100)
+        val routineZeroSmall = SyncProgress(active = true, isInitialSync = false, completed = 0, total = 3)
+        val routineZeroLarge = SyncProgress(active = true, isInitialSync = false, completed = 0, total = 4)
+        val routineSlow = SyncProgress(active = true, isInitialSync = false, completed = 2, total = 10)
+        val routineFast = SyncProgress(active = true, isInitialSync = false, completed = 1, total = 2)
+        val routineAlmostDone = SyncProgress(active = true, isInitialSync = false, completed = 4, total = 9)
         val routine60 = SyncProgress(active = true, isInitialSync = false, completed = 60, total = 100)
-        val routine75 = SyncProgress(active = true, isInitialSync = false, completed = 75, total = 100)
         val routine95 = SyncProgress(active = true, isInitialSync = false, completed = 95, total = 100)
         val inactive = SyncProgress(active = false, isInitialSync = true, completed = 10, total = 100)
 
         // Empty list or inactive sync -> never shown
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = true, progress = initialEarly, routineDelayElapsed = true, routineBannerLatched = true))
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = inactive, routineDelayElapsed = true, routineBannerLatched = true))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = true, progress = initialEarly, elapsedMs = 5_000L, routineBannerLatched = true))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = inactive, elapsedMs = 5_000L, routineBannerLatched = true))
 
-        // Initial sync -> shown immediately even when delay hasn't elapsed, total == 0, or fraction >= 60%
-        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialEarly, routineDelayElapsed = false, routineBannerLatched = false))
-        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialLate, routineDelayElapsed = false, routineBannerLatched = false))
+        // Initial sync -> shown immediately
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialEarly, elapsedMs = 0L, routineBannerLatched = false))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = initialLate, elapsedMs = 0L, routineBannerLatched = false))
 
-        // Routine sync before 1.5s -> hidden
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine59, routineDelayElapsed = false, routineBannerLatched = false))
+        // Routine sync before 2s -> hidden even if slow
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineSlow, elapsedMs = 1_999L, routineBannerLatched = false))
 
-        // Routine sync after 1.5s with total == 0 -> hidden
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineNoTotal, routineDelayElapsed = true, routineBannerLatched = false))
+        // Routine sync after 2s with total == 0 -> hidden
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineNoTotal, elapsedMs = 5_000L, routineBannerLatched = false))
 
-        // Routine sync after 1.5s at 59% -> shown; at 60% or 75% -> hidden
-        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine59, routineDelayElapsed = true, routineBannerLatched = false))
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, routineDelayElapsed = true, routineBannerLatched = false))
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine75, routineDelayElapsed = true, routineBannerLatched = false))
+        // Zero completed at 2s: small batch (< 4 items) stays hidden until 3.5s; larger batch (>= 4) shows at 2s
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineZeroSmall, elapsedMs = 2_000L, routineBannerLatched = false))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineZeroSmall, elapsedMs = 3_500L, routineBannerLatched = false))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineZeroLarge, elapsedMs = 2_000L, routineBannerLatched = false))
+
+        // Observed pace at 2s:
+        // - 2/10 done -> 8s remaining & 20% done -> shown
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineSlow, elapsedMs = 2_000L, routineBannerLatched = false))
+        // - 1/2 done -> 50% done & 2s remaining -> hidden
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineFast, elapsedMs = 2_000L, routineBannerLatched = false))
+        // - 4/9 done (44% < 50%) at 2s -> 2.5s remaining (< 3s) -> hidden
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineAlmostDone, elapsedMs = 2_000L, routineBannerLatched = false))
+        // - 4/9 done at 2.4s -> 3.0s remaining (>= 3s) -> shown
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routineAlmostDone, elapsedMs = 2_400L, routineBannerLatched = false))
+        // - 60% done even with long remaining -> hidden before latch
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, elapsedMs = 10_000L, routineBannerLatched = false))
 
         // Once latched, stays shown at 60% and 95% while active == true
-        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, routineDelayElapsed = true, routineBannerLatched = true))
-        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95, routineDelayElapsed = true, routineBannerLatched = true))
-        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95.copy(active = false), routineDelayElapsed = true, routineBannerLatched = true))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine60, elapsedMs = 2_000L, routineBannerLatched = true))
+        assertTrue(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95, elapsedMs = 2_000L, routineBannerLatched = true))
+        assertFalse(shouldShowHomeSyncBanner(isListEmpty = false, progress = routine95.copy(active = false), elapsedMs = 2_000L, routineBannerLatched = true))
     }
 
     @Test
