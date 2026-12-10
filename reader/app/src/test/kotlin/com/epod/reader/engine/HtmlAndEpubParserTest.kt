@@ -3857,6 +3857,68 @@ class HtmlAndEpubParserTest {
         }
     }
 
+    @Test
+    fun htmlBlockParser_autoLinksBareHttpAndHttpsUrlsWhilePreservingExplicitLinksAndCode() {
+        val quickPostUrl =
+            "https://support.rockstargames.com/articles/2Xfk96a8GyQSMKFrogTzNL/gtavi-title-update-930-087-001-notes-ps5-xbox-series-x-or-s"
+        val html = """
+            <p>[Link: GTAVI Title Update 930.087.001 Notes | $quickPostUrl | Rockstar Games]</p>
+            <p>See (https://example.com/a). Also https://en.wikipedia.org/wiki/Foo_(bar) and [https://example.com/b], Http://example.com/Plain, and HTTPS://example.com/Case.</p>
+            <p><a href="https://other.com">https://example.com</a> and <a href="#fn1">https://example.com/internal</a>.</p>
+            <p>Inline <code>https://example.com/inline-code</code> stays plain.</p>
+            <pre><code>https://example.com/pre-code</code></pre>
+            <p>Invalid https:// or http:// or foohttps://example.com stays plain.</p>
+            <table><tr><th>Source</th><th>Link</th></tr><tr><td>Notes</td><td>Visit https://example.com/in-table for details.</td></tr></table>
+            <p id="fn1">Footnote target.</p>
+        """.trimIndent()
+
+        val result = HtmlBlockParser.parseBlocks(html)
+        val blocks = result.blocks
+
+        val quickPostPara = blocks[0] as DocBlock.Paragraph
+        assertEquals(1, quickPostPara.text.links.size)
+        val qpLink = quickPostPara.text.links.single()
+        assertEquals(quickPostUrl, qpLink.url)
+        assertEquals(quickPostUrl, quickPostPara.text.plainText.substring(qpLink.start, qpLink.end))
+
+        val punctPara = blocks[1] as DocBlock.Paragraph
+        assertEquals(
+            listOf(
+                "https://example.com/a" to "https://example.com/a",
+                "https://en.wikipedia.org/wiki/Foo_(bar)" to "https://en.wikipedia.org/wiki/Foo_(bar)",
+                "https://example.com/b" to "https://example.com/b",
+                "Http://example.com/Plain" to "Http://example.com/Plain",
+                "HTTPS://example.com/Case" to "HTTPS://example.com/Case",
+            ),
+            punctPara.text.links.map { lk ->
+                punctPara.text.plainText.substring(lk.start, lk.end) to lk.url
+            },
+        )
+
+        val explicitPara = blocks[2] as DocBlock.Paragraph
+        assertEquals(1, explicitPara.text.links.size)
+        val explicitLink = explicitPara.text.links.single()
+        assertEquals("https://other.com", explicitLink.url)
+        assertEquals("https://example.com", explicitPara.text.plainText.substring(explicitLink.start, explicitLink.end))
+        assertTrue(result.internalLinks.any { it.targetKey == "fn1" })
+
+        val inlineCodePara = blocks[3] as DocBlock.Paragraph
+        assertTrue(inlineCodePara.text.links.isEmpty())
+
+        val preBlock = blocks[4] as DocBlock.CodeBlock
+        assertEquals("https://example.com/pre-code", preBlock.code)
+
+        val invalidPara = blocks[5] as DocBlock.Paragraph
+        assertTrue(invalidPara.text.links.isEmpty())
+
+        val tableBlock = blocks[6] as DocBlock.TableBlock
+        val tableCellText = tableBlock.rows[1].cells[1].text
+        assertEquals(1, tableCellText.links.size)
+        val cellLink = tableCellText.links.single()
+        assertEquals("https://example.com/in-table", cellLink.url)
+        assertEquals("https://example.com/in-table", tableCellText.plainText.substring(cellLink.start, cellLink.end))
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

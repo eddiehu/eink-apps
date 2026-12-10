@@ -2305,9 +2305,9 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertEquals(4, bookActionCount)
         assertEquals(8, resolveReaderTopBarActionSpacingDp(bookActionCount))
 
-        assertEquals(104, resolveFinalPageFooterReserveDp(showFetchFullArticle = true))
+        assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = true))
         assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = false))
-        assertEquals(100, resolveFinalPageActionBarHeightDp(showFetchFullArticle = true))
+        assertEquals(52, resolveFinalPageActionBarHeightDp(showFetchFullArticle = true))
         assertEquals(52, resolveFinalPageActionBarHeightDp(showFetchFullArticle = false))
 
         val feedArticle = ReaderDocumentEntity(

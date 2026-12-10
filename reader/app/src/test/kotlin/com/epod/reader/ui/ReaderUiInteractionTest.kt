@@ -32,6 +32,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -345,9 +346,12 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    fun `FinalPageInlineActionBar renders inline Fetch full article above Favorite row and toggles fetching state`() {
+    fun `FinalPageInlineActionBar renders single-row hybrid bar with Fetch full article and falls back to labeled row`() {
+        var showFetch by mutableStateOf(true)
         var isFetching by mutableStateOf(false)
         var fetchClicks = 0
+        var favoriteClicks = 0
+        var unseenClicks = 0
 
         composeRule.setContent {
             EInkTheme(nightMode = false) {
@@ -359,8 +363,9 @@ class ReaderUiInteractionTest {
                         title = "Feed Article",
                     ),
                     onCompleteAction = {},
-                    onMarkFeedUnseen = {},
-                    showFetchFullArticle = true,
+                    onMarkFeedUnseen = { unseenClicks++ },
+                    onToggleFavorite = { favoriteClicks++ },
+                    showFetchFullArticle = showFetch,
                     isFetchingFullArticle = isFetching,
                     onFetchFullArticle = { fetchClicks++ },
                 )
@@ -368,19 +373,54 @@ class ReaderUiInteractionTest {
         }
 
         val fetchButton = composeRule.onNodeWithContentDescription("Fetch full article")
+        val favoriteButton = composeRule.onNodeWithContentDescription("Add to favorites")
+        val unseenButton = composeRule.onNodeWithContentDescription("Mark unseen")
+
         fetchButton.assertIsDisplayed().assertIsEnabled()
         composeRule.onNodeWithText("Fetch full article").assertIsDisplayed()
+        favoriteButton.assertIsDisplayed()
+        unseenButton.assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Favorite").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Unseen").fetchSemanticsNodes().size)
+
         val fetchBounds = fetchButton.getUnclippedBoundsInRoot()
-        val favoriteBounds = composeRule.onNodeWithContentDescription("Add to favorites").getUnclippedBoundsInRoot()
-        assertTrue("Expected Fetch full article above Favorite row", fetchBounds.bottom <= favoriteBounds.top)
+        val favoriteBounds = favoriteButton.getUnclippedBoundsInRoot()
+        val unseenBounds = unseenButton.getUnclippedBoundsInRoot()
+        assertTrue("Expected Fetch left of Favorite", fetchBounds.right <= favoriteBounds.left)
+        assertTrue("Expected Favorite left of Unseen", favoriteBounds.right <= unseenBounds.left)
+        assertTrue(
+            "Expected all 3 buttons on a single horizontal row",
+            fetchBounds.top < favoriteBounds.bottom &&
+                favoriteBounds.top < fetchBounds.bottom &&
+                favoriteBounds.top < unseenBounds.bottom &&
+                unseenBounds.top < favoriteBounds.bottom,
+        )
 
         fetchButton.performClick()
+        favoriteButton.performClick()
+        unseenButton.performClick()
         assertEquals(1, fetchClicks)
+        assertEquals(1, favoriteClicks)
+        assertEquals(1, unseenClicks)
 
         isFetching = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Fetching full article…").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Fetch full article").assertIsNotEnabled()
+
+        showFetch = false
+        isFetching = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Favorite").assertIsDisplayed()
+        composeRule.onNodeWithText("Unseen").assertIsDisplayed()
+        val labeledFavBounds = composeRule.onNodeWithText("Favorite").getUnclippedBoundsInRoot()
+        val labeledUnseenBounds = composeRule.onNodeWithText("Unseen").getUnclippedBoundsInRoot()
+        assertTrue("Expected Favorite left of Unseen", labeledFavBounds.right <= labeledUnseenBounds.left)
+        assertTrue(
+            "Expected Favorite and Unseen on a single row",
+            labeledFavBounds.top < labeledUnseenBounds.bottom &&
+                labeledUnseenBounds.top < labeledFavBounds.bottom,
+        )
     }
 
     @Test

@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -227,11 +228,35 @@ internal fun resolveFinalPagePrimaryActionSpec(
     )
 }
 
-internal fun resolveFinalPageFooterReserveDp(showFetchFullArticle: Boolean): Int =
-    if (showFetchFullArticle) 104 else 56
+internal fun resolveFinalPageFooterReserveDp(showFetchFullArticle: Boolean): Int = 56
 
-internal fun resolveFinalPageActionBarHeightDp(showFetchFullArticle: Boolean): Int =
-    if (showFetchFullArticle) 100 else 52
+internal fun resolveFinalPageActionBarHeightDp(showFetchFullArticle: Boolean): Int = 52
+
+@Composable
+private fun FinalPageActionGlyphIcon(
+    glyph: FinalPageActionGlyph,
+    color: Color,
+    size: Dp,
+) {
+    when (glyph) {
+        FinalPageActionGlyph.EYE_OFF -> EyeOffGlyph(
+            color = color,
+            modifier = Modifier.size(size),
+        )
+        FinalPageActionGlyph.CHECKMARK -> CheckmarkGlyph(
+            color = color,
+            modifier = Modifier.size(size),
+        )
+        FinalPageActionGlyph.BOOKMARK -> BookmarkGlyph(
+            color = color,
+            modifier = Modifier.size(size),
+        )
+        FinalPageActionGlyph.RESTART -> RestartGlyph(
+            color = color,
+            modifier = Modifier.size(size),
+        )
+    }
+}
 
 @Composable
 internal fun FinalPageInlineActionBar(
@@ -249,16 +274,18 @@ internal fun FinalPageInlineActionBar(
     val primarySpec = resolveFinalPagePrimaryActionSpec(doc)
     val actionButtonTextStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold)
     val actionButtonPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+    val primaryOnClick = if (doc.isFeed) onMarkFeedUnseen else onCompleteAction
 
     Box(
         modifier = modifier.background(colors.background),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showFetchFullArticle) {
                 EInkButton(
@@ -270,14 +297,35 @@ internal fun FinalPageInlineActionBar(
                     minHeight = 40.dp,
                     contentPadding = actionButtonPadding,
                     textStyle = actionButtonTextStyle,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+                EInkIconButton(
+                    contentDescription = favoriteSpec.contentDescription,
+                    onClick = onToggleFavorite,
+                    filled = favoriteSpec.filled,
+                    buttonSize = 40.dp,
+                    icon = { fgColor ->
+                        HeartGlyph(
+                            filled = favoriteSpec.heartFilled,
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                EInkIconButton(
+                    contentDescription = primarySpec.contentDescription,
+                    onClick = primaryOnClick,
+                    filled = false,
+                    buttonSize = 40.dp,
+                    icon = { fgColor ->
+                        FinalPageActionGlyphIcon(
+                            glyph = primarySpec.glyph,
+                            color = fgColor,
+                            size = 16.dp,
+                        )
+                    },
+                )
+            } else {
                 EInkButton(
                     text = favoriteSpec.label,
                     contentDescription = favoriteSpec.contentDescription,
@@ -298,30 +346,17 @@ internal fun FinalPageInlineActionBar(
                 EInkButton(
                     text = primarySpec.label,
                     contentDescription = primarySpec.contentDescription,
-                    onClick = if (doc.isFeed) onMarkFeedUnseen else onCompleteAction,
+                    onClick = primaryOnClick,
                     filled = false,
                     minHeight = 40.dp,
                     contentPadding = actionButtonPadding,
                     textStyle = actionButtonTextStyle,
                     leadingIcon = { fgColor ->
-                        when (primarySpec.glyph) {
-                            FinalPageActionGlyph.EYE_OFF -> EyeOffGlyph(
-                                color = fgColor,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            FinalPageActionGlyph.CHECKMARK -> CheckmarkGlyph(
-                                color = fgColor,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            FinalPageActionGlyph.BOOKMARK -> BookmarkGlyph(
-                                color = fgColor,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            FinalPageActionGlyph.RESTART -> RestartGlyph(
-                                color = fgColor,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        FinalPageActionGlyphIcon(
+                            glyph = primarySpec.glyph,
+                            color = fgColor,
+                            size = 14.dp,
+                        )
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -1099,7 +1134,7 @@ internal fun FinalPageInlineActionBarKompaktPreview() {
                 showFetchFullArticle = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(100.dp),
+                    .height(44.dp),
             )
             FinalPageInlineActionBar(
                 doc = ReaderDocumentEntity(
