@@ -35,9 +35,11 @@ class NowPlayingScreenTest {
         .around(composeRule)
 
     @Test
-    fun computeNowPlayingLayoutMetrics_switchesCompactAt360dp() {
+    fun computeNowPlayingLayoutMetrics_switchesCompactAt336dp() {
         assertTrue(computeNowPlayingLayoutMetrics(320f, 533f).isCompact)
-        assertTrue(computeNowPlayingLayoutMetrics(359.9f, 800f).isCompact)
+        assertTrue(computeNowPlayingLayoutMetrics(335.9f, 800f).isCompact)
+        assertFalse(computeNowPlayingLayoutMetrics(336f, 580f).isCompact)
+        assertFalse(computeNowPlayingLayoutMetrics(348f, 580f).isCompact)
         assertFalse(computeNowPlayingLayoutMetrics(360f, 650f).isCompact)
         assertFalse(computeNowPlayingLayoutMetrics(412f, 860f).isCompact)
         assertFalse(computeNowPlayingLayoutMetrics(800f, 1000f).isCompact)
@@ -109,6 +111,39 @@ class NowPlayingScreenTest {
     @Test
     @Config(qualifiers = "w412dp-h860dp-xhdpi")
     fun wideScreen_pagerFooterAndCircularControls_invokeCallbacksWhenEpisodePresent() {
+        var chaptersClicks = 0
+        var detailsClicks = 0
+        var backClicks = 0
+        var playPauseClicks = 0
+        var forwardClicks = 0
+
+        composeRule.setContent {
+            SampleWideNowPlaying(
+                hasEpisode = true,
+                onOpenChapters = { chaptersClicks++ },
+                onOpenDescription = { detailsClicks++ },
+                onSkipBack15s = { backClicks++ },
+                onTogglePlayPause = { playPauseClicks++ },
+                onSkipForward30s = { forwardClicks++ },
+            )
+        }
+
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("-15s").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("+30s").assertIsDisplayed().performClick()
+
+        assertEquals(1, chaptersClicks)
+        assertEquals(1, detailsClicks)
+        assertEquals(1, backClicks)
+        assertEquals(1, playPauseClicks)
+        assertEquals(1, forwardClicks)
+    }
+
+    @Test
+    @Config(qualifiers = "w348dp-h580dp-xhdpi")
+    fun narrowCoverScreen_pagerFooterAndCircularControls_invokeCallbacksWhenEpisodePresent() {
         var chaptersClicks = 0
         var detailsClicks = 0
         var backClicks = 0

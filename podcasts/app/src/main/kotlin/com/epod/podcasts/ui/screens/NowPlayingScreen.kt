@@ -329,7 +329,7 @@ internal fun computeNowPlayingLayoutMetrics(
 ): NowPlayingLayoutMetrics {
     val safeW = viewportWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
     val safeH = viewportHeightDp.takeIf { it.isFinite() && it > 0f } ?: 533f
-    val isCompact = safeW < 360f
+    val isCompact = safeW < 336f
     val heightT = if (isCompact) {
         0f
     } else {

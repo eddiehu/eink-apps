@@ -774,6 +774,12 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w348dp-h580dp-xhdpi")
+    fun nowPlayingScreen_narrowCoverScreen_tonalDark() {
+        captureWaveformWideNowPlayingTonalDark()
+    }
+
+    @Test
     @Config(qualifiers = "w412dp-h650dp-xhdpi")
     fun nowPlayingScreen_wideCoverScreen_tonalDark() {
         captureWaveformWideNowPlayingTonalDark()
