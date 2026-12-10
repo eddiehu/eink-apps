@@ -221,6 +221,12 @@ object EInkFormatters {
         return "#$formatted"
     }
 
+    fun formatContinueSeriesBadgeLabel(seriesIndex: Float?, seriesTotalCount: Int): String {
+        if (seriesTotalCount < 2) return formatSeriesIndexLabel(seriesIndex)
+        val idx = formatSeriesIndexLabel(seriesIndex)
+        return if (idx.isNotEmpty()) "$idx / $seriesTotalCount" else "$seriesTotalCount BOOKS"
+    }
+
     fun formatBookStatusLabel(
         doc: ReaderDocumentEntity,
         isDownloading: Boolean,

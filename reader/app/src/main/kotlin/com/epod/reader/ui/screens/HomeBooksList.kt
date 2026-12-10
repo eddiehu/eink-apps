@@ -52,6 +52,7 @@ import com.epod.reader.ui.components.CloudDownloadGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.MoreHorizontalGlyph
+import com.epod.reader.ui.components.SeriesStackGlyph
 
 @Composable
 internal fun BooksSixRowListPage(
@@ -162,11 +163,22 @@ internal fun BookListRow(
                 isDownloading = item.book.id in activeDownloads,
                 isContinueReading = item.book.id == continueReadingBookId,
                 isInsideSeriesStack = isInsideSeriesStack,
+                seriesTotalCount = item.seriesTotalCount,
                 titleMaxLines = titleMaxLines,
                 verticalPadding = verticalPadding,
                 rowGap = rowGap,
                 horizontalPadding = horizontalPadding,
                 onOpenBook = { onOpenDocument(item.book) },
+                onOpenSeries = if (
+                    item.book.id == continueReadingBookId &&
+                    !isInsideSeriesStack &&
+                    item.seriesKey.isNotEmpty() &&
+                    item.seriesTotalCount >= 2
+                ) {
+                    { onOpenSeriesStack(item.seriesKey) }
+                } else {
+                    null
+                },
                 onOpenDetails = { onOpenBookDetails(item.book.id) },
                 modifier = modifier,
             )
@@ -192,11 +204,13 @@ private fun SingleBookListRow(
     isDownloading: Boolean,
     isContinueReading: Boolean,
     isInsideSeriesStack: Boolean,
+    seriesTotalCount: Int = 0,
     titleMaxLines: Int,
     verticalPadding: Dp,
     rowGap: Dp,
     horizontalPadding: Dp,
     onOpenBook: () -> Unit,
+    onOpenSeries: (() -> Unit)? = null,
     onOpenDetails: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -320,17 +334,37 @@ private fun SingleBookListRow(
                     )
                 }
             }
-            EInkIconButton(
-                contentDescription = "Book details for $baseTitle",
-                onClick = onOpenDetails,
-                buttonSize = 32.dp,
-                borderWidth = EInkTheme.style.subtleBorderWidth,
-                modifier = Modifier.size(32.dp),
-            ) { fgColor ->
-                MoreHorizontalGlyph(
-                    color = fgColor,
-                    modifier = Modifier.size(16.dp),
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onOpenSeries != null) {
+                    val seriesName = book.seriesName.trim().ifEmpty { "books" }
+                    EInkIconButton(
+                        contentDescription = "View series $seriesName, $seriesTotalCount books",
+                        onClick = onOpenSeries,
+                        buttonSize = 32.dp,
+                        borderWidth = EInkTheme.style.subtleBorderWidth,
+                        modifier = Modifier.size(32.dp),
+                    ) { fgColor ->
+                        SeriesStackGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                EInkIconButton(
+                    contentDescription = "Book details for $baseTitle",
+                    onClick = onOpenDetails,
+                    buttonSize = 32.dp,
+                    borderWidth = EInkTheme.style.subtleBorderWidth,
+                    modifier = Modifier.size(32.dp),
+                ) { fgColor ->
+                    MoreHorizontalGlyph(
+                        color = fgColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -420,6 +454,7 @@ internal fun BookCountBadge(
     horizontalPadding: Dp = 4.dp,
     fontSize: TextUnit = 9.sp,
     lineHeight: TextUnit = 11.sp,
+    leadingIcon: (@Composable (Color) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -442,17 +477,36 @@ internal fun BookCountBadge(
             )
             .padding(horizontal = horizontalPadding, vertical = 1.dp),
     ) {
-        BasicText(
-            text = text,
-            style = EInkTypography.caption.copy(
-                color = badgeFg,
-                fontWeight = FontWeight.Bold,
-                fontSize = fontSize,
-                lineHeight = lineHeight,
-                fontFeatureSettings = "tnum",
-            ),
-            maxLines = 1,
+        val textStyle = EInkTypography.caption.copy(
+            color = badgeFg,
+            fontWeight = FontWeight.Bold,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontFeatureSettings = "tnum",
         )
+        if (leadingIcon != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                leadingIcon(badgeFg)
+                BasicText(
+                    text = text,
+                    style = textStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            BasicText(
+                text = text,
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

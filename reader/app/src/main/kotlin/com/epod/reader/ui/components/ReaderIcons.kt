@@ -679,3 +679,48 @@ fun RestartGlyph(
         )
     }
 }
+
+@Composable
+fun SeriesStackGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val strokeWidth = (size.minDimension * 0.11f).coerceIn(1.1.dp.toPx(), 1.4.dp.toPx())
+        val frontStroke = Stroke(width = strokeWidth, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+        val backStroke = Stroke(width = strokeWidth, cap = StrokeCap.Butt, join = StrokeJoin.Miter)
+        val pad = strokeWidth * 0.6f
+        val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
+        val usableH = (size.height - pad * 2f).coerceAtLeast(1f)
+        val stepX = usableW * 0.24f
+        val stepY = usableH * 0.24f
+
+        val frontLeft = pad
+        val frontTop = pad + stepY
+        val frontWidth = usableW - stepX
+        val frontHeight = usableH - stepY
+        drawRect(
+            color = color,
+            topLeft = Offset(frontLeft, frontTop),
+            size = Size(frontWidth, frontHeight),
+            style = frontStroke,
+        )
+
+        val backLeft = frontLeft + stepX
+        val backTop = pad
+        val backRight = size.width - pad
+        val backBottom = frontTop + frontHeight - stepY
+        val backPath = Path().apply {
+            moveTo(backLeft, frontTop)
+            lineTo(backLeft, backTop)
+            lineTo(backRight, backTop)
+            lineTo(backRight, backBottom)
+            lineTo(frontLeft + frontWidth, backBottom)
+        }
+        drawPath(
+            path = backPath,
+            color = color,
+            style = backStroke,
+        )
+    }
+}

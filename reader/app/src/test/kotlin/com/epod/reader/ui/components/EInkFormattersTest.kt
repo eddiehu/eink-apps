@@ -1231,4 +1231,20 @@ class EInkFormattersTest {
         )
         assertEquals("page 5 / 5 · 100%", oddLastLabel)
     }
+
+    @Test
+    fun formatContinueSeriesBadgeLabel_formatsIndexAndTotalCountWithFallback() {
+        assertEquals("", EInkFormatters.formatContinueSeriesBadgeLabel(null, 0))
+        assertEquals("", EInkFormatters.formatContinueSeriesBadgeLabel(null, 1))
+        assertEquals("#1", EInkFormatters.formatContinueSeriesBadgeLabel(1f, 0))
+        assertEquals("#2.5", EInkFormatters.formatContinueSeriesBadgeLabel(2.5f, 1))
+
+        assertEquals("#0 / 2", EInkFormatters.formatContinueSeriesBadgeLabel(0f, 2))
+        assertEquals("#1 / 3", EInkFormatters.formatContinueSeriesBadgeLabel(1f, 3))
+        assertEquals("#2.5 / 4", EInkFormatters.formatContinueSeriesBadgeLabel(2.5f, 4))
+
+        assertEquals("3 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(null, 3))
+        assertEquals("2 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(Float.NaN, 2))
+        assertEquals("5 BOOKS", EInkFormatters.formatContinueSeriesBadgeLabel(-1f, 5))
+    }
 }

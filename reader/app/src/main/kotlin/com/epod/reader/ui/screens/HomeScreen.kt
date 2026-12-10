@@ -64,6 +64,7 @@ import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.BookLibraryItem
+import com.epod.reader.data.BookLibraryOrganizer
 import com.epod.reader.data.BookShelfFilter
 import com.epod.reader.data.BookSortOption
 import com.epod.reader.data.BookStatus
@@ -99,7 +100,16 @@ fun HomeScreen(
     laterArticles: List<ReaderDocumentEntity>,
     archiveArticles: List<ReaderDocumentEntity>,
     books: List<ReaderDocumentEntity>,
-    organizedBooks: List<BookLibraryItem> = books.map { BookLibraryItem.SingleBook(it) },
+    organizedBooks: List<BookLibraryItem> = BookLibraryOrganizer.computeSeriesCounts(books).let { counts ->
+        books.map { book ->
+            val key = BookLibraryOrganizer.normalizeSeriesKey(book.seriesName)
+            BookLibraryItem.SingleBook(
+                book = book,
+                seriesKey = key,
+                seriesTotalCount = if (book.isBook && key.isNotEmpty()) (counts[key] ?: 0) else 0,
+            )
+        }
+    },
     continueReadingBook: ReaderDocumentEntity? = null,
     continueReadingLaterArticle: ReaderDocumentEntity? = null,
     openedSeriesBooks: List<ReaderDocumentEntity> = emptyList(),
@@ -314,6 +324,7 @@ fun HomeScreen(
     )
     val isInsideSeriesStack = selectedTab == HomeTab.BOOKS && openedSeriesKey != null
     val seriesNavKey = if (selectedTab == HomeTab.BOOKS) openedSeriesKey else null
+    val seriesCountsByKey = remember(books) { BookLibraryOrganizer.computeSeriesCounts(books) }
     var retainedSeriesBooks by remember { mutableStateOf(openedSeriesBooks) }
     if (seriesNavKey != null) {
         retainedSeriesBooks = openedSeriesBooks
@@ -409,9 +420,17 @@ fun HomeScreen(
                     slotSeriesBooks,
                     activeSeriesKey,
                     organizedBooks,
+                    seriesCountsByKey,
                 ) {
                     if (selectedTab == HomeTab.BOOKS && activeSeriesKey != null) {
-                        slotSeriesBooks.map { BookLibraryItem.SingleBook(book = it, seriesKey = activeSeriesKey) }
+                        val seriesTotal = seriesCountsByKey[activeSeriesKey] ?: slotSeriesBooks.size
+                        slotSeriesBooks.map {
+                            BookLibraryItem.SingleBook(
+                                book = it,
+                                seriesKey = activeSeriesKey,
+                                seriesTotalCount = seriesTotal,
+                            )
+                        }
                     } else {
                         organizedBooks
                     }
@@ -1277,6 +1296,12 @@ fun HomeScreen(
             value = if (selectedTab == HomeTab.BOOKS) selectedBookForDetails else null,
             onDismiss = onCloseBookDetails,
         ) { detailsBook ->
+            val detailsSeriesKey = BookLibraryOrganizer.normalizeSeriesKey(detailsBook.seriesName)
+            val detailsSeriesCount = if (detailsSeriesKey.isNotEmpty()) {
+                seriesCountsByKey[detailsSeriesKey] ?: 0
+            } else {
+                0
+            }
             BookDetailsSheet(
                 book = detailsBook,
                 isDownloading = detailsBook.id in activeDownloads,
@@ -1290,6 +1315,15 @@ fun HomeScreen(
                 onRemoveDownload = onRemoveBookDownload,
                 onDismiss = onCloseBookDetails,
                 hostedInSheet = true,
+                seriesBookCount = detailsSeriesCount,
+                onOpenSeries = if (detailsSeriesCount >= 2 && seriesNavKey != detailsSeriesKey) {
+                    {
+                        onCloseBookDetails()
+                        onOpenSeriesStack(detailsSeriesKey)
+                    }
+                } else {
+                    null
+                },
             )
         }
     }

@@ -53,6 +53,18 @@ object BookLibraryOrganizer {
         return buildPinnedShelfCounts(remainingCounts)
     }
 
+    fun computeSeriesCounts(books: List<ReaderDocumentEntity>): Map<String, Int> {
+        if (books.isEmpty()) return emptyMap()
+        val counts = LinkedHashMap<String, Int>()
+        for (book in books) {
+            if (!book.isBook) continue
+            val key = normalizeSeriesKey(book.seriesName)
+            if (key.isEmpty()) continue
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        return counts
+    }
+
     fun organize(
         books: List<ReaderDocumentEntity>,
         shelf: BookShelfFilter,
@@ -62,6 +74,7 @@ object BookLibraryOrganizer {
         continueReadingBookId: String? = null,
     ): List<BookLibraryItem> {
         if (books.isEmpty()) return emptyList()
+        val seriesCounts = computeSeriesCounts(books)
         val pinnedBook = resolvePinnedBook(books, continueReadingBookId)
         if (pinnedBook == null || shelf == BookShelfFilter.DONE) {
             return organizeFromGroups(
@@ -69,6 +82,7 @@ object BookLibraryOrganizer {
                 shelf = shelf,
                 sortOption = sortOption,
                 pinReadingFirst = pinReadingFirst,
+                seriesCounts = seriesCounts,
             )
         }
         val remainingBooks = books.filterNot { it.id == pinnedBook.id }
@@ -77,10 +91,17 @@ object BookLibraryOrganizer {
             shelf = shelf,
             sortOption = sortOption,
             pinReadingFirst = pinReadingFirst,
+            seriesCounts = seriesCounts,
         )
+        val pinnedSeriesKey = normalizeSeriesKey(pinnedBook.seriesName)
         val pinnedItem = BookLibraryItem.SingleBook(
             book = pinnedBook,
-            seriesKey = normalizeSeriesKey(pinnedBook.seriesName),
+            seriesKey = pinnedSeriesKey,
+            seriesTotalCount = if (pinnedBook.isBook && pinnedSeriesKey.isNotEmpty()) {
+                seriesCounts[pinnedSeriesKey] ?: 0
+            } else {
+                0
+            },
         )
         return buildList(remainingItems.size + 1) {
             add(pinnedItem)
@@ -102,6 +123,7 @@ object BookLibraryOrganizer {
                 shelfCounts = BookShelfFilter.entries.associateWith { 0 },
             )
         }
+        val seriesCounts = computeSeriesCounts(books)
         val pinnedBook = resolvePinnedBook(books, continueReadingBookId)
         if (pinnedBook == null) {
             val grouped = buildLibraryGroups(books, stackSeries)
@@ -111,6 +133,7 @@ object BookLibraryOrganizer {
                     shelf = shelf,
                     sortOption = sortOption,
                     pinReadingFirst = pinReadingFirst,
+                    seriesCounts = seriesCounts,
                 ),
                 shelfCounts = computeShelfCountsFromGroups(grouped),
             )
@@ -124,6 +147,7 @@ object BookLibraryOrganizer {
                 shelf = shelf,
                 sortOption = sortOption,
                 pinReadingFirst = pinReadingFirst,
+                seriesCounts = seriesCounts,
             )
         } else {
             val remainingItems = organizeFromGroups(
@@ -131,10 +155,17 @@ object BookLibraryOrganizer {
                 shelf = shelf,
                 sortOption = sortOption,
                 pinReadingFirst = pinReadingFirst,
+                seriesCounts = seriesCounts,
             )
+            val pinnedSeriesKey = normalizeSeriesKey(pinnedBook.seriesName)
             val pinnedItem = BookLibraryItem.SingleBook(
                 book = pinnedBook,
-                seriesKey = normalizeSeriesKey(pinnedBook.seriesName),
+                seriesKey = pinnedSeriesKey,
+                seriesTotalCount = if (pinnedBook.isBook && pinnedSeriesKey.isNotEmpty()) {
+                    seriesCounts[pinnedSeriesKey] ?: 0
+                } else {
+                    0
+                },
             )
             buildList(remainingItems.size + 1) {
                 add(pinnedItem)
@@ -184,15 +215,22 @@ object BookLibraryOrganizer {
         shelf: BookShelfFilter,
         sortOption: BookSortOption,
         pinReadingFirst: Boolean,
+        seriesCounts: Map<String, Int>,
     ): List<BookLibraryItem> {
         val items = ArrayList<BookLibraryItem>(grouped.standaloneBooks.size + grouped.seriesGroups.size)
 
         for (book in grouped.standaloneBooks) {
             if (matchesShelf(book, shelf)) {
+                val seriesKey = normalizeSeriesKey(book.seriesName)
                 items.add(
                     BookLibraryItem.SingleBook(
                         book = book,
-                        seriesKey = normalizeSeriesKey(book.seriesName),
+                        seriesKey = seriesKey,
+                        seriesTotalCount = if (book.isBook && seriesKey.isNotEmpty()) {
+                            seriesCounts[seriesKey] ?: 0
+                        } else {
+                            0
+                        },
                     ),
                 )
             }

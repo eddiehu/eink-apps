@@ -173,6 +173,7 @@ internal class HomeBooksStateHelper(
                 seriesBooksPage = 0,
                 seriesBooksScrollResetGeneration = seriesGen,
                 showBooksSortSheet = false,
+                selectedBookForDetails = null,
             )
         }
     }

@@ -350,6 +350,7 @@ class BookLibraryOrganizerTest {
                 val first = activeItems[0] as BookLibraryItem.SingleBook
                 assertEquals("exp_1", first.book.id)
                 assertEquals("the expanse", first.seriesKey)
+                assertEquals(3, first.seriesTotalCount)
 
                 val expanseRemainder = activeItems.filterIsInstance<BookLibraryItem.SeriesStack>()
                     .single { it.seriesKey == "the expanse" }
@@ -371,7 +372,9 @@ class BookLibraryOrganizerTest {
             stackSeries = true,
             continueReadingBookId = "wtr_a",
         )
-        assertEquals("wtr_a", (pinnedWtr.first() as BookLibraryItem.SingleBook).book.id)
+        val pinnedWtrItem = pinnedWtr.first() as BookLibraryItem.SingleBook
+        assertEquals("wtr_a", pinnedWtrItem.book.id)
+        assertEquals(0, pinnedWtrItem.seriesTotalCount)
 
         // 3. Pinning duo_1 in 2-book series unstacks duo_2 into SingleBook (never a 1-book SeriesStack)
         val duoPinnedActive = BookLibraryOrganizer.organize(
@@ -382,20 +385,27 @@ class BookLibraryOrganizerTest {
             stackSeries = true,
             continueReadingBookId = "duo_1",
         )
-        assertEquals("duo_1", (duoPinnedActive[0] as BookLibraryItem.SingleBook).book.id)
+        val duoPinnedFirst = duoPinnedActive[0] as BookLibraryItem.SingleBook
+        assertEquals("duo_1", duoPinnedFirst.book.id)
+        assertEquals(2, duoPinnedFirst.seriesTotalCount)
         assertTrue(duoPinnedActive.none { it is BookLibraryItem.SeriesStack && it.seriesKey == "duology" })
-        assertTrue(duoPinnedActive.any { it is BookLibraryItem.SingleBook && it.book.id == "duo_2" })
+        val duoRemainder = duoPinnedActive.filterIsInstance<BookLibraryItem.SingleBook>().single { it.book.id == "duo_2" }
+        assertEquals(2, duoRemainder.seriesTotalCount)
 
         // 4. Pinning tri_1 when remaining volumes (#2, #3) are ALL DONE:
         //    - ACTIVE omits the all-done remaining stack
         //    - ALL keeps the remaining stack
         //    - DONE uses full groups (includes #1..#3 in Trilogy stack, excludes pinned tri_1 standalone)
         val triActive = BookLibraryOrganizer.organize(books, BookShelfFilter.ACTIVE, BookSortOption.TITLE, false, true, "tri_1")
-        assertEquals("tri_1", (triActive[0] as BookLibraryItem.SingleBook).book.id)
+        val triActiveFirst = triActive[0] as BookLibraryItem.SingleBook
+        assertEquals("tri_1", triActiveFirst.book.id)
+        assertEquals(3, triActiveFirst.seriesTotalCount)
         assertTrue(triActive.none { it is BookLibraryItem.SeriesStack && it.seriesKey == "trilogy" })
 
         val triAll = BookLibraryOrganizer.organize(books, BookShelfFilter.ALL, BookSortOption.TITLE, false, true, "tri_1")
-        assertEquals("tri_1", (triAll[0] as BookLibraryItem.SingleBook).book.id)
+        val triAllFirst = triAll[0] as BookLibraryItem.SingleBook
+        assertEquals("tri_1", triAllFirst.book.id)
+        assertEquals(3, triAllFirst.seriesTotalCount)
         val triAllRemainder = triAll.filterIsInstance<BookLibraryItem.SeriesStack>().single { it.seriesKey == "trilogy" }
         assertEquals(listOf("tri_2", "tri_3"), triAllRemainder.books.map { it.id })
         assertEquals(2, triAllRemainder.totalCount)
@@ -440,5 +450,43 @@ class BookLibraryOrganizerTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun computeSeriesCounts_ignoresArticlesAndBlankSeriesAndCountsActivePlusDone() {
+        val docs = listOf(
+            book("exp_1", "Leviathan Wakes", shelf = "finished", location = DocumentLocations.ARCHIVE, seriesName = "The  Expanse ", seriesIndex = 1f),
+            book("exp_2", "Caliban's War", shelf = "currently_reading", seriesName = "the expanse", seriesIndex = 2f),
+            book("exp_3", "Abaddon's Gate", shelf = "did_not_finish", location = DocumentLocations.ARCHIVE, seriesName = "THE EXPANSE", seriesIndex = 3f),
+            book("solo_1", "Solo Entry", shelf = "want_to_read", seriesName = "One Book Series", seriesIndex = 1f),
+            book("blank_ser", "Standalone", shelf = "want_to_read", seriesName = "   "),
+            ReaderDocumentEntity(
+                id = "art_with_series",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.LATER,
+                title = "Article Should Be Ignored",
+                seriesName = "The Expanse",
+                seriesIndex = 99f,
+            ),
+        )
+
+        val counts = BookLibraryOrganizer.computeSeriesCounts(docs)
+        assertEquals(mapOf("the expanse" to 3, "one book series" to 1), counts)
+
+        val organized = BookLibraryOrganizer.organizeWithShelfCounts(
+            books = docs.filter { it.isBook },
+            shelf = BookShelfFilter.ACTIVE,
+            sortOption = BookSortOption.TITLE,
+            pinReadingFirst = false,
+            stackSeries = true,
+            continueReadingBookId = "exp_2",
+        ).items
+        val pinned = organized.first() as BookLibraryItem.SingleBook
+        assertEquals("exp_2", pinned.book.id)
+        assertEquals(3, pinned.seriesTotalCount)
+        val solo = organized.filterIsInstance<BookLibraryItem.SingleBook>().single { it.book.id == "solo_1" }
+        assertEquals(1, solo.seriesTotalCount)
+        val standalone = organized.filterIsInstance<BookLibraryItem.SingleBook>().single { it.book.id == "blank_ser" }
+        assertEquals(0, standalone.seriesTotalCount)
     }
 }

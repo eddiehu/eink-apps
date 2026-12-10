@@ -102,6 +102,7 @@ sealed interface BookLibraryItem {
     data class SingleBook(
         val book: ReaderDocumentEntity,
         val seriesKey: String = "",
+        val seriesTotalCount: Int = 0,
     ) : BookLibraryItem {
         override val stableKey: String get() = "book:${book.id}"
         override val activityTimestampMs: Long get() = maxOf(book.lastReadAtMs, book.addedAtMs)

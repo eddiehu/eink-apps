@@ -53,6 +53,8 @@ internal fun BookDetailsSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     hostedInSheet: Boolean = false,
+    seriesBookCount: Int = 0,
+    onOpenSeries: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -249,6 +251,25 @@ internal fun BookDetailsSheet(
                                 )
                             },
                         )
+                        if (onOpenSeries != null && seriesBookCount >= 2) {
+                            EInkButton(
+                                text = "View Series ($seriesBookCount)",
+                                onClick = onOpenSeries,
+                                filled = false,
+                                minHeight = 40.dp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                textStyle = EInkTypography.caption.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                contentDescription = if (book.seriesName.isNotBlank()) {
+                                    "View series ${book.seriesName.trim()}, $seriesBookCount books"
+                                } else {
+                                    "View series, $seriesBookCount books"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -347,6 +368,8 @@ internal fun BookDetailsSheetKompaktPreview() {
                 onDownloadBook = {},
                 onRemoveDownload = {},
                 onDismiss = {},
+                seriesBookCount = 9,
+                onOpenSeries = {},
             )
         }
     }

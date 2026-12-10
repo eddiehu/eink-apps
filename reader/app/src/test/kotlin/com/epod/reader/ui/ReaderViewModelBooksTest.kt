@@ -1983,4 +1983,95 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             harness.viewModel.uiState.value.organizedBooks === initialOrganizedBooks,
         )
     }
+
+    @Test
+    fun openSeriesStack_clearsBookDetailsAndExpandsAllDoneSiblingsAndTwoBookSeries() = runTest(testDispatcher) {
+        val tri1 = ReaderDocumentEntity(
+            id = "tri_1",
+            tabSlot = TabSlot.BOOKS.name,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "tri_1",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Trilogy One",
+            seriesName = "Trilogy",
+            seriesIndex = 1f,
+            readingProgress = 0.4f,
+            lastReadAtMs = 9_000L,
+            addedAtMs = 1_000L,
+            sortTimestampMs = 9_000L,
+        )
+        val tri2 = tri1.copy(
+            id = "tri_2",
+            remoteId = "tri_2",
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Trilogy Two",
+            seriesIndex = 2f,
+            readingProgress = 1f,
+            lastReadAtMs = 5_000L,
+            sortTimestampMs = 5_000L,
+        )
+        val tri3 = tri1.copy(
+            id = "tri_3",
+            remoteId = "tri_3",
+            location = DocumentLocations.ARCHIVE,
+            shelf = "did_not_finish",
+            title = "Trilogy Three",
+            seriesIndex = 3f,
+            readingProgress = 0.3f,
+            lastReadAtMs = 4_000L,
+            sortTimestampMs = 4_000L,
+        )
+        val duo1 = tri1.copy(
+            id = "duo_1",
+            remoteId = "duo_1",
+            shelf = "want_to_read",
+            title = "Duology One",
+            seriesName = "Duology",
+            seriesIndex = 1f,
+            readingProgress = 0f,
+            lastReadAtMs = 0L,
+            addedAtMs = 2_000L,
+            sortTimestampMs = 2_000L,
+        )
+        val duo2 = duo1.copy(
+            id = "duo_2",
+            remoteId = "duo_2",
+            title = "Duology Two",
+            seriesIndex = 2f,
+            addedAtMs = 3_000L,
+            sortTimestampMs = 3_000L,
+        )
+
+        val prefs = InMemoryAppPreferences(lastReadBookId = "tri_1")
+        val harness = createHarness(
+            initialDocs = listOf(tri3, tri1, tri2, duo2, duo1),
+            preferences = prefs,
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+
+        val initialPinned = harness.viewModel.uiState.value.organizedBooks.first() as BookLibraryItem.SingleBook
+        assertEquals("tri_1", initialPinned.book.id)
+        assertEquals(3, initialPinned.seriesTotalCount)
+
+        // Opening series stack while BookDetailsSheet is open clears selectedBookForDetails atomically and reveals Done siblings
+        harness.viewModel.openBookDetails("tri_1")
+        assertEquals("tri_1", harness.viewModel.uiState.value.selectedBookForDetails?.id)
+        harness.viewModel.openSeriesStack("trilogy")
+        val afterOpenTrilogy = harness.viewModel.uiState.value
+        assertNull(afterOpenTrilogy.selectedBookForDetails)
+        assertEquals("trilogy", afterOpenTrilogy.openedSeriesKey)
+        assertEquals(listOf("tri_1", "tri_2", "tri_3"), afterOpenTrilogy.openedSeriesBooks.map { it.id })
+
+        // Back closes series stack; 2-book series still expands cleanly when tapped
+        harness.viewModel.closeSeriesStack()
+        assertNull(harness.viewModel.uiState.value.openedSeriesKey)
+        harness.viewModel.openSeriesStack("duology")
+        assertEquals("duology", harness.viewModel.uiState.value.openedSeriesKey)
+        assertEquals(listOf("duo_1", "duo_2"), harness.viewModel.uiState.value.openedSeriesBooks.map { it.id })
+    }
 }

@@ -33,6 +33,16 @@ import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.backends.auth.AccountStoreSnapshot
+import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
+import com.epod.reader.backends.model.AuthCredentials
+import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.BookLibraryOrganizer
+import com.epod.reader.data.BookShelfFilter
+import com.epod.reader.data.BookSortOption
+import com.epod.reader.data.BookViewMode
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
@@ -51,7 +61,9 @@ import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.ConfirmAction
+import com.epod.reader.ui.HomeTab
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkDayPreview
 import com.epod.reader.ui.components.HomeFaviconBadgeEInkNightPreview
@@ -84,6 +96,7 @@ import com.epod.reader.ui.screens.HomeArchiveInlineActionsLargeUiFontKompaktPrev
 import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkDayKompaktPreview
 import com.epod.reader.ui.screens.HomeFeedInlineActionsEInkNightKompaktPreview
 import com.epod.reader.ui.screens.HomeLaterSwipeActionsSepiaKompaktPreview
+import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.LaterContinueReadingHomeKompaktPreview
 import com.epod.reader.ui.screens.LaterContinueReadingLargeUiFontKompaktPreview
 import com.epod.reader.ui.screens.ReaderFootnoteBoxEInkKompaktPreview
@@ -236,6 +249,8 @@ class ReaderKompaktScreenshotTest {
                 onDownloadBook = {},
                 onRemoveDownload = {},
                 onDismiss = {},
+                seriesBookCount = 9,
+                onOpenSeries = {},
             )
         }
     }
@@ -578,6 +593,157 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun booksListContinueReadingKompakt() = captureFullScreen {
         BooksListContinueReadingKompaktPreview()
+    }
+
+    @Test
+    fun booksContinueReadingHome_einkNight() = captureFullScreen {
+        RenderBooksContinueReadingSample(
+            bookViewMode = BookViewMode.GRID,
+            nightMode = true,
+            nonEInkMode = false,
+            uiFontScalePercent = 100,
+        )
+    }
+
+    @Test
+    fun booksContinueReadingHome_nonEInkSepia() = captureFullScreen {
+        RenderBooksContinueReadingSample(
+            bookViewMode = BookViewMode.GRID,
+            nightMode = false,
+            nonEInkMode = true,
+            uiFontScalePercent = 100,
+        )
+    }
+
+    @Test
+    fun booksContinueReadingHome_140Scale_einkDay() = captureFullScreen {
+        RenderBooksContinueReadingSample(
+            bookViewMode = BookViewMode.GRID,
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 140,
+        )
+    }
+
+    @Test
+    fun booksListContinueReading_140Scale_einkDay() = captureFullScreen {
+        RenderBooksContinueReadingSample(
+            bookViewMode = BookViewMode.LIST,
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 140,
+        )
+    }
+
+    @Composable
+    private fun RenderBooksContinueReadingSample(
+        bookViewMode: BookViewMode,
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        val rwAcc = AccountRecord(
+            id = AccountId("readwise_legacy"),
+            provider = ProviderType.READWISE,
+            displayLabel = "Token \u2022\u2022\u2022\u20224f9a",
+            credentials = AuthCredentials.ReadwiseToken("tok", "sha"),
+        )
+        val expanse1 = ReaderDocumentEntity(
+            id = "b1",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.ARCHIVE,
+            shelf = "finished",
+            title = "Leviathan Wakes",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 1f,
+            readingProgress = 1f,
+        )
+        val expanse2 = ReaderDocumentEntity(
+            id = "b2",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        val expanse3 = ReaderDocumentEntity(
+            id = "b3",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "Abaddon's Gate",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 3f,
+        )
+        val solo = ReaderDocumentEntity(
+            id = "b4",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "want_to_read",
+            title = "The Name of the Wind",
+            author = "Patrick Rothfuss",
+            seriesName = "Kingkiller",
+            seriesIndex = 1f,
+            isDownloaded = true,
+        )
+        val books = listOf(expanse1, expanse2, expanse3, solo)
+        val organized = BookLibraryOrganizer.organizeWithShelfCounts(
+            books = books,
+            shelf = BookShelfFilter.ACTIVE,
+            sortOption = BookSortOption.RECENT_ACTIVITY,
+            pinReadingFirst = true,
+            stackSeries = true,
+            continueReadingBookId = expanse2.id,
+        )
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            HomeScreen(
+                selectedTab = HomeTab.BOOKS,
+                articleFilter = ArticleFilter.LATER,
+                laterArticles = emptyList(),
+                archiveArticles = emptyList(),
+                books = books,
+                organizedBooks = organized.items,
+                continueReadingBook = expanse2,
+                bookViewMode = bookViewMode,
+                bookShelfCounts = organized.shelfCounts,
+                laterPage = 0,
+                archivePage = 0,
+                booksPage = 0,
+                nonEInkMode = nonEInkMode,
+                activeDownloads = emptySet(),
+                accountSnapshot = AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(rwAcc),
+                    tabBindings = mapOf(TabSlot.BOOKS to rwAcc.id),
+                ),
+                onSelectTab = {},
+                onSelectArticleFilter = {},
+                onLaterPageChange = {},
+                onArchivePageChange = {},
+                onBooksPageChange = {},
+                onResetPageToZero = {},
+                onSyncNow = {},
+                onOpenSettings = {},
+                onOpenDocument = {},
+                peekCachedCover = { null },
+                loadCoverBitmap = { null },
+            )
+        }
     }
 
     @Test

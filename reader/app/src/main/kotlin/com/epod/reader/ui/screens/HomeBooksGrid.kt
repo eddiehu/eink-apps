@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +53,7 @@ import com.epod.reader.ui.components.BookCoverFallback
 import com.epod.reader.ui.components.CloudDownloadGlyph
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.HeartGlyph
+import com.epod.reader.ui.components.SeriesStackGlyph
 
 @Composable
 internal fun BooksTwoByTwoGridPage(
@@ -167,6 +169,16 @@ internal fun BookGridItemCell(
                 nonEInkMode = nonEInkMode,
                 isDownloading = item.book.id in activeDownloads,
                 isContinueReading = item.book.id == continueReadingBookId,
+                seriesTotalCount = item.seriesTotalCount,
+                onOpenSeries = if (
+                    item.book.id == continueReadingBookId &&
+                    item.seriesKey.isNotEmpty() &&
+                    item.seriesTotalCount >= 2
+                ) {
+                    { onOpenSeriesStack(item.seriesKey) }
+                } else {
+                    null
+                },
                 onClick = { onOpenDocument(item.book) },
                 onLongClick = { onOpenBookDetails(item.book.id) },
                 peekCachedCover = peekCachedCover,
@@ -199,6 +211,8 @@ internal fun BookGridCell(
     scrollable: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     isContinueReading: Boolean = false,
+    seriesTotalCount: Int = 0,
+    onOpenSeries: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -272,7 +286,35 @@ internal fun BookGridCell(
                         author = book.author,
                     )
                 }
-                if (seriesIndexBadge.isNotEmpty()) {
+                if (isContinueReading && seriesTotalCount >= 2 && onOpenSeries != null) {
+                    val badgeLabel = EInkFormatters.formatContinueSeriesBadgeLabel(
+                        seriesIndex = book.seriesIndex,
+                        seriesTotalCount = seriesTotalCount,
+                    )
+                    val seriesName = book.seriesName.trim().ifEmpty { "books" }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
+                            .eInkClickable(
+                                contentDescription = "View series $seriesName, $seriesTotalCount books",
+                                onClick = onOpenSeries,
+                            )
+                            .padding(4.dp),
+                        contentAlignment = Alignment.TopStart,
+                    ) {
+                        BookCountBadge(
+                            text = badgeLabel,
+                            eInkContrastBorder = true,
+                            leadingIcon = { badgeFg ->
+                                SeriesStackGlyph(
+                                    color = badgeFg,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                            },
+                        )
+                    }
+                } else if (seriesIndexBadge.isNotEmpty()) {
                     BookCountBadge(
                         text = seriesIndexBadge,
                         eInkContrastBorder = true,

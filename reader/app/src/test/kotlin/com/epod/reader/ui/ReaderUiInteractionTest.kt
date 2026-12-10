@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -64,7 +65,9 @@ import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
+import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.screens.BookDetailsSheet
+import com.epod.reader.ui.screens.BooksSixRowListPage
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPage
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
 import com.epod.reader.ui.screens.ReaderBottomStatusStrip
@@ -1525,5 +1528,213 @@ class ReaderUiInteractionTest {
             .config[SemanticsProperties.VerticalScrollAxisRange]
             .value()
         assertEquals(0f, afterAxis, 0.01f)
+    }
+
+    @Test
+    fun `BooksTwoByTwoGridPage Continue Reading series badge isolates tap from openBook and hides for single-book series`() {
+        val multiSeriesBook = ReaderDocumentEntity(
+            id = "cr_multi",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        val singleSeriesBook = ReaderDocumentEntity(
+            id = "cr_solo",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Solo Volume",
+            author = "Ada",
+            seriesName = "One Book Saga",
+            seriesIndex = 1f,
+            readingProgress = 0.25f,
+            isDownloaded = true,
+        )
+        var useSolo by mutableStateOf(false)
+        val openedDocs = mutableListOf<String>()
+        val openedSeries = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                Box(modifier = Modifier.width(320.dp).height(437.dp)) {
+                    val activeItem = if (useSolo) {
+                        BookLibraryItem.SingleBook(
+                            book = singleSeriesBook,
+                            seriesKey = "one book saga",
+                            seriesTotalCount = 1,
+                        )
+                    } else {
+                        BookLibraryItem.SingleBook(
+                            book = multiSeriesBook,
+                            seriesKey = "the expanse",
+                            seriesTotalCount = 3,
+                        )
+                    }
+                    BooksTwoByTwoGridPage(
+                        items = listOf(activeItem),
+                        nonEInkMode = false,
+                        activeDownloads = emptySet(),
+                        continueReadingBookId = activeItem.book.id,
+                        onOpenDocument = { openedDocs += it.id },
+                        onOpenSeriesStack = { openedSeries += it },
+                        onOpenBookDetails = {},
+                        peekCachedCover = { null },
+                        loadCoverBitmap = { null },
+                    )
+                }
+            }
+        }
+
+        val seriesBadge = composeRule.onNodeWithContentDescription("View series The Expanse, 3 books")
+        seriesBadge.assertIsDisplayed()
+        composeRule.onNodeWithText("#2 / 3", useUnmergedTree = true).assertIsDisplayed()
+
+        val badgeBounds = seriesBadge.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected >=36dp grid series badge width, got ${badgeBounds.right - badgeBounds.left}",
+            (badgeBounds.right - badgeBounds.left) >= 35.5.dp,
+        )
+        assertTrue(
+            "Expected >=36dp grid series badge height, got ${badgeBounds.bottom - badgeBounds.top}",
+            (badgeBounds.bottom - badgeBounds.top) >= 35.5.dp,
+        )
+        val continueStripBounds = composeRule.onNodeWithText("CONTINUE", useUnmergedTree = true).getBoundsInRoot()
+        assertTrue(
+            "Expected series badge above CONTINUE strip without overlap",
+            badgeBounds.bottom <= continueStripBounds.top,
+        )
+
+        seriesBadge.performClick()
+        assertEquals(listOf("the expanse"), openedSeries)
+        assertTrue("Tapping series badge must not open the book", openedDocs.isEmpty())
+
+        composeRule.onNodeWithContentDescription(
+            EInkFormatters.formatContinueReadingContentDescription(multiSeriesBook, isDownloading = false),
+        ).performClick()
+        assertEquals(listOf("cr_multi"), openedDocs)
+        assertEquals(listOf("the expanse"), openedSeries)
+
+        useSolo = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("View series One Book Saga, 1 books").assertDoesNotExist()
+        composeRule.onNodeWithText("#1", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `BooksSixRowListPage Continue Reading series button isolates tap and fits without clipping at 140pct scale`() {
+        val multiSeriesBook = ReaderDocumentEntity(
+            id = "cr_list_multi",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War: A Very Long Subtitle That Must Ellipsize Cleanly",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            readingProgress = 0.42f,
+            isDownloaded = true,
+        )
+        val openedDocs = mutableListOf<String>()
+        val openedSeries = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                Box(modifier = Modifier.width(320.dp).height(437.dp)) {
+                    BooksSixRowListPage(
+                        items = listOf(
+                            BookLibraryItem.SingleBook(
+                                book = multiSeriesBook,
+                                seriesKey = "the expanse",
+                                seriesTotalCount = 9,
+                            ),
+                        ),
+                        activeDownloads = emptySet(),
+                        isInsideSeriesStack = false,
+                        continueReadingBookId = multiSeriesBook.id,
+                        onOpenDocument = { openedDocs += it.id },
+                        onOpenSeriesStack = { openedSeries += it },
+                        onOpenBookDetails = {},
+                    )
+                }
+            }
+        }
+
+        val seriesButton = composeRule.onNodeWithContentDescription("View series The Expanse, 9 books")
+        val detailsButton = composeRule.onNodeWithContentDescription("Book details for ${multiSeriesBook.title}")
+        val continueBadge = composeRule.onNodeWithText("CONTINUE", useUnmergedTree = true)
+        seriesButton.assertIsDisplayed()
+        detailsButton.assertIsDisplayed()
+        continueBadge.assertIsDisplayed()
+
+        val seriesBounds = seriesButton.getUnclippedBoundsInRoot()
+        val detailsBounds = detailsButton.getUnclippedBoundsInRoot()
+        val continueBounds = continueBadge.getUnclippedBoundsInRoot()
+        assertTrue("Expected series button to the left of details button", seriesBounds.right <= detailsBounds.left)
+        assertTrue("Expected details button within 320dp viewport", detailsBounds.right <= 320.5.dp)
+        assertTrue("Expected CONTINUE badge left of series button", continueBounds.right <= seriesBounds.left)
+
+        seriesButton.performClick()
+        assertEquals(listOf("the expanse"), openedSeries)
+        assertTrue("Tapping list series button must not open book", openedDocs.isEmpty())
+
+        composeRule.onNodeWithText(multiSeriesBook.title, useUnmergedTree = true).performClick()
+        assertEquals(listOf("cr_list_multi"), openedDocs)
+    }
+
+    @Test
+    fun `BookDetailsSheet renders View Series button only for multi-book series with non-null callback`() {
+        val book = ReaderDocumentEntity(
+            id = "b_det",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Caliban's War",
+            author = "James S. A. Corey",
+            seriesName = "The Expanse",
+            seriesIndex = 2f,
+            isDownloaded = true,
+        )
+        var seriesBookCount by mutableIntStateOf(3)
+        var enableSeriesAction by mutableStateOf(true)
+        var openSeriesClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                BookDetailsSheet(
+                    book = book,
+                    isDownloading = false,
+                    onSetStatus = { _, _ -> },
+                    onToggleFavorite = {},
+                    onOpenBook = {},
+                    onDownloadBook = {},
+                    onRemoveDownload = {},
+                    onDismiss = {},
+                    seriesBookCount = seriesBookCount,
+                    onOpenSeries = if (enableSeriesAction) ({ openSeriesClicks++ }) else null,
+                )
+            }
+        }
+
+        val viewSeriesBtn = composeRule.onNodeWithText("View Series (3)")
+        viewSeriesBtn.assertIsDisplayed()
+        val btnBounds = viewSeriesBtn.getUnclippedBoundsInRoot()
+        assertTrue("Expected full-width View Series button", (btnBounds.right - btnBounds.left) >= 240.dp)
+        viewSeriesBtn.performClick()
+        assertEquals(1, openSeriesClicks)
+
+        seriesBookCount = 1
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Series (1)").assertDoesNotExist()
+
+        seriesBookCount = 3
+        enableSeriesAction = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("View Series (3)").assertDoesNotExist()
     }
 }
