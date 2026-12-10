@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
@@ -158,14 +157,7 @@ internal fun ReaderImageAltBox(
                 .background(cardSurfaceColor, shape)
                 .then(
                     if (style.isTonal) {
-                        Modifier
-                            .eInkTopEdgeHighlight(
-                                color = colors.edgeHighlight,
-                                enabled = true,
-                                topInset = 0.5.dp,
-                                horizontalInset = 12.dp,
-                            )
-                            .border(width = 0.5.dp, color = colors.border, shape = shape)
+                        Modifier.border(width = 0.5.dp, color = colors.border, shape = shape)
                     } else if (maxViewportW > 680.dp) {
                         Modifier.border(width = style.barDividerWidth, color = colors.border)
                     } else {

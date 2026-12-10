@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -131,6 +132,13 @@ fun EInkSwitch(
                     color = colors.accent,
                     cornerRadius = CornerRadius(rOuter, rOuter),
                 )
+                if (style.isTonal) {
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.14f),
+                        radius = thumbRadiusPx,
+                        center = thumbCenter + Offset(0f, 1.dp.toPx()),
+                    )
+                }
                 drawCircle(
                     color = colors.onAccent,
                     radius = thumbRadiusPx,
@@ -140,14 +148,13 @@ fun EInkSwitch(
                 val innerRadius = (rOuter - halfStroke).coerceAtLeast(0f)
                 val innerSize = Size(size.width - strokePx, size.height - strokePx)
                 val borderColor = if (enabled) colors.border else colors.borderDisabled
-                if (!style.isTonal) {
-                    drawRoundRect(
-                        color = colors.background,
-                        topLeft = Offset(halfStroke, halfStroke),
-                        size = innerSize,
-                        cornerRadius = CornerRadius(innerRadius, innerRadius),
-                    )
-                }
+                val trackFillColor = if (style.isTonal) colors.trackUnfilled else colors.background
+                drawRoundRect(
+                    color = trackFillColor,
+                    topLeft = Offset(halfStroke, halfStroke),
+                    size = innerSize,
+                    cornerRadius = CornerRadius(innerRadius, innerRadius),
+                )
                 drawRoundRect(
                     color = borderColor,
                     topLeft = Offset(halfStroke, halfStroke),
@@ -156,11 +163,27 @@ fun EInkSwitch(
                     style = Stroke(width = strokePx),
                 )
                 if (enabled) {
-                    drawCircle(
-                        color = colors.inkSecondary,
-                        radius = thumbRadiusPx,
-                        center = thumbCenter,
-                    )
+                    if (style.isTonal) {
+                        val thumbStrokePx = 1.dp.toPx()
+                        val thumbHalfStroke = thumbStrokePx / 2f
+                        drawCircle(
+                            color = colors.surfaceElevated,
+                            radius = thumbRadiusPx,
+                            center = thumbCenter,
+                        )
+                        drawCircle(
+                            color = colors.border,
+                            radius = (thumbRadiusPx - thumbHalfStroke).coerceAtLeast(1f),
+                            center = thumbCenter,
+                            style = Stroke(width = thumbStrokePx),
+                        )
+                    } else {
+                        drawCircle(
+                            color = colors.inkSecondary,
+                            radius = thumbRadiusPx,
+                            center = thumbCenter,
+                        )
+                    }
                 } else if (style.isTonal) {
                     drawCircle(
                         color = colors.inkDisabled,

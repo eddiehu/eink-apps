@@ -45,7 +45,6 @@ import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.components.rememberEInkSelectionRowColors
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
@@ -122,11 +121,6 @@ fun TocScreen(
                 .fillMaxSize()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
-                .eInkTopEdgeHighlight(
-                    color = colors.edgeHighlight,
-                    enabled = style.isTonal,
-                    horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-                )
         } else {
             Modifier.fillMaxSize()
         }

@@ -61,7 +61,6 @@ import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
@@ -1324,11 +1323,6 @@ internal fun ReaderLinkActionSheet(
                 .fillMaxWidth()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
-                .eInkTopEdgeHighlight(
-                    color = colors.edgeHighlight,
-                    enabled = style.isTonal,
-                    horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-                )
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },

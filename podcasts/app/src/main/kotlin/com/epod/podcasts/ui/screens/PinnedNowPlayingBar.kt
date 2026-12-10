@@ -37,7 +37,6 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -92,7 +91,7 @@ internal fun PinnedNowPlayingBar(
             )
         }
         val shadowTint = colors.shadowTint()
-        val pillElevation = if (compactPillSideBySide) style.overlayShadowElevation else style.barShadowElevation
+        val pillElevation = style.overlayShadowElevation
         val pillShadowModifier = if (pillElevation > 0.dp) {
             Modifier.shadow(
                 elevation = pillElevation,
@@ -120,11 +119,6 @@ internal fun PinnedNowPlayingBar(
                     .then(pillShadowModifier)
                     .clip(pillShape)
                     .background(pillColors.surface, pillShape)
-                    .eInkTopEdgeHighlight(
-                        color = colors.edgeHighlight,
-                        enabled = true,
-                        topInset = 0.5.dp,
-                    )
                     .border(0.5.dp, pillColors.border, pillShape),
             ) {
                 if (!expanded) {

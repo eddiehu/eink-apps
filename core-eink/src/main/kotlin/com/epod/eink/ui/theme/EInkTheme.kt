@@ -122,7 +122,7 @@ data class EInkColors(
     val scrim: Color = Color.Transparent,
     val pressOverlay: Color = Color.Transparent,
 ) {
-    fun shadowTint(): Color = Color.Black.copy(alpha = if (isNightMode) 0.85f else 0.48f)
+    fun shadowTint(): Color = Color.Black.copy(alpha = if (isNightMode) 0.65f else 0.18f)
 }
 
 fun resolveEInkShadowTint(colors: EInkColors): Color = colors.shadowTint()
@@ -409,9 +409,9 @@ val TonalNonEInkStyle = EInkStyle(
     barDividerWidth = 0.5.dp,
     trackBorderWidth = 0.dp,
     dropdownHaloWidth = 0.dp,
-    barShadowElevation = 4.dp,
-    buttonShadowElevation = 2.dp,
-    overlayShadowElevation = 10.dp,
+    barShadowElevation = 0.dp,
+    buttonShadowElevation = 0.dp,
+    overlayShadowElevation = 6.dp,
     useNativeCursorBlink = true,
     usePressIndication = true,
     useOverscroll = true,

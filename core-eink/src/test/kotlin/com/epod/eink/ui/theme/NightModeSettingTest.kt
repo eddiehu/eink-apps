@@ -264,23 +264,23 @@ class NightModeSettingTest {
         assertEquals(0.5.dp, tonal.barDividerWidth)
         assertEquals(0.dp, tonal.trackBorderWidth)
         assertEquals(0.dp, tonal.dropdownHaloWidth)
-        assertEquals(4.dp, tonal.barShadowElevation)
-        assertEquals(2.dp, tonal.buttonShadowElevation)
-        assertEquals(10.dp, tonal.overlayShadowElevation)
-        assertEquals(10.dp, tonal.dropdownShadowElevation)
+        assertEquals(0.dp, tonal.barShadowElevation)
+        assertEquals(0.dp, tonal.buttonShadowElevation)
+        assertEquals(6.dp, tonal.overlayShadowElevation)
+        assertEquals(6.dp, tonal.dropdownShadowElevation)
         assertTrue(tonal.useNativeCursorBlink)
         assertTrue(tonal.usePressIndication)
         assertTrue(tonal.useOverscroll)
     }
 
     @Test
-    fun `shadowTint uses black alpha 0_48 in day palettes and 0_85 in night palettes`() {
+    fun `shadowTint uses black alpha 0_18 in day palettes and 0_65 in night palettes`() {
         val light = LightColorTheme.SEPIA.colors
-        assertEquals(Color.Black.copy(alpha = 0.48f), light.shadowTint())
+        assertEquals(Color.Black.copy(alpha = 0.18f), light.shadowTint())
         assertEquals(light.shadowTint(), resolveEInkShadowTint(light))
 
         val dark = DarkColorTheme.NAVY.colors
-        assertEquals(Color.Black.copy(alpha = 0.85f), dark.shadowTint())
+        assertEquals(Color.Black.copy(alpha = 0.65f), dark.shadowTint())
         assertEquals(dark.shadowTint(), resolveEInkShadowTint(dark))
     }
 

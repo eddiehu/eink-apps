@@ -231,18 +231,7 @@ private fun <T> TonalBottomTabBarContent(
         modifier = modifier
             .fillMaxWidth()
             .then(shadowModifier)
-            .eInkEdgeFadeShadowOverlay(
-                isTopEdge = true,
-                height = 6.dp,
-                enabled = style.isTonal,
-                isNightMode = colors.isNightMode,
-            )
-            .background(colors.surface)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                topInset = if (includeTopDivider) topDividerThickness else 0.dp,
-            ),
+            .background(colors.surface),
     ) {
         if (includeTopDivider) {
             EInkDivider(thickness = topDividerThickness)
@@ -358,11 +347,6 @@ fun <T> EInkFloatingNavPill(
             .then(shadowModifier)
             .clip(pillShape)
             .background(colors.surfaceElevated, pillShape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                topInset = 0.5.dp,
-            )
             .border(width = 0.5.dp, color = borderColor, shape = pillShape)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

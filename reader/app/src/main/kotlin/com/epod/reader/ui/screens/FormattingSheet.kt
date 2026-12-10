@@ -48,7 +48,6 @@ import com.epod.eink.ui.components.EInkSwitch
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.LocalEInkRouteActive
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.formatReaderFontTitle
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontFamily
@@ -145,11 +144,6 @@ fun FormattingSheet(
         modifier
             .fillMaxWidth()
             .background(sheetBg, sheetShape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-            )
     }
     Column(
         modifier = containerModifier.pointerInput(Unit) {

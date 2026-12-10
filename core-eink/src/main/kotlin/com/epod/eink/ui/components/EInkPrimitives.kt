@@ -54,12 +54,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -534,65 +532,6 @@ internal fun resolveEInkButtonVisuals(
 }
 
 @Composable
-fun EInkEdgeFadeShadow(
-    isTopEdge: Boolean,
-    height: Dp = 6.dp,
-    modifier: Modifier = Modifier,
-) {
-    if (!EInkTheme.style.isTonal) return
-    val alpha = if (EInkTheme.colors.isNightMode) 0.28f else 0.08f
-    val shadowColor = Color.Black.copy(alpha = alpha)
-    val brush = if (isTopEdge) {
-        Brush.verticalGradient(colors = listOf(Color.Transparent, shadowColor))
-    } else {
-        Brush.verticalGradient(colors = listOf(shadowColor, Color.Transparent))
-    }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(brush),
-    )
-}
-
-internal fun Modifier.eInkEdgeFadeShadowOverlay(
-    isTopEdge: Boolean,
-    height: Dp = 6.dp,
-    enabled: Boolean,
-    isNightMode: Boolean,
-): Modifier = if (!enabled) {
-    this
-} else {
-    drawWithContent {
-        drawContent()
-        val fadeHeightPx = height.toPx().coerceAtLeast(0f)
-        if (size.width > 0f && fadeHeightPx > 0f) {
-            val topY = if (isTopEdge) -fadeHeightPx else size.height
-            val alpha = if (isNightMode) 0.28f else 0.08f
-            val shadowColor = Color.Black.copy(alpha = alpha)
-            val brush = if (isTopEdge) {
-                Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, shadowColor),
-                    startY = topY,
-                    endY = topY + fadeHeightPx,
-                )
-            } else {
-                Brush.verticalGradient(
-                    colors = listOf(shadowColor, Color.Transparent),
-                    startY = topY,
-                    endY = topY + fadeHeightPx,
-                )
-            }
-            drawRect(
-                brush = brush,
-                topLeft = Offset(0f, topY),
-                size = Size(size.width, fadeHeightPx),
-            )
-        }
-    }
-}
-
-@Composable
 fun EInkSheetHandle(modifier: Modifier = Modifier) {
     if (!EInkTheme.style.isTonal) return
     val colors = EInkTheme.colors
@@ -608,30 +547,6 @@ fun EInkSheetHandle(modifier: Modifier = Modifier) {
                 .clip(RoundedCornerShape(2.dp))
                 .background(colors.divider),
         )
-    }
-}
-
-fun Modifier.eInkTopEdgeHighlight(
-    color: Color,
-    enabled: Boolean,
-    topInset: Dp = 0.dp,
-    horizontalInset: Dp = 0.dp,
-): Modifier = if (!enabled || color.alpha <= 0f) {
-    this
-} else {
-    drawWithContent {
-        drawContent()
-        val strokePx = 1.dp.toPx()
-        val insetPx = topInset.toPx().coerceAtLeast(0f)
-        val horizInsetPx = horizontalInset.toPx().coerceAtLeast(0f)
-        val drawWidth = size.width - horizInsetPx * 2f
-        if (drawWidth > 0f && strokePx > 0f && insetPx < size.height) {
-            drawRect(
-                color = color,
-                topLeft = Offset(horizInsetPx, insetPx),
-                size = Size(drawWidth, strokePx.coerceAtMost(size.height - insetPx)),
-            )
-        }
     }
 }
 
@@ -782,11 +697,6 @@ fun EInkButton(
             .then(shadowModifier)
             .clip(shape)
             .background(visuals.background, shape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = enabled && style.isTonal,
-                topInset = effectiveBorderWidth,
-            )
             .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
@@ -863,11 +773,6 @@ fun EInkIconButton(
             .then(shadowModifier)
             .clip(shape)
             .background(visuals.background, shape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = enabled && style.isTonal,
-                topInset = effectiveBorderWidth,
-            )
             .border(width = effectiveBorderWidth, color = visuals.border, shape = shape)
             .eInkClickable(
                 enabled = enabled,
@@ -948,12 +853,6 @@ fun EInkTopBar(
         modifier = modifier
             .fillMaxWidth()
             .then(shadowModifier)
-            .eInkEdgeFadeShadowOverlay(
-                isTopEdge = false,
-                height = 5.dp,
-                enabled = showElevationShadow && style.isTonal,
-                isNightMode = colors.isNightMode,
-            )
             .background(barBackground),
     ) {
         val safeHorizPad = horizontalPadding.coerceAtLeast(0.dp)
@@ -1052,12 +951,6 @@ fun EInkCollapseTopBar(
         modifier = modifier
             .fillMaxWidth()
             .then(shadowModifier)
-            .eInkEdgeFadeShadowOverlay(
-                isTopEdge = false,
-                height = 5.dp,
-                enabled = style.isTonal,
-                isNightMode = colors.isNightMode,
-            )
             .background(barBackground),
     ) {
         Row(
@@ -1190,11 +1083,6 @@ private fun <T> EInkSegmentedToggleFrame(
             .then(shadowModifier)
             .clip(shape)
             .background(if (style.isTonal) colors.surfaceElevated else Color.Transparent, shape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                topInset = style.controlBorderWidth,
-            )
             .border(width = style.controlBorderWidth, color = colors.border, shape = shape),
     ) {
         options.forEachIndexed { index, option ->
@@ -1398,18 +1286,30 @@ fun EInkSeekBar(
                 )
             }
 
-            // Contrast ring around thumb in strict E-Ink mode so it stays visible over solid ink fill
-            if (!style.isTonal) {
+            val thumbCenter = Offset(thumbX, size.height / 2f)
+            if (style.isTonal) {
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.16f),
+                    radius = thumbRadius + 1.dp.toPx(),
+                    center = thumbCenter + Offset(0f, 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = colors.surfaceElevated,
+                    radius = thumbRadius + 1.5.dp.toPx(),
+                    center = thumbCenter,
+                )
+            } else {
+                // Contrast ring around thumb in strict E-Ink mode so it stays visible over solid ink fill
                 drawCircle(
                     color = colors.background,
                     radius = thumbRadius + 1.5.dp.toPx(),
-                    center = Offset(thumbX, size.height / 2f),
+                    center = thumbCenter,
                 )
             }
             drawCircle(
                 color = activeColor,
                 radius = thumbRadius,
-                center = Offset(thumbX, size.height / 2f),
+                center = thumbCenter,
             )
         }
     }

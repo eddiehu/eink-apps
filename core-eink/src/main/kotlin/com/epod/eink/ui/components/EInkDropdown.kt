@@ -410,11 +410,6 @@ fun EInkSelectButton(
             .then(shadowModifier)
             .clip(EInkButtonShape)
             .background(if (style.isTonal) colors.surfaceElevated else colors.surface, EInkButtonShape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                topInset = style.controlBorderWidth,
-            )
             .border(width = style.controlBorderWidth, color = borderColor, shape = EInkButtonShape)
             .eInkClickable(
                 role = Role.Button,
@@ -1047,11 +1042,6 @@ fun EInkAnchoredDropdownMenu(
                 .then(shadowModifier)
                 .clip(EInkButtonShape)
                 .background(if (style.isTonal) colors.surfaceElevated else colors.surface, EInkButtonShape)
-                .eInkTopEdgeHighlight(
-                    color = colors.edgeHighlight,
-                    enabled = style.isTonal,
-                    topInset = style.controlBorderWidth,
-                )
                 .border(width = style.controlBorderWidth, color = colors.border, shape = EInkButtonShape)
                 .pointerInput(picker.id) {
                     detectTapGestures { /* Consume taps inside dropdown menu */ }

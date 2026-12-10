@@ -69,7 +69,6 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkToastHost
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkHorizontalSwipe
@@ -1339,11 +1338,6 @@ fun ReaderScreen(
                                         .heightIn(max = maxSheetHeight)
                                         .then(sheetShadowModifier)
                                         .background(sheetBg, sheetShape)
-                                        .eInkTopEdgeHighlight(
-                                            color = colors.edgeHighlight,
-                                            enabled = style.isTonal,
-                                            horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-                                        )
                                         .pointerInput(Unit) {
                                             detectTapGestures { /* Consume overlay taps */ }
                                         },

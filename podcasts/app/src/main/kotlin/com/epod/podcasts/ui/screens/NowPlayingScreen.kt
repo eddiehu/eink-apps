@@ -73,7 +73,6 @@ import com.epod.eink.ui.components.EInkSeekBar
 import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkDirectionalSwipe
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -607,6 +606,7 @@ private fun CircularSkipTransportButton(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val fillColor = if (style.isTonal && enabled) colors.surfaceElevated else Color.Transparent
     val textColor = if (enabled) colors.ink else colors.inkDisabled
     val borderWidth = if (enabled) style.controlBorderWidth else 1.dp
     val borderColor = if (enabled) colors.border else colors.borderDisabled
@@ -615,7 +615,7 @@ private fun CircularSkipTransportButton(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(Color.Transparent, CircleShape)
+            .background(fillColor, CircleShape)
             .border(width = borderWidth, color = borderColor, shape = CircleShape)
             .eInkClickable(
                 enabled = enabled,
@@ -1237,10 +1237,23 @@ private fun PlayPauseTransportButton(
     val glyphColor = if (enabled) colors.onAccent else colors.inkDisabled
     val borderWidth = if (enabled) style.controlBorderWidth else 1.dp
     val borderColor = if (enabled) colors.accent else colors.borderDisabled
+    val shadowTint = colors.shadowTint()
+    val shadowModifier = if (style.isTonal && enabled) {
+        Modifier.shadow(
+            elevation = 3.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = shadowTint,
+            spotColor = shadowTint,
+        )
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
+            .then(shadowModifier)
             .clip(shape)
             .background(fill, shape)
             .border(width = borderWidth, color = borderColor, shape = shape)
@@ -1302,7 +1315,6 @@ internal fun PlayerSheetPagerPill(
                 .then(pillShadowModifier)
                 .clip(pillShape)
                 .background(pillBackground, pillShape)
-                .eInkTopEdgeHighlight(colors.edgeHighlight, enabled = style.isTonal, topInset = 1.dp)
                 .border(1.dp, pillBorder, pillShape)
                 .drawBehind {
                     val trackPadPx = 4.dp.toPx()

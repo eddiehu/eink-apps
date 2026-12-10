@@ -268,12 +268,6 @@ fun EInkUiFontPickerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(barShadowModifier)
-                .eInkEdgeFadeShadowOverlay(
-                    isTopEdge = false,
-                    height = 5.dp,
-                    enabled = style.isTonal,
-                    isNightMode = colors.isNightMode,
-                )
                 .background(barBackground),
         ) {
             FontPickerHeaderRow(
@@ -440,11 +434,6 @@ fun EInkCompactFontPickerSheet(
         baseModifier
             .then(sheetShadowModifier)
             .background(sheetBg, sheetShape)
-            .eInkTopEdgeHighlight(
-                color = colors.edgeHighlight,
-                enabled = style.isTonal,
-                horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-            )
     }
 
     Column(

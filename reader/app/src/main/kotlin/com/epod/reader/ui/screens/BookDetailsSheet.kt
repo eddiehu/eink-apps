@@ -34,7 +34,6 @@ import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSheetHandle
-import com.epod.eink.ui.components.eInkTopEdgeHighlight
 import com.epod.eink.ui.components.shouldStackSettingRow
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -116,11 +115,6 @@ internal fun BookDetailsSheet(
                 .fillMaxWidth()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
-                .eInkTopEdgeHighlight(
-                    color = colors.edgeHighlight,
-                    enabled = style.isTonal,
-                    horizontalInset = if (style.isTonal) 14.dp else 0.dp,
-                )
                 .pointerInput(Unit) {
                     detectTapGestures { /* Consume taps inside sheet */ }
                 },
