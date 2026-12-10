@@ -60,7 +60,7 @@ import com.epod.podcasts.ui.NotesChaptersUiState
 
 /**
  * Right sibling pane of `NowPlayingScreen` (`Chapters <-> Now Playing <-> Description`).
- * Swiping right returns to `Now Playing`; tapping `∨ Description` or swiping down collapses straight to `Up Next`.
+ * Swiping right returns to `Now Playing`; tapping `∨ Details` or swiping down collapses straight to `Up Next`.
  */
 @Composable
 fun DescriptionScreen(
@@ -99,8 +99,8 @@ fun DescriptionScreen(
 
         Column(modifier = Modifier.fillMaxSize()) {
             EInkCollapseTopBar(
-                title = "Description",
-                collapseContentDescription = "Collapse Description to Up Next",
+                title = "Details",
+                collapseContentDescription = "Collapse Details to Up Next",
                 onCollapse = onCollapseToQueue,
                 onSwipeRight = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
                 horizontalPadding = topBarHorizPadDp,
