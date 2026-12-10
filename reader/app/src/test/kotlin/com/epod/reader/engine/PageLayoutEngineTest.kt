@@ -19,8 +19,10 @@ import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.RecordingParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -29,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -4410,7 +4413,7 @@ class PageLayoutEngineTest {
             }
         }
         advanceUntilIdle()
-        assertTrue(job.isCancelled || caughtCancel)
+        assertTrue("Expected CancellationException on mid-progressive cancel", caughtCancel)
 
         // Subsequent call must NOT get a stale partial or cached hit; it must emit partial & complete cleanly
         var secondPartials = 0
@@ -4426,6 +4429,378 @@ class PageLayoutEngineTest {
         assertEquals(1, secondPartials)
         assertTrue(second.isComplete)
         assertEquals(3, second.pageCount)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_cancellationMidLayoutBlockRangeStopsWorkerAndDoesNotCache() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val doc = ParsedDocument.create(
+            docId = "cancel_mid_block_range",
+            title = "Cancel Mid Block Range",
+            author = null,
+            blocks = buildList {
+                for (ch in 1..4) {
+                    if (ch > 1) add(DocBlock.PageBreak)
+                    add(DocBlock.Heading(1, RichText.plain("Chapter $ch")))
+                    repeat(4) { p ->
+                        add(DocBlock.Paragraph(RichText.plain("Chapter $ch paragraph $p body text for worker cancellation test.")))
+                    }
+                }
+            },
+        )
+        val delegate = DeterministicTestMeasurer()
+        val measureCount = AtomicInteger(0)
+        var jobRef: Job? = null
+        val cancellingMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                // Cancel mid-layoutBlockRange once background chapter measurement starts
+                if (measureCount.incrementAndGet() == 8) {
+                    jobRef?.cancel(CancellationException("Cancelled mid-layoutBlockRange"))
+                }
+                return delegate.measure(request)
+            }
+        }
+        val progressiveEngine = PageLayoutEngine(cancellingMeasurer)
+        var caughtCancel = false
+        jobRef = launch(testDispatcher) {
+            try {
+                progressiveEngine.paginateProgressive(
+                    doc = doc,
+                    viewportWidthPx = 480,
+                    viewportHeightPx = 768,
+                    formatting = ReaderFormatting(),
+                    targetCharOffset = 0,
+                    parallelism = 1,
+                    layoutDispatcher = testDispatcher,
+                )
+            } catch (_: CancellationException) {
+                caughtCancel = true
+            }
+        }
+        advanceUntilIdle()
+        assertTrue("Expected CancellationException from mid-layoutBlockRange worker", caughtCancel)
+
+        // Next call must not see a cached entry from the cancelled pass
+        var secondPartials = 0
+        val second = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            targetCharOffset = 0,
+            parallelism = 1,
+            layoutDispatcher = testDispatcher,
+            onPartial = { secondPartials++ },
+        )
+        assertEquals(1, secondPartials)
+        assertTrue(second.isComplete)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateAndProgressive_inFlightClearCacheOrEvictPreventsStaleCacheInsert() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val doc = ParsedDocument.create(
+            docId = "epoch_doc",
+            title = "Epoch Book",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Chapter 1 text.")),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("Chapter 2 text.")),
+            ),
+        )
+        val progressiveEngine = PageLayoutEngine(DeterministicTestMeasurer())
+
+        // 1. clearCache() during in-flight paginateProgressive prevents caching completed result
+        val first = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            layoutDispatcher = testDispatcher,
+            onPartial = { progressiveEngine.clearCache() },
+        )
+        assertTrue(first.isComplete)
+        var afterClearPartials = 0
+        val second = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            layoutDispatcher = testDispatcher,
+            onPartial = {
+                afterClearPartials++
+                progressiveEngine.evictDocument(doc.docId)
+            },
+        )
+        assertEquals("clearCache() mid-flight must prevent stale cache insertion", 1, afterClearPartials)
+        assertNotSame(first, second)
+
+        // 2. evictDocument() during in-flight paginateProgressive also prevents caching
+        var afterEvictPartials = 0
+        val third = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            layoutDispatcher = testDispatcher,
+            onPartial = { afterEvictPartials++ },
+        )
+        assertEquals("evictDocument() mid-flight must prevent stale cache insertion", 1, afterEvictPartials)
+        assertNotSame(second, third)
+
+        // 3. Subsequent clean call hits cache (0 partials, same instance)
+        var cachedPartials = 0
+        val fourth = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            layoutDispatcher = testDispatcher,
+            onPartial = { cachedPartials++ },
+        )
+        assertEquals(0, cachedPartials)
+        assertSame(third, fourth)
+
+        // 4. Synchronous paginate() also respects cacheEpoch on in-flight clearCache()
+        val delegate = DeterministicTestMeasurer()
+        var clearOnce = true
+        lateinit var syncEngine: PageLayoutEngine
+        val clearingMeasurer = object : ParagraphMeasurer {
+            override fun measure(request: MeasureRequest): MeasuredParagraph {
+                if (clearOnce) {
+                    clearOnce = false
+                    syncEngine.clearCache()
+                }
+                return delegate.measure(request)
+            }
+        }
+        syncEngine = PageLayoutEngine(clearingMeasurer)
+        val syncFirst = syncEngine.paginate(doc, 480, 768, ReaderFormatting())
+        val syncSecond = syncEngine.paginate(doc, 480, 768, ReaderFormatting())
+        assertNotSame("clearCache() mid-paginate must skip caching", syncFirst, syncSecond)
+        assertSame(syncSecond, syncEngine.paginate(doc, 480, 768, ReaderFormatting()))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_evictsOversizedPriorLayoutBeforeBackgroundAllocation() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val docA = ParsedDocument.create(
+            docId = "doc_a",
+            title = "Doc A",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain("A".repeat(300)))),
+        )
+        val docB = ParsedDocument.create(
+            docId = "doc_b",
+            title = "Doc B",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("B".repeat(150))),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("B".repeat(150))),
+            ),
+        )
+        val tightEngine = PageLayoutEngine(
+            measurer = DeterministicTestMeasurer(),
+            maxCachedLayouts = 2,
+            maxCachedChars = 400,
+        )
+        val cachedA = tightEngine.paginate(docA, 480, 768, ReaderFormatting())
+        assertSame(cachedA, tightEngine.paginate(docA, 480, 768, ReaderFormatting()))
+
+        // Start paginateProgressive for docB (300 chars; 300 + 300 > 400 budget) and cancel in onPartial
+        // before docB finishes. docA must ALREADY have been evicted before docB started layout.
+        var caughtCancel = false
+        val job = launch(testDispatcher) {
+            try {
+                tightEngine.paginateProgressive(
+                    doc = docB,
+                    viewportWidthPx = 480,
+                    viewportHeightPx = 768,
+                    formatting = ReaderFormatting(),
+                    layoutDispatcher = testDispatcher,
+                    onPartial = { cancel("Stop before docB completes") },
+                )
+            } catch (_: CancellationException) {
+                caughtCancel = true
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(caughtCancel)
+
+        val reloadedA = tightEngine.paginate(docA, 480, 768, ReaderFormatting())
+        assertNotSame("docA must be evicted prior to docB layout allocation", cachedA, reloadedA)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_fixedWorkersReuseForLayoutPassMeasurersAndMatchPaginate() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val doc = ParsedDocument.create(
+            docId = "worker_pool_doc",
+            title = "Worker Pool Book",
+            author = null,
+            blocks = buildList {
+                for (ch in 1..8) {
+                    if (ch > 1) add(DocBlock.PageBreak)
+                    add(DocBlock.Heading(1, RichText.plain("Chapter $ch")))
+                    repeat(3) { p ->
+                        add(DocBlock.Paragraph(RichText.plain("Chapter $ch paragraph $p with enough words to wrap cleanly across lines.")))
+                    }
+                }
+            },
+        )
+        val delegate = DeterministicTestMeasurer()
+        val forLayoutPassCalls = AtomicInteger(0)
+        val countingMeasurer = object : ParagraphMeasurer {
+            override fun forLayoutPass(): ParagraphMeasurer {
+                forLayoutPassCalls.incrementAndGet()
+                return DeterministicTestMeasurer()
+            }
+
+            override fun measure(request: MeasureRequest): MeasuredParagraph = delegate.measure(request)
+        }
+        val parallelism = 2
+        val progressiveEngine = PageLayoutEngine(countingMeasurer)
+        val progressive = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            targetCharOffset = 0,
+            parallelism = parallelism,
+            layoutDispatcher = testDispatcher,
+        )
+        // 1 for target chapter + at most min(parallelism, remainingChapters) = 1 + 2 = 3 (not 8)
+        assertTrue(
+            "Expected at most ${1 + parallelism} forLayoutPass() calls, got ${forLayoutPassCalls.get()}",
+            forLayoutPassCalls.get() in 1..(1 + parallelism),
+        )
+        val reference = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+        )
+        assertPaginatedDocumentsEqual(reference, progressive, "workerPoolParity")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_emptyTableChapterParityWithPaginate() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val formatting = ReaderFormatting()
+        val emptyTable = DocBlock.TableBlock(
+            rows = emptyList(),
+            columnCount = 0,
+            columnAlignments = emptyList(),
+            hasExplicitHeader = false,
+        )
+
+        // 1. Empty table chapter in the middle
+        val middleEmptyDoc = ParsedDocument.create(
+            docId = "empty_table_mid",
+            title = "Middle Empty Table",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Chapter 1 body paragraph.")),
+                DocBlock.PageBreak,
+                emptyTable,
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("Chapter 3 body paragraph.")),
+            ),
+        )
+        val midRef = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = middleEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            finalPageFooterReservePx = 120,
+        )
+        val midProg = PageLayoutEngine(DeterministicTestMeasurer()).paginateProgressive(
+            doc = middleEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = 0,
+            finalPageFooterReservePx = 120,
+            layoutDispatcher = testDispatcher,
+        )
+        assertPaginatedDocumentsEqual(midRef, midProg, "middleEmptyTable")
+
+        // 2. Empty table chapter at the end (forces final-page footer rebalance on prior non-empty chapter)
+        val trailingEmptyDoc = ParsedDocument.create(
+            docId = "empty_table_end",
+            title = "Trailing Empty Table",
+            author = null,
+            blocks = buildList {
+                repeat(18) { idx ->
+                    add(DocBlock.Paragraph(RichText.plain("Paragraph $idx filling the page down into the footer reserve zone.")))
+                }
+                add(DocBlock.PageBreak)
+                add(emptyTable)
+            },
+        )
+        val endRef = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = trailingEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            finalPageFooterReservePx = 180,
+        )
+        val endProg = PageLayoutEngine(DeterministicTestMeasurer()).paginateProgressive(
+            doc = trailingEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = 0,
+            finalPageFooterReservePx = 180,
+            layoutDispatcher = testDispatcher,
+        )
+        assertPaginatedDocumentsEqual(endRef, endProg, "trailingEmptyTableFooterRebalance")
+
+        // 3. Targeting an empty-table chapter still emits a valid non-empty partial doc
+        var targetedPartial: PaginatedDocument? = null
+        val targetEmptyProg = PageLayoutEngine(DeterministicTestMeasurer()).paginateProgressive(
+            doc = middleEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = middleEmptyDoc.blockStartOffsets[2],
+            finalPageFooterReservePx = 120,
+            layoutDispatcher = testDispatcher,
+            onPartial = { targetedPartial = it },
+        )
+        assertNotNull(targetedPartial)
+        assertTrue(targetedPartial!!.pages.isNotEmpty())
+        assertPaginatedDocumentsEqual(midRef, targetEmptyProg, "targetEmptyChapter")
+
+        // 4. All chapters empty -> single fallback blank page matching paginate()
+        val allEmptyDoc = ParsedDocument.create(
+            docId = "all_empty_tables",
+            title = "All Empty",
+            author = null,
+            blocks = listOf(emptyTable, DocBlock.PageBreak, emptyTable),
+        )
+        val allEmptyRef = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = allEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+        )
+        val allEmptyProg = PageLayoutEngine(DeterministicTestMeasurer()).paginateProgressive(
+            doc = allEmptyDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            layoutDispatcher = testDispatcher,
+        )
+        assertEquals(1, allEmptyProg.pageCount)
+        assertPaginatedDocumentsEqual(allEmptyRef, allEmptyProg, "allEmptyTables")
     }
 
     @Test

@@ -241,6 +241,7 @@ class AppContainer(context: Context) {
             artworkRepository.trimMemory(level)
             faviconCacheRepository.trimMemory(level)
             pageLayoutEngine.clearCache()
+            contentDownloadManager.trimMemory(level)
         }
     }
 

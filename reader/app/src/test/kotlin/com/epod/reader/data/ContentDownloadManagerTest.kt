@@ -1,5 +1,6 @@
 package com.epod.reader.data
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import com.epod.eink.storage.SafeKey
 import com.epod.eink.system.NetworkState
@@ -13,6 +14,7 @@ import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
+import com.epod.reader.engine.EpubParser
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
 import com.epod.reader.testutil.FakeBackendProvider
@@ -28,8 +30,12 @@ import com.epod.reader.testutil.TEST_READWISE_FEED_CAPS
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1574,6 +1580,199 @@ class ContentDownloadManagerTest {
             writeSampleBookEpub(bookAFile, "Book A", withInlineImage = true)
             val parsedAAfterClearAll = dm.loadParsedDocument(bookAScanned)
             assertNotSame("clearAllLocalFiles must evict parse cache", parsedAAfterDelete, parsedAAfterClearAll)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun loadParsedDocument_accountIsolationMidParseInvalidationTrimMemoryCharCapAndRedownloadEviction() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_book_cache_hardening").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val coversDir = File(filesDir, "covers").apply { mkdirs() }
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = coversDir,
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                imageTranscoder = { raw, _, _ -> raw },
+                colorImageTranscoder = { raw, _, _ -> raw },
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            var parseHook: (() -> Unit)? = null
+            var parseCalls = 0
+            lateinit var dm: ContentDownloadManager
+            dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+                maxParsedBookCacheChars = 150L,
+                epubParser = { docId, epubFile, assetCacheRootDir, fallbackTitle, fallbackAuthor, preferredImageSuffix, isCancelled ->
+                    parseCalls++
+                    parseHook?.invoke()
+                    EpubParser.parse(
+                        docId = docId,
+                        epubFile = epubFile,
+                        assetCacheRootDir = assetCacheRootDir,
+                        fallbackTitle = fallbackTitle,
+                        fallbackAuthor = fallbackAuthor,
+                        preferredImageSuffix = preferredImageSuffix,
+                        isCancelled = isCancelled,
+                    )
+                },
+            )
+
+            fun writeBookEpub(dest: File, title: String, body: String) {
+                dest.parentFile?.mkdirs()
+                val entries = linkedMapOf(
+                    "META-INF/container.xml" to """
+                        <?xml version="1.0"?>
+                        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                        </container>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/content.opf" to """
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <package xmlns="http://www.idpf.org/opf" version="2.0">
+                          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                            <dc:title>$title</dc:title>
+                          </metadata>
+                          <manifest>
+                            <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="ch1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/ch1.xhtml" to "<html><body><p>$body</p></body></html>".toByteArray(),
+                )
+                ReaderTestFixtures.writeZip(dest, entries)
+            }
+
+            fun makeBook(id: String, accountId: String, epubFile: File) = ReaderDocumentEntity(
+                id = id,
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = accountId,
+                remoteId = id,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Book $id",
+                isDownloaded = true,
+                localContentPath = epubFile.absolutePath,
+                localCoverPath = "preexisting",
+                seriesMetadataScanned = true,
+            )
+
+            val bookAFile = dm.bookEpubFile("book_a")
+            val bookBFile = dm.bookEpubFile("book_b")
+            writeBookEpub(bookAFile, "Book A", "A".repeat(100))
+            writeBookEpub(bookBFile, "Book B", "B".repeat(100))
+
+            val bookAAcct1 = makeBook("book_a", "acct_1", bookAFile)
+            val bookAAcct2 = makeBook("book_a", "acct_2", bookAFile)
+            val bookB = makeBook("book_b", "acct_1", bookBFile)
+            docDao.upsert(bookAAcct1)
+            docDao.upsert(bookB)
+
+            // 1. Cross-account accountId isolates parsedBookCache keys
+            val parsedAcct1 = dm.loadParsedDocument(bookAAcct1)
+            docDao.upsert(bookAAcct2)
+            val parsedAcct2 = dm.loadParsedDocument(bookAAcct2)
+            assertNotSame("Different accountId must not share parsedBookCache entry", parsedAcct1, parsedAcct2)
+
+            // 2. Char budget (150L) retains most-recent entry and evicts older entry when combined > budget
+            docDao.upsert(bookAAcct1)
+            val cachedA = dm.loadParsedDocument(bookAAcct1)
+            val cachedB = dm.loadParsedDocument(bookB)
+            assertSame("Most-recent book B must remain cached", cachedB, dm.loadParsedDocument(bookB))
+            val reloadedA = dm.loadParsedDocument(bookAAcct1)
+            assertNotSame("Older book A should be evicted when combined chars exceed 150", cachedA, reloadedA)
+
+            // 3. Single oversized book (> 150 chars) still stays cached as the 1 most-recent entry
+            val giantFile = dm.bookEpubFile("book_giant")
+            writeBookEpub(giantFile, "Giant", "G".repeat(250))
+            val bookGiant = makeBook("book_giant", "acct_1", giantFile)
+            docDao.upsert(bookGiant)
+            val parsedGiant = dm.loadParsedDocument(bookGiant)
+            assertSame("Single oversized book must stay cached", parsedGiant, dm.loadParsedDocument(bookGiant))
+
+            // 4. trimMemory below TRIM_MEMORY_RUNNING_LOW preserves cache; >= TRIM_MEMORY_RUNNING_LOW clears it
+            dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
+            assertSame("TRIM_MEMORY_RUNNING_MODERATE must not clear parsedBookCache", parsedGiant, dm.loadParsedDocument(bookGiant))
+            dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            val parsedGiantAfterTrim = dm.loadParsedDocument(bookGiant)
+            assertNotSame("TRIM_MEMORY_RUNNING_LOW must clear parsedBookCache", parsedGiant, parsedGiantAfterTrim)
+
+            // 5. Mid-parse trimMemory / eviction bumps epoch and skips stale cache insertion
+            dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            parseHook = {
+                parseHook = null
+                dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            }
+            val midTrimParsed = dm.loadParsedDocument(bookGiant)
+            val afterMidTrimParsed = dm.loadParsedDocument(bookGiant)
+            assertNotSame("Mid-parse trimMemory must prevent caching stale parse result", midTrimParsed, afterMidTrimParsed)
+
+            // 6. Mid-parse tab invalidation prevents caching stale result & throws CancellationException
+            dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            val callsBeforeInv = parseCalls
+            parseHook = {
+                parseHook = null
+                dm.invalidateTabDownloads(TabSlot.BOOKS)
+            }
+            var caughtInvCancel = false
+            try {
+                dm.loadParsedDocument(bookGiant)
+            } catch (_: CancellationException) {
+                caughtInvCancel = true
+            }
+            assertTrue("Mid-parse invalidateTabDownloads must cancel", caughtInvCancel)
+            assertEquals(callsBeforeInv + 1, parseCalls)
+            dm.loadParsedDocument(bookGiant)
+            assertEquals("Stale invalidated parse must not have been cached", callsBeforeInv + 2, parseCalls)
+
+            // 7. Mid-parse coroutine cancellation throws CancellationException and does not cache
+            dm.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            var cancelJob: Job? = null
+            var caughtCoroutineCancel = false
+            parseHook = {
+                parseHook = null
+                cancelJob?.cancel(CancellationException("User left reader mid-parse"))
+            }
+            cancelJob = launch(ioDispatcher) {
+                try {
+                    dm.loadParsedDocument(bookGiant)
+                } catch (_: CancellationException) {
+                    caughtCoroutineCancel = true
+                }
+            }
+            advanceUntilIdle()
+            assertTrue("Mid-parse coroutine cancel must throw CancellationException", caughtCoroutineCancel)
+            val callsBeforeReload = parseCalls
+            dm.loadParsedDocument(bookGiant)
+            assertEquals("Cancelled parse must not populate cache", callsBeforeReload + 1, parseCalls)
+
+            // 8. downloadBookEpub re-download evicts stale parsedBookCache entry
+            val redownloadUrl = "https://cdn.example.com/book_redownload.epub"
+            val freshEpubFile = File(tempDir, "fresh.epub")
+            writeBookEpub(freshEpubFile, "Fresh Edition", "Updated content after re-download.")
+            assetDownloader.binaryAssets[redownloadUrl] = freshEpubFile.readBytes()
+
+            val cachedBeforeRedownload = dm.loadParsedDocument(bookAAcct1)
+            val uncachedRow = bookAAcct1.copy(isDownloaded = false, localContentPath = null)
+            docDao.upsert(uncachedRow)
+            val redownloaded = dm.downloadBookEpub(uncachedRow, preloadedRawSourceUrl = redownloadUrl)
+            assertNotNull(redownloaded)
+            val parsedAfterRedownload = dm.loadParsedDocument(redownloaded!!)
+            assertNotSame("downloadBookEpub must evict stale parsedBookCache entry", cachedBeforeRedownload, parsedAfterRedownload)
+            assertEquals("Fresh Edition", parsedAfterRedownload.title)
         } finally {
             tempDir.deleteRecursively()
         }
