@@ -3293,6 +3293,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         nowMs: () -> Long,
         gateDispatcher: ProgressiveGateDispatcher,
         booksBackend: FakeBooksBackend = FakeBooksBackend(),
+        sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
     ): Triple<ReaderViewModel, InMemoryReaderDocumentDao, InMemoryAppPreferences> {
         val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
         val preferences = InMemoryAppPreferences()
@@ -3317,7 +3318,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
                 booksBackend = booksBackend,
             ),
             nowMs = nowMs,
-            sessionTracker = ReadingSessionTracker(nowMs = nowMs),
+            sessionTracker = sessionTracker,
         )
         val vm = ReaderViewModel(
             accountStore = accountStore,
@@ -3332,7 +3333,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             syncCoordinator = syncHarness.syncCoordinator,
             downloadManager = syncHarness.downloadManager,
             artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = ReadingSessionTracker(nowMs = nowMs),
+            sessionTracker = sessionTracker,
             pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
             ioDispatcher = testDispatcher,
             defaultDispatcher = gateDispatcher,
@@ -3742,6 +3743,291 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertTrue(partialLargerFont !== partialBacklink)
         assertFalse(partialLargerFont.isComplete)
         assertEquals(22, vm.uiState.value.formatting.fontSizeSp)
+
+        gate.releaseAll()
+        testScheduler.runCurrent()
+        assertTrue(vm.uiState.value.paginatedDocument!!.isComplete)
+    }
+
+    @Test
+    fun progressivePagination_outOfWindowTocJumpPromotesWtrSplitsSessionAndPersistsProgress() = runTest(testDispatcher) {
+        var now = 1_800_000_000_000L
+        val ch1Filler = List(18) { "<p>Chapter 1 filler $it for spacing across multiple pages cleanly.</p>" }.joinToString("")
+        val ch2Filler = List(18) { "<p>Chapter 2 filler $it for spacing across multiple pages cleanly.</p>" }.joinToString("")
+        val ch3Filler = List(18) { "<p>Chapter 3 filler $it for spacing across multiple pages cleanly.</p>" }.joinToString("")
+        val epubFile = File(tempDir, "prog_wtr_toc_session.epub").apply {
+            writeBytes(
+                ReaderTestFixtures.minimalEpubBytes(
+                    title = "WTR TOC Session Book",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><h1>Chapter 1</h1>$ch1Filler</body></html>",
+                        "Chapter 2" to "<html><body><h1>Chapter 2</h1>$ch2Filler</body></html>",
+                        "Chapter 3" to "<html><body><h1>Chapter 3</h1>$ch3Filler</body></html>",
+                    ),
+                ),
+            )
+        }
+        val wtrBook = ReaderDocumentEntity(
+            id = "prog_wtr_toc_book",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.WANT_TO_READ.mcpShelf,
+            remoteBookId = "rw_wtr_toc_book",
+            title = "WTR TOC Session Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0f,
+        )
+        val booksBackend = FakeBooksBackend()
+        val sessionTracker = ReadingSessionTracker(nowMs = { now })
+        val gate = ProgressiveGateDispatcher(testDispatcher)
+        val (vm, documentDao, preferences) = createProgressiveVm(
+            initialDocs = listOf(wtrBook),
+            nowMs = { now },
+            gateDispatcher = gate,
+            booksBackend = booksBackend,
+            sessionTracker = sessionTracker,
+        )
+        testScheduler.runCurrent()
+
+        vm.openDocument(wtrBook)
+        testScheduler.runCurrent()
+        gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
+        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        testScheduler.runCurrent()
+
+        val partialCh1 = vm.uiState.value.paginatedDocument!!
+        assertFalse(partialCh1.isComplete)
+        assertTrue(partialCh1.pageCount >= 3)
+        assertEquals(BookStatus.WANT_TO_READ, vm.uiState.value.activeDoc?.resolvedBookStatus)
+
+        // 1. Out-of-window forward TOC jump on WANT_TO_READ book while !isComplete promotes to READING & sets lastReadBookId
+        val parsed = vm.uiState.value.parsedDocument!!
+        val ch2Toc = parsed.toc.first { it.title == "Chapter 2" }
+        vm.jumpToTocEntry(ch2Toc)
+        gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val partialCh2 = vm.uiState.value.paginatedDocument!!
+        assertFalse(partialCh2.isComplete)
+        assertEquals(BookStatus.READING, vm.uiState.value.activeDoc?.resolvedBookStatus)
+        assertEquals(wtrBook.id, vm.uiState.value.lastReadBookId)
+        assertEquals(wtrBook.id, preferences.lastReadBookIdFlow.value)
+        assertEquals(BookStatus.READING, documentDao.getById(wtrBook.id)?.resolvedBookStatus)
+        val expectedCh2Progress = vm.uiState.value.anchoredProgress
+        assertTrue(expectedCh2Progress > 0f)
+
+        // Advance past 15_000L progress persist debounce -> readingProgress persisted in Room
+        advanceTimeBy(15_100L)
+        testScheduler.runCurrent()
+        assertEquals(
+            expectedCh2Progress,
+            documentDao.getById(wtrBook.id)!!.readingProgress,
+            1e-5f,
+        )
+
+        // 2. Accumulate a qualifying reading session (2 forward turns, 140s active), then jump out-of-window to Chapter 3
+        now += 70_000L
+        vm.nextReaderPage()
+        testScheduler.runCurrent()
+        now += 70_000L
+        vm.nextReaderPage()
+        testScheduler.runCurrent()
+        assertTrue("Expected zero recorded sessions before jump", booksBackend.recordedSessions.isEmpty())
+
+        val ch3Toc = parsed.toc.first { it.title == "Chapter 3" }
+        vm.jumpToTocEntry(ch3Toc)
+        gate.armForNextPartial(partialCh2) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        // forceJump = true split and completed the pre-jump session even though clampedPage == previousPage in retargetJumpOutOfWindow
+        assertEquals(1, booksBackend.recordedSessions.size)
+        assertEquals("rw_wtr_toc_book", booksBackend.recordedSessions[0].remoteBookId)
+        val expectedCh3Progress = vm.uiState.value.anchoredProgress
+        assertTrue(expectedCh3Progress > expectedCh2Progress)
+
+        advanceTimeBy(15_100L)
+        testScheduler.runCurrent()
+        assertEquals(
+            expectedCh3Progress,
+            documentDao.getById(wtrBook.id)!!.readingProgress,
+            1e-5f,
+        )
+        gate.releaseAll()
+        testScheduler.runCurrent()
+    }
+
+    @Test
+    fun progressivePagination_prePartialTocJumpAndRetargetAcrossChapterBoundaryBranches() = runTest(testDispatcher) {
+        var now = 1_800_000_000_000L
+        val ch1Filler = List(18) { "<p>Chapter 1 dense reading paragraph $it with plenty of words for pace measurement.</p>" }.joinToString("")
+        val ch2Filler = List(4) { "<p>Chapter 2 dense reading paragraph $it with plenty of words for pace measurement.</p>" }.joinToString("")
+        val ch3Filler = List(18) { "<p>Chapter 3 dense reading paragraph $it with plenty of words for pace measurement.</p>" }.joinToString("")
+        val epubFile = File(tempDir, "prog_pre_partial_and_boundary.epub")
+        ReaderTestFixtures.writeZip(
+            epubFile,
+            linkedMapOf(
+                "META-INF/container.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                """.trimIndent().toByteArray(),
+                "OEBPS/content.opf" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Boundary Branches Book</dc:title></metadata>
+                      <manifest>
+                        <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                        <item id="ch1" href="xhtml/ch1.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ch2" href="xhtml/ch2.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="ch3" href="xhtml/ch3.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="notes" href="xhtml/notes.xhtml" media-type="application/xhtml+xml"/>
+                      </manifest>
+                      <spine toc="ncx"><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/><itemref idref="notes"/></spine>
+                    </package>
+                """.trimIndent().toByteArray(),
+                "OEBPS/toc.ncx" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                      <navMap>
+                        <navPoint id="p1" playOrder="1"><navLabel><text>Ch 1</text></navLabel><content src="xhtml/ch1.xhtml"/></navPoint>
+                        <navPoint id="p2" playOrder="2"><navLabel><text>Ch 2</text></navLabel><content src="xhtml/ch2.xhtml"/></navPoint>
+                        <navPoint id="p3" playOrder="3"><navLabel><text>Ch 3</text></navLabel><content src="xhtml/ch3.xhtml"/></navPoint>
+                        <navPoint id="p4" playOrder="4"><navLabel><text>Notes</text></navLabel><content src="xhtml/notes.xhtml"/></navPoint>
+                      </navMap>
+                    </ncx>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch1.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <h1>Ch 1</h1>
+                      <p>Footnote reference<a id="ref1" href="notes.xhtml#n1">1</a>.</p>
+                      $ch1Filler
+                    </body></html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch2.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <h1>Ch 2</h1>
+                      $ch2Filler
+                    </body></html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/ch3.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <h1>Ch 3</h1>
+                      $ch3Filler
+                    </body></html>
+                """.trimIndent().toByteArray(),
+                "OEBPS/xhtml/notes.xhtml" to """
+                    <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <h1>Notes</h1>
+                      <ol class="footnotes">
+                        <li id="n1"><p>Endnote text <a href="ch1.xhtml#ref1">&#8617;</a></p></li>
+                      </ol>
+                    </body></html>
+                """.trimIndent().toByteArray(),
+            ),
+        )
+        val book = ReaderDocumentEntity(
+            id = "prog_pre_partial_book",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Boundary Branches Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+            readingProgress = 0f,
+        )
+        val gate = ProgressiveGateDispatcher(testDispatcher)
+        val (vm, _, _) = createProgressiveVm(
+            initialDocs = listOf(book),
+            nowMs = { now },
+            gateDispatcher = gate,
+        )
+        testScheduler.runCurrent()
+
+        vm.openDocument(book)
+        testScheduler.runCurrent()
+
+        // 1. Start pagination WITHOUT running/releasing partial -> paginatedDocument == null && paginateJob?.isActive == true
+        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        assertNull(vm.uiState.value.paginatedDocument)
+
+        val parsed = vm.uiState.value.parsedDocument!!
+        val ch2Toc = parsed.toc.first { it.title == "Ch 2" }
+        val ch2Offset = parsed.globalCharOffset(ch2Toc.blockIndex, ch2Toc.charOffset)
+
+        // jumpToTocEntry before first partial arrives cancels active job and targets Ch 2 directly
+        vm.jumpToTocEntry(ch2Toc)
+        gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val partialCh2 = vm.uiState.value.paginatedDocument!!
+        assertFalse(partialCh2.isComplete)
+        assertEquals(AppRoute.Reader(book.id), vm.uiState.value.route)
+        assertEquals(ch2Offset, partialCh2.pages.first().startCharOffset)
+
+        // 2. retargetAcrossChapterBoundary with footnoteReturnAnchor != null & showOverlay == true
+        val ch1Toc = parsed.toc.first { it.title == "Ch 1" }
+        vm.jumpToTocEntry(ch1Toc)
+        gate.armForNextPartial(partialCh2) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+        val partialCh1 = vm.uiState.value.paginatedDocument!!
+
+        val preFootnoteProgress = vm.uiState.value.anchoredProgress
+        val cpmBeforeFootnote = vm.uiState.value.readingCharsPerMinute
+        vm.openFootnote("oebps/xhtml/notes.xhtml#n1")
+        vm.jumpToActiveFootnote()
+        gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+        val partialNotes = vm.uiState.value.paginatedDocument!!
+        assertNotNull(vm.uiState.value.footnoteReturnAnchor)
+
+        // Advance to end of Notes (or prev across boundary to Ch 3) with overlay visible
+        vm.toggleReaderOverlay()
+        assertTrue(vm.uiState.value.showOverlay)
+        now += 20_000L
+        vm.prevReaderPage() // boundary backward from Notes -> Ch 3 while footnoteReturnAnchor != null
+        gate.armForNextPartial(partialNotes) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val partialCh3FromFootnote = vm.uiState.value.paginatedDocument!!
+        assertTrue(partialCh3FromFootnote !== partialNotes)
+        assertFalse("Expected showOverlay dismissed on retargetAcrossChapterBoundary", vm.uiState.value.showOverlay)
+        assertEquals(preFootnoteProgress, vm.uiState.value.anchoredProgress, 1e-6f)
+        assertEquals(cpmBeforeFootnote, vm.uiState.value.readingCharsPerMinute)
+
+        // 3. Dismiss return anchor, return to Ch 2, dwell 20s on last page with overlay open -> boundary step updates CPM (paceUpdated == true)
+        vm.dismissFootnoteReturnAnchor()
+        vm.jumpToTocEntry(ch2Toc)
+        gate.armForNextPartial(partialCh3FromFootnote) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+        val partialCh2Again = vm.uiState.value.paginatedDocument!!
+
+        // Walk to last page of Ch 2, dwell 65s while actively reading, open overlay, then cross boundary -> chrome dismissed + paceUpdated == true
+        while (vm.uiState.value.currentReaderPage < partialCh2Again.pageCount - 1) {
+            now += 15_000L
+            vm.nextReaderPage()
+            testScheduler.runCurrent()
+        }
+        val cpmBeforeBoundaryTurn = vm.uiState.value.readingCharsPerMinute
+        now += 20_000L
+        vm.toggleReaderOverlay()
+        assertTrue(vm.uiState.value.showOverlay)
+        vm.nextReaderPage()
+        gate.armForNextPartial(partialCh2Again) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val partialCh3 = vm.uiState.value.paginatedDocument!!
+        assertTrue(partialCh3 !== partialCh2Again)
+        assertFalse("Expected showOverlay dismissed on boundary turn", vm.uiState.value.showOverlay)
+        assertTrue(
+            "Expected retargetAcrossChapterBoundary with elapsed nowMs to update CPM ($cpmBeforeBoundaryTurn -> ${vm.uiState.value.readingCharsPerMinute})",
+            vm.uiState.value.readingCharsPerMinute != cpmBeforeBoundaryTurn,
+        )
 
         gate.releaseAll()
         testScheduler.runCurrent()

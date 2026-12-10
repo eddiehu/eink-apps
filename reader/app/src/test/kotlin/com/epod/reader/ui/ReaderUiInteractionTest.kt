@@ -36,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
@@ -1890,7 +1891,7 @@ class ReaderUiInteractionTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun `continuousScroll incomplete book hides FinalPageInlineActionBar, uses char progress bar, and upgrades without spurious onScrollPageChanged`() {
+    fun `continuousScroll incomplete book hides FinalPageInlineActionBar, shows chapter boundary buttons, uses char progress bar, and upgrades cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
         val book = ReaderDocumentEntity(
@@ -1924,11 +1925,38 @@ class ReaderUiInteractionTest {
         }
         val ch2StartOffset = parsed.globalCharOffset(ch2BlockIdx, 0)
 
-        var partialPaginated by mutableStateOf<PaginatedDocument?>(null)
-        var completePaginated by mutableStateOf<PaginatedDocument?>(null)
-        var paginated by mutableStateOf<PaginatedDocument?>(null)
+        var partialPaginated: PaginatedDocument? = null
+        lateinit var completePaginated: PaginatedDocument
+        val testDispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        kotlinx.coroutines.test.runTest(testDispatcher) {
+            completePaginated = engine.paginateProgressive(
+                doc = parsed,
+                viewportWidthPx = 480,
+                viewportHeightPx = 680,
+                formatting = ReaderFormatting(fontSizeSp = 18, lineHeightMultiplier = 1.4f),
+                targetCharOffset = ch2StartOffset,
+                density = 1.5f,
+                scaledDensity = 1.5f,
+                finalPageFooterReservePx = 78,
+                dualPane = false,
+                enableWideTableHorizontalScroll = true,
+                layoutDispatcher = testDispatcher,
+                onPartial = { p -> partialPaginated = p },
+            )
+        }
+        val partial = checkNotNull(partialPaginated)
+        val complete = completePaginated
+        assertFalse(partial.isComplete)
+        assertFalse(partial.pages.last().isFinalPage)
+        assertTrue(partial.pages.first().startCharOffset > 0)
+        assertTrue(partial.pageCount >= 2)
+        assertTrue(complete.isComplete)
+
+        var paginated by mutableStateOf<PaginatedDocument>(partial)
         var currentPage by mutableIntStateOf(0)
         val scrollPageCalls = mutableListOf<Int>()
+        var prevCalls = 0
+        var nextCalls = 0
 
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
@@ -1948,33 +1976,9 @@ class ReaderUiInteractionTest {
                     showOverlay = false,
                     showFormattingSheet = false,
                     confirmAction = ConfirmAction.NONE,
-                    onViewportMeasured = { w, h, d, sd, footerReserve, cutouts ->
-                        if (completePaginated == null) {
-                            var capturedPartial: PaginatedDocument? = null
-                            val full = kotlinx.coroutines.runBlocking {
-                                engine.paginateProgressive(
-                                    doc = parsed,
-                                    viewportWidthPx = w,
-                                    viewportHeightPx = h,
-                                    formatting = ReaderFormatting(fontSizeSp = 18, lineHeightMultiplier = 1.4f),
-                                    targetCharOffset = ch2StartOffset,
-                                    density = d,
-                                    scaledDensity = sd,
-                                    finalPageFooterReservePx = footerReserve,
-                                    cutoutInsets = cutouts,
-                                    dualPane = false,
-                                    enableWideTableHorizontalScroll = true,
-                                    onPartial = { p -> capturedPartial = p },
-                                )
-                            }
-                            partialPaginated = capturedPartial
-                            completePaginated = full
-                            paginated = capturedPartial ?: full
-                            currentPage = 0
-                        }
-                    },
-                    onPrevPage = {},
-                    onNextPage = {},
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = { prevCalls++ },
+                    onNextPage = { nextCalls++ },
                     onScrollPageChanged = { page ->
                         scrollPageCalls += page
                         currentPage = page
@@ -2000,18 +2004,18 @@ class ReaderUiInteractionTest {
             }
         }
         composeRule.waitForIdle()
-        val partial = checkNotNull(partialPaginated)
-        val complete = checkNotNull(completePaginated)
-        assertFalse(partial.isComplete)
-        assertFalse(partial.pages.last().isFinalPage)
-        assertTrue(partial.pageCount >= 2)
-        assertTrue(complete.isComplete)
 
-        // Scroll to bottom of partial Chapter 2 -> FinalPageInlineActionBar must NOT appear, progress < 1f
-        composeRule.onNode(hasScrollToIndexAction()).performTouchInput {
-            swipeUp(startY = bottom * 0.85f, endY = top + (bottom - top) * 0.1f, durationMillis = 150L)
-        }
+        // Top of partial Chapter 2 displays "Previous chapter" button
+        composeRule.onNodeWithText("Previous chapter").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+        assertEquals(1, prevCalls)
+
+        // Scroll explicitly to the bottom item of LazyColumn (prev button + pages + next button)
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(partial.pageCount + 1)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Next chapter").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, nextCalls)
         composeRule.onNodeWithText("Finish").assertDoesNotExist()
         composeRule.onNodeWithText("Favorite").assertDoesNotExist()
         val partialBarProgress = composeRule.onNode(
@@ -2022,7 +2026,7 @@ class ReaderUiInteractionTest {
             partialBarProgress < 0.99f,
         )
 
-        // Upgrade partial -> complete re-indexing currentPage from anchoredCharOffset; zero spurious onScrollPageChanged
+        // Upgrade partial -> complete re-indexing currentPage from anchoredCharOffset; boundary buttons disappear
         val anchoredChar = partial.pages[currentPage.coerceIn(0, partial.pageCount - 1)].startCharOffset
         val reindexedPage = complete.pageIndexForCharOffset(anchoredChar)
         assertTrue("Expected global page index ($reindexedPage) > partial ($currentPage)", reindexedPage > currentPage)
@@ -2035,6 +2039,11 @@ class ReaderUiInteractionTest {
             "Expected no spurious onScrollPageChanged on partial->complete upgrade, got $scrollPageCalls",
             scrollPageCalls.isEmpty(),
         )
+        composeRule.onNodeWithText("Previous chapter").assertDoesNotExist()
+        composeRule.onNodeWithText("Next chapter").assertDoesNotExist()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(complete.pageCount)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Finish").assertIsDisplayed()
     }
 
     @Test

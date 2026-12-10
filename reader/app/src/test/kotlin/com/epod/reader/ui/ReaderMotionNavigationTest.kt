@@ -957,6 +957,89 @@ class ReaderMotionNavigationTest {
     }
 
     @Test
+    fun `paginated Non-E-Ink HorizontalPager boundary swipes on incomplete doc trigger onNextPage and onPrevPage`() {
+        val midChapterPartial = createSamplePaginatedDocument(
+            pageCount = 2,
+            dualPane = false,
+            startOffsetBase = 1_000,
+            totalChars = 5_000,
+            isFinalChapter = false,
+            isComplete = false,
+            provisionalEstimate = ProvisionalBookPageEstimate(pageOffset = 10, totalPages = 50),
+        )
+        var currentPage by mutableIntStateOf(1)
+        var nextCalls = 0
+        var prevCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderScreen(
+                    doc = sampleArticleEntity().copy(kind = DocumentKinds.BOOK),
+                    parsedDocument = sampleParsedDocument(),
+                    paginatedDocument = midChapterPartial,
+                    currentPage = currentPage,
+                    formatting = ReaderFormatting(),
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = true,
+                    paginationEnabled = true,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = { prevCalls++ },
+                    onNextPage = { nextCalls++ },
+                    onGoToPage = { currentPage = it },
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Swipe left at last page of non-final partial chapter -> overscroll invokes onNextPage() once
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeLeft()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, nextCalls)
+        assertEquals(0, prevCalls)
+
+        // Swipe right -> settles on page 0 inside chapter without calling onPrevPage() yet
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeRight()
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, currentPage)
+        assertEquals(0, prevCalls)
+
+        // Swipe right again at spread 0 with startCharOffset > 0 -> overscroll invokes onPrevPage() once
+        composeRule.onNodeWithTag("reader_paginated_pager").performTouchInput {
+            swipeRight()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, prevCalls)
+    }
+
+    @Test
     fun `paginated HorizontalPager active swipe settling during isComplete upgrade emits no stale onGoToPage`() {
         val partialDoc = createSamplePaginatedDocument(
             pageCount = 4,

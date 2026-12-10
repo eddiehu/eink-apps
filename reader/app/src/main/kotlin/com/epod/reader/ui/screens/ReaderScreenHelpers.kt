@@ -32,7 +32,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +46,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -1120,6 +1125,7 @@ internal fun ReaderPaginatedViewport(
                 selectedLinkUrl != null ||
                 effectiveActiveImageAlt != null
             )
+        val latestUserScrollEnabled by rememberUpdatedState(userScrollEnabled)
 
         key(paginatedDocument.docId, paginatedDocument.contentStamp, isSpreadMode) {
             val pagerState = rememberPagerState(
@@ -1131,6 +1137,69 @@ internal fun ReaderPaginatedViewport(
             var lastHandledJumpSeq by remember { mutableLongStateOf(readerJumpSeq) }
             var lastPaginatedDoc by remember { mutableStateOf(paginatedDocument) }
             var suppressPagerReport by remember { mutableStateOf(false) }
+            val boundaryOverscrollThresholdPx = with(density) { 48.dp.toPx() }
+            val boundaryOverscrollConnection = remember(pagerState, boundaryOverscrollThresholdPx) {
+                object : NestedScrollConnection {
+                    private var overscrollX = 0f
+                    private var firedForGesture = false
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (source != NestedScrollSource.UserInput ||
+                            latestPaginatedDoc.isComplete ||
+                            !latestUserScrollEnabled ||
+                            firedForGesture ||
+                            consumed.x != 0f ||
+                            available.x == 0f
+                        ) {
+                            if (consumed.x != 0f) {
+                                overscrollX = 0f
+                            }
+                            return Offset.Zero
+                        }
+                        val maxSpread = (latestSpreadCount - 1).coerceAtLeast(0)
+                        val canStepPrev = pagerState.settledPage <= 0 &&
+                            (latestPaginatedDoc.pages.firstOrNull()?.startCharOffset ?: 0) > 0
+                        val canStepNext = pagerState.settledPage >= maxSpread &&
+                            latestPaginatedDoc.pages.lastOrNull()?.isFinalPage == false
+                        when {
+                            available.x > 0f && canStepPrev -> {
+                                overscrollX = (if (overscrollX > 0f) overscrollX else 0f) + available.x
+                                if (overscrollX >= boundaryOverscrollThresholdPx) {
+                                    firedForGesture = true
+                                    overscrollX = 0f
+                                    latestOnPrevPage()
+                                }
+                            }
+                            available.x < 0f && canStepNext -> {
+                                overscrollX = (if (overscrollX < 0f) overscrollX else 0f) + available.x
+                                if (overscrollX <= -boundaryOverscrollThresholdPx) {
+                                    firedForGesture = true
+                                    overscrollX = 0f
+                                    latestOnNextPage()
+                                }
+                            }
+                            else -> overscrollX = 0f
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        overscrollX = 0f
+                        firedForGesture = false
+                        return Velocity.Zero
+                    }
+
+                    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                        overscrollX = 0f
+                        firedForGesture = false
+                        return Velocity.Zero
+                    }
+                }
+            }
 
             LaunchedEffect(pagerState) {
                 snapshotFlow {
@@ -1211,6 +1280,13 @@ internal fun ReaderPaginatedViewport(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (!paginatedDocument.isComplete) {
+                            Modifier.nestedScroll(boundaryOverscrollConnection)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .then(
                         buildInputModifier(
                             tapKey = pagerState,
