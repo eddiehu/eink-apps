@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -273,11 +275,25 @@ private fun PodcastsAppShell(
         )
         val appliedHorizontalCutoutDp = with(hostDensity) { nonImmersiveCutout.horizontalPx.toDp() }
         val shellCutoutInsets = rememberEInkShellCutoutInsets(cutoutState = cutoutState)
+        val style = EInkTheme.style
+        val statusBarTopPx = shellCutoutInsets.getTop(hostDensity)
+        val paintStatusBarSurface = style.isTonal &&
+            state.kompaktPreviewMode == KompaktPreviewMode.OFF &&
+            state.route != AppRoute.Login &&
+            statusBarTopPx > 0
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background),
+                .drawBehind {
+                    drawRect(colors.background)
+                    if (paintStatusBarSurface) {
+                        drawRect(
+                            color = colors.surface,
+                            size = Size(size.width, statusBarTopPx.toFloat()),
+                        )
+                    }
+                },
         ) {
             Box(
                 modifier = Modifier

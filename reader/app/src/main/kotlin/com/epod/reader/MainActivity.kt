@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -384,10 +386,23 @@ private fun ReaderAppShell(
                         .windowInsetsPadding(nonImmersiveInsets)
                         .imePadding()
                 }
+                val routeTopInsetPx = nonImmersiveInsets.getTop(hostDensity)
+                val paintRouteStatusBarSurface = EInkTheme.style.isTonal &&
+                    !isKompaktPreviewActive &&
+                    route !is AppRoute.Reader &&
+                    routeTopInsetPx > 0
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(colors.background)
+                        .drawBehind {
+                            drawRect(colors.background)
+                            if (paintRouteStatusBarSurface) {
+                                drawRect(
+                                    color = colors.surface,
+                                    size = Size(size.width, routeTopInsetPx.toFloat()),
+                                )
+                            }
+                        }
                         .then(routeInsetsModifier),
                 ) {
                 when (route) {
