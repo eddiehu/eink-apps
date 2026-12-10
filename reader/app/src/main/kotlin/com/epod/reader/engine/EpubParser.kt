@@ -12,6 +12,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 
 data class EpubSeriesMetadata(
     val seriesName: String,
@@ -45,6 +46,7 @@ object EpubParser {
         fallbackAuthor: String? = null,
         imagePostProcessor: ((File) -> File?)? = null,
         preferredImageSuffix: String = MONOCHROME_PNG_SUFFIX,
+        isCancelled: () -> Boolean = { false },
     ): EpubParseResult {
         val docAssetDir = SafeKey.resolveChildDir(assetCacheRootDir, docId)
         docAssetDir.mkdirs()
@@ -187,6 +189,9 @@ object EpubParser {
                 }
 
             for (spineIdRef in opfData.spineIdRefs) {
+                if (isCancelled()) {
+                    throw CancellationException("EPUB parse cancelled")
+                }
                 if (processedSpineItems >= MAX_SPINE_ITEMS || totalSpineXhtmlBytes >= MAX_TOTAL_SPINE_XHTML_BYTES) {
                     break
                 }
@@ -292,6 +297,9 @@ object EpubParser {
                     nonLinearQueue.putIfAbsent(item.zipPath, item)
                 }
                 for ((notePath, item) in nonLinearQueue) {
+                    if (isCancelled()) {
+                        throw CancellationException("EPUB parse cancelled")
+                    }
                     if (processedSpineItems >= MAX_SPINE_ITEMS || totalSpineXhtmlBytes >= MAX_TOTAL_SPINE_XHTML_BYTES) {
                         break
                     }

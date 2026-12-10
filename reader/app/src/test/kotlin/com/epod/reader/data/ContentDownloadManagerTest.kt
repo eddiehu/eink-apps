@@ -1403,4 +1403,179 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun loadParsedDocument_bookEpubCacheHitsBackfillsAndEvictsAcrossAllInvalidationTriggers() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_book_parse_cache").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val cacheDir = File(tempDir, "cache").apply { mkdirs() }
+            val coversDir = File(filesDir, "covers").apply { mkdirs() }
+            var colorMode = false
+            val assetDownloader = FakeAssetDownloader()
+            val artworkRepo = MonochromeArtworkRepository(
+                coversDir = coversDir,
+                assetDownloader = assetDownloader,
+                ioDispatcher = ioDispatcher,
+                colorModeProvider = { colorMode },
+                imageTranscoder = { raw, _, _ -> raw },
+                colorImageTranscoder = { raw, _, _ -> raw },
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val dm = ContentDownloadManager(
+                filesRootDir = filesDir,
+                cacheRootDir = cacheDir,
+                assetDownloader = assetDownloader,
+                resolveBackend = { _, _ -> null },
+                documentDao = docDao,
+                artworkRepository = artworkRepo,
+                ioDispatcher = ioDispatcher,
+            )
+
+            fun writeSampleBookEpub(dest: File, title: String, withInlineImage: Boolean) {
+                dest.parentFile?.mkdirs()
+                val pngBytes = ReaderTestFixtures.makeValidPngHeader(120, 180)
+                val imgTag = if (withInlineImage) """<p><img src="img.png" alt="Figure"/></p>""" else ""
+                val entries = linkedMapOf(
+                    "META-INF/container.xml" to """
+                        <?xml version="1.0"?>
+                        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                          <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+                        </container>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/content.opf" to """
+                        <?xml version="1.0" encoding="utf-8"?>
+                        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+                          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                            <dc:title>$title</dc:title>
+                            <dc:creator>Test Author</dc:creator>
+                            <meta name="cover" content="cover-img"/>
+                            <meta name="calibre:series" content="Foundation"/>
+                            <meta name="calibre:series_index" content="2"/>
+                          </metadata>
+                          <manifest>
+                            <item id="cover-img" href="cover.png" media-type="image/png"/>
+                            <item id="inline-img" href="img.png" media-type="image/png"/>
+                            <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+                          </manifest>
+                          <spine><itemref idref="ch1"/></spine>
+                        </package>
+                    """.trimIndent().toByteArray(),
+                    "OEBPS/cover.png" to pngBytes,
+                    "OEBPS/img.png" to pngBytes,
+                    "OEBPS/ch1.xhtml" to """
+                        <html><body><h1>$title</h1><p>Opening paragraph of $title.</p>$imgTag</body></html>
+                    """.trimIndent().toByteArray(),
+                )
+                ReaderTestFixtures.writeZip(dest, entries)
+            }
+
+            fun makeBookEntity(
+                id: String,
+                epubFile: File,
+                localCoverPath: String? = "existing_cover",
+                seriesScanned: Boolean = true,
+            ) = ReaderDocumentEntity(
+                id = id,
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = "rw_1",
+                remoteId = id,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Book $id",
+                isDownloaded = true,
+                localContentPath = epubFile.absolutePath,
+                localCoverPath = localCoverPath,
+                seriesMetadataScanned = seriesScanned,
+            )
+
+            val bookAFile = dm.bookEpubFile("book_a")
+            val bookBFile = dm.bookEpubFile("book_b")
+            val bookCFile = dm.bookEpubFile("book_c")
+            writeSampleBookEpub(bookAFile, "Book A", withInlineImage = true)
+            writeSampleBookEpub(bookBFile, "Book B", withInlineImage = false)
+            writeSampleBookEpub(bookCFile, "Book C", withInlineImage = false)
+
+            val bookAScanned = makeBookEntity("book_a", bookAFile, localCoverPath = "preexisting", seriesScanned = true)
+            val bookB = makeBookEntity("book_b", bookBFile)
+            val bookC = makeBookEntity("book_c", bookCFile)
+            docDao.upsert(bookAScanned)
+            docDao.upsert(bookB)
+            docDao.upsert(bookC)
+
+            // 1. First load parses & caches; second load with missing cover/series hits cache AND backfills DB
+            val parsedA1 = dm.loadParsedDocument(bookAScanned)
+            val bookANeedingBackfill = bookAScanned.copy(localCoverPath = null, seriesMetadataScanned = false)
+            docDao.upsert(bookANeedingBackfill)
+            val parsedA2 = dm.loadParsedDocument(bookANeedingBackfill)
+            assertSame("Second load of identical EPUB must hit in-memory LRU cache", parsedA1, parsedA2)
+            val updatedRow = docDao.getById("book_a")!!
+            assertNotNull("Cover path should backfill on cache hit", updatedRow.localCoverPath)
+            assertTrue("Series metadata should backfill on cache hit", updatedRow.seriesMetadataScanned)
+            assertEquals("Foundation", updatedRow.seriesName)
+            assertEquals(2f, updatedRow.seriesIndex)
+
+            // 2. isColorMode toggle keys cache separately
+            colorMode = true
+            val parsedAColor = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("Color mode toggle must miss mono cache entry", parsedA1, parsedAColor)
+            colorMode = false
+            assertSame("Mono cache entry remains warm in 2-entry LRU", parsedA1, dm.loadParsedDocument(bookAScanned))
+
+            // 3. Purging epubAssetsCacheDir for an image-bearing book invalidates cache hit
+            SafeKey.resolveChildDir(dm.epubAssetsCacheDir, "book_a").deleteRecursively()
+            val parsedAAfterPurge = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("Purged epubAssetsCacheDir must force re-parse", parsedA1, parsedAAfterPurge)
+
+            // 4. File mtime change invalidates cache entry
+            bookAFile.setLastModified(bookAFile.lastModified() + 5_000L)
+            val parsedAAfterMtime = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("Modified file mtime must force re-parse", parsedAAfterPurge, parsedAAfterMtime)
+
+            // 5. invalidateTabDownloads(BOOKS) clears cache
+            dm.invalidateTabDownloads(TabSlot.BOOKS)
+            val parsedAAfterTabInv = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("invalidateTabDownloads(BOOKS) must clear book parse cache", parsedAAfterMtime, parsedAAfterTabInv)
+
+            // 6. clearUnpinnedCache keeps pinned book cached and evicts unpinned book
+            val parsedB1 = dm.loadParsedDocument(bookB)
+            dm.clearUnpinnedCache(pinnedDocIds = setOf("book_a"))
+            assertSame("Pinned book stays in parse cache", parsedAAfterTabInv, dm.loadParsedDocument(bookAScanned))
+            // Re-write book B on disk and reload -> must be a cache miss
+            writeSampleBookEpub(bookBFile, "Book B", withInlineImage = false)
+            docDao.upsert(bookB)
+            assertNotSame("Unpinned book must be evicted from parse cache", parsedB1, dm.loadParsedDocument(bookB))
+
+            // 7. 2-entry LRU evicts eldest when 3rd book is parsed
+            writeSampleBookEpub(bookCFile, "Book C", withInlineImage = false)
+            docDao.upsert(bookC)
+            val parsedAForLru = dm.loadParsedDocument(bookAScanned)
+            val parsedBForLru = dm.loadParsedDocument(bookB)
+            dm.loadParsedDocument(bookC)
+            assertSame(parsedBForLru, dm.loadParsedDocument(bookB))
+            assertNotSame("Eldest book_a should have been evicted by 2-entry LRU", parsedAForLru, dm.loadParsedDocument(bookAScanned))
+
+            // 8. pruneDocumentContent, deleteDocumentLocalFiles, and clearAllLocalFiles evict cached entries
+            val parsedABeforePrune = dm.loadParsedDocument(bookAScanned)
+            dm.pruneDocumentContent("book_a")
+            writeSampleBookEpub(bookAFile, "Book A", withInlineImage = true)
+            docDao.upsert(bookAScanned)
+            val parsedAAfterPrune = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("pruneDocumentContent must evict parse cache", parsedABeforePrune, parsedAAfterPrune)
+
+            dm.deleteDocumentLocalFiles("book_a")
+            writeSampleBookEpub(bookAFile, "Book A", withInlineImage = true)
+            val parsedAAfterDelete = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("deleteDocumentLocalFiles must evict parse cache", parsedAAfterPrune, parsedAAfterDelete)
+
+            dm.clearAllLocalFiles()
+            writeSampleBookEpub(bookAFile, "Book A", withInlineImage = true)
+            val parsedAAfterClearAll = dm.loadParsedDocument(bookAScanned)
+            assertNotSame("clearAllLocalFiles must evict parse cache", parsedAAfterDelete, parsedAAfterClearAll)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

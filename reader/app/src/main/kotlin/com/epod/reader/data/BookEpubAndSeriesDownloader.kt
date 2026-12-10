@@ -7,6 +7,8 @@ import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.EpubParseResult
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.EpubRemoteOpfSniffer
 import com.epod.reader.engine.EpubSeriesMetadata
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -43,7 +46,43 @@ internal class BookEpubAndSeriesDownloader(
     private val currentDownloadGeneration: () -> Long,
     private val currentTabGeneration: (TabSlot) -> Long,
 ) {
+    private data class EpubParseCacheKey(
+        val docId: String,
+        val fileLength: Long,
+        val lastModifiedMs: Long,
+        val preferredImageSuffix: String,
+    )
+
+    private val parsedBookCache = LinkedHashMap<EpubParseCacheKey, EpubParseResult>(4, 0.75f, true)
     private val remoteOpfSniffer = EpubRemoteOpfSniffer(assetDownloader)
+
+    fun evictParsedBook(docId: String) {
+        synchronized(parsedBookCache) {
+            val iter = parsedBookCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().key.docId == docId) {
+                    iter.remove()
+                }
+            }
+        }
+    }
+
+    fun evictUnpinnedParsedBooks(pinnedDocIds: Set<String>) {
+        synchronized(parsedBookCache) {
+            val iter = parsedBookCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().key.docId !in pinnedDocIds) {
+                    iter.remove()
+                }
+            }
+        }
+    }
+
+    fun clearParsedBookCache() {
+        synchronized(parsedBookCache) {
+            parsedBookCache.clear()
+        }
+    }
 
     suspend fun downloadBookEpub(
         doc: ReaderDocumentEntity,
@@ -115,6 +154,8 @@ internal class BookEpubAndSeriesDownloader(
                             throw err
                         }
                     }
+
+                    evictParsedBook(doc.id)
 
                     if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
                         destEpub.delete()
@@ -414,14 +455,48 @@ internal class BookEpubAndSeriesDownloader(
         expectedTab: TabSlot,
         expectedTabGen: Long,
     ): ParsedDocument {
-        val result = try {
+        val callContext = currentCoroutineContext()
+        callContext.ensureActive()
+        val fileLength = contentFile.length()
+        val lastModifiedMs = contentFile.lastModified()
+        val preferredSuffix = artworkRepository.activePngSuffix()
+        val cacheKey = EpubParseCacheKey(
+            docId = ensured.id,
+            fileLength = fileLength,
+            lastModifiedMs = lastModifiedMs,
+            preferredImageSuffix = preferredSuffix,
+        )
+
+        val cachedResult = synchronized(parsedBookCache) {
+            parsedBookCache[cacheKey]
+        }?.takeIf { candidate ->
+            val hasLocalImages = candidate.document.blocks.any {
+                it is DocBlock.ImageBlock && !it.localPath.isNullOrBlank()
+            }
+            val missingAssetsDir = hasLocalImages &&
+                !SafeKey.resolveChildDir(epubAssetsCacheDir, ensured.id).exists()
+            val missingNeededCover = ensured.localCoverPath == null &&
+                candidate.extractedCoverFile != null &&
+                !candidate.extractedCoverFile.exists()
+            if (missingAssetsDir || missingNeededCover) {
+                synchronized(parsedBookCache) {
+                    parsedBookCache.remove(cacheKey)
+                }
+                false
+            } else {
+                true
+            }
+        }
+
+        val result = cachedResult ?: try {
             EpubParser.parse(
                 docId = ensured.id,
                 epubFile = contentFile,
                 assetCacheRootDir = epubAssetsCacheDir,
                 fallbackTitle = ensured.title,
                 fallbackAuthor = ensured.author.takeIf { it.isNotBlank() },
-                preferredImageSuffix = artworkRepository.activePngSuffix(),
+                preferredImageSuffix = preferredSuffix,
+                isCancelled = { !callContext.isActive },
             )
         } catch (err: Throwable) {
             if ((err is IllegalArgumentException || err is ZipException) &&
@@ -437,6 +512,24 @@ internal class BookEpubAndSeriesDownloader(
             }
             throw err
         }
+
+        if (cachedResult == null &&
+            callContext.isActive &&
+            isGenerationValid(expectedGen, expectedTab, expectedTabGen) &&
+            contentFile.exists() &&
+            contentFile.length() == fileLength &&
+            contentFile.lastModified() == lastModifiedMs
+        ) {
+            synchronized(parsedBookCache) {
+                parsedBookCache[cacheKey] = result
+                val iter = parsedBookCache.entries.iterator()
+                while (iter.hasNext() && parsedBookCache.size > MAX_PARSED_BOOK_CACHE_ENTRIES) {
+                    iter.next()
+                    iter.remove()
+                }
+            }
+        }
+
         if (ensured.localCoverPath == null &&
             result.extractedCoverFile != null &&
             isGenerationValid(expectedGen, expectedTab, expectedTabGen)
@@ -587,6 +680,7 @@ internal class BookEpubAndSeriesDownloader(
     }
 
     companion object {
+        private const val MAX_PARSED_BOOK_CACHE_ENTRIES = 2
         private val PERMANENT_URL_FAILURE_CODES = setOf(400, 403, 404, 405, 410, 413, 414, 416, 451)
     }
 }

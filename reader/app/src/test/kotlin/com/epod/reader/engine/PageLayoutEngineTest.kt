@@ -19,6 +19,13 @@ import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.testutil.RecordingParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -4116,6 +4123,400 @@ class PageLayoutEngineTest {
         // Structural singleton blocks
         assertFalse(stamp(DocBlock.HorizontalRule) == stamp(DocBlock.PageBreak))
         assertFalse(stamp(DocBlock.HorizontalRule) == stamp(DocBlock.ArticleHeaderRule))
+    }
+
+    @Test
+    fun parsedDocument_contentStampIsMemoizedAndMatchesComputeContentStamp() {
+        val doc = ParsedDocument.create(
+            docId = "memo_stamp",
+            title = "Memo",
+            author = "Author",
+            blocks = listOf(
+                DocBlock.Heading(1, RichText.plain("Chapter 1")),
+                DocBlock.Paragraph(RichText.plain("Body paragraph text.")),
+            ),
+        )
+        assertEquals(PageLayoutEngine.computeContentStamp(doc), doc.contentStamp)
+        assertEquals(doc.contentStamp, doc.contentStamp)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_matchesSequentialComputeLayoutAcrossEdgeCases() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val blocks = buildList {
+            // Leading and consecutive PageBreaks
+            add(DocBlock.PageBreak)
+            add(DocBlock.PageBreak)
+            // Chapter 1 with two TOC entries
+            add(DocBlock.Heading(1, RichText.plain("Chapter One")))
+            repeat(6) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Chapter one paragraph $i alpha beta gamma delta epsilon zeta eta theta iota kappa lambda.")))
+            }
+            add(DocBlock.Heading(2, RichText.plain("Section 1.2")))
+            repeat(5) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Section 1.2 paragraph $i mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega.")))
+            }
+            // Consecutive PageBreaks between chapters
+            add(DocBlock.PageBreak)
+            add(DocBlock.PageBreak)
+            // Chapter 2
+            add(DocBlock.Heading(1, RichText.plain("Chapter Two")))
+            repeat(8) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Chapter two paragraph $i lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod.")))
+            }
+            add(DocBlock.PageBreak)
+            // Chapter 3 (final chapter — exercises rebalanceFinalPageForFooter)
+            add(DocBlock.Heading(1, RichText.plain("Chapter Three")))
+            repeat(11) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Chapter three paragraph $i quick brown fox jumps over the lazy dog again and again and again.")))
+            }
+            // Trailing PageBreaks
+            add(DocBlock.PageBreak)
+            add(DocBlock.PageBreak)
+        }
+        val toc = listOf(
+            TocEntry("Chapter One", blockIndex = 2, charOffset = 0, depth = 0),
+            TocEntry("Section 1.2", blockIndex = 9, charOffset = 0, depth = 1),
+            TocEntry("Chapter Two", blockIndex = 17, charOffset = 0, depth = 0),
+            TocEntry("Chapter Three", blockIndex = 27, charOffset = 0, depth = 0),
+        )
+        val doc = ParsedDocument.create(
+            docId = "progressive_parity",
+            title = "Parity Book",
+            author = "Author",
+            blocks = blocks,
+            toc = toc,
+        )
+        val formatting = ReaderFormatting(
+            fontFamily = ReaderFontFamily.SERIF,
+            fontSizeSp = 18,
+            lineHeightMultiplier = 1.45f,
+            horizontalMarginDp = MarginPreset.MEDIUM.horizontalDp,
+            verticalMarginDp = MarginPreset.MEDIUM.verticalDp,
+        )
+
+        for (dualPane in listOf(false, true)) {
+            val widthPx = if (dualPane) 960 else 480
+            val sequentialEngine = PageLayoutEngine(DeterministicTestMeasurer())
+            val progressiveEngine = PageLayoutEngine(DeterministicTestMeasurer())
+
+            val sequential = sequentialEngine.paginate(
+                doc = doc,
+                viewportWidthPx = widthPx,
+                viewportHeightPx = 768,
+                formatting = formatting,
+                density = 1.5f,
+                scaledDensity = 1.5f,
+                finalPageFooterReservePx = 120,
+                dualPane = dualPane,
+            )
+
+            // Test targeting first, middle, and last chapter (including targetCharOffset == totalChars)
+            val targets = listOf(0, doc.globalCharOffset(17, 0), doc.totalChars)
+            for (targetChar in targets) {
+                progressiveEngine.clearCache()
+                val partials = ArrayList<PaginatedDocument>()
+                val progressive = progressiveEngine.paginateProgressive(
+                    doc = doc,
+                    viewportWidthPx = widthPx,
+                    viewportHeightPx = 768,
+                    formatting = formatting,
+                    targetCharOffset = targetChar,
+                    density = 1.5f,
+                    scaledDensity = 1.5f,
+                    finalPageFooterReservePx = 120,
+                    dualPane = dualPane,
+                    parallelism = 2,
+                    layoutDispatcher = testDispatcher,
+                    onPartial = { partials.add(it) },
+                )
+                assertEquals("Expected 1 partial emission for dualPane=$dualPane target=$targetChar", 1, partials.size)
+                assertPaginatedDocumentsEqual(sequential, progressive, "dualPane=$dualPane target=$targetChar")
+                assertTrue(progressive.isComplete)
+                assertNull(progressive.provisionalBookPageEstimate)
+                if (targetChar == doc.totalChars) {
+                    assertTrue(
+                        "targetCharOffset == totalChars must land on last chapter",
+                        partials.single().pages.last().isFinalPage,
+                    )
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_emitsMiddleChapterEstimateHandlesCoverFallbackSingleChapterAndCachesComplete() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val blocks = buildList {
+            // 1-page cover chapter (very short -> triggers viewport/font fallback)
+            add(DocBlock.ImageBlock(src = "cover.jpg", intrinsicWidth = 400, intrinsicHeight = 600))
+            add(DocBlock.PageBreak)
+            // Chapter 1 with 2 TOC entries
+            add(DocBlock.Heading(1, RichText.plain("Chapter One")))
+            repeat(12) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Chapter one paragraph $i alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi.")))
+            }
+            add(DocBlock.Heading(2, RichText.plain("Chapter One Subsection")))
+            repeat(12) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Subsection paragraph $i omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta.")))
+            }
+            add(DocBlock.PageBreak)
+            // Chapter 2
+            add(DocBlock.Heading(1, RichText.plain("Chapter Two")))
+            repeat(12) { i ->
+                add(DocBlock.Paragraph(RichText.plain("Chapter two paragraph $i lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor.")))
+            }
+        }
+        val ch1HeadingIdx = 2
+        val ch1SubHeadingIdx = 15
+        val ch2HeadingIdx = 29
+        val doc = ParsedDocument.create(
+            docId = "progressive_partial",
+            title = "Progressive Book",
+            author = "Author",
+            blocks = blocks,
+            toc = listOf(
+                TocEntry("Chapter One", blockIndex = ch1HeadingIdx, charOffset = 0),
+                TocEntry("Chapter One Subsection", blockIndex = ch1SubHeadingIdx, charOffset = 0, depth = 1),
+                TocEntry("Chapter Two", blockIndex = ch2HeadingIdx, charOffset = 0),
+            ),
+        )
+        val formatting = ReaderFormatting()
+        val progressiveEngine = PageLayoutEngine(DeterministicTestMeasurer())
+
+        // 1. Target middle chapter (Chapter One)
+        val ch1Start = doc.globalCharOffset(ch1HeadingIdx, 0)
+        val ch2Start = doc.globalCharOffset(ch2HeadingIdx, 0)
+        val middlePartials = ArrayList<PaginatedDocument>()
+        val complete = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = ch1Start + 10,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            layoutDispatcher = testDispatcher,
+            onPartial = { middlePartials.add(it) },
+        )
+        assertEquals(1, middlePartials.size)
+        val partial = middlePartials.single()
+        assertFalse(partial.isComplete)
+        assertEquals(ch1Start, partial.pages.first().startCharOffset)
+        assertEquals(ch2Start, partial.pages.last().endCharOffset)
+        assertFalse(partial.pages.last().isFinalPage)
+        assertTrue(
+            "Partial chapterStartPages should include 0 and in-chapter subsection",
+            partial.chapterStartPages.size >= 2 && partial.chapterStartPages.first() == 0,
+        )
+        val est = partial.provisionalBookPageEstimate
+        assertNotNull(est)
+        assertTrue("Provisional totalPages (${est!!.totalPages}) must cover offset + partial", est.totalPages >= est.pageOffset + partial.pageCount)
+
+        // 2. Cache hit returns exact instance without invoking onPartial
+        var partialCallsOnHit = 0
+        val cached = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = ch1Start + 10,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            layoutDispatcher = testDispatcher,
+            onPartial = { partialCallsOnHit++ },
+        )
+        assertSame(complete, cached)
+        assertEquals(0, partialCallsOnHit)
+
+        // 3. 1-page cover chapter uses viewport/font fallback (bounded totalPages, not totalChars/1)
+        progressiveEngine.clearCache()
+        val coverPartials = ArrayList<PaginatedDocument>()
+        progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            targetCharOffset = 0,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            layoutDispatcher = testDispatcher,
+            onPartial = { coverPartials.add(it) },
+        )
+        val coverEst = coverPartials.single().provisionalBookPageEstimate!!
+        assertEquals(0, coverEst.pageOffset)
+        assertTrue(
+            "Cover fallback estimate (${coverEst.totalPages}) should be realistic and bounded (totalChars=${doc.totalChars})",
+            coverEst.totalPages in 1..(doc.totalChars / 100 + 5),
+        )
+
+        // 4. Single-chapter doc skips partial emission
+        val singleChapterDoc = ParsedDocument.create(
+            docId = "single_ch",
+            title = "Single",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain("Only one chapter with no page breaks."))),
+        )
+        var singlePartials = 0
+        val singleResult = progressiveEngine.paginateProgressive(
+            doc = singleChapterDoc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = formatting,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            layoutDispatcher = testDispatcher,
+            onPartial = { singlePartials++ },
+        )
+        assertEquals(0, singlePartials)
+        assertTrue(singleResult.isComplete)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun paginateProgressive_cancellationMidBackgroundPassDoesNotPolluteLruCache() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val doc = ParsedDocument.create(
+            docId = "cancel_progressive",
+            title = "Cancel Book",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Chapter 1 body text.")),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("Chapter 2 body text.")),
+                DocBlock.PageBreak,
+                DocBlock.Paragraph(RichText.plain("Chapter 3 body text.")),
+            ),
+        )
+        val progressiveEngine = PageLayoutEngine(DeterministicTestMeasurer())
+        var caughtCancel = false
+        val job = launch(testDispatcher) {
+            try {
+                progressiveEngine.paginateProgressive(
+                    doc = doc,
+                    viewportWidthPx = 480,
+                    viewportHeightPx = 768,
+                    formatting = ReaderFormatting(),
+                    targetCharOffset = 0,
+                    layoutDispatcher = testDispatcher,
+                    onPartial = {
+                        cancel("User changed font size before background pass finished")
+                    },
+                )
+            } catch (_: CancellationException) {
+                caughtCancel = true
+            }
+        }
+        advanceUntilIdle()
+        assertTrue(job.isCancelled || caughtCancel)
+
+        // Subsequent call must NOT get a stale partial or cached hit; it must emit partial & complete cleanly
+        var secondPartials = 0
+        val second = progressiveEngine.paginateProgressive(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = ReaderFormatting(),
+            targetCharOffset = 0,
+            layoutDispatcher = testDispatcher,
+            onPartial = { secondPartials++ },
+        )
+        assertEquals(1, secondPartials)
+        assertTrue(second.isComplete)
+        assertEquals(3, second.pageCount)
+    }
+
+    @Test
+    fun progressForPage_incompleteNonFinalChaptersNeverReturnOne() {
+        // 1-page non-final cover chapter
+        val coverPartial = PaginatedDocument(
+            docId = "book_1",
+            totalChars = 10_000,
+            pages = listOf(
+                RenderedPage(
+                    pageIndex = 0,
+                    items = emptyList(),
+                    startCharOffset = 0,
+                    endCharOffset = 1,
+                    activeChapterTitle = "Cover",
+                    isFinalPage = false,
+                    contentBottomPx = 400,
+                ),
+            ),
+            isComplete = false,
+        )
+        assertEquals(0f, coverPartial.progressForPage(0, dualPane = false), 0.0001f)
+        assertEquals(0f, coverPartial.progressForPage(0, dualPane = true), 0.0001f)
+
+        // Multi-page non-final middle chapter: last page must return char-based < 1f
+        val middlePartial = PaginatedDocument(
+            docId = "book_1",
+            totalChars = 10_000,
+            pages = listOf(
+                RenderedPage(0, emptyList(), 2_000, 3_000, "Ch 2", isFinalPage = false, contentBottomPx = 700),
+                RenderedPage(1, emptyList(), 3_000, 4_000, "Ch 2", isFinalPage = false, contentBottomPx = 700),
+            ),
+            isComplete = false,
+        )
+        assertEquals(0.3f, middlePartial.progressForPage(1, dualPane = false), 0.0001f)
+        assertEquals(0.2f, middlePartial.progressForPage(0, dualPane = true), 0.0001f)
+
+        // Final chapter with isFinalPage = true DOES return 1f on its last page even while !isComplete
+        val finalPartial = PaginatedDocument(
+            docId = "book_1",
+            totalChars = 10_000,
+            pages = listOf(
+                RenderedPage(0, emptyList(), 8_000, 9_000, "Ch 9", isFinalPage = false, contentBottomPx = 700),
+                RenderedPage(1, emptyList(), 9_000, 10_000, "Ch 9", isFinalPage = true, contentBottomPx = 500),
+            ),
+            isComplete = false,
+        )
+        assertEquals(0.8f, finalPartial.progressForPage(0, dualPane = false), 0.0001f)
+        assertEquals(1f, finalPartial.progressForPage(1, dualPane = false), 0.0001f)
+        assertEquals(1f, finalPartial.progressForPage(0, dualPane = true), 0.0001f)
+    }
+
+    private fun assertPaginatedDocumentsEqual(
+        expected: PaginatedDocument,
+        actual: PaginatedDocument,
+        context: String,
+    ) {
+        assertEquals("$context: docId", expected.docId, actual.docId)
+        assertEquals("$context: totalChars", expected.totalChars, actual.totalChars)
+        assertEquals("$context: chapterStartPages", expected.chapterStartPages, actual.chapterStartPages)
+        assertEquals("$context: layoutMetrics", expected.layoutMetrics, actual.layoutMetrics)
+        assertEquals("$context: contentStamp", expected.contentStamp, actual.contentStamp)
+        assertEquals("$context: isComplete", expected.isComplete, actual.isComplete)
+        assertEquals("$context: provisionalBookPageEstimate", expected.provisionalBookPageEstimate, actual.provisionalBookPageEstimate)
+        assertEquals("$context: pageCount", expected.pages.size, actual.pages.size)
+        for (i in expected.pages.indices) {
+            val ep = expected.pages[i]
+            val ap = actual.pages[i]
+            assertEquals("$context page[$i]: pageIndex", ep.pageIndex, ap.pageIndex)
+            assertEquals("$context page[$i]: startCharOffset", ep.startCharOffset, ap.startCharOffset)
+            assertEquals("$context page[$i]: endCharOffset", ep.endCharOffset, ap.endCharOffset)
+            assertEquals("$context page[$i]: activeChapterTitle", ep.activeChapterTitle, ap.activeChapterTitle)
+            assertEquals("$context page[$i]: isFinalPage", ep.isFinalPage, ap.isFinalPage)
+            assertEquals("$context page[$i]: contentBottomPx", ep.contentBottomPx, ap.contentBottomPx)
+            assertEquals("$context page[$i]: items.size", ep.items.size, ap.items.size)
+            for (j in ep.items.indices) {
+                val es = ep.items[j]
+                val as_ = ap.items[j]
+                if (es is PageSlice.TextSlice && as_ is PageSlice.TextSlice) {
+                    assertEquals(
+                        "$context page[$i] slice[$j]",
+                        es.copy(measuredParagraph = as_.measuredParagraph),
+                        as_,
+                    )
+                    assertEquals("$context page[$i] slice[$j]: lineCount", es.measuredParagraph.lineCount, as_.measuredParagraph.lineCount)
+                    assertEquals("$context page[$i] slice[$j]: totalHeightPx", es.measuredParagraph.totalHeightPx, as_.measuredParagraph.totalHeightPx)
+                } else {
+                    assertEquals("$context page[$i] slice[$j]", es, as_)
+                }
+            }
+        }
     }
 
     private fun allocateTestTypeface(): Typeface {

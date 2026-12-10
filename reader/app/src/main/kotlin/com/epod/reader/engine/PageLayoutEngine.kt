@@ -7,6 +7,16 @@ import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterFootnotesForRang
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterLinksForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.rebalanceFinalPageForFooter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -45,7 +55,7 @@ class PageLayoutEngine(
         density: Float = 1f,
         scaledDensity: Float = density,
         finalPageFooterReservePx: Int = 0,
-        contentStamp: Int = computeContentStamp(doc),
+        contentStamp: Int = doc.contentStamp,
         cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
         dualPane: Boolean = false,
         centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
@@ -71,24 +81,7 @@ class PageLayoutEngine(
             centerGutterDpBits = safeCenterGutterDp.toRawBits(),
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
         )
-        synchronized(lruCache) {
-            lruCache[key]?.let { return it }
-            val incomingChars = doc.totalChars.coerceAtLeast(1).toLong()
-            if (maxCachedLayouts <= 0) {
-                lruCache.clear()
-                cachedCharsTotal = 0L
-            } else {
-                val iter = lruCache.entries.iterator()
-                while (iter.hasNext() &&
-                    (lruCache.size >= maxCachedLayouts || incomingChars + cachedCharsTotal > maxCachedChars.toLong())
-                ) {
-                    val eldest = iter.next()
-                    cachedCharsTotal -= eldest.value.totalChars.coerceAtLeast(1).toLong()
-                    iter.remove()
-                }
-                cachedCharsTotal = cachedCharsTotal.coerceAtLeast(0L)
-            }
-        }
+        getCachedOrEvictForIncoming(key, doc.totalChars)?.let { return it }
 
         val computed = computeLayout(
             doc = doc,
@@ -105,6 +98,199 @@ class PageLayoutEngine(
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
             isCancelled = isCancelled,
         )
+        return putInCache(key, computed)
+    }
+
+    suspend fun paginateProgressive(
+        doc: ParsedDocument,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        formatting: ReaderFormatting,
+        targetCharOffset: Int = 0,
+        density: Float = 1f,
+        scaledDensity: Float = density,
+        finalPageFooterReservePx: Int = 0,
+        contentStamp: Int = doc.contentStamp,
+        cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
+        dualPane: Boolean = false,
+        centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
+        enableWideTableHorizontalScroll: Boolean = false,
+        parallelism: Int = DEFAULT_CHAPTER_PARALLELISM,
+        layoutDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        onPartial: suspend (PaginatedDocument) -> Unit = {},
+    ): PaginatedDocument {
+        val safeWidth = viewportWidthPx.coerceAtLeast(160)
+        val safeHeight = viewportHeightPx.coerceAtLeast(200)
+        val safeFooterReserve = finalPageFooterReservePx.coerceIn(0, safeHeight / 2)
+        val safeCenterGutterDp = centerGutterDp.takeIf { it.isFinite() && it >= 0f } ?: DEFAULT_DUAL_PANE_GUTTER_DP
+        val safeDensity = density.coerceAtLeast(0.5f)
+        val safeScaledDensity = scaledDensity.coerceAtLeast(0.5f)
+
+        val key = CacheKey(
+            docId = doc.docId,
+            contentStamp = contentStamp,
+            widthPx = safeWidth,
+            heightPx = safeHeight,
+            densityBits = density.toRawBits(),
+            scaledDensityBits = scaledDensity.toRawBits(),
+            footerReservePx = safeFooterReserve,
+            formatting = formatting,
+            cutoutInsets = cutoutInsets,
+            dualPane = dualPane,
+            centerGutterDpBits = safeCenterGutterDp.toRawBits(),
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+        )
+        synchronized(lruCache) {
+            lruCache[key]?.let { return it }
+        }
+
+        val callContext = currentCoroutineContext()
+        callContext.ensureActive()
+
+        val chapters = partitionIntoChapters(doc)
+        if (chapters.size <= 1) {
+            val computed = computeLayout(
+                doc = doc,
+                viewportWidthPx = safeWidth,
+                viewportHeightPx = safeHeight,
+                formatting = formatting,
+                density = safeDensity,
+                scaledDensity = safeScaledDensity,
+                finalPageFooterReservePx = safeFooterReserve,
+                contentStamp = contentStamp,
+                cutoutInsets = cutoutInsets,
+                dualPane = dualPane,
+                centerGutterDp = safeCenterGutterDp,
+                enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+                isCancelled = { !callContext.isActive },
+            )
+            callContext.ensureActive()
+            return putInCache(key, computed)
+        }
+
+        val geometry = resolveLayoutGeometry(
+            doc = doc,
+            viewportWidthPx = safeWidth,
+            viewportHeightPx = safeHeight,
+            formatting = formatting,
+            density = safeDensity,
+            scaledDensity = safeScaledDensity,
+            cutoutInsets = cutoutInsets,
+            dualPane = dualPane,
+            centerGutterDp = safeCenterGutterDp,
+        )
+
+        val clampedTarget = targetCharOffset.coerceIn(0, doc.totalChars)
+        val targetChapterIdx = findChapterIndexForCharOffset(chapters, clampedTarget)
+        val targetSegment = chapters[targetChapterIdx]
+
+        val targetRawPages = layoutChapterSegment(
+            doc = doc,
+            segment = targetSegment,
+            geometry = geometry,
+            formatting = formatting,
+            density = safeDensity,
+            scaledDensity = safeScaledDensity,
+            finalPageFooterReservePx = safeFooterReserve,
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            isCancelled = { !callContext.isActive },
+        )
+
+        val partialDoc = materializePartialDocument(
+            doc = doc,
+            targetChapterIdx = targetChapterIdx,
+            segment = targetSegment,
+            targetRawPages = targetRawPages,
+            geometry = geometry,
+            contentStamp = contentStamp,
+        )
+        callContext.ensureActive()
+        onPartial(partialDoc)
+
+        val remainingIndices = ArrayList<Int>(chapters.size - 1)
+        var delta = 1
+        while (remainingIndices.size < chapters.size - 1) {
+            val forward = targetChapterIdx + delta
+            if (forward < chapters.size) remainingIndices.add(forward)
+            val backward = targetChapterIdx - delta
+            if (backward >= 0) remainingIndices.add(backward)
+            delta++
+        }
+
+        val semaphore = Semaphore(parallelism.coerceAtLeast(1))
+        val computedRemaining = coroutineScope {
+            remainingIndices.map { chIdx ->
+                async(layoutDispatcher) {
+                    semaphore.withPermit {
+                        val workerContext = currentCoroutineContext()
+                        workerContext.ensureActive()
+                        chIdx to layoutChapterSegment(
+                            doc = doc,
+                            segment = chapters[chIdx],
+                            geometry = geometry,
+                            formatting = formatting,
+                            density = safeDensity,
+                            scaledDensity = safeScaledDensity,
+                            finalPageFooterReservePx = safeFooterReserve,
+                            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+                            isCancelled = { !workerContext.isActive },
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+
+        callContext.ensureActive()
+        val chapterRawPages = arrayOfNulls<ArrayList<PageBuilder>>(chapters.size)
+        chapterRawPages[targetChapterIdx] = targetRawPages
+        for ((chIdx, pages) in computedRemaining) {
+            chapterRawPages[chIdx] = pages
+        }
+
+        val totalRawPages = chapterRawPages.sumOf { it!!.size }
+        val stitchedRawPages = ArrayList<PageBuilder>(totalRawPages)
+        val explicitBreakStartPages = LinkedHashSet<Int>().apply { add(0) }
+        for (chIdx in chapters.indices) {
+            if (chIdx > 0) {
+                explicitBreakStartPages.add(stitchedRawPages.size)
+            }
+            stitchedRawPages.addAll(chapterRawPages[chIdx]!!)
+        }
+
+        val completeDoc = materializeCompleteDocument(
+            doc = doc,
+            rawPages = stitchedRawPages,
+            explicitBreakStartPages = explicitBreakStartPages,
+            geometry = geometry,
+            contentStamp = contentStamp,
+        )
+        callContext.ensureActive()
+        return putInCache(key, completeDoc)
+    }
+
+    private fun getCachedOrEvictForIncoming(key: CacheKey, incomingTotalChars: Int): PaginatedDocument? {
+        synchronized(lruCache) {
+            lruCache[key]?.let { return it }
+            val incomingChars = incomingTotalChars.coerceAtLeast(1).toLong()
+            if (maxCachedLayouts <= 0) {
+                lruCache.clear()
+                cachedCharsTotal = 0L
+            } else {
+                val iter = lruCache.entries.iterator()
+                while (iter.hasNext() &&
+                    (lruCache.size >= maxCachedLayouts || incomingChars + cachedCharsTotal > maxCachedChars.toLong())
+                ) {
+                    val eldest = iter.next()
+                    cachedCharsTotal -= eldest.value.totalChars.coerceAtLeast(1).toLong()
+                    iter.remove()
+                }
+                cachedCharsTotal = cachedCharsTotal.coerceAtLeast(0L)
+            }
+        }
+        return null
+    }
+
+    private fun putInCache(key: CacheKey, computed: PaginatedDocument): PaginatedDocument {
         synchronized(lruCache) {
             if (maxCachedLayouts <= 0) {
                 lruCache.clear()
@@ -166,21 +352,106 @@ class PageLayoutEngine(
         }
     }
 
-    private fun computeLayout(
+    private data class ChapterSegment(
+        val startBlockIndex: Int,
+        val endBlockIndexExclusive: Int,
+        val startCharOffset: Int,
+        val endCharOffset: Int,
+        val isLastChapter: Boolean,
+    )
+
+    private data class LayoutGeometry(
+        val contentLeftPx: Int,
+        val contentWidthPx: Int,
+        val contentTopPx: Int,
+        val contentBottomLimitPx: Int,
+        val fullPageBudgetPx: Int,
+        val layoutMetrics: PageLayoutMetrics,
+        val bodyTextSizePx: Float,
+        val bodyLineApproxPx: Int,
+        val paragraphGapPx: Int,
+        val imageCaptionGapPx: Int,
+        val headingTopGapPx: Int,
+        val headingBottomGapPx: Int,
+        val sortedToc: List<Pair<Int, String>>,
+    ) {
+        fun resolveChapterTitle(charOffset: Int): String? {
+            if (sortedToc.isEmpty()) return null
+            var active: String? = null
+            for ((tocChar, title) in sortedToc) {
+                if (tocChar <= charOffset) {
+                    active = title
+                } else {
+                    break
+                }
+            }
+            return active ?: sortedToc.first().second
+        }
+    }
+
+    private fun partitionIntoChapters(doc: ParsedDocument): List<ChapterSegment> {
+        val blocks = doc.blocks
+        if (blocks.isEmpty()) return emptyList()
+        val rawRanges = ArrayList<Pair<Int, Int>>()
+        var segStart = -1
+        for (i in blocks.indices) {
+            if (blocks[i] === DocBlock.PageBreak) {
+                if (segStart >= 0) {
+                    rawRanges.add(segStart to i)
+                    segStart = -1
+                }
+            } else if (segStart < 0) {
+                segStart = i
+            }
+        }
+        if (segStart >= 0) {
+            rawRanges.add(segStart to blocks.size)
+        }
+        if (rawRanges.isEmpty()) return emptyList()
+        val lastIdx = rawRanges.lastIndex
+        return rawRanges.mapIndexed { idx, (startIdx, endExclusive) ->
+            val isLast = (idx == lastIdx)
+            val startChar = doc.blockStartOffsets[startIdx]
+            val endChar = if (isLast) {
+                doc.totalChars
+            } else {
+                doc.blockStartOffsets[endExclusive]
+            }
+            ChapterSegment(
+                startBlockIndex = startIdx,
+                endBlockIndexExclusive = endExclusive,
+                startCharOffset = startChar,
+                endCharOffset = endChar,
+                isLastChapter = isLast,
+            )
+        }
+    }
+
+    private fun findChapterIndexForCharOffset(chapters: List<ChapterSegment>, charOffset: Int): Int {
+        if (chapters.size <= 1) return 0
+        if (charOffset >= chapters.last().startCharOffset) return chapters.lastIndex
+        var idx = 0
+        for (i in chapters.indices) {
+            if (chapters[i].startCharOffset <= charOffset) {
+                idx = i
+            } else {
+                break
+            }
+        }
+        return idx
+    }
+
+    private fun resolveLayoutGeometry(
         doc: ParsedDocument,
         viewportWidthPx: Int,
         viewportHeightPx: Int,
         formatting: ReaderFormatting,
         density: Float,
         scaledDensity: Float,
-        finalPageFooterReservePx: Int,
-        contentStamp: Int,
         cutoutInsets: DisplayCutoutInsets,
         dualPane: Boolean,
         centerGutterDp: Float,
-        enableWideTableHorizontalScroll: Boolean,
-        isCancelled: () -> Boolean = { false },
-    ): PaginatedDocument {
+    ): LayoutGeometry {
         val symCutoutHPx = maxOf(cutoutInsets.leftPx.coerceAtLeast(0), cutoutInsets.rightPx.coerceAtLeast(0))
         val cutoutTopPx = cutoutInsets.topPx.coerceAtLeast(0)
         val cutoutBottomPx = cutoutInsets.bottomPx.coerceAtLeast(0)
@@ -247,18 +518,87 @@ class PageLayoutEngine(
             doc.globalCharOffset(entry.blockIndex, entry.charOffset) to entry.title
         }.sortedBy { it.first }
 
-        fun resolveChapterTitle(charOffset: Int): String? {
-            if (sortedToc.isEmpty()) return null
-            var active: String? = null
-            for ((tocChar, title) in sortedToc) {
-                if (tocChar <= charOffset) {
-                    active = title
-                } else {
-                    break
-                }
+        return LayoutGeometry(
+            contentLeftPx = contentLeftPx,
+            contentWidthPx = contentWidthPx,
+            contentTopPx = contentTopPx,
+            contentBottomLimitPx = contentBottomLimitPx,
+            fullPageBudgetPx = fullPageBudgetPx,
+            layoutMetrics = layoutMetrics,
+            bodyTextSizePx = bodyTextSizePx,
+            bodyLineApproxPx = bodyLineApproxPx,
+            paragraphGapPx = paragraphGapPx,
+            imageCaptionGapPx = imageCaptionGapPx,
+            headingTopGapPx = headingTopGapPx,
+            headingBottomGapPx = headingBottomGapPx,
+            sortedToc = sortedToc,
+        )
+    }
+
+    private fun layoutChapterSegment(
+        doc: ParsedDocument,
+        segment: ChapterSegment,
+        geometry: LayoutGeometry,
+        formatting: ReaderFormatting,
+        density: Float,
+        scaledDensity: Float,
+        finalPageFooterReservePx: Int,
+        enableWideTableHorizontalScroll: Boolean,
+        isCancelled: () -> Boolean,
+    ): ArrayList<PageBuilder> {
+        val rawPages = layoutBlockRange(
+            doc = doc,
+            startBlockIndex = segment.startBlockIndex,
+            endBlockIndexExclusive = segment.endBlockIndexExclusive,
+            geometry = geometry,
+            formatting = formatting,
+            density = density,
+            scaledDensity = scaledDensity,
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            isCancelled = isCancelled,
+            explicitBreakStartPages = null,
+        )
+        if (segment.isLastChapter && finalPageFooterReservePx > 0) {
+            val maxFinalBottomPx = geometry.contentBottomLimitPx - finalPageFooterReservePx
+            val lastPage = rawPages.last()
+            if (lastPage.contentBottomPx > maxFinalBottomPx) {
+                rebalanceFinalPageForFooter(
+                    doc = doc,
+                    rawPages = rawPages,
+                    contentTopPx = geometry.contentTopPx,
+                    maxFinalBottomPx = maxFinalBottomPx,
+                )
             }
-            return active ?: sortedToc.first().second
         }
+        return rawPages
+    }
+
+    private fun computeLayout(
+        doc: ParsedDocument,
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        formatting: ReaderFormatting,
+        density: Float,
+        scaledDensity: Float,
+        finalPageFooterReservePx: Int,
+        contentStamp: Int,
+        cutoutInsets: DisplayCutoutInsets,
+        dualPane: Boolean,
+        centerGutterDp: Float,
+        enableWideTableHorizontalScroll: Boolean,
+        isCancelled: () -> Boolean = { false },
+    ): PaginatedDocument {
+        val geometry = resolveLayoutGeometry(
+            doc = doc,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            formatting = formatting,
+            density = density,
+            scaledDensity = scaledDensity,
+            cutoutInsets = cutoutInsets,
+            dualPane = dualPane,
+            centerGutterDp = centerGutterDp,
+        )
 
         if (doc.blocks.isEmpty()) {
             val emptyPage = RenderedPage(
@@ -268,21 +608,82 @@ class PageLayoutEngine(
                 endCharOffset = doc.totalChars,
                 activeChapterTitle = null,
                 isFinalPage = true,
-                contentBottomPx = contentTopPx,
+                contentBottomPx = geometry.contentTopPx,
             )
             return PaginatedDocument(
                 docId = doc.docId,
                 totalChars = doc.totalChars,
                 pages = listOf(emptyPage),
-                layoutMetrics = layoutMetrics,
+                layoutMetrics = geometry.layoutMetrics,
                 contentStamp = contentStamp,
             )
         }
 
+        val explicitBreakStartPages = LinkedHashSet<Int>().apply { add(0) }
+        val rawPages = layoutBlockRange(
+            doc = doc,
+            startBlockIndex = 0,
+            endBlockIndexExclusive = doc.blocks.size,
+            geometry = geometry,
+            formatting = formatting,
+            density = density,
+            scaledDensity = scaledDensity,
+            enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            isCancelled = isCancelled,
+            explicitBreakStartPages = explicitBreakStartPages,
+        )
+
+        // Enforce finalPageFooterReservePx on the final page so inline end-of-doc action button never clips
+        if (finalPageFooterReservePx > 0) {
+            val maxFinalBottomPx = geometry.contentBottomLimitPx - finalPageFooterReservePx
+            val lastPage = rawPages.last()
+            if (lastPage.contentBottomPx > maxFinalBottomPx) {
+                rebalanceFinalPageForFooter(
+                    doc = doc,
+                    rawPages = rawPages,
+                    contentTopPx = geometry.contentTopPx,
+                    maxFinalBottomPx = maxFinalBottomPx,
+                )
+            }
+        }
+
+        return materializeCompleteDocument(
+            doc = doc,
+            rawPages = rawPages,
+            explicitBreakStartPages = explicitBreakStartPages,
+            geometry = geometry,
+            contentStamp = contentStamp,
+        )
+    }
+
+    private fun layoutBlockRange(
+        doc: ParsedDocument,
+        startBlockIndex: Int,
+        endBlockIndexExclusive: Int,
+        geometry: LayoutGeometry,
+        formatting: ReaderFormatting,
+        density: Float,
+        scaledDensity: Float,
+        enableWideTableHorizontalScroll: Boolean,
+        isCancelled: () -> Boolean,
+        explicitBreakStartPages: MutableSet<Int>?,
+    ): ArrayList<PageBuilder> {
+        val contentLeftPx = geometry.contentLeftPx
+        val contentWidthPx = geometry.contentWidthPx
+        val contentTopPx = geometry.contentTopPx
+        val contentBottomLimitPx = geometry.contentBottomLimitPx
+        val fullPageBudgetPx = geometry.fullPageBudgetPx
+        val bodyTextSizePx = geometry.bodyTextSizePx
+        val bodyLineApproxPx = geometry.bodyLineApproxPx
+        val paragraphGapPx = geometry.paragraphGapPx
+        val imageCaptionGapPx = geometry.imageCaptionGapPx
+        val headingTopGapPx = geometry.headingTopGapPx
+        val headingBottomGapPx = geometry.headingBottomGapPx
+
         val rawPages = ArrayList<PageBuilder>()
         var currentPage = PageBuilder(contentTopPx)
         val passMeasurer = measurer.forLayoutPass()
-        val explicitBreakStartPages = LinkedHashSet<Int>().apply { add(0) }
+        var pendingExplicitBreak = false
 
         fun commitCurrentPageAndReset(): PageBuilder {
             if (currentPage.items.isNotEmpty()) {
@@ -292,19 +693,28 @@ class PageLayoutEngine(
             return currentPage
         }
 
-        for ((blockIndex, block) in doc.blocks.withIndex()) {
+        for (blockIndex in startBlockIndex until endBlockIndexExclusive) {
             if (isCancelled()) {
                 throw CancellationException("Pagination cancelled")
+            }
+            val block = doc.blocks[blockIndex]
+            if (block === DocBlock.PageBreak) {
+                commitCurrentPageAndReset()
+                if (explicitBreakStartPages != null) {
+                    pendingExplicitBreak = true
+                }
+                continue
+            }
+            if (pendingExplicitBreak) {
+                explicitBreakStartPages?.add(rawPages.size)
+                pendingExplicitBreak = false
             }
             val blockGlobalStart = doc.blockStartOffsets[blockIndex]
             val blockCharLen = block.charLength()
             val blockGlobalEnd = blockGlobalStart + blockCharLen
 
             when (block) {
-                DocBlock.PageBreak -> {
-                    commitCurrentPageAndReset()
-                    explicitBreakStartPages.add(rawPages.size)
-                }
+                DocBlock.PageBreak -> Unit
 
                 DocBlock.ArticleHeaderRule -> {
                     val ruleHeightPx = (1f * density).roundToInt().coerceAtLeast(1)
@@ -762,21 +1172,96 @@ class PageLayoutEngine(
         if (rawPages.isEmpty()) {
             rawPages.add(PageBuilder(contentTopPx))
         }
+        return rawPages
+    }
 
-        // Enforce finalPageFooterReservePx on the final page so inline end-of-doc action button never clips
-        if (finalPageFooterReservePx > 0) {
-            val maxFinalBottomPx = contentBottomLimitPx - finalPageFooterReservePx
-            val lastPage = rawPages.last()
-            if (lastPage.contentBottomPx > maxFinalBottomPx) {
-                rebalanceFinalPageForFooter(
-                    doc = doc,
-                    rawPages = rawPages,
-                    contentTopPx = contentTopPx,
-                    maxFinalBottomPx = maxFinalBottomPx,
-                )
+    private fun materializePartialDocument(
+        doc: ParsedDocument,
+        targetChapterIdx: Int,
+        segment: ChapterSegment,
+        targetRawPages: List<PageBuilder>,
+        geometry: LayoutGeometry,
+        contentStamp: Int,
+    ): PaginatedDocument {
+        val partialPages = ArrayList<RenderedPage>(targetRawPages.size)
+        var runningEndChar = segment.startCharOffset
+        for ((idx, pb) in targetRawPages.withIndex()) {
+            val isLastInSegment = (idx == targetRawPages.lastIndex)
+            val isFinalBookPage = segment.isLastChapter && isLastInSegment
+            val startChar = if (idx == 0 && targetChapterIdx == 0) {
+                0
+            } else {
+                (pb.minCharStart ?: runningEndChar).coerceAtLeast(runningEndChar)
             }
+            val endChar = when {
+                isFinalBookPage -> doc.totalChars
+                isLastInSegment -> maxOf(
+                    (pb.maxCharEnd ?: startChar).coerceIn(startChar, doc.totalChars),
+                    segment.endCharOffset.coerceIn(startChar, doc.totalChars),
+                )
+                pb.maxCharEnd != null -> pb.maxCharEnd!!.coerceIn(startChar, doc.totalChars)
+                else -> startChar
+            }
+            runningEndChar = endChar
+            partialPages.add(
+                RenderedPage(
+                    pageIndex = idx,
+                    items = pb.items.toList(),
+                    startCharOffset = startChar,
+                    endCharOffset = endChar,
+                    activeChapterTitle = geometry.resolveChapterTitle(startChar),
+                    isFinalPage = isFinalBookPage,
+                    contentBottomPx = pb.contentBottomPx,
+                ),
+            )
         }
 
+        val partialChapterStartPages = LinkedHashSet<Int>().apply {
+            add(0)
+            for ((tocChar, _) in geometry.sortedToc) {
+                if (tocChar >= segment.startCharOffset && tocChar < segment.endCharOffset) {
+                    add(PaginatedDocument.pageIndexForCharOffset(partialPages, doc.totalChars, tocChar))
+                }
+            }
+        }.sorted()
+
+        val chapterChars = (segment.endCharOffset - segment.startCharOffset).coerceAtLeast(0)
+        val chapterPages = partialPages.size
+        val charsPerPage = if (chapterPages > 1 && chapterChars >= 500) {
+            maxOf(200, chapterChars / chapterPages)
+        } else {
+            val charsPerLine = geometry.contentWidthPx.toFloat() / (geometry.bodyTextSizePx * 0.52f)
+            val linesPerPage = geometry.fullPageBudgetPx.toFloat() / geometry.bodyLineApproxPx.toFloat()
+            maxOf(200, (charsPerLine * linesPerPage).roundToInt())
+        }
+        val pageOffset = (segment.startCharOffset / charsPerPage).coerceAtLeast(0)
+        val totalPages = maxOf(
+            (doc.totalChars + charsPerPage - 1) / charsPerPage,
+            pageOffset + partialPages.size,
+        ).coerceAtLeast(1)
+
+        return PaginatedDocument(
+            docId = doc.docId,
+            totalChars = doc.totalChars,
+            pages = partialPages,
+            chapterStartPages = partialChapterStartPages,
+            layoutMetrics = geometry.layoutMetrics,
+            contentStamp = contentStamp,
+            isComplete = false,
+            provisionalBookPageEstimate = ProvisionalBookPageEstimate(
+                pageOffset = pageOffset,
+                totalPages = totalPages,
+            ),
+        )
+    }
+
+    private fun materializeCompleteDocument(
+        doc: ParsedDocument,
+        rawPages: List<PageBuilder>,
+        explicitBreakStartPages: Set<Int>,
+        geometry: LayoutGeometry,
+        contentStamp: Int,
+    ): PaginatedDocument {
         // Materialize RenderedPages with monotonic char offsets and active TOC chapter titles
         val finalPages = ArrayList<RenderedPage>(rawPages.size)
         var runningEndChar = 0
@@ -799,7 +1284,7 @@ class PageLayoutEngine(
                     items = pb.items.toList(),
                     startCharOffset = startChar,
                     endCharOffset = endChar,
-                    activeChapterTitle = resolveChapterTitle(startChar),
+                    activeChapterTitle = geometry.resolveChapterTitle(startChar),
                     isFinalPage = isLast,
                     contentBottomPx = pb.contentBottomPx,
                 ),
@@ -811,7 +1296,7 @@ class PageLayoutEngine(
             for (pageIdx in explicitBreakStartPages) {
                 if (pageIdx in finalPages.indices) add(pageIdx)
             }
-            for ((tocChar, _) in sortedToc) {
+            for ((tocChar, _) in geometry.sortedToc) {
                 add(PaginatedDocument.pageIndexForCharOffset(finalPages, doc.totalChars, tocChar))
             }
         }
@@ -821,8 +1306,10 @@ class PageLayoutEngine(
             totalChars = doc.totalChars,
             pages = finalPages,
             chapterStartPages = chapterStartPagesSet.sorted(),
-            layoutMetrics = layoutMetrics,
+            layoutMetrics = geometry.layoutMetrics,
             contentStamp = contentStamp,
+            isComplete = true,
+            provisionalBookPageEstimate = null,
         )
     }
 
@@ -1466,5 +1953,7 @@ class PageLayoutEngine(
 
         const val DEFAULT_MAX_CACHED_LAYOUTS = 2
         const val DEFAULT_MAX_CACHED_CHARS = 600_000
+        val DEFAULT_CHAPTER_PARALLELISM: Int =
+            Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
     }
 }

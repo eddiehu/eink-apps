@@ -550,6 +550,7 @@ class ContentDownloadManager(
     }
 
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
+        bookDownloader.evictParsedBook(docId)
         runCatching { articleHtmlFile(docId).delete() }
         runCatching { File(articlesDir, "${articleHtmlFile(docId).name}.tmp").delete() }
         runCatching { articleImagesDir(docId).deleteRecursively() }
@@ -595,6 +596,7 @@ class ContentDownloadManager(
         epubAssetsCacheDir.listFiles()?.forEach { dir ->
             if (dir.name !in allowedStems) dir.deleteRecursively()
         }
+        bookDownloader.evictUnpinnedParsedBooks(pinnedDocIds)
         animatedMediaCacheDir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
@@ -606,6 +608,9 @@ class ContentDownloadManager(
 
     fun invalidateTabDownloads(tab: TabSlot) {
         tabGenerations[tab]?.incrementAndGet()
+        if (tab == TabSlot.BOOKS) {
+            bookDownloader.clearParsedBookCache()
+        }
     }
 
     private fun isGenerationValid(
@@ -892,6 +897,7 @@ class ContentDownloadManager(
 
     suspend fun clearAllLocalFiles() {
         downloadGeneration.incrementAndGet()
+        bookDownloader.clearParsedBookCache()
         withContext(ioDispatcher) {
             articlesDir.listFiles()?.forEach { it.deleteRecursively() }
             articleImagesRootDir.listFiles()?.forEach { it.deleteRecursively() }
