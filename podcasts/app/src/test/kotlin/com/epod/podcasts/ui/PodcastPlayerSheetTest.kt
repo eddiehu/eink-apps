@@ -19,6 +19,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.cancel
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -1273,5 +1275,90 @@ class PodcastPlayerSheetTest {
         composeRule.onNodeWithContentDescription("Open Player").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Open Details").assertDoesNotExist()
         composeRule.onNodeWithText("-15s").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h860dp-xhdpi")
+    fun `wide sheet pinned PlayerSheetPagerPill ignores Chapters and Details when no episode while Player stays clickable`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        var chaptersClicks = 0
+        var playerClicks = 0
+        var detailsClicks = 0
+        val queue = sampleQueue()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = true, nonEInkMode = true) {
+                PodcastPlayerSheetHost(
+                    route = route,
+                    playbackState = samplePlaybackState(episodeUuid = null),
+                    nowPlayingEpisode = null,
+                    notesState = NotesChaptersUiState(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onExpandToNowPlaying = {
+                        playerClicks++
+                        route = AppRoute.NowPlaying
+                    },
+                    onCollapseToQueue = { route = AppRoute.Queue },
+                    onOpenChapters = {
+                        chaptersClicks++
+                        route = AppRoute.Chapters("ep-0")
+                    },
+                    onOpenDescription = {
+                        detailsClicks++
+                        route = AppRoute.Description("ep-0")
+                    },
+                    onPreloadNotesAndChapters = {},
+                    onResetTopBarMode = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                ) { miniPlayerDragModifier ->
+                    QueueScreen(
+                        queue = queue,
+                        nowPlayingTitle = "",
+                        isPlaying = false,
+                        nonEInkMode = true,
+                        onSyncNow = {},
+                        onOpenSettings = {},
+                        onEpisodeClicked = {},
+                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                        onTogglePlayPause = {},
+                        pinnedBarModifier = miniPlayerDragModifier,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Open Chapters")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Open Details")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, chaptersClicks)
+        assertEquals(0, detailsClicks)
+        assertEquals(1, playerClicks)
+        assertEquals(AppRoute.NowPlaying, route)
     }
 }

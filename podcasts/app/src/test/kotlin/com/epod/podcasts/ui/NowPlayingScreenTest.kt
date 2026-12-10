@@ -2,18 +2,24 @@ package com.epod.podcasts.ui
 
 import android.app.Application
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.LayoutDirection
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.screens.NowPlayingScreen
+import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
+import com.epod.podcasts.ui.screens.PlayerSheetPagerPill
 import com.epod.podcasts.ui.screens.computeNowPlayingLayoutMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,6 +235,61 @@ class NowPlayingScreenTest {
         composeRule.onNodeWithText("Details").assertDoesNotExist()
         composeRule.onNodeWithText("-15s").assertIsDisplayed()
         composeRule.onNodeWithText("+30s").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h860dp-xhdpi")
+    fun pagerPill_handlesNonFinitePositionAndRtlDirection() {
+        var chaptersClicks = 0
+        var playerClicks = 0
+        var detailsClicks = 0
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                EInkTheme(
+                    nightMode = true,
+                    nonEInkMode = true,
+                    darkColorTheme = DarkColorTheme.NAVY,
+                ) {
+                    PlayerSheetPagerPill(
+                        selectedPage = PLAYER_PAGE_NOW_PLAYING,
+                        hasEpisode = true,
+                        activePositionProvider = { Float.NaN },
+                        onSelectChapters = { chaptersClicks++ },
+                        onSelectPlayer = { playerClicks++ },
+                        onSelectDetails = { detailsClicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val chaptersBounds = composeRule.onNodeWithContentDescription("Open Chapters")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val playerBounds = composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val detailsBounds = composeRule.onNodeWithContentDescription("Open Details")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected Chapters ($chaptersBounds) to the right of Player ($playerBounds) in RTL",
+            chaptersBounds.left >= playerBounds.right,
+        )
+        assertTrue(
+            "Expected Player ($playerBounds) to the right of Details ($detailsBounds) in RTL",
+            playerBounds.left >= detailsBounds.right,
+        )
+
+        composeRule.onNodeWithContentDescription("Open Chapters").performClick()
+        composeRule.onNodeWithContentDescription("Open Player").performClick()
+        composeRule.onNodeWithContentDescription("Open Details").performClick()
+
+        assertEquals(1, chaptersClicks)
+        assertEquals(1, playerClicks)
+        assertEquals(1, detailsClicks)
     }
 
     @Composable

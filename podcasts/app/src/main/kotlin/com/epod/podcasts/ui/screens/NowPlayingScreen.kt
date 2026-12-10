@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1257,7 +1258,6 @@ internal fun PlayerSheetPagerPill(
     ) {
         Box(
             modifier = Modifier
-                .width(264.dp)
                 .widthIn(min = 248.dp, max = 276.dp)
                 .height(38.dp)
                 .clip(pillShape)
@@ -1269,8 +1269,13 @@ internal fun PlayerSheetPagerPill(
                     val segmentWidth = innerWidth / 3f
                     val capsuleHeight = (size.height - 2f * trackPadPx).coerceAtLeast(0f)
                     if (segmentWidth > 0f && capsuleHeight > 0f) {
-                        val activePos = (activePositionProvider?.invoke() ?: selectedPage.toFloat()).coerceIn(0f, 2f)
-                        val capsuleLeft = trackPadPx + activePos * segmentWidth
+                        val fallbackPos = selectedPage.toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: 1f
+                        val activePos = activePositionProvider?.invoke()
+                            ?.takeIf { it.isFinite() }
+                            ?.coerceIn(0f, 2f)
+                            ?: fallbackPos
+                        val visualPos = if (layoutDirection == LayoutDirection.Rtl) 2f - activePos else activePos
+                        val capsuleLeft = trackPadPx + visualPos * segmentWidth
                         val cornerRadius = CornerRadius(capsuleHeight / 2f, capsuleHeight / 2f)
                         if (style.isTonal) {
                             drawRoundRect(

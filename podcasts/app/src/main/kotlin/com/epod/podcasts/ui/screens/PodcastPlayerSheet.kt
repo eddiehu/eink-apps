@@ -607,7 +607,10 @@ fun PodcastPlayerSheetHost(
                             PlayerSheetPagerPill(
                                 selectedPage = pagerState.currentPage,
                                 activePositionProvider = {
-                                    (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                                    (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                        .takeIf { it.isFinite() }
+                                        ?.coerceIn(0f, 2f)
+                                        ?: pagerState.currentPage.toFloat().coerceIn(0f, 2f)
                                 },
                                 hasEpisode = hasEpisode,
                                 onSelectChapters = { if (hasEpisode) onOpenChapters() },
