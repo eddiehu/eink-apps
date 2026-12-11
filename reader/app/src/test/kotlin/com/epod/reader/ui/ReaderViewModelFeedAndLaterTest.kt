@@ -3087,7 +3087,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             onSaveToLater = {},
         )
         assertEquals(listOf("mark_unseen", "save_to_later"), seenFeedActions.map { it.id })
-        assertEquals(listOf("Mark Unseen", "Save to Later"), seenFeedActions.map { it.label })
+        assertEquals(listOf("Mark Unseen", "Save"), seenFeedActions.map { it.label })
         assertEquals(listOf(EInkButtonTone.NEUTRAL, EInkButtonTone.PRIMARY), seenFeedActions.map { it.tone })
         assertTrue(seenFeedActions.all { it.icon != null })
 
@@ -3098,7 +3098,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             onSaveToLater = {},
         )
         assertEquals(listOf("mark_seen", "save_to_later"), unseenFeedActions.map { it.id })
-        assertEquals(listOf("Mark Seen", "Save to Later"), unseenFeedActions.map { it.label })
+        assertEquals(listOf("Mark Seen", "Save"), unseenFeedActions.map { it.label })
         assertTrue(unseenFeedActions.all { it.icon != null })
 
         val laterUnfav = ReaderDocumentEntity(
@@ -3128,7 +3128,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             onToggleFavorite = {},
         )
         assertEquals(listOf("move_to_later", "remove_favorite"), archiveFavDisabled.map { it.id })
-        assertEquals(listOf("Move to Later", "Remove Favorite"), archiveFavDisabled.map { it.label })
+        assertEquals(listOf("Move to Saved", "Remove Favorite"), archiveFavDisabled.map { it.label })
         assertFalse(archiveFavDisabled[0].enabled)
         assertFalse(archiveFavDisabled[1].enabled)
         assertTrue(archiveFavDisabled.all { it.icon != null })
@@ -3302,7 +3302,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         harness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
         harness.viewModel.toggleLaterArticleArchive(harness.viewModel.uiState.value.archiveArticles.first { it.id == "lat_5" })
         runCurrent()
-        assertEquals("Moved to Later", harness.viewModel.uiState.value.homeToastMessage)
+        assertEquals("Moved to Saved", harness.viewModel.uiState.value.homeToastMessage)
         assertEquals("lat_1", harness.viewModel.uiState.value.continueReadingLaterArticle?.id)
         assertEquals("lat_1", harness.viewModel.uiState.value.laterArticles.first().id)
         assertTrue("lat_5" in harness.viewModel.uiState.value.laterArticles.map { it.id })

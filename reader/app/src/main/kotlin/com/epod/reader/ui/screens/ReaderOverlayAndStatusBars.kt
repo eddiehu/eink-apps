@@ -217,8 +217,8 @@ internal fun resolveFinalPagePrimaryActionSpec(
         glyph = FinalPageActionGlyph.CHECKMARK,
     )
     doc.isArchived -> FinalPagePrimaryActionSpec(
-        label = "Later",
-        contentDescription = "Move article to Later",
+        label = "Saved",
+        contentDescription = "Move article to Saved",
         glyph = FinalPageActionGlyph.BOOKMARK,
     )
     else -> FinalPagePrimaryActionSpec(
@@ -557,7 +557,7 @@ internal fun ReaderTopOverlayBar(
                 }
                 if (isFeedDoc) {
                     EInkIconButton(
-                        contentDescription = "Save to Later",
+                        contentDescription = "Save",
                         onClick = onSaveFeedToLater,
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),
@@ -620,7 +620,7 @@ internal fun ReaderTopOverlayBar(
                 } else {
                     EInkIconButton(
                         contentDescription = when {
-                            doc?.isArchived == true -> "Move article to Later"
+                            doc?.isArchived == true -> "Move article to Saved"
                             else -> "Archive article"
                         },
                         onClick = onRequestConfirm,
@@ -1098,13 +1098,13 @@ private fun confirmPromptLabel(
     action: ConfirmAction,
 ): String = when (action) {
     ConfirmAction.ARCHIVE_ARTICLE -> "Archive?"
-    ConfirmAction.MOVE_TO_LATER -> "Move to Later?"
+    ConfirmAction.MOVE_TO_LATER -> "Move to Saved?"
     ConfirmAction.FINISH_BOOK -> "Mark Finished?"
     ConfirmAction.READ_BOOK_AGAIN -> "Read Again?"
     ConfirmAction.NONE -> when {
         doc.isDoneBook -> "Read Again?"
         doc.isBook -> "Mark Finished?"
-        doc.isArchived -> "Move to Later?"
+        doc.isArchived -> "Move to Saved?"
         else -> "Archive?"
     }
 }
@@ -1171,7 +1171,7 @@ internal fun FinalPageInlineActionBarKompaktPreview() {
                     id = "preview_later",
                     kind = DocumentKinds.ARTICLE,
                     location = DocumentLocations.LATER,
-                    title = "Later Article",
+                    title = "Saved Article",
                     isFavorite = false,
                 ),
                 onCompleteAction = {},
@@ -1394,7 +1394,7 @@ internal fun ReaderLinkActionSheet(
                     )
                 }
                 EInkButton(
-                    text = "Save to Later",
+                    text = "Save",
                     onClick = onSaveToLater,
                     filled = true,
                     minHeight = 42.dp,
