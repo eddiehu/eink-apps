@@ -225,38 +225,37 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
             return true;
         });
 
-        LinearLayout sheet = new LinearLayout(this);
-        sheet.setOrientation(LinearLayout.HORIZONTAL);
-        sheet.setGravity(Gravity.CENTER);
-        sheet.setPadding(dp(16), dp(14), dp(16), dp(18));
+        LinearLayout popup = new LinearLayout(this);
+        popup.setOrientation(LinearLayout.HORIZONTAL);
+        popup.setGravity(Gravity.CENTER);
+        popup.setPadding(dp(22), dp(16), dp(22), dp(16));
 
-        GradientDrawable sheetBg = new GradientDrawable();
-        sheetBg.setColor(Color.WHITE);
-        sheetBg.setStroke(dp(2), Color.BLACK);
-        float r = dp(14);
-        sheetBg.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
-        sheet.setBackground(sheetBg);
+        GradientDrawable popupBg = new GradientDrawable();
+        popupBg.setColor(Color.WHITE);
+        popupBg.setStroke(dp(2), Color.BLACK);
+        popupBg.setCornerRadius(dp(14));
+        popup.setBackground(popupBg);
 
         ImageView lockIcon = new ImageView(this);
         lockIcon.setImageResource(R.drawable.ic_lock);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
         iconLp.rightMargin = dp(8);
-        sheet.addView(lockIcon, iconLp);
+        popup.addView(lockIcon, iconLp);
 
         TextView label = new TextView(this);
         label.setText("Tap to dismiss");
         label.setTextColor(Color.BLACK);
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         label.setTypeface(Typeface.DEFAULT_BOLD);
-        sheet.addView(label);
+        popup.addView(label);
 
-        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+        FrameLayout.LayoutParams popupLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        sheetLp.gravity = Gravity.BOTTOM;
-        sheetLp.setMargins(-dp(2), 0, -dp(2), -dp(2));
-        shield.addView(sheet, sheetLp);
+        popupLp.gravity = Gravity.CENTER;
+        popupLp.setMargins(dp(24), 0, dp(24), 0);
+        shield.addView(popup, popupLp);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
