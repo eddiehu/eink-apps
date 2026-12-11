@@ -34,6 +34,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.resolveReaderMuditaDisplayMode
+import com.epod.reader.resolveReaderStatusBarVisible
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import com.epod.reader.data.AppPreferences
@@ -1805,5 +1806,72 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         )) {
             assertFalse(hasActiveReaderOverlay(baseReaderState.copy(route = nonReaderRoute, showOverlay = true)))
         }
+    }
+
+    @Test
+    fun resolveReaderStatusBarVisible_usesGatedOverlayVisibilityAndPreservesNonImmersiveRoutes() {
+        val readerRoute = AppRoute.Reader("doc-1")
+        // Pending overlay open: raw state.showOverlay is true, but gated snapshot is still false.
+        assertFalse(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = readerRoute, showOverlay = true),
+                effectiveShowOverlay = false,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = false,
+            ),
+        )
+        // Once display mode gate completes, effectiveShowOverlay becomes true -> show status bar.
+        assertTrue(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = readerRoute, showOverlay = true),
+                effectiveShowOverlay = true,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = false,
+            ),
+        )
+        // Pending overlay dismiss: raw state.showOverlay is false, gated snapshot still true -> stays visible until gate finishes.
+        assertTrue(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = readerRoute, showOverlay = false),
+                effectiveShowOverlay = true,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = false,
+            ),
+        )
+        // Scroll-mode top bar at top of article still shows status bar.
+        assertTrue(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = readerRoute, showOverlay = false),
+                effectiveShowOverlay = false,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = true,
+            ),
+        )
+        // Non-immersive routes (e.g. Home, E-Ink TOC) always show status bar.
+        assertTrue(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = AppRoute.Home, showOverlay = false),
+                effectiveShowOverlay = false,
+                pushNavRoute = AppRoute.Home,
+                readerTopBarVisible = false,
+            ),
+        )
+        assertTrue(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = AppRoute.Toc("doc-1"), nonEInkMode = false, showOverlay = false),
+                effectiveShowOverlay = false,
+                pushNavRoute = AppRoute.Toc("doc-1"),
+                readerTopBarVisible = false,
+            ),
+        )
+        // Non-E-Ink TOC sheet stays immersive unless overlay or top bar is visible.
+        assertFalse(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = AppRoute.Toc("doc-1"), nonEInkMode = true, showOverlay = false),
+                effectiveShowOverlay = false,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = false,
+            ),
+        )
     }
 }

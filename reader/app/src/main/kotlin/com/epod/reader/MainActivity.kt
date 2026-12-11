@@ -358,8 +358,12 @@ private fun ReaderAppShell(
                     state.anchoredProgress <= 0f,
             )
         }
-        val showStatusBar = state.isStatusBarVisible ||
-            (pushNavRoute is AppRoute.Reader && readerTopBarVisible)
+        val showStatusBar = resolveReaderStatusBarVisible(
+            state = state,
+            effectiveShowOverlay = effectiveOverlaySnapshot.showOverlay,
+            pushNavRoute = pushNavRoute,
+            readerTopBarVisible = readerTopBarVisible,
+        )
 
         LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
             onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
@@ -951,6 +955,19 @@ internal fun isReaderSwipeBackEnabled(
         !state.showFormattingSheet &&
         !state.showOverlay &&
         state.footnoteReturnAnchor == null
+}
+
+internal fun resolveReaderStatusBarVisible(
+    state: ReaderUiState,
+    effectiveShowOverlay: Boolean,
+    pushNavRoute: AppRoute,
+    readerTopBarVisible: Boolean,
+): Boolean {
+    val nonImmersiveRoute =
+        state.route !is AppRoute.Reader && !(state.nonEInkMode && state.route is AppRoute.Toc)
+    return nonImmersiveRoute ||
+        effectiveShowOverlay ||
+        (pushNavRoute is AppRoute.Reader && readerTopBarVisible)
 }
 
 internal fun resolveReaderMuditaDisplayMode(
