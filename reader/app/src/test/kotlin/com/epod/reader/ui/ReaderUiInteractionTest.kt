@@ -341,7 +341,7 @@ class ReaderUiInteractionTest {
         composeRule.onNodeWithContentDescription("Open original article in browser").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Fetch full article").assertDoesNotExist()
 
-        composeRule.onNodeWithContentDescription("Save to Later").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("Save").assertIsDisplayed().performClick()
         assertEquals(1, saveToLaterClicks)
 
         composeRule.onNodeWithContentDescription("Share article").assertIsDisplayed().performClick()

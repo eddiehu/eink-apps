@@ -143,7 +143,7 @@ internal fun HomeTopHeaderBar(
 
                     HomeTab.LATER -> {
                         HomeTopSegmentedToggle(
-                            options = listOf("Later", "Archive"),
+                            options = listOf("Saved", "Archive"),
                             selectedIndex = if (articleFilter == ArticleFilter.LATER) 0 else 1,
                             useEqualWeights = useEqualToggleWeights,
                             onSelect = { idx ->

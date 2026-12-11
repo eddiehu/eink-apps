@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class TabSlot(val label: String) {
     FEED("Feed"),
-    LATER("Later"),
+    LATER("Saved"),
     BOOKS("Books"),
 }
 

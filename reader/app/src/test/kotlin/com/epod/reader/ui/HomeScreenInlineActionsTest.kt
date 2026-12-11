@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -156,32 +157,32 @@ class HomeScreenInlineActionsTest {
             }
         }
 
-        // Unseen item shows "Mark Seen" + "Save to Later"
+        // Unseen item shows "Mark Seen" + "Save"
         composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Mark Seen").assertIsDisplayed()
-        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.onNodeWithText("Mark Seen").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_1"), toggledSeen)
         composeRule.onNodeWithText("Mark Seen").assertDoesNotExist()
 
-        // Session-seen item on Unseen tab shows "Mark Unseen" + "Save to Later"
+        // Session-seen item on Unseen tab shows "Mark Unseen" + "Save"
         composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
-        composeRule.onNodeWithText("Save to Later").performClick()
+        composeRule.onNodeWithText("Save").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_2"), savedToLater)
         composeRule.onNodeWithText("Mark Unseen").assertDoesNotExist()
 
-        // Seen filter item shows "Mark Unseen" + "Save to Later"
+        // Seen filter item shows "Mark Unseen" + "Save"
         feedFilter = FeedFilter.SEEN
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Mark Unseen").assertIsDisplayed()
-        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.onNodeWithText("Mark Unseen").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("feed_u_1", "feed_s_1"), toggledSeen)
@@ -245,23 +246,23 @@ class HomeScreenInlineActionsTest {
         composeRule.waitForIdle()
         assertEquals(listOf("later_2"), archivedIds)
 
-        // Archive tab shows "Move to Later" + "Remove Favorite"/"Favorite"
+        // Archive tab shows "Move to Saved" + "Remove Favorite"/"Favorite"
         articleFilter = ArticleFilter.ARCHIVE
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Archived Essay 2").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Move to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Move to Saved").assertIsDisplayed()
         composeRule.onNodeWithText("Remove Favorite").assertIsDisplayed()
 
         // Disabled capabilities stay open and do not invoke callbacks on tap
         capabilities = BackendCapabilities(supportsArchive = false, supportsFavorites = false)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Move to Later").performClick()
+        composeRule.onNodeWithText("Move to Saved").performClick()
         composeRule.onNodeWithText("Remove Favorite").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("later_2"), archivedIds)
         assertEquals(listOf("later_1"), favoritedIds)
-        composeRule.onNodeWithText("Move to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Move to Saved").assertIsDisplayed()
     }
 
     @Test
@@ -315,10 +316,10 @@ class HomeScreenInlineActionsTest {
         // 1. Tapping another row dismisses without opening it
         composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.onNodeWithText("Unseen Feed Story 2").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
         assertTrue(openedDocIds.isEmpty())
 
         // 2. E-Ink page flip dismisses open strip
@@ -326,7 +327,7 @@ class HomeScreenInlineActionsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { swipeLeft() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
         assertEquals(1, feedUnseenPage)
 
         // 3. Filter switch dismisses open strip
@@ -336,15 +337,15 @@ class HomeScreenInlineActionsTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Seen").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
         assertEquals(FeedFilter.SEEN, feedFilter)
 
         // 4. Tab switch dismisses open strip
         composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Later").performClick()
+        composeRule.onNodeWithText("Saved").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
         assertEquals(HomeTab.LATER, selectedTab)
 
         // 5. E-Ink homeToastMessage renders above tab bar, and removing active item dismisses strip
@@ -359,27 +360,31 @@ class HomeScreenInlineActionsTest {
             click(Offset(x = width * 0.5f, y = height * 0.65f))
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
 
         composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         feedDocs = sampleFeed(count = 15, seen = false).filterNot { it.id == "feed_u_1" }
-        homeToastMessage = "Saved to Later"
+        homeToastMessage = "Saved"
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
-        composeRule.onNodeWithText("Saved to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
+        composeRule.onNode(
+            hasText("Saved") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+        ).assertIsDisplayed()
 
         // 6. Non-E-Ink mode omits long-press inline strip, keeps toast above bottom tab bar, and scrolls cleanly
         nonEInkMode = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
         composeRule.onNodeWithText("Unseen Feed Story 3").performTouchInput { swipeUp() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
-        composeRule.onNodeWithText("Saved to Later").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
+        composeRule.onNode(
+            hasText("Saved") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+        ).assertIsDisplayed()
     }
 
     @Test
@@ -458,7 +463,7 @@ class HomeScreenInlineActionsTest {
 
         val seenCustomActions = composeRule.onNodeWithText("Seen Feed Story 2")
             .fetchSemanticsNode().config[SemanticsActions.CustomActions]
-        assertEquals(listOf("Mark unseen", "Save to Later"), seenCustomActions.map { it.label })
+        assertEquals(listOf("Mark unseen", "Save"), seenCustomActions.map { it.label })
     }
 
     @Test
@@ -548,7 +553,7 @@ class HomeScreenInlineActionsTest {
             moveTo(Offset(140f, centerY))
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Move to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Move to Saved").assertDoesNotExist()
         composeRule.onNodeWithText("Archived Essay 1").performTouchInput { up() }
         composeRule.waitForIdle()
         assertEquals(listOf("later_2", "arch_1"), archivedIds)
@@ -570,7 +575,7 @@ class HomeScreenInlineActionsTest {
         assertEquals(listOf("later_1", "arch_2"), favoritedIds)
         val archiveNoFavActions = composeRule.onNodeWithText("Archived Essay 2")
             .fetchSemanticsNode().config[SemanticsActions.CustomActions]
-        assertEquals(listOf("Move article to Later"), archiveNoFavActions.map { it.label })
+        assertEquals(listOf("Move article to Saved"), archiveNoFavActions.map { it.label })
     }
 
     @Test
@@ -681,7 +686,7 @@ class HomeScreenInlineActionsTest {
         composeRule.waitForIdle()
         assertEquals(listOf("book_1"), openedDetails)
         composeRule.onNodeWithText("Archive").assertDoesNotExist()
-        composeRule.onNodeWithText("Save to Later").assertDoesNotExist()
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
     }
 
     @Test
@@ -703,7 +708,7 @@ class HomeScreenInlineActionsTest {
                     activeDownloads = emptySet(),
                     accountSnapshot = accountSnapshot,
                     nonEInkMode = false,
-                    homeToastMessage = "Saved to Later",
+                    homeToastMessage = "Saved",
                     onSelectTab = {},
                     onSelectFeedFilter = {},
                     onSelectArticleFilter = {},
@@ -721,7 +726,9 @@ class HomeScreenInlineActionsTest {
         }
         composeRule.waitForIdle()
 
-        val toastBounds = composeRule.onNodeWithText("Saved to Later").getUnclippedBoundsInRoot()
+        val toastBounds = composeRule.onNode(
+            hasText("Saved") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+        ).getUnclippedBoundsInRoot()
         val tabBarBounds = composeRule.onNodeWithText("Books").getUnclippedBoundsInRoot()
         assertTrue(
             "Expected toast bottom (${toastBounds.bottom}) to clear HomeBottomTabBar top (${tabBarBounds.top})",

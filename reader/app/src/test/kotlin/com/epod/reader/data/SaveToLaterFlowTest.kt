@@ -567,7 +567,7 @@ class SaveToLaterFlowTest {
 
             rwVm.saveFeedArticleToLater(feedItems.last())
             runCurrent()
-            assertEquals("Saved to Later", rwVm.uiState.value.homeToastMessage)
+            assertEquals("Saved", rwVm.uiState.value.homeToastMessage)
             assertEquals(0, rwVm.uiState.value.feedUnseenPage)
             assertEquals("existing_later_pin", rwPrefs.lastReadLaterArticleIdFlow.value)
             assertEquals("existing_later_pin", rwVm.uiState.value.continueReadingLaterArticle?.id)
@@ -664,7 +664,7 @@ class SaveToLaterFlowTest {
 
             crossVm.saveFeedArticleToLater(grUnseen)
             runCurrent()
-            assertEquals("Saved to Later", crossVm.uiState.value.homeToastMessage)
+            assertEquals("Saved", crossVm.uiState.value.homeToastMessage)
             assertTrue(grUnseen.id in crossVm.uiState.value.sessionSeenIds)
             advanceUntilIdle()
             assertTrue("https://example.com/unseen" in crossLaterBackend.savedUrls)

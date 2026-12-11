@@ -661,7 +661,7 @@ private fun ReaderAppShell(
                             userFonts = state.userFonts,
                             readingTabDisplayName = when (state.activeReadingTabKey) {
                                 HomeTabKey.FEED -> "Feed"
-                                HomeTabKey.LATER -> "Later"
+                                HomeTabKey.LATER -> "Saved"
                                 HomeTabKey.BOOKS -> "Books"
                             },
                             onSetReadingFontSelection = viewModel::setReadingFontSelection,

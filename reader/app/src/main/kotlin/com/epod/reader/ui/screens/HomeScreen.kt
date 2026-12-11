@@ -709,7 +709,7 @@ fun HomeScreen(
                             ),
                             EInkBottomTabItem(
                                 key = HomeTab.LATER,
-                                label = "Later",
+                                label = "Saved",
                                 icon = { color, mod -> LaterBookmarkGlyph(color = color, modifier = mod) },
                             ),
                             EInkBottomTabItem(
@@ -993,7 +993,7 @@ fun HomeScreen(
                                 }
                                 val emptyMessage = when {
                                     tabNeedsReauth -> "${activeProviderLabel ?: activeTabSlot.label} sign-in required."
-                                    articleFilter == ArticleFilter.LATER -> "No articles in Later.\nPull down to refresh."
+                                    articleFilter == ArticleFilter.LATER -> "No articles in Saved.\nPull down to refresh."
                                     else -> "Archive is empty.\nPull down to refresh."
                                 }
                                 val activeLaterContinueId = if (articleFilter == ArticleFilter.LATER) {

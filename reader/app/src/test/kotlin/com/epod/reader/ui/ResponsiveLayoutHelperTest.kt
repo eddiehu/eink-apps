@@ -1177,8 +1177,8 @@ class ResponsiveLayoutHelperTest {
                 title = "Archive",
             ),
         )
-        assertEquals("Later", archivedSpec.label)
-        assertEquals("Move article to Later", archivedSpec.contentDescription)
+        assertEquals("Saved", archivedSpec.label)
+        assertEquals("Move article to Saved", archivedSpec.contentDescription)
         assertEquals(FinalPageActionGlyph.BOOKMARK, archivedSpec.glyph)
 
         for (activeShelf in listOf("want_to_read", "currently_reading")) {

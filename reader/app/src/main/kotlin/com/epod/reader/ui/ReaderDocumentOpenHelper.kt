@@ -1312,7 +1312,7 @@ internal class ReaderDocumentOpenHelper(
         }
         uiState.update { it.copy(selectedLinkUrl = null) }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
-        showReaderToast("Saved to Later")
+        showReaderToast("Saved")
         (appScope ?: scope).launch {
             syncCoordinator.saveExternalUrlToLater(normalized)
         }
@@ -1538,7 +1538,7 @@ internal class ReaderDocumentOpenHelper(
                     }
                 }
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
-                showReaderToast("Saved to Later")
+                showReaderToast("Saved")
                 (appScope ?: scope).launch {
                     syncCoordinator.moveArticleToLater(doc.id)
                 }
@@ -1571,7 +1571,7 @@ internal class ReaderDocumentOpenHelper(
                     }
                 }
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
-                showReaderToast("Saved to Later")
+                showReaderToast("Saved")
                 (appScope ?: scope).launch {
                     syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
                 }

@@ -1732,7 +1732,7 @@ class ReaderViewModel(
                         feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
                     )
                 }
-                showHomeToast("Saved to Later")
+                showHomeToast("Saved")
                 (appScope ?: viewModelScope).launch {
                     syncCoordinator.moveArticleToLater(currentDoc.id)
                 }
@@ -1749,7 +1749,7 @@ class ReaderViewModel(
                     val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
                     _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
                 }
-                showHomeToast("Saved to Later")
+                showHomeToast("Saved")
                 (appScope ?: viewModelScope).launch {
                     syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
                 }
@@ -1819,7 +1819,7 @@ class ReaderViewModel(
                 archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, pageSize),
             )
         }
-        showHomeToast(if (archive) "Archived" else "Moved to Later")
+        showHomeToast(if (archive) "Archived" else "Moved to Saved")
 
         val docId = currentDoc.id
         synchronized(laterArchiveJobLock) {
@@ -2403,7 +2403,7 @@ class ReaderViewModel(
         private const val HOME_TOAST_DURATION_MS = 1_800L
         private const val READER_TOAST_DURATION_MS = 2_500L
         internal const val UNCONFIGURED_LATER_TOAST =
-            "Connect a Later source in the Later tab to save articles."
+            "Connect a Saved source in the Saved tab to save articles."
 
         fun homePageCount(itemCount: Int, pageSize: Int): Int =
             HomePaginationHelper.homePageCount(itemCount, pageSize)
