@@ -8,7 +8,7 @@
   ./scripts/verify.sh podcasts --record --tests 'com.epod.podcasts.screenshot.*'
   ./scripts/verify.sh all                           # core-eink -> reader -> podcasts (auto --stop-daemons)
   ```
-- **Scoped Verification**: For `core-eink` asset/font-only edits, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` on `reader` and `podcasts` (`music/` is placeholder only).
+- **Scoped Verification**: For `core-eink` asset/font-only edits, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` on `reader` and `podcasts`.
 - Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. `core-common/` (`:core-common`, `com.epod.common`) hosts pure-JVM host-guard, bounded-reader, HTML-entity & URL-redactor utils; `core-eink/` (`:core-eink`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
@@ -36,7 +36,7 @@
 - **JVM Screenshots & UI Matrix (Roborazzi + Robolectric)**: `com.epod.*.screenshot.*` targets `w320dp-h533dp-hdpi` (SDK 34), prewarms via `prewarmComposeFontFamily`, runs separately (`*roborazzi*`). Cover E-Ink Day/Night, Non-E-Ink Tonal & `140%` font scale on new/reworked screens, plus Compose UI tests for stateful flows (tabs, strips, dismissals, toasts).
 
 ## Progressive Context Pointers
-- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
+- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`utilities/AGENTS.md`](./utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
 - Device ops & releases: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 
 ## Documentation & Context Maintenance
