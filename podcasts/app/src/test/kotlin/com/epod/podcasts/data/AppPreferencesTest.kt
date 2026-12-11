@@ -132,9 +132,15 @@ class AppPreferencesTest {
         }
 
         prefs.setMuditaDisplayMode(MuditaDisplayMode.QUALITY)
+        prefs.setMuditaKompaktMode(true)
         prefs.resetSyncState()
         assertEquals(MuditaDisplayMode.QUALITY, prefs.muditaDisplayModeFlow.value)
         assertEquals(MuditaDisplayMode.QUALITY, SharedPrefsAppPreferences(raw).muditaDisplayModeFlow.value)
+        assertTrue(prefs.muditaKompaktModeFlow.value)
+        assertTrue(SharedPrefsAppPreferences(raw).muditaKompaktModeFlow.value)
+        prefs.setMuditaKompaktMode(false)
+        assertFalse(prefs.muditaKompaktModeFlow.value)
+        assertFalse(SharedPrefsAppPreferences(raw).muditaKompaktModeFlow.value)
     }
 
     @Test

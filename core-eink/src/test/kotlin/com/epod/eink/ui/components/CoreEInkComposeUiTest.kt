@@ -227,6 +227,47 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
+    fun `EInkDevSettingsScreen renders MUDITA KOMPAKT toggle and invokes callback`() {
+        var kompaktMode by mutableStateOf(false)
+        val callbackValues = mutableListOf<Boolean>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkDevSettingsScreen(
+                    kompaktPreviewMode = KompaktPreviewMode.OFF,
+                    storageSummary = "0 B cached",
+                    coldStartMs = 100L,
+                    onBack = {},
+                    onSetKompaktPreviewMode = {},
+                    onRefreshStorageStats = {},
+                    muditaKompaktMode = kompaktMode,
+                    onSetMuditaKompaktMode = { enabled ->
+                        callbackValues += enabled
+                        kompaktMode = enabled
+                    },
+                    eInkDisplayDiagnosticsSummary = if (kompaktMode) {
+                        "Mudita Meink: Clear (mode 3) · active"
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("MUDITA KOMPAKT").assertIsDisplayed()
+        composeRule.onNodeWithText("Enable Mudita Kompakt features (E-Ink refresh mode).").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("E-INK DISPLAY").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithContentDescription("MUDITA KOMPAKT").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(true), callbackValues)
+        assertTrue(kompaktMode)
+        composeRule.onNodeWithText("Kompakt features enabled (E-Ink refresh mode).").assertIsDisplayed()
+        composeRule.onNodeWithText("E-INK DISPLAY").assertIsDisplayed()
+    }
+
+    @Test
     fun `EInkDropdown opens modal picker, pages through options, and updates selection`() {
         val options = listOf("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta")
         var selected by mutableStateOf("Alpha")

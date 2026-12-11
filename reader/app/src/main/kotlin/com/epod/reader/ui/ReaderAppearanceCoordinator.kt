@@ -163,17 +163,24 @@ internal class ReaderAppearanceCoordinator(
                 preferences.muditaDisplayModeFlow,
                 preferences.readerMuditaDisplayModesFlow,
                 preferences.compactBookFooterShowClockFlow,
-            ) { appDisplayMode, readerDisplayModes, compactBookFooterShowClock ->
-                Triple(appDisplayMode, readerDisplayModes, compactBookFooterShowClock)
-            }.collect { (appDisplayMode, readerDisplayModes, compactBookFooterShowClock) ->
+                preferences.muditaKompaktModeFlow,
+            ) { appDisplayMode, readerDisplayModes, compactBookFooterShowClock, muditaKompaktMode ->
+                MuditaAndFooterSnapshot(
+                    appDisplayMode = appDisplayMode,
+                    readerDisplayModes = readerDisplayModes,
+                    compactBookFooterShowClock = compactBookFooterShowClock,
+                    muditaKompaktMode = muditaKompaktMode,
+                )
+            }.collect { snap ->
                 updateState { cur ->
                     val tabKey = resolveTabKey(cur.activeDoc, cur.selectedTab)
                     cur.copy(
-                        muditaDisplayMode = appDisplayMode,
-                        readerMuditaDisplayModes = readerDisplayModes,
-                        activeReaderMuditaDisplayMode = readerDisplayModes[tabKey]
+                        muditaDisplayMode = snap.appDisplayMode,
+                        readerMuditaDisplayModes = snap.readerDisplayModes,
+                        activeReaderMuditaDisplayMode = snap.readerDisplayModes[tabKey]
                             ?: MuditaDisplayMode.READER_DEFAULT,
-                        compactBookFooterShowClock = compactBookFooterShowClock,
+                        compactBookFooterShowClock = snap.compactBookFooterShowClock,
+                        muditaKompaktMode = snap.muditaKompaktMode,
                     )
                 }
             }
@@ -420,5 +427,12 @@ internal class ReaderAppearanceCoordinator(
         val uiFontScalePercent: Int,
         val readingFonts: Map<HomeTabKey, EInkFontSelection>,
         val customFontState: CustomFontState,
+    )
+
+    private data class MuditaAndFooterSnapshot(
+        val appDisplayMode: MuditaDisplayMode,
+        val readerDisplayModes: Map<HomeTabKey, MuditaDisplayMode>,
+        val compactBookFooterShowClock: Boolean,
+        val muditaKompaktMode: Boolean,
     )
 }

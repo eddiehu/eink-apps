@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
             activity = this,
             initialEnabled = !container.bootstrapNonEInkModeFlow.value,
             preferredMode = container.bootstrapMuditaDisplayModeFlow.value,
+            initialKompaktModeEnabled = container.bootstrapMuditaKompaktModeFlow.value,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = ReaderViewModel.Factory.fromContainer(container)
@@ -134,9 +135,11 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapMuditaDisplayMode by container.bootstrapMuditaDisplayModeFlow.collectAsStateWithLifecycle()
+                val bootstrapMuditaKompaktMode by container.bootstrapMuditaKompaktModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode) {
+                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode, bootstrapMuditaKompaktMode) {
+                    displayModeController.setKompaktModeEnabled(bootstrapMuditaKompaktMode)
                     displayModeController.setEnabled(!bootstrapNonEInkMode)
                     displayModeController.setPreferredMode(bootstrapMuditaDisplayMode)
                 }
@@ -215,7 +218,7 @@ private fun ReaderAppShell(
     val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
     val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
-    val showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank()
+    val showMuditaDisplayMode = state.muditaKompaktMode
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var wasOnConnectSource by remember { mutableStateOf(false) }
     var lastCommittedSeq by remember { mutableLongStateOf(state.connectSourceAuthCommitSeq) }
@@ -230,6 +233,7 @@ private fun ReaderAppShell(
             activeReadingTabKey = state.activeReadingTabKey,
             readerDisplayModes = state.readerMuditaDisplayModes,
         ),
+        kompaktModeEnabled = state.muditaKompaktMode,
     )
 
     LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
@@ -787,6 +791,8 @@ private fun ReaderAppShell(
                             cutoutOverlayMode = state.cutoutOverlayMode,
                             cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
                             onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
+                            muditaKompaktMode = state.muditaKompaktMode,
+                            onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
                         )
                     }

@@ -72,6 +72,8 @@ class AppContainer(context: Context) {
     val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrapAppearance.nonEInkModeFlow
     val bootstrapMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
         bootstrapAppearance.muditaDisplayModeFlow
+    val bootstrapMuditaKompaktModeFlow: StateFlow<Boolean> =
+        bootstrapAppearance.muditaKompaktModeFlow
     val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrapAppearance.lightColorThemeFlow
     val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrapAppearance.darkColorThemeFlow
 

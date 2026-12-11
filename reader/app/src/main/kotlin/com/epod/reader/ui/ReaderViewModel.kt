@@ -181,6 +181,7 @@ class ReaderViewModel(
             activeReadingFontSelection = preferences.readingFontSelectionFor(initialReadingTabKey),
             kompaktPreviewMode = preferences.kompaktPreviewModeFlow.value,
             cutoutOverlayMode = preferences.cutoutOverlayModeFlow.value,
+            muditaKompaktMode = preferences.muditaKompaktModeFlow.value,
             muditaDisplayMode = preferences.muditaDisplayModeFlow.value,
             readerMuditaDisplayModes = preferences.readerMuditaDisplayModesFlow.value,
             activeReaderMuditaDisplayMode = preferences.readerMuditaDisplayModeFor(initialReadingTabKey),
@@ -2198,6 +2199,7 @@ class ReaderViewModel(
     }
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = preferences.setKompaktPreviewMode(mode)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) = preferences.setCutoutOverlayMode(mode)
+    fun setMuditaKompaktMode(enabled: Boolean) = preferences.setMuditaKompaktMode(enabled)
     fun setMuditaDisplayMode(mode: MuditaDisplayMode) = preferences.setMuditaDisplayMode(mode)
     fun setActiveReaderMuditaDisplayMode(mode: MuditaDisplayMode) =
         appearanceCoordinator.setReaderMuditaDisplayMode(_uiState.value, mode)

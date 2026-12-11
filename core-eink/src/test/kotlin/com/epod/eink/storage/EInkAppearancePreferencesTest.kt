@@ -63,4 +63,44 @@ class EInkAppearancePreferencesTest {
         assertEquals(KompaktPreviewMode.PHYSICAL_4_3, reloaded.kompaktPreviewModeFlow.value)
         assertEquals(MuditaDisplayMode.QUALITY, reloaded.muditaDisplayModeFlow.value)
     }
+
+    @Test
+    fun `muditaKompaktMode defaults to device detector, persists explicit overrides across reload, and syncs bootstrap`() {
+        val rawFalse = EphemeralMemorySharedPreferences()
+        val prefsDefaultFalse = SharedPrefsEInkAppearancePreferences(
+            prefs = rawFalse,
+            defaultMuditaKompaktMode = false,
+        )
+        assertFalse(prefsDefaultFalse.muditaKompaktModeFlow.value)
+        prefsDefaultFalse.setMuditaKompaktMode(true)
+        assertTrue(prefsDefaultFalse.muditaKompaktModeFlow.value)
+
+        val bootstrap = EInkBootstrapAppearance()
+        bootstrap.syncFrom(prefsDefaultFalse)
+        assertTrue(bootstrap.muditaKompaktModeFlow.value)
+
+        val reloadedFalse = SharedPrefsEInkAppearancePreferences(
+            prefs = rawFalse,
+            defaultMuditaKompaktMode = false,
+        )
+        assertTrue(reloadedFalse.muditaKompaktModeFlow.value)
+
+        val rawTrue = EphemeralMemorySharedPreferences()
+        val prefsDefaultTrue = SharedPrefsEInkAppearancePreferences(
+            prefs = rawTrue,
+            defaultMuditaKompaktMode = true,
+        )
+        assertTrue(prefsDefaultTrue.muditaKompaktModeFlow.value)
+        prefsDefaultTrue.setMuditaKompaktMode(false)
+        assertFalse(prefsDefaultTrue.muditaKompaktModeFlow.value)
+
+        bootstrap.syncFrom(prefsDefaultTrue)
+        assertFalse(bootstrap.muditaKompaktModeFlow.value)
+
+        val reloadedTrue = SharedPrefsEInkAppearancePreferences(
+            prefs = rawTrue,
+            defaultMuditaKompaktMode = true,
+        )
+        assertFalse(reloadedTrue.muditaKompaktModeFlow.value)
+    }
 }

@@ -610,6 +610,14 @@ class AppPreferencesFormattingTest {
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
+        prefs.setMuditaKompaktMode(true)
+        assertTrue(prefs.muditaKompaktModeFlow.value)
+        assertTrue(SharedPrefsAppPreferences(rawPrefs).muditaKompaktModeFlow.value)
+        prefs.resetSyncState()
+        assertTrue(prefs.muditaKompaktModeFlow.value)
+        prefs.setMuditaKompaktMode(false)
+        assertFalse(prefs.muditaKompaktModeFlow.value)
+        assertFalse(SharedPrefsAppPreferences(rawPrefs).muditaKompaktModeFlow.value)
         for (tab in HomeTabKey.entries) {
             assertEquals(MuditaDisplayMode.READER_DEFAULT, prefs.readerMuditaDisplayModeFor(tab))
             assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModesFlow.value[tab])

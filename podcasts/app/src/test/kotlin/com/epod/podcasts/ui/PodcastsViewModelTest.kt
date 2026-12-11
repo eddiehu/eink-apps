@@ -578,6 +578,17 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(MuditaDisplayMode.CLEAR, vm.uiState.value.muditaDisplayMode)
+        assertFalse(vm.uiState.value.muditaKompaktMode)
+
+        vm.setMuditaKompaktMode(true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.muditaKompaktMode)
+        assertTrue(prefs.muditaKompaktModeFlow.value)
+
+        vm.setMuditaKompaktMode(false)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.muditaKompaktMode)
+        assertFalse(prefs.muditaKompaktModeFlow.value)
 
         for (mode in MuditaDisplayMode.entries) {
             vm.setMuditaDisplayMode(mode)

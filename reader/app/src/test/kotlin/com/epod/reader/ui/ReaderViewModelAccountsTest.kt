@@ -1600,6 +1600,15 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.muditaDisplayMode)
+        assertFalse(harness.viewModel.uiState.value.muditaKompaktMode)
+        harness.viewModel.setMuditaKompaktMode(true)
+        advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.muditaKompaktMode)
+        assertTrue(harness.preferences.muditaKompaktModeFlow.value)
+        harness.viewModel.setMuditaKompaktMode(false)
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.muditaKompaktMode)
+        assertFalse(harness.preferences.muditaKompaktModeFlow.value)
         for (tab in HomeTabKey.entries) {
             assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayModes[tab])
         }

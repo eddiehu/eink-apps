@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.system.isMuditaKompaktDevice
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkUiFontScale
@@ -35,6 +36,8 @@ interface EInkAppearancePreferences {
     val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode>
     val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
         get() = MutableStateFlow(MuditaDisplayMode.DEFAULT)
+    val muditaKompaktModeFlow: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
 
     fun setNightModeSetting(setting: NightModeSetting)
     fun setDarkAppIcon(darkIcon: Boolean)
@@ -47,11 +50,13 @@ interface EInkAppearancePreferences {
     fun setWifiOnlyDownloads(wifiOnly: Boolean)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode)
     fun setMuditaDisplayMode(mode: MuditaDisplayMode) {}
+    fun setMuditaKompaktMode(enabled: Boolean) {}
 }
 
 class SharedPrefsEInkAppearancePreferences(
     private val prefs: SharedPreferences,
     private val onApplyLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
+    private val defaultMuditaKompaktMode: Boolean = isMuditaKompaktDevice(),
 ) : EInkAppearancePreferences {
     private val _nightModeSettingFlow = MutableStateFlow(NightModeSetting.readFromPrefs(prefs))
     private val _launcherIconStyleFlow = MutableStateFlow(LauncherIconStyle.readFromPrefs(prefs))
@@ -66,6 +71,13 @@ class SharedPrefsEInkAppearancePreferences(
         KompaktPreviewMode.fromStorageKey(prefs.getString(KEY_KOMPAKT_PREVIEW_MODE, null)),
     )
     private val _muditaDisplayModeFlow = MutableStateFlow(MuditaDisplayMode.readFromPrefs(prefs))
+    private val _muditaKompaktModeFlow = MutableStateFlow(
+        if (prefs.contains(KEY_MUDITA_KOMPAKT_MODE)) {
+            prefs.getBoolean(KEY_MUDITA_KOMPAKT_MODE, defaultMuditaKompaktMode)
+        } else {
+            defaultMuditaKompaktMode
+        },
+    )
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -78,6 +90,7 @@ class SharedPrefsEInkAppearancePreferences(
     override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
+    override val muditaKompaktModeFlow: StateFlow<Boolean> = _muditaKompaktModeFlow.asStateFlow()
 
     override fun setNightModeSetting(setting: NightModeSetting) {
         NightModeSetting.writeToPrefs(prefs, setting)
@@ -137,10 +150,16 @@ class SharedPrefsEInkAppearancePreferences(
         _muditaDisplayModeFlow.value = mode
     }
 
+    override fun setMuditaKompaktMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MUDITA_KOMPAKT_MODE, enabled).apply()
+        _muditaKompaktModeFlow.value = enabled
+    }
+
     companion object {
         const val KEY_NON_EINK_MODE = "non_eink_mode"
         const val KEY_WIFI_ONLY = "wifi_only_downloads"
         const val KEY_KOMPAKT_PREVIEW_MODE = "kompakt_preview_mode"
+        const val KEY_MUDITA_KOMPAKT_MODE = "mudita_kompakt_mode"
     }
 }
 
@@ -158,6 +177,9 @@ class EInkBootstrapAppearance {
     private val _muditaDisplayModeFlow = MutableStateFlow(MuditaDisplayMode.DEFAULT)
     val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
 
+    private val _muditaKompaktModeFlow = MutableStateFlow(isMuditaKompaktDevice())
+    val muditaKompaktModeFlow: StateFlow<Boolean> = _muditaKompaktModeFlow.asStateFlow()
+
     private val _lightColorThemeFlow = MutableStateFlow(LightColorTheme.WHITE)
     val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
 
@@ -168,6 +190,7 @@ class EInkBootstrapAppearance {
         _nightModeFlow.value = prefs.nightModeSettingFlow.value
         _nonEInkModeFlow.value = prefs.nonEInkModeFlow.value
         _muditaDisplayModeFlow.value = prefs.muditaDisplayModeFlow.value
+        _muditaKompaktModeFlow.value = prefs.muditaKompaktModeFlow.value
         _lightColorThemeFlow.value = prefs.lightColorThemeFlow.value
         _darkColorThemeFlow.value = prefs.darkColorThemeFlow.value
     }

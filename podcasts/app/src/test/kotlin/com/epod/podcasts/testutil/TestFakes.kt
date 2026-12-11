@@ -524,6 +524,7 @@ class InMemoryAppPreferences(
     override var lastLocalInteractionEpochMs: Long = 0L,
     lastSyncEpochMs: Long? = null,
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    muditaKompaktMode: Boolean = false,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     sessionOwnerUserUuid: String? = null,
 ) : AppPreferences {
@@ -542,6 +543,7 @@ class InMemoryAppPreferences(
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
+    private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
     private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
@@ -557,6 +559,8 @@ class InMemoryAppPreferences(
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
         _kompaktPreviewModeFlow.asStateFlow()
+    override val muditaKompaktModeFlow: StateFlow<Boolean> =
+        _muditaKompaktModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
         _muditaDisplayModeFlow.asStateFlow()
 
@@ -613,6 +617,10 @@ class InMemoryAppPreferences(
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         _kompaktPreviewModeFlow.value = mode
+    }
+
+    override fun setMuditaKompaktMode(enabled: Boolean) {
+        _muditaKompaktModeFlow.value = enabled
     }
 
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {

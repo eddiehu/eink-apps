@@ -150,6 +150,7 @@ class InMemoryAppPreferences(
     compactBookFooterShowClock: Boolean = false,
     readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    muditaKompaktMode: Boolean = false,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     readerMuditaDisplayModes: Map<HomeTabKey, MuditaDisplayMode> = emptyMap(),
     lastSyncEpochMs: Long? = null,
@@ -219,6 +220,7 @@ class InMemoryAppPreferences(
         HomeTabKey.entries.associateWith { tab -> readerPaginationEnabled[tab] ?: false },
     )
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
+    private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
     private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
     private val _readerMuditaDisplayModesFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab ->
@@ -286,6 +288,7 @@ class InMemoryAppPreferences(
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
         _readerPaginationEnabledFlow.asStateFlow()
     override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
+    override val muditaKompaktModeFlow: StateFlow<Boolean> = _muditaKompaktModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
     override val readerMuditaDisplayModesFlow: StateFlow<Map<HomeTabKey, MuditaDisplayMode>> =
         _readerMuditaDisplayModesFlow.asStateFlow()
@@ -430,6 +433,10 @@ class InMemoryAppPreferences(
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         _kompaktPreviewModeFlow.value = mode
+    }
+
+    override fun setMuditaKompaktMode(enabled: Boolean) {
+        _muditaKompaktModeFlow.value = enabled
     }
 
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {

@@ -69,6 +69,8 @@ fun EInkDevSettingsScreen(
     cutoutOverlayMode: CutoutOverlayMode? = null,
     cutoutDiagnosticsSummary: String? = null,
     onSetCutoutOverlayMode: ((CutoutOverlayMode) -> Unit)? = null,
+    muditaKompaktMode: Boolean? = null,
+    onSetMuditaKompaktMode: ((Boolean) -> Unit)? = null,
     eInkDisplayDiagnosticsSummary: String? = null,
 ) {
     val colors = EInkTheme.colors
@@ -182,6 +184,26 @@ fun EInkDevSettingsScreen(
                                     ),
                                 )
                             }
+                        }
+                    }
+
+                    if (muditaKompaktMode != null && onSetMuditaKompaktMode != null) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            EInkSwitchSettingRow(
+                                title = "MUDITA KOMPAKT",
+                                checked = muditaKompaktMode,
+                                onCheckedChange = onSetMuditaKompaktMode,
+                                minHeight = 36.dp,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            BasicText(
+                                text = if (muditaKompaktMode) {
+                                    "Kompakt features enabled (E-Ink refresh mode)."
+                                } else {
+                                    "Enable Mudita Kompakt features (E-Ink refresh mode)."
+                                },
+                                style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                            )
                         }
                     }
 

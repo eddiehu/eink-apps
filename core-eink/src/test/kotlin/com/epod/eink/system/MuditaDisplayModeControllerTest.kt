@@ -30,7 +30,11 @@ class MuditaDisplayModeControllerTest {
 
         override fun isSupportedDevice(): Boolean = supported
 
-        override fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult {
+        override fun setDisplayMode(
+            packageName: String,
+            modeValue: Int,
+            forceAttempt: Boolean,
+        ): MeinkApplyResult {
             calls += RecordedCall(packageName, modeValue)
             return resultProvider(packageName, modeValue)
         }
@@ -706,7 +710,11 @@ class MuditaDisplayModeControllerTest {
         val transport = object : MeinkServiceTransport {
             override fun isSupportedDevice(): Boolean = true
 
-            override fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult {
+            override fun setDisplayMode(
+                packageName: String,
+                modeValue: Int,
+                forceAttempt: Boolean,
+            ): MeinkApplyResult {
                 recordedCalls += RecordedCall(packageName, modeValue)
                 if (!switchedMidFlight && modeValue == MuditaDisplayMode.CLEAR.modeValue) {
                     switchedMidFlight = true
@@ -732,5 +740,128 @@ class MuditaDisplayModeControllerTest {
         scheduler.runAllPending()
         assertEquals(MuditaDisplayMode.SPEED.modeValue, recordedCalls.last().modeValue)
         assertEquals("Mudita Meink: Speed (mode 2) · active", coordinator.diagnosticsSummaryFlow.value)
+    }
+
+    @Test
+    fun `non-Mudita device toggling Kompakt mode ON after onResume immediately applies and OFF clears diagnostics`() {
+        val transport = FakeMeinkServiceTransport(supported = false)
+        val scheduler = FakeDisplayModeScheduler()
+        val coordinator = MuditaDisplayModeCoordinator(
+            packageName = "com.epod.reader",
+            transport = transport,
+            scheduler = scheduler,
+            isScreenInteractiveProvider = { true },
+            initialKompaktModeEnabled = false,
+        )
+
+        coordinator.onResume()
+        assertTrue(scheduler.tasks.isEmpty())
+        assertTrue(transport.calls.isEmpty())
+        assertNull(coordinator.diagnosticsSummaryFlow.value)
+
+        // Enabling Kompakt mode while already resumed/focused/interactive immediately schedules apply
+        coordinator.setKompaktModeEnabled(true)
+        assertEquals("Mudita Meink: Clear (mode 3) · pending", coordinator.diagnosticsSummaryFlow.value)
+        assertEquals(1, scheduler.pendingTasks().size)
+        scheduler.runAllPending()
+        assertEquals(listOf(RecordedCall("com.epod.reader", MuditaDisplayMode.CLEAR.modeValue)), transport.calls)
+        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
+
+        // Disabling Kompakt mode cancels pending tasks and clears diagnostics to null
+        coordinator.setPreferredMode(MuditaDisplayMode.QUALITY)
+        assertEquals(1, scheduler.pendingTasks().size)
+        coordinator.setKompaktModeEnabled(false)
+        assertTrue(scheduler.pendingTasks().isEmpty())
+        assertNull(coordinator.diagnosticsSummaryFlow.value)
+        scheduler.runAllPending()
+        assertEquals(1, transport.calls.size)
+    }
+
+    @Test
+    fun `Mudita device toggling Kompakt mode OFF suppresses IPC and toggling back ON reapplies`() {
+        val transport = FakeMeinkServiceTransport(supported = true)
+        val scheduler = FakeDisplayModeScheduler()
+        val coordinator = MuditaDisplayModeCoordinator(
+            packageName = "com.epod.podcasts",
+            transport = transport,
+            scheduler = scheduler,
+            isScreenInteractiveProvider = { true },
+            initialKompaktModeEnabled = true,
+        )
+
+        coordinator.onResume()
+        scheduler.runAllPending()
+        assertEquals(2, transport.calls.size)
+        assertEquals("Mudita Meink: Clear (mode 3) · active", coordinator.diagnosticsSummaryFlow.value)
+
+        coordinator.setKompaktModeEnabled(false)
+        assertNull(coordinator.diagnosticsSummaryFlow.value)
+        val callsWhenDisabled = transport.calls.size
+        val tasksWhenDisabled = scheduler.tasks.size
+
+        // Lifecycle / mode changes while Kompakt mode is OFF emit no scheduling and no diagnostics
+        coordinator.setPreferredMode(MuditaDisplayMode.SPEED)
+        coordinator.onConfigurationChanged()
+        assertEquals(tasksWhenDisabled, scheduler.tasks.size)
+        assertEquals(callsWhenDisabled, transport.calls.size)
+        assertNull(coordinator.diagnosticsSummaryFlow.value)
+
+        // Toggling back ON reapplies the updated preferred mode
+        coordinator.setKompaktModeEnabled(true)
+        assertEquals("Mudita Meink: Speed (mode 2) · pending", coordinator.diagnosticsSummaryFlow.value)
+        scheduler.runAllPending()
+        assertEquals(MuditaDisplayMode.SPEED.modeValue, transport.calls.last().modeValue)
+        assertEquals("Mudita Meink: Speed (mode 2) · active", coordinator.diagnosticsSummaryFlow.value)
+    }
+
+    @Test
+    fun `toggling Kompakt mode ON in Non E-Ink mode shows disabled diagnostics without IPC`() {
+        val transport = FakeMeinkServiceTransport(supported = false)
+        val scheduler = FakeDisplayModeScheduler()
+        val coordinator = MuditaDisplayModeCoordinator(
+            packageName = "com.epod.reader",
+            transport = transport,
+            scheduler = scheduler,
+            isScreenInteractiveProvider = { true },
+            initialEnabled = false,
+            initialKompaktModeEnabled = false,
+        )
+
+        coordinator.onResume()
+        coordinator.setKompaktModeEnabled(true)
+        assertEquals("Mudita Meink: off (Non E-Ink mode)", coordinator.diagnosticsSummaryFlow.value)
+        assertTrue(scheduler.tasks.isEmpty())
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun `ReflectionMeinkServiceTransport forceAttempt bypasses device check`() {
+        var lookupCount = 0
+        val binder = FakeIBinder(alive = true)
+        val transport = ReflectionMeinkServiceTransport(
+            deviceDetector = { false },
+            binderLookup = {
+                lookupCount++
+                binder
+            },
+            transactionInvoker = object : BinderTransactionInvoker {
+                override fun transactSetDisplayMode(
+                    binder: IBinder,
+                    descriptor: String,
+                    transactionCode: Int,
+                    packageName: String,
+                    modeValue: Int,
+                ): MeinkApplyResult = MeinkApplyResult.Applied
+            },
+        )
+
+        assertEquals(MeinkApplyResult.UnsupportedDevice, transport.setDisplayMode("com.epod.reader", 3))
+        assertEquals(0, lookupCount)
+
+        assertEquals(
+            MeinkApplyResult.Applied,
+            transport.setDisplayMode("com.epod.reader", 3, forceAttempt = true),
+        )
+        assertEquals(1, lookupCount)
     }
 }

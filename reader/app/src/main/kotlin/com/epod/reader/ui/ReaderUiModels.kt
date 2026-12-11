@@ -198,6 +198,7 @@ data class ReaderUiState(
     val isScreenInteractive: Boolean = true,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
+    val muditaKompaktMode: Boolean = false,
     val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     val readerMuditaDisplayModes: Map<HomeTabKey, MuditaDisplayMode> =
         HomeTabKey.entries.associateWith { MuditaDisplayMode.READER_DEFAULT },

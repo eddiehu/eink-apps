@@ -97,7 +97,11 @@ internal sealed class MeinkApplyResult {
 
 internal interface MeinkServiceTransport {
     fun isSupportedDevice(): Boolean
-    fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult
+    fun setDisplayMode(
+        packageName: String,
+        modeValue: Int,
+        forceAttempt: Boolean = false,
+    ): MeinkApplyResult
 }
 
 internal interface BinderTransactionInvoker {
@@ -154,8 +158,12 @@ internal class ReflectionMeinkServiceTransport(
 
     override fun isSupportedDevice(): Boolean = deviceDetector()
 
-    override fun setDisplayMode(packageName: String, modeValue: Int): MeinkApplyResult {
-        if (!isSupportedDevice()) {
+    override fun setDisplayMode(
+        packageName: String,
+        modeValue: Int,
+        forceAttempt: Boolean,
+    ): MeinkApplyResult {
+        if (!forceAttempt && !isSupportedDevice()) {
             return MeinkApplyResult.UnsupportedDevice
         }
         synchronized(binderLock) {
@@ -282,12 +290,13 @@ internal class MuditaDisplayModeCoordinator(
     preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     private val imeMode: MuditaDisplayMode = MuditaDisplayMode.CONTRAST,
     initialEnabled: Boolean = true,
+    initialKompaktModeEnabled: Boolean = transport.isSupportedDevice(),
     private val resumeReapplyDelayMs: Long = DEFAULT_RESUME_REAPPLY_DELAY_MS,
     private val windowFocusReapplyDelayMs: Long = DEFAULT_WINDOW_FOCUS_REAPPLY_DELAY_MS,
     private val screenOnReapplyDelayMs: Long = DEFAULT_SCREEN_ON_REAPPLY_DELAY_MS,
 ) {
     private val lock = Any()
-    private val supportedDevice: Boolean = transport.isSupportedDevice()
+    private var kompaktModeEnabled: Boolean = initialKompaktModeEnabled
     private var preferredMode: MuditaDisplayMode = preferredMode
     private var enabled: Boolean = initialEnabled
     private var isResumed: Boolean = false
@@ -301,7 +310,7 @@ internal class MuditaDisplayModeCoordinator(
 
     private val _diagnosticsSummaryFlow = MutableStateFlow<String?>(
         when {
-            !supportedDevice -> null
+            !initialKompaktModeEnabled -> null
             !initialEnabled -> DISABLED_DIAGNOSTICS
             else -> formatPendingDiagnostics(preferredMode)
         },
@@ -309,7 +318,6 @@ internal class MuditaDisplayModeCoordinator(
     val diagnosticsSummaryFlow: StateFlow<String?> = _diagnosticsSummaryFlow.asStateFlow()
 
     fun onResume() {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed) return
             isResumed = true
@@ -321,7 +329,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onPause() {
-        if (!supportedDevice) return
         synchronized(lock) {
             isResumed = false
             cancelPendingAndAdvanceGenerationLocked()
@@ -329,7 +336,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed) return
             if (hasFocus) {
@@ -345,7 +351,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onConfigurationChanged() {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (!canApplyNowLocked()) return
             scheduleDelayedLocked(resumeReapplyDelayMs)
@@ -353,7 +358,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed) return
             val previous = lastScreenInteractive
@@ -368,11 +372,34 @@ internal class MuditaDisplayModeCoordinator(
         }
     }
 
+    fun setKompaktModeEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            if (isDestroyed || this.kompaktModeEnabled == enabled) return
+            this.kompaktModeEnabled = enabled
+            if (!enabled) {
+                cancelPendingAndAdvanceGenerationLocked()
+                _diagnosticsSummaryFlow.value = null
+            } else if (!this.enabled) {
+                _diagnosticsSummaryFlow.value = DISABLED_DIAGNOSTICS
+            } else {
+                _diagnosticsSummaryFlow.value = formatPendingDiagnostics(resolveTargetModeLocked())
+                if (canApplyNowLocked()) {
+                    scheduleImmediateLocked()
+                }
+            }
+        }
+    }
+
     fun setEnabled(enabled: Boolean) {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed || this.enabled == enabled) return
             this.enabled = enabled
+            if (!kompaktModeEnabled) {
+                if (!enabled) {
+                    cancelPendingAndAdvanceGenerationLocked()
+                }
+                return
+            }
             if (!enabled) {
                 cancelPendingAndAdvanceGenerationLocked()
                 _diagnosticsSummaryFlow.value = DISABLED_DIAGNOSTICS
@@ -386,12 +413,11 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun setPreferredMode(mode: MuditaDisplayMode) {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed || this.preferredMode == mode) return
             val previousTarget = resolveTargetModeLocked()
             this.preferredMode = mode
-            if (!enabled) return
+            if (!kompaktModeEnabled || !enabled) return
             val newTarget = resolveTargetModeLocked()
             if (newTarget == previousTarget) return
             _diagnosticsSummaryFlow.value = formatPendingDiagnostics(newTarget)
@@ -402,7 +428,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun setImeVisible(visible: Boolean) {
-        if (!supportedDevice) return
         synchronized(lock) {
             if (isDestroyed || isImeVisible == visible) return
             val previousTarget = resolveTargetModeLocked()
@@ -415,7 +440,6 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onDestroy() {
-        if (!supportedDevice) return
         synchronized(lock) {
             isDestroyed = true
             isResumed = false
@@ -424,7 +448,7 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     private fun canApplyNowLocked(): Boolean =
-        supportedDevice &&
+        kompaktModeEnabled &&
             !isDestroyed &&
             enabled &&
             isResumed &&
@@ -468,9 +492,9 @@ internal class MuditaDisplayModeCoordinator(
             }
             resolveTargetModeLocked()
         }
-        val result = transport.setDisplayMode(packageName, targetMode.modeValue)
+        val result = transport.setDisplayMode(packageName, targetMode.modeValue, forceAttempt = true)
         synchronized(lock) {
-            if (isDestroyed || !enabled || generation != expectedGen || resolveTargetModeLocked() != targetMode) return
+            if (isDestroyed || !kompaktModeEnabled || !enabled || generation != expectedGen || resolveTargetModeLocked() != targetMode) return
             formatResultDiagnostics(targetMode, result)?.let { summary ->
                 _diagnosticsSummaryFlow.value = summary
             }
@@ -516,11 +540,13 @@ class MuditaDisplayModeController internal constructor(
         activity: ComponentActivity,
         initialEnabled: Boolean = true,
         preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+        initialKompaktModeEnabled: Boolean = isMuditaKompaktDevice(),
     ) : this(
         coordinator = createCoordinator(
             appContext = activity.applicationContext ?: activity,
             initialEnabled = initialEnabled,
             preferredMode = preferredMode,
+            initialKompaktModeEnabled = initialKompaktModeEnabled,
         ),
         lifecycle = activity.lifecycle,
     )
@@ -559,6 +585,10 @@ class MuditaDisplayModeController internal constructor(
         coordinator.onScreenInteractiveChanged(interactive)
     }
 
+    fun setKompaktModeEnabled(enabled: Boolean) {
+        coordinator.setKompaktModeEnabled(enabled)
+    }
+
     fun setEnabled(enabled: Boolean) {
         coordinator.setEnabled(enabled)
     }
@@ -576,6 +606,7 @@ class MuditaDisplayModeController internal constructor(
             appContext: Context,
             initialEnabled: Boolean,
             preferredMode: MuditaDisplayMode,
+            initialKompaktModeEnabled: Boolean,
         ): MuditaDisplayModeCoordinator {
             val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
             return MuditaDisplayModeCoordinator(
@@ -585,6 +616,7 @@ class MuditaDisplayModeController internal constructor(
                 isScreenInteractiveProvider = { powerManager?.isInteractive ?: true },
                 preferredMode = preferredMode,
                 initialEnabled = initialEnabled,
+                initialKompaktModeEnabled = initialKompaktModeEnabled,
             )
         }
     }

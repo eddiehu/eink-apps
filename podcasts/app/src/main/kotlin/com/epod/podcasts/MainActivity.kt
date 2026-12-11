@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
             activity = this,
             initialEnabled = !container.bootstrapNonEInkModeFlow.value,
             preferredMode = container.bootstrapMuditaDisplayModeFlow.value,
+            initialKompaktModeEnabled = container.bootstrapMuditaKompaktModeFlow.value,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
@@ -111,9 +112,11 @@ class MainActivity : ComponentActivity() {
                 val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
                 val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
                 val bootstrapMuditaDisplayMode by container.bootstrapMuditaDisplayModeFlow.collectAsStateWithLifecycle()
+                val bootstrapMuditaKompaktMode by container.bootstrapMuditaKompaktModeFlow.collectAsStateWithLifecycle()
                 val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
                 val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode) {
+                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode, bootstrapMuditaKompaktMode) {
+                    displayModeController.setKompaktModeEnabled(bootstrapMuditaKompaktMode)
                     displayModeController.setEnabled(!bootstrapNonEInkMode)
                     displayModeController.setPreferredMode(bootstrapMuditaDisplayMode)
                 }
@@ -171,6 +174,7 @@ private fun PodcastsAppShell(
         nonEInkMode = state.nonEInkMode,
         isScreenInteractive = isScreenInteractive,
         preferredMode = state.muditaDisplayMode,
+        kompaktModeEnabled = state.muditaKompaktMode,
     )
 
     // Commit Android Autofill session when sign-in transitions away from LoginScreen
@@ -368,7 +372,7 @@ private fun PodcastsAppShell(
                                     viewModel = viewModel,
                                     pickCustomFontFolder = pickCustomFontFolder,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank(),
+                                    showMuditaDisplayMode = state.muditaKompaktMode,
                                 )
                             }
 
@@ -484,7 +488,7 @@ private fun PodcastsAppShell(
                             viewModel = viewModel,
                             pickCustomFontFolder = pickCustomFontFolder,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                            showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank(),
+                            showMuditaDisplayMode = state.muditaKompaktMode,
                         )
                     }
 
@@ -635,6 +639,8 @@ private fun PodcastsDevSettingsContent(
         onBack = { viewModel.navigateBack() },
         onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
         onRefreshStorageStats = viewModel::refreshStorageStats,
+        muditaKompaktMode = state.muditaKompaktMode,
+        onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
         eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
     )
 }

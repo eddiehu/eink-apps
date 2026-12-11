@@ -90,6 +90,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
+import com.epod.eink.system.isMuditaKompaktDevice
 import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkStyle
 import com.epod.eink.ui.theme.EInkTheme
@@ -180,10 +181,14 @@ fun BindMuditaDisplayMode(
     nonEInkMode: Boolean,
     isScreenInteractive: Boolean,
     preferredMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+    kompaktModeEnabled: Boolean = isMuditaKompaktDevice(),
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
+    LaunchedEffect(controller, kompaktModeEnabled) {
+        controller.setKompaktModeEnabled(kompaktModeEnabled)
+    }
     LaunchedEffect(controller, nonEInkMode) {
         controller.setEnabled(!nonEInkMode)
     }

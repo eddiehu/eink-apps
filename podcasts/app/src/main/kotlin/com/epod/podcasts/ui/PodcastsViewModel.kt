@@ -154,6 +154,7 @@ data class PodcastsUiState(
     val wifiOnlyDownloads: Boolean = true,
     val playbackSpeed: Float = 1.0f,
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val muditaKompaktMode: Boolean = false,
     val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     val queue: List<QueuedEpisodeEntity> = emptyList(),
     val feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
@@ -330,6 +331,14 @@ class PodcastsViewModel(
         syncCoordinator.isFeedSyncingFlow,
     ) { isSyncing, isFeedSyncing -> isSyncing to isFeedSyncing }.distinctUntilChanged()
 
+    private val displayPrefsFlow = combine(
+        appPreferences.kompaktPreviewModeFlow,
+        appPreferences.muditaDisplayModeFlow,
+        appPreferences.muditaKompaktModeFlow,
+    ) { kompaktPreviewMode, muditaDisplayMode, muditaKompaktMode ->
+        Triple(kompaktPreviewMode, muditaDisplayMode, muditaKompaktMode)
+    }.distinctUntilChanged()
+
     private val initialNowPlaying = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value)
 
     val uiState: StateFlow<PodcastsUiState> = combine(
@@ -337,9 +346,8 @@ class PodcastsViewModel(
             coreFlow,
             mediaFlow,
             localUiFlow,
-            appPreferences.kompaktPreviewModeFlow,
-            appPreferences.muditaDisplayModeFlow,
-        ) { core, media, local, kompaktPreviewMode, muditaDisplayMode ->
+            displayPrefsFlow,
+        ) { core, media, local, (kompaktPreviewMode, muditaDisplayMode, muditaKompaktMode) ->
             val isLoggedIn = core.session != null
             val effectiveRoute = if (!isLoggedIn) AppRoute.Login else local.route
             PodcastsUiState(
@@ -355,6 +363,7 @@ class PodcastsViewModel(
                 wifiOnlyDownloads = core.wifiOnly,
                 playbackSpeed = core.playbackSpeed,
                 kompaktPreviewMode = kompaktPreviewMode,
+                muditaKompaktMode = muditaKompaktMode,
                 muditaDisplayMode = muditaDisplayMode,
                 queue = media.queue,
                 feedEpisodes = media.feedEpisodes,
@@ -404,6 +413,7 @@ class PodcastsViewModel(
             wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
             kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
+            muditaKompaktMode = appPreferences.muditaKompaktModeFlow.value,
             muditaDisplayMode = appPreferences.muditaDisplayModeFlow.value,
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
             feedEpisodes = normalizeFeedForUi(syncCoordinator.feedFlow.value, initialNowPlaying?.uuid),
@@ -1053,6 +1063,10 @@ class PodcastsViewModel(
 
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         appPreferences.setKompaktPreviewMode(mode)
+    }
+
+    fun setMuditaKompaktMode(enabled: Boolean) {
+        appPreferences.setMuditaKompaktMode(enabled)
     }
 
     fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
