@@ -1,6 +1,7 @@
 package com.epod.eink.ui.components
 
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,6 +128,45 @@ class EInkSettingsScaffoldTest {
         assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = false, hasStyleCallback = true))
         assertFalse(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = false))
         assertTrue(shouldShowExpandedAppIconPicker(nonEInkMode = true, hasStyleCallback = true))
+    }
+
+    @Test
+    fun `shouldShowMuditaDisplayModeSetting requires nonEInkMode not true, non-null mode, and callback`() {
+        assertTrue(
+            shouldShowMuditaDisplayModeSetting(
+                nonEInkMode = false,
+                muditaDisplayMode = MuditaDisplayMode.CLEAR,
+                hasCallback = true,
+            ),
+        )
+        assertTrue(
+            shouldShowMuditaDisplayModeSetting(
+                nonEInkMode = null,
+                muditaDisplayMode = MuditaDisplayMode.CLEAR,
+                hasCallback = true,
+            ),
+        )
+        assertFalse(
+            shouldShowMuditaDisplayModeSetting(
+                nonEInkMode = true,
+                muditaDisplayMode = MuditaDisplayMode.CLEAR,
+                hasCallback = true,
+            ),
+        )
+        assertFalse(
+            shouldShowMuditaDisplayModeSetting(
+                nonEInkMode = false,
+                muditaDisplayMode = null,
+                hasCallback = true,
+            ),
+        )
+        assertFalse(
+            shouldShowMuditaDisplayModeSetting(
+                nonEInkMode = false,
+                muditaDisplayMode = MuditaDisplayMode.CLEAR,
+                hasCallback = false,
+            ),
+        )
     }
 
     @Test

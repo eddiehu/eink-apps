@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
@@ -79,6 +80,7 @@ class CoreEInkComposeUiTest {
     @Test
     fun `EInkSettingsScaffold toggles E-Ink mode, confirms sign out, and opens Dev Settings`() {
         var nonEInkMode by mutableStateOf(false)
+        var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.CLEAR)
         var signOutCount = 0
         var devSettingsCount = 0
 
@@ -94,6 +96,8 @@ class CoreEInkComposeUiTest {
                     onSetLauncherIconStyle = {},
                     nonEInkMode = nonEInkMode,
                     onSetNonEInkMode = { nonEInkMode = it },
+                    muditaDisplayMode = muditaDisplayMode,
+                    onSetMuditaDisplayMode = { muditaDisplayMode = it },
                     onSetLightColorTheme = {},
                     onSetDarkColorTheme = {},
                     onOpenDevSettings = { devSettingsCount++ },
@@ -103,14 +107,20 @@ class CoreEInkComposeUiTest {
             }
         }
 
-        // In strict E-Ink mode, LIGHT THEME / DARK THEME rows are hidden
+        // In strict E-Ink mode, DISPLAY MODE is shown and LIGHT THEME / DARK THEME rows are hidden
+        composeRule.onNodeWithText("DISPLAY MODE").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("DISPLAY MODE: Clear").performClick()
+        composeRule.onNodeWithText("Speed").performClick()
+        composeRule.waitForIdle()
+        assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
         assertTrue(composeRule.onAllNodesWithText("LIGHT THEME").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("DARK THEME").fetchSemanticsNodes().isEmpty())
 
-        // Toggling E-Ink Mode off enables Non-E-Ink mode and reveals Light/Dark theme pickers
+        // Toggling E-Ink Mode off enables Non-E-Ink mode, hides DISPLAY MODE, and reveals Light/Dark theme pickers
         composeRule.onNodeWithContentDescription("E-Ink Mode").performClick()
         composeRule.waitForIdle()
         assertTrue(nonEInkMode)
+        assertTrue(composeRule.onAllNodesWithText("DISPLAY MODE").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()
         composeRule.onNodeWithText("DARK THEME").assertIsDisplayed()
 
@@ -145,12 +155,18 @@ class CoreEInkComposeUiTest {
                     onSetKompaktPreviewMode = { previewMode = it },
                     onRefreshStorageStats = { refreshCount++ },
                     onClearUnpinnedCache = { clearCacheCount++ },
+                    eInkDisplayDiagnosticsSummary = "Mudita Meink: Clear (mode 3) · active",
                 )
             }
         }
 
         composeRule.waitForIdle()
         assertTrue(refreshCount >= 1)
+        composeRule.onNodeWithText("E-INK DISPLAY").assertIsDisplayed()
+        composeRule.onNodeWithText("Mudita Meink: Clear (mode 3) · active").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("APP E-INK MODE").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("READER E-INK MODE").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("E-INK DISPLAY MODE").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("12.4 MB cached").assertIsDisplayed()
 
         composeRule.onNodeWithText("Clear Unpinned Cache").performClick()

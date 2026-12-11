@@ -38,7 +38,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
-import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkDevSettingsScreen
@@ -369,6 +368,7 @@ private fun PodcastsAppShell(
                                     viewModel = viewModel,
                                     pickCustomFontFolder = pickCustomFontFolder,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                    showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank(),
                                 )
                             }
 
@@ -484,6 +484,7 @@ private fun PodcastsAppShell(
                             viewModel = viewModel,
                             pickCustomFontFolder = pickCustomFontFolder,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank(),
                         )
                     }
 
@@ -559,12 +560,15 @@ private fun PodcastsSettingsContent(
     viewModel: PodcastsViewModel,
     pickCustomFontFolder: () -> Unit,
     appliedHorizontalCutoutDp: Dp,
+    showMuditaDisplayMode: Boolean = false,
 ) {
     SettingsScreen(
         nightModeSetting = state.nightModeSetting,
         wifiOnlyDownloads = state.wifiOnlyDownloads,
         accountEmail = state.session?.email.orEmpty(),
         nonEInkMode = state.nonEInkMode,
+        muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
+        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
         lightColorTheme = state.lightColorTheme,
         darkColorTheme = state.darkColorTheme,
         uiFontSummary = formatUiFontSelectionSummary(
@@ -632,8 +636,6 @@ private fun PodcastsDevSettingsContent(
         onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
         onRefreshStorageStats = viewModel::refreshStorageStats,
         eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
-        muditaDisplayMode = state.muditaDisplayMode,
-        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
     )
 }
 

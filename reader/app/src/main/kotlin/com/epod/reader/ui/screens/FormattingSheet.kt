@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -36,12 +37,15 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCompactFontPickerSheet
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconSegmentedOption
 import com.epod.eink.ui.components.EInkIconSegmentedToggle
+import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSelectButton
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwitch
@@ -101,6 +105,8 @@ fun FormattingSheet(
     onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
+    muditaDisplayMode: MuditaDisplayMode? = null,
+    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
     isBook: Boolean = false,
     hasBookStyleOverride: Boolean = false,
     onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
@@ -115,12 +121,27 @@ fun FormattingSheet(
     val pickerState = LocalEInkPickerState.current
     val isRouteActive = LocalEInkRouteActive.current
     val showLayoutToggle = supportsDualPane && (!nonEInkMode || paginationEnabled)
+    val showMuditaDisplayMode = !nonEInkMode && muditaDisplayMode != null && onSetMuditaDisplayMode != null
     var showFontPicker by remember { mutableStateOf(false) }
     var showPublisherStyles by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     LaunchedEffect(isBook) {
         if (!isBook) showPublisherStyles = false
+    }
+
+    LaunchedEffect(showMuditaDisplayMode) {
+        if (!showMuditaDisplayMode && pickerState?.activePicker?.id == "reader_mudita_display_mode") {
+            pickerState.dismiss()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pickerState?.activePicker?.id == "reader_mudita_display_mode") {
+                pickerState.dismiss()
+            }
+        }
     }
 
     val isSubSheetOpen = showFontPicker || (showPublisherStyles && isBook)
@@ -374,6 +395,36 @@ fun FormattingSheet(
                     )
                 }
 
+                val displayModeControl: @Composable (Boolean) -> Unit = { _ ->
+                    val currentMode = muditaDisplayMode ?: MuditaDisplayMode.READER_DEFAULT
+                    val isOpen = pickerState?.activePicker?.id == "reader_mudita_display_mode"
+                    EInkSelectButton(
+                        selectedLabel = currentMode.label,
+                        isOpen = isOpen,
+                        pickerId = "reader_mudita_display_mode",
+                        onClick = {
+                            val modes = MuditaDisplayMode.entries
+                            pickerState?.toggle(
+                                EInkActivePicker(
+                                    id = "reader_mudita_display_mode",
+                                    title = "E-INK MODE",
+                                    items = modes.map { EInkPickerItem(key = it.storageKey, label = it.label) },
+                                    selectedIndex = modes.indexOf(currentMode).coerceAtLeast(0),
+                                    onSelectIndex = { idx ->
+                                        modes.getOrNull(idx)?.let { selected ->
+                                            onSetMuditaDisplayMode?.invoke(selected)
+                                        }
+                                    },
+                                ),
+                            )
+                        },
+                        minHeight = rowMinHeight,
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        contentDescription = "E-Ink mode: ${currentMode.label}",
+                        modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
+                    )
+                }
+
                 val layoutControl: @Composable (Boolean) -> Unit = { _ ->
                     EInkIconSegmentedToggle(
                         options = listOf(
@@ -420,6 +471,7 @@ fun FormattingSheet(
                         add("WIDTH" to hMarginControl)
                         add("HEIGHT" to vMarginControl)
                         add("THEME" to themeControl)
+                        if (showMuditaDisplayMode) add("E-INK MODE" to displayModeControl)
                         if (isBook) add("STYLES" to stylesControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
@@ -434,6 +486,7 @@ fun FormattingSheet(
                         add("ALIGN" to alignControl)
                         if (isBook) add("STYLES" to stylesControl)
                         add("THEME" to themeControl)
+                        if (showMuditaDisplayMode) add("E-INK MODE" to displayModeControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
                     }

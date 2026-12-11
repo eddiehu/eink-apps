@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkSettingSection
@@ -49,6 +50,8 @@ fun SettingsScreen(
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
+    muditaDisplayMode: MuditaDisplayMode? = null,
+    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
     onSetLightColorTheme: (LightColorTheme) -> Unit = {},
     onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
     uiFontSummary: String? = null,
@@ -95,6 +98,8 @@ fun SettingsScreen(
         onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
+        muditaDisplayMode = muditaDisplayMode,
+        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
         lightColorTheme = lightColorTheme,
         onSetLightColorTheme = onSetLightColorTheme,
         darkColorTheme = darkColorTheme,

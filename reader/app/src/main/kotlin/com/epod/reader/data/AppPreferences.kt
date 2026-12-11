@@ -71,8 +71,8 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>>
     val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode>
         get() = MutableStateFlow(CutoutOverlayMode.OFF)
-    val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode>
-        get() = MutableStateFlow(MuditaDisplayMode.READER_DEFAULT)
+    val readerMuditaDisplayModesFlow: StateFlow<Map<HomeTabKey, MuditaDisplayMode>>
+        get() = MutableStateFlow(HomeTabKey.entries.associateWith { MuditaDisplayMode.READER_DEFAULT })
     val lastSyncEpochMsFlow: StateFlow<Long?>
     val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>>
     val canLoadMoreArchiveFlow: StateFlow<Boolean>
@@ -149,7 +149,9 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
         readerPaginationEnabledFlow.value[itemType] ?: false
     fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean)
     fun setCutoutOverlayMode(mode: CutoutOverlayMode) {}
-    fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {}
+    fun readerMuditaDisplayModeFor(tabKey: HomeTabKey): MuditaDisplayMode =
+        readerMuditaDisplayModesFlow.value[tabKey] ?: MuditaDisplayMode.READER_DEFAULT
+    fun setReaderMuditaDisplayMode(tabKey: HomeTabKey, mode: MuditaDisplayMode) {}
     fun setLastSyncEpochMs(epochMs: Long?)
     fun readingCharsPerMinute(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTabFlow.value[itemType.readingPaceBucket()]
@@ -230,13 +232,9 @@ class SharedPrefsAppPreferences private constructor(
     private val _cutoutOverlayModeFlow = MutableStateFlow(
         CutoutOverlayMode.fromStorageKey(prefs.getString(KEY_CUTOUT_OVERLAY_MODE, null)),
     )
-    private val _readerMuditaDisplayModeFlow = MutableStateFlow(
-        MuditaDisplayMode.readFromPrefs(
-            prefs = prefs,
-            key = MuditaDisplayMode.READER_PREF_KEY,
-            default = MuditaDisplayMode.READER_DEFAULT,
-        ),
-    )
+    private val _readerMuditaDisplayModesFlow by lazy {
+        MutableStateFlow(loadReaderMuditaDisplayModes())
+    }
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
@@ -302,8 +300,9 @@ class SharedPrefsAppPreferences private constructor(
         _readerPaginationEnabledFlow.asStateFlow()
     }
     override val cutoutOverlayModeFlow: StateFlow<CutoutOverlayMode> = _cutoutOverlayModeFlow.asStateFlow()
-    override val readerMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
-        _readerMuditaDisplayModeFlow.asStateFlow()
+    override val readerMuditaDisplayModesFlow: StateFlow<Map<HomeTabKey, MuditaDisplayMode>> by lazy {
+        _readerMuditaDisplayModesFlow.asStateFlow()
+    }
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
     override val readingCharsPerMinuteByTabFlow: StateFlow<Map<HomeTabKey, Float>> by lazy {
         _readingCharsPerMinuteByTabFlow.asStateFlow()
@@ -528,9 +527,13 @@ class SharedPrefsAppPreferences private constructor(
         _cutoutOverlayModeFlow.value = mode
     }
 
-    override fun setReaderMuditaDisplayMode(mode: MuditaDisplayMode) {
-        MuditaDisplayMode.writeToPrefs(prefs, mode, key = MuditaDisplayMode.READER_PREF_KEY)
-        _readerMuditaDisplayModeFlow.value = mode
+    override fun setReaderMuditaDisplayMode(tabKey: HomeTabKey, mode: MuditaDisplayMode) {
+        MuditaDisplayMode.writeToPrefs(
+            prefs = prefs,
+            mode = mode,
+            key = readerMuditaDisplayModePrefKey(tabKey),
+        )
+        _readerMuditaDisplayModesFlow.value = _readerMuditaDisplayModesFlow.value + (tabKey to mode)
     }
 
     override fun setLastSyncEpochMs(epochMs: Long?) {
@@ -710,6 +713,7 @@ class SharedPrefsAppPreferences private constructor(
         _formattingByBucketFlow.value
         _footerMetricModesFlow.value
         _readerPaginationEnabledFlow.value
+        _readerMuditaDisplayModesFlow.value
         _readingCharsPerMinuteByTabFlow.value
         _defaultBookPublisherStylesFlow.value
         _bookPublisherStyleOverridesFlow.value
@@ -875,6 +879,32 @@ class SharedPrefsAppPreferences private constructor(
         HomeTabKey.FEED -> KEY_READER_PAGINATION_FEED
         HomeTabKey.LATER -> KEY_READER_PAGINATION_LATER
         HomeTabKey.BOOKS -> KEY_READER_PAGINATION_BOOKS
+    }
+
+    private fun loadReaderMuditaDisplayModes(): Map<HomeTabKey, MuditaDisplayMode> {
+        val legacyFallback = MuditaDisplayMode.readFromPrefs(
+            prefs = prefs,
+            key = MuditaDisplayMode.READER_PREF_KEY,
+            default = MuditaDisplayMode.READER_DEFAULT,
+        )
+        return HomeTabKey.entries.associateWith { tab ->
+            val key = readerMuditaDisplayModePrefKey(tab)
+            if (prefs.contains(key)) {
+                MuditaDisplayMode.readFromPrefs(
+                    prefs = prefs,
+                    key = key,
+                    default = MuditaDisplayMode.READER_DEFAULT,
+                )
+            } else {
+                legacyFallback
+            }
+        }
+    }
+
+    private fun readerMuditaDisplayModePrefKey(tabKey: HomeTabKey): String = when (tabKey) {
+        HomeTabKey.FEED -> KEY_READER_MUDITA_DISPLAY_MODE_FEED
+        HomeTabKey.LATER -> KEY_READER_MUDITA_DISPLAY_MODE_LATER
+        HomeTabKey.BOOKS -> KEY_READER_MUDITA_DISPLAY_MODE_BOOKS
     }
 
     private fun loadReadingCharsPerMinuteByTab(): Map<HomeTabKey, Float> {
@@ -1093,6 +1123,9 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_READER_PAGINATION_FEED = "reader_pagination_feed"
         private const val KEY_READER_PAGINATION_LATER = "reader_pagination_later"
         private const val KEY_READER_PAGINATION_BOOKS = "reader_pagination_books"
+        private const val KEY_READER_MUDITA_DISPLAY_MODE_FEED = "reader_mudita_display_mode_feed"
+        private const val KEY_READER_MUDITA_DISPLAY_MODE_LATER = "reader_mudita_display_mode_later"
+        private const val KEY_READER_MUDITA_DISPLAY_MODE_BOOKS = "reader_mudita_display_mode_books"
         private const val KEY_CUTOUT_OVERLAY_MODE = "cutout_overlay_mode"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         const val KEY_LAST_READER_SYNC_ISO = "last_reader_sync_iso"

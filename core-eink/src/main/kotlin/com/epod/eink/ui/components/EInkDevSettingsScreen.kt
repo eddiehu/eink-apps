@@ -28,7 +28,6 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.preview.formatActiveKompaktViewportSummary
 import com.epod.eink.preview.formatKompaktPreviewSummary
 import com.epod.eink.system.CutoutOverlayMode
-import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.PerformanceDiagnostics
 import com.epod.eink.system.PerformanceSnapshot
 import com.epod.eink.ui.theme.EInkTheme
@@ -71,10 +70,6 @@ fun EInkDevSettingsScreen(
     cutoutDiagnosticsSummary: String? = null,
     onSetCutoutOverlayMode: ((CutoutOverlayMode) -> Unit)? = null,
     eInkDisplayDiagnosticsSummary: String? = null,
-    muditaDisplayMode: MuditaDisplayMode? = null,
-    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
-    readerMuditaDisplayMode: MuditaDisplayMode? = null,
-    onSetReaderMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -191,58 +186,14 @@ fun EInkDevSettingsScreen(
                     }
 
                     if (!eInkDisplayDiagnosticsSummary.isNullOrBlank()) {
-                        if (muditaDisplayMode != null && onSetMuditaDisplayMode != null) {
-                            val hasReaderMode =
-                                readerMuditaDisplayMode != null && onSetReaderMuditaDisplayMode != null
-                            val primaryModeTitle =
-                                if (hasReaderMode) "APP E-INK MODE" else "E-INK DISPLAY MODE"
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                EInkDropdownSettingRow(
-                                    pickerId = "mudita_display_mode",
-                                    title = primaryModeTitle,
-                                    pickerTitle = primaryModeTitle,
-                                    options = MuditaDisplayMode.entries,
-                                    selectedOption = muditaDisplayMode,
-                                    optionLabel = { it.pickerLabel },
-                                    onSelectOption = onSetMuditaDisplayMode,
-                                    minHeight = 36.dp,
-                                    minControlWidth = 108.dp,
-                                    maxControlWidth = 140.dp,
-                                )
-                                if (hasReaderMode) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    EInkDropdownSettingRow(
-                                        pickerId = "reader_mudita_display_mode",
-                                        title = "READER E-INK MODE",
-                                        pickerTitle = "READER E-INK MODE",
-                                        options = MuditaDisplayMode.entries,
-                                        selectedOption = readerMuditaDisplayMode!!,
-                                        optionLabel = { it.pickerLabel },
-                                        onSelectOption = onSetReaderMuditaDisplayMode!!,
-                                        minHeight = 36.dp,
-                                        minControlWidth = 108.dp,
-                                        maxControlWidth = 140.dp,
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                BasicText(
-                                    text = eInkDisplayDiagnosticsSummary,
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.inkSecondary,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                )
-                            }
-                        } else {
-                            EInkSettingSection(title = "E-INK DISPLAY") {
-                                BasicText(
-                                    text = eInkDisplayDiagnosticsSummary,
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.inkSecondary,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                )
-                            }
+                        EInkSettingSection(title = "E-INK DISPLAY") {
+                            BasicText(
+                                text = eInkDisplayDiagnosticsSummary,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.inkSecondary,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
                         }
                     }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -91,6 +92,12 @@ fun shouldShowExpandedAppIconPicker(
     nonEInkMode: Boolean?,
     hasStyleCallback: Boolean,
 ): Boolean = nonEInkMode == true && hasStyleCallback
+
+fun shouldShowMuditaDisplayModeSetting(
+    nonEInkMode: Boolean?,
+    muditaDisplayMode: MuditaDisplayMode?,
+    hasCallback: Boolean = true,
+): Boolean = nonEInkMode != true && muditaDisplayMode != null && hasCallback
 
 internal val NON_EINK_LAUNCHER_ICON_STYLES = listOf(
     LauncherIconStyle.LIGHT,
@@ -185,6 +192,8 @@ fun EInkSettingsScaffold(
     onSetLauncherIconStyle: ((LauncherIconStyle) -> Unit)? = null,
     nonEInkMode: Boolean? = null,
     onSetNonEInkMode: ((Boolean) -> Unit)? = null,
+    muditaDisplayMode: MuditaDisplayMode? = null,
+    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     onSetLightColorTheme: ((LightColorTheme) -> Unit)? = null,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
@@ -221,9 +230,14 @@ fun EInkSettingsScaffold(
         hasStyleCallback = iconStyleCallback != null,
     )
 
-    LaunchedEffect(nonEInkMode, nightModeSetting) {
+    LaunchedEffect(nonEInkMode, nightModeSetting, muditaDisplayMode) {
         val openId = pickerState.activePicker?.id ?: return@LaunchedEffect
         val shouldDismiss = when (openId) {
+            "mudita_display_mode" -> !shouldShowMuditaDisplayModeSetting(
+                nonEInkMode,
+                muditaDisplayMode,
+                onSetMuditaDisplayMode != null,
+            )
             "light_theme" -> !shouldShowLightThemeSetting(nonEInkMode, nightModeSetting) || onSetLightColorTheme == null
             "dark_theme" -> !shouldShowDarkThemeSetting(nonEInkMode, nightModeSetting) || onSetDarkColorTheme == null
             else -> false
@@ -292,6 +306,25 @@ fun EInkSettingsScaffold(
                         onCheckedChange = { enabled -> onSetNonEInkMode(!enabled) },
                         minHeight = controlMinHeight,
                         contentDescription = "E-Ink Mode",
+                    )
+                }
+
+                if (
+                    shouldShowMuditaDisplayModeSetting(
+                        nonEInkMode = nonEInkMode,
+                        muditaDisplayMode = muditaDisplayMode,
+                        hasCallback = onSetMuditaDisplayMode != null,
+                    )
+                ) {
+                    EInkDropdownSettingRow(
+                        pickerId = "mudita_display_mode",
+                        title = "DISPLAY MODE",
+                        pickerTitle = "DISPLAY MODE",
+                        options = MuditaDisplayMode.entries,
+                        selectedOption = muditaDisplayMode!!,
+                        optionLabel = { it.label },
+                        onSelectOption = onSetMuditaDisplayMode!!,
+                        minHeight = controlMinHeight,
                     )
                 }
 
@@ -604,12 +637,23 @@ fun EInkSettingsScaffold(
                             hasLightThemeCallback = onSetLightColorTheme != null,
                             hasDarkThemeCallback = onSetDarkColorTheme != null,
                         )
+                        val visibleDisplayModeRows = if (
+                            shouldShowMuditaDisplayModeSetting(
+                                nonEInkMode = nonEInkMode,
+                                muditaDisplayMode = muditaDisplayMode,
+                                hasCallback = onSetMuditaDisplayMode != null,
+                            )
+                        ) {
+                            1
+                        } else {
+                            0
+                        }
                         val rhythm = computeSettingsVerticalRhythm(
                             availableHeightDp = maxHeight.value,
                             fontScale = LocalDensity.current.fontScale,
                             estimatedContentHeightDp = estimatedContentHeightDp +
-                                visibleThemeRows * SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP,
-                            gapCount = adaptiveGapCount + visibleThemeRows,
+                                (visibleThemeRows + visibleDisplayModeRows) * SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP,
+                            gapCount = adaptiveGapCount + visibleThemeRows + visibleDisplayModeRows,
                         )
                         renderScrollColumn(rhythm.verticalPaddingDp.dp, rhythm.sectionSpacingDp.dp)
                     }

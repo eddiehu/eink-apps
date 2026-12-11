@@ -28,7 +28,7 @@
 - **Auth Safety**: `EncryptedSharedPreferencesFactory` (backing Reader `DefaultAccountStore` and Podcasts `AuthStore`) uses `EncryptedSharedPreferences` + Keystore recovery (`delete`+recreate) + `EphemeralMemorySharedPreferences`—no plaintext disk fallback.
 - **Unified Signing**: `debug`/`release` share `epod` signing (`keystore.properties`/`EPOD_KEYSTORE_*`) for seamless `adb`/Obtainium upgrades.
 - **Launcher Icons (`LauncherIconManager`)**: `install(app)` in `Application.onCreate()`, stop-deferred `scheduleApply` (atomic `DONT_KILL_APP` API 33+ / enable-first API 28–32), `reconcileOnStartup`; `anydpi-v26` + 5-density PNGs for all 8 aliases.
-- **Mudita E-Ink Mode (`MuditaDisplayModeController`)**: On Mudita Kompakt in foreground E-Ink mode, sets `IMeinkService` tx `5` (Dev Settings: default `CLEAR` `3`, Reader `QUALITY` `4`; `QUALITY`/`CLEAR` drop to `CONTRAST` `1` during IME) off Main; cancels on pause/focus-loss/screen-off.
+- **Mudita E-Ink Mode (`MuditaDisplayModeController`)**: On Mudita Kompakt in foreground E-Ink mode, sets `IMeinkService` tx `5` (Settings `CLEAR` `3`, Reader `FormattingSheet` per-tab `QUALITY` `4`; IME->`CONTRAST` `1`; Dev Settings read-only) off Main; cancels pause/focus/screen-off.
 
 ## Unit-Test & Screenshot Patterns
 - Inject `CoroutineDispatcher`, clocks (`nowMs`/`clockMs`), `OkHttpClient`/`Call.Factory`. Never `runBlocking` in single-threaded `StandardTestDispatcher` tests (use queued gate); `Test` timeout 2m (5m Roborazzi); headless `--no-daemon` needs `-Dkotlin.compiler.execution.strategy=in-process`.

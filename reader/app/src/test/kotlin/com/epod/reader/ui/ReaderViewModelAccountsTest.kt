@@ -1561,34 +1561,123 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun setMuditaDisplayModes_defaultToClearForAppAndQualityForReaderAndUpdateState() = runTest(testDispatcher) {
-        val harness = createHarness()
+    fun setMuditaDisplayModes_trackFeedLaterBooksIndependentlyAndResolveByRoute() = runTest(testDispatcher) {
+        val articleHtml = File(tempDir, "display_mode_article.html").apply {
+            writeText("<html><body><p>Article body for display mode test.</p></body></html>")
+        }
+        val epubFile = File(tempDir, "display_mode_book.epub")
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Display Mode Book",
+            chapters = listOf("Chapter 1" to "<html><body><p>Book body.</p></body></html>"),
+            includeNav = false,
+        )
+        val feedDoc = ReaderDocumentEntity(
+            id = "feed_mode_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Feed Article",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val laterDoc = ReaderDocumentEntity(
+            id = "later_mode_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Later Article",
+            isDownloaded = true,
+            localContentPath = articleHtml.absolutePath,
+        )
+        val bookDoc = ReaderDocumentEntity(
+            id = "book_mode_doc",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            title = "Book Doc",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+        val harness = createHarness(initialDocs = listOf(feedDoc, laterDoc, bookDoc))
         advanceUntilIdle()
 
         assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.muditaDisplayMode)
-        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayMode)
+        for (tab in HomeTabKey.entries) {
+            assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayModes[tab])
+        }
+        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
 
         for (mode in MuditaDisplayMode.entries) {
             harness.viewModel.setMuditaDisplayMode(mode)
             advanceUntilIdle()
             assertEquals(mode, harness.viewModel.uiState.value.muditaDisplayMode)
             assertEquals(mode, harness.preferences.muditaDisplayModeFlow.value)
-            assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.readerMuditaDisplayMode)
+            assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
         }
 
         harness.viewModel.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.FEED, MuditaDisplayMode.AUTO)
+        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.LATER, MuditaDisplayMode.CONTRAST)
+        harness.viewModel.setReaderMuditaDisplayMode(HomeTabKey.BOOKS, MuditaDisplayMode.CLEAR)
         advanceUntilIdle()
-        for (mode in MuditaDisplayMode.entries) {
-            harness.viewModel.setReaderMuditaDisplayMode(mode)
-            advanceUntilIdle()
-            assertEquals(mode, harness.viewModel.uiState.value.readerMuditaDisplayMode)
-            assertEquals(mode, harness.preferences.readerMuditaDisplayModeFlow.value)
-            assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.muditaDisplayMode)
-        }
+
+        assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.muditaDisplayMode)
+        assertEquals(MuditaDisplayMode.AUTO, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.CLEAR, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+
+        harness.viewModel.openDocument(feedDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.FEED, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals(MuditaDisplayMode.AUTO, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+
+        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.QUALITY)
+        advanceUntilIdle()
+        assertEquals(MuditaDisplayMode.QUALITY, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+        assertEquals(MuditaDisplayMode.QUALITY, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.CLEAR, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.LATER, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals(MuditaDisplayMode.CONTRAST, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+
+        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.SPEED)
+        advanceUntilIdle()
+        assertEquals(MuditaDisplayMode.SPEED, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+        assertEquals(MuditaDisplayMode.SPEED, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.QUALITY, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CLEAR, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+
+        harness.viewModel.openDocument(bookDoc)
+        advanceUntilIdle()
+        assertEquals(HomeTabKey.BOOKS, harness.viewModel.uiState.value.activeReadingTabKey)
+        assertEquals(MuditaDisplayMode.CLEAR, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+
+        harness.viewModel.setActiveReaderMuditaDisplayMode(MuditaDisplayMode.CONTRAST)
+        advanceUntilIdle()
+        assertEquals(MuditaDisplayMode.CONTRAST, harness.viewModel.uiState.value.activeReaderMuditaDisplayMode)
+        assertEquals(MuditaDisplayMode.CONTRAST, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+        assertEquals(MuditaDisplayMode.SPEED, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.QUALITY, harness.preferences.readerMuditaDisplayModeFor(HomeTabKey.FEED))
 
         val appMode = MuditaDisplayMode.CLEAR
-        val readerMode = MuditaDisplayMode.QUALITY
-        assertEquals(readerMode, resolveReaderMuditaDisplayMode(AppRoute.Reader("doc-1"), appMode, readerMode))
+        val readerModes = mapOf(
+            HomeTabKey.FEED to MuditaDisplayMode.SPEED,
+            HomeTabKey.LATER to MuditaDisplayMode.AUTO,
+            HomeTabKey.BOOKS to MuditaDisplayMode.QUALITY,
+        )
+        assertEquals(
+            MuditaDisplayMode.SPEED,
+            resolveReaderMuditaDisplayMode(AppRoute.Reader("feed"), appMode, HomeTabKey.FEED, readerModes),
+        )
+        assertEquals(
+            MuditaDisplayMode.AUTO,
+            resolveReaderMuditaDisplayMode(AppRoute.Reader("later"), appMode, HomeTabKey.LATER, readerModes),
+        )
+        assertEquals(
+            MuditaDisplayMode.QUALITY,
+            resolveReaderMuditaDisplayMode(AppRoute.Reader("book"), appMode, HomeTabKey.BOOKS, readerModes),
+        )
         for (nonReaderRoute in listOf(
             AppRoute.Home,
             AppRoute.Toc("doc-1"),
@@ -1598,7 +1687,10 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             AppRoute.UiFontPicker,
             AppRoute.DevSettings,
         )) {
-            assertEquals(appMode, resolveReaderMuditaDisplayMode(nonReaderRoute, appMode, readerMode))
+            assertEquals(
+                appMode,
+                resolveReaderMuditaDisplayMode(nonReaderRoute, appMode, HomeTabKey.BOOKS, readerModes),
+            )
         }
     }
 }

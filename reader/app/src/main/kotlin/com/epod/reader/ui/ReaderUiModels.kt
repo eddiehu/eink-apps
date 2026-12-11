@@ -199,7 +199,9 @@ data class ReaderUiState(
     val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     val cutoutOverlayMode: CutoutOverlayMode = CutoutOverlayMode.OFF,
     val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
-    val readerMuditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.READER_DEFAULT,
+    val readerMuditaDisplayModes: Map<HomeTabKey, MuditaDisplayMode> =
+        HomeTabKey.entries.associateWith { MuditaDisplayMode.READER_DEFAULT },
+    val activeReaderMuditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.READER_DEFAULT,
     val activeConfigBucket: DisplayConfigBucket = DisplayConfigBucket.COMPACT_PORTRAIT,
     val formatting: ReaderFormatting = ReaderFormatting(),
     val hasActiveBookStyleOverride: Boolean = false,

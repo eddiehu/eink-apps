@@ -5,6 +5,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -33,6 +34,8 @@ fun SettingsScreen(
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
+    muditaDisplayMode: MuditaDisplayMode? = null,
+    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
     onSetLightColorTheme: (LightColorTheme) -> Unit = {},
     onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
     uiFontSummary: String? = null,
@@ -63,6 +66,8 @@ fun SettingsScreen(
         onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
+        muditaDisplayMode = muditaDisplayMode,
+        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
         lightColorTheme = lightColorTheme,
         onSetLightColorTheme = onSetLightColorTheme,
         darkColorTheme = darkColorTheme,

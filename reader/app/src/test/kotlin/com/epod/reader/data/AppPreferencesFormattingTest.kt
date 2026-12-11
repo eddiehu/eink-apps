@@ -605,36 +605,58 @@ class AppPreferencesFormattingTest {
     }
 
     @Test
-    fun muditaDisplayModes_defaultToClearForAppAndQualityForReaderAndSurviveResetSyncState() {
+    fun muditaDisplayModes_defaultPerTabMigrateLegacyPrefPersistIndependentlyAndSurviveResetSyncState() {
         val rawPrefs = EphemeralMemorySharedPreferences()
         val prefs = SharedPrefsAppPreferences(rawPrefs)
 
         assertEquals(MuditaDisplayMode.CLEAR, prefs.muditaDisplayModeFlow.value)
-        assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModeFlow.value)
+        for (tab in HomeTabKey.entries) {
+            assertEquals(MuditaDisplayMode.READER_DEFAULT, prefs.readerMuditaDisplayModeFor(tab))
+            assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModesFlow.value[tab])
+        }
 
         for (mode in MuditaDisplayMode.entries) {
             prefs.setMuditaDisplayMode(mode)
             assertEquals(mode, prefs.muditaDisplayModeFlow.value)
-            assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModeFlow.value)
+            for (tab in HomeTabKey.entries) {
+                assertEquals(MuditaDisplayMode.QUALITY, prefs.readerMuditaDisplayModeFor(tab))
+            }
             assertEquals(mode, SharedPrefsAppPreferences(rawPrefs).muditaDisplayModeFlow.value)
         }
 
         prefs.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
-        for (mode in MuditaDisplayMode.entries) {
-            prefs.setReaderMuditaDisplayMode(mode)
-            assertEquals(mode, prefs.readerMuditaDisplayModeFlow.value)
-            assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
-            assertEquals(mode, SharedPrefsAppPreferences(rawPrefs).readerMuditaDisplayModeFlow.value)
-        }
+        prefs.setReaderMuditaDisplayMode(HomeTabKey.FEED, MuditaDisplayMode.AUTO)
+        prefs.setReaderMuditaDisplayMode(HomeTabKey.LATER, MuditaDisplayMode.CONTRAST)
+        prefs.setReaderMuditaDisplayMode(HomeTabKey.BOOKS, MuditaDisplayMode.CLEAR)
 
-        prefs.setMuditaDisplayMode(MuditaDisplayMode.AUTO)
-        prefs.setReaderMuditaDisplayMode(MuditaDisplayMode.CONTRAST)
+        assertEquals(MuditaDisplayMode.AUTO, prefs.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, prefs.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.CLEAR, prefs.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+        assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
+
         prefs.resetSyncState()
-        assertEquals(MuditaDisplayMode.AUTO, prefs.muditaDisplayModeFlow.value)
-        assertEquals(MuditaDisplayMode.CONTRAST, prefs.readerMuditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.SPEED, prefs.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.AUTO, prefs.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, prefs.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.CLEAR, prefs.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+
         val reloaded = SharedPrefsAppPreferences(rawPrefs)
-        assertEquals(MuditaDisplayMode.AUTO, reloaded.muditaDisplayModeFlow.value)
-        assertEquals(MuditaDisplayMode.CONTRAST, reloaded.readerMuditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.SPEED, reloaded.muditaDisplayModeFlow.value)
+        assertEquals(MuditaDisplayMode.AUTO, reloaded.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, reloaded.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.CLEAR, reloaded.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
+
+        // Legacy READER_PREF_KEY migration fallback applies only to tabs without explicit per-tab keys
+        val legacyRawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putString(MuditaDisplayMode.READER_PREF_KEY, MuditaDisplayMode.CONTRAST.storageKey)
+                .putString("reader_mudita_display_mode_books", MuditaDisplayMode.SPEED.storageKey)
+                .apply()
+        }
+        val migratedPrefs = SharedPrefsAppPreferences(legacyRawPrefs)
+        assertEquals(MuditaDisplayMode.CONTRAST, migratedPrefs.readerMuditaDisplayModeFor(HomeTabKey.FEED))
+        assertEquals(MuditaDisplayMode.CONTRAST, migratedPrefs.readerMuditaDisplayModeFor(HomeTabKey.LATER))
+        assertEquals(MuditaDisplayMode.SPEED, migratedPrefs.readerMuditaDisplayModeFor(HomeTabKey.BOOKS))
     }
 
     @Test

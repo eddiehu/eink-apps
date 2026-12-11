@@ -43,7 +43,9 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
@@ -85,6 +87,7 @@ import com.epod.reader.ui.screens.BookDetailsSheet
 import com.epod.reader.ui.screens.BooksSixRowListPage
 import com.epod.reader.ui.screens.BooksTwoByTwoGridPage
 import com.epod.reader.ui.screens.FinalPageInlineActionBar
+import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.ReaderBottomStatusStrip
 import com.epod.reader.ui.screens.ReaderFootnoteBox
@@ -2142,5 +2145,45 @@ class ReaderUiInteractionTest {
             .fetchSemanticsNode()
         assertTrue(chapterNode.boundsInRoot.right <= metricNode.boundsInRoot.left)
         assertTrue(metricNode.boundsInRoot.height > 0f)
+    }
+
+    @Test
+    fun `FormattingSheet shows E-INK MODE picker in E-Ink mode, selects mode, and hides in Non-E-Ink mode`() {
+        var nonEInkMode by mutableStateOf(false)
+        var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.QUALITY)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = nonEInkMode) {
+                EInkPickerHost {
+                    FormattingSheet(
+                        formatting = ReaderFormatting(),
+                        nightModeSetting = NightModeSetting.OFF,
+                        nonEInkMode = nonEInkMode,
+                        muditaDisplayMode = muditaDisplayMode,
+                        onSetMuditaDisplayMode = { muditaDisplayMode = it },
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = {},
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("E-INK MODE").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("E-Ink mode: Quality").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Speed").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
+        composeRule.onNodeWithContentDescription("E-Ink mode: Speed").assertIsDisplayed()
+
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("E-INK MODE").fetchSemanticsNodes().isEmpty())
     }
 }

@@ -215,6 +215,7 @@ private fun ReaderAppShell(
     val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
     val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
+    val showMuditaDisplayMode = !eInkDisplayDiagnosticsSummary.isNullOrBlank()
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var wasOnConnectSource by remember { mutableStateOf(false) }
     var lastCommittedSeq by remember { mutableLongStateOf(state.connectSourceAuthCommitSeq) }
@@ -226,7 +227,8 @@ private fun ReaderAppShell(
         preferredMode = resolveReaderMuditaDisplayMode(
             route = state.route,
             appDisplayMode = state.muditaDisplayMode,
-            readerDisplayMode = state.readerMuditaDisplayMode,
+            activeReadingTabKey = state.activeReadingTabKey,
+            readerDisplayModes = state.readerMuditaDisplayModes,
         ),
     )
 
@@ -671,6 +673,8 @@ private fun ReaderAppShell(
                             onSetDualPane = viewModel::setDualPane,
                             onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetPaginationEnabled = viewModel::setReaderPaginationEnabled,
+                            muditaDisplayMode = state.activeReaderMuditaDisplayMode.takeIf { showMuditaDisplayMode },
+                            onSetMuditaDisplayMode = viewModel::setActiveReaderMuditaDisplayMode,
                             hasBookStyleOverride = state.hasActiveBookStyleOverride,
                             onSetPublisherStyles = viewModel::setActiveBookPublisherStyles,
                             onResetPublisherStyles = viewModel::resetActiveBookPublisherStyles,
@@ -742,6 +746,8 @@ private fun ReaderAppShell(
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onSetPostSessionsToFeed = viewModel::setPostSessionsToFeed,
                             onSetNonEInkMode = viewModel::setNonEInkMode,
+                            muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
+                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
                             onSetLightColorTheme = viewModel::setLightColorTheme,
                             onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             onOpenDevSettings = viewModel::openDevSettings,
@@ -782,10 +788,6 @@ private fun ReaderAppShell(
                             cutoutDiagnosticsSummary = formatCutoutDiagnosticsSummary(cutoutState.snapshot),
                             onSetCutoutOverlayMode = viewModel::setCutoutOverlayMode,
                             eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
-                            muditaDisplayMode = state.muditaDisplayMode,
-                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-                            readerMuditaDisplayMode = state.readerMuditaDisplayMode,
-                            onSetReaderMuditaDisplayMode = viewModel::setReaderMuditaDisplayMode,
                         )
                     }
                 }
@@ -863,8 +865,9 @@ internal fun isReaderSwipeBackEnabled(
 internal fun resolveReaderMuditaDisplayMode(
     route: AppRoute,
     appDisplayMode: MuditaDisplayMode,
-    readerDisplayMode: MuditaDisplayMode,
+    activeReadingTabKey: HomeTabKey,
+    readerDisplayModes: Map<HomeTabKey, MuditaDisplayMode>,
 ): MuditaDisplayMode = when (route) {
-    is AppRoute.Reader -> readerDisplayMode
+    is AppRoute.Reader -> readerDisplayModes[activeReadingTabKey] ?: MuditaDisplayMode.READER_DEFAULT
     else -> appDisplayMode
 }

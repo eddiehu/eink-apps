@@ -161,15 +161,18 @@ internal class ReaderAppearanceCoordinator(
         scope.launch {
             combine(
                 preferences.muditaDisplayModeFlow,
-                preferences.readerMuditaDisplayModeFlow,
+                preferences.readerMuditaDisplayModesFlow,
                 preferences.compactBookFooterShowClockFlow,
-            ) { appDisplayMode, readerDisplayMode, compactBookFooterShowClock ->
-                Triple(appDisplayMode, readerDisplayMode, compactBookFooterShowClock)
-            }.collect { (appDisplayMode, readerDisplayMode, compactBookFooterShowClock) ->
+            ) { appDisplayMode, readerDisplayModes, compactBookFooterShowClock ->
+                Triple(appDisplayMode, readerDisplayModes, compactBookFooterShowClock)
+            }.collect { (appDisplayMode, readerDisplayModes, compactBookFooterShowClock) ->
                 updateState { cur ->
+                    val tabKey = resolveTabKey(cur.activeDoc, cur.selectedTab)
                     cur.copy(
                         muditaDisplayMode = appDisplayMode,
-                        readerMuditaDisplayMode = readerDisplayMode,
+                        readerMuditaDisplayModes = readerDisplayModes,
+                        activeReaderMuditaDisplayMode = readerDisplayModes[tabKey]
+                            ?: MuditaDisplayMode.READER_DEFAULT,
                         compactBookFooterShowClock = compactBookFooterShowClock,
                     )
                 }
@@ -224,6 +227,7 @@ internal class ReaderAppearanceCoordinator(
         userFonts: List<EInkFontFamily> = state.userFonts,
         defaultPublisherStyles: PublisherStyleOptions = preferences.defaultBookPublisherStylesFlow.value,
         bookStyleOverrides: Map<String, PublisherStyleOptions> = preferences.bookPublisherStyleOverridesFlow.value,
+        readerDisplayModes: Map<HomeTabKey, MuditaDisplayMode> = preferences.readerMuditaDisplayModesFlow.value,
     ): ReaderUiState {
         val tabKey = resolveTabKey(state.activeDoc, state.selectedTab)
         val bucketFmt = preferences.formattingByBucketFlow.value[state.activeConfigBucket]
@@ -236,6 +240,9 @@ internal class ReaderAppearanceCoordinator(
         return state.copy(
             activeReadingTabKey = tabKey,
             activeReadingFontSelection = activeSelection,
+            readerMuditaDisplayModes = readerDisplayModes,
+            activeReaderMuditaDisplayMode = readerDisplayModes[tabKey]
+                ?: MuditaDisplayMode.READER_DEFAULT,
             formatting = resolveFormatting(
                 bucketFormatting = bucketFmt,
                 tabKey = tabKey,
@@ -353,6 +360,15 @@ internal class ReaderAppearanceCoordinator(
 
     fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
         preferences.setReadingFontSelection(tabKey, selection)
+    }
+
+    fun setReaderMuditaDisplayMode(state: ReaderUiState, mode: MuditaDisplayMode) {
+        val tabKey = resolveTabKey(state.activeDoc, state.selectedTab)
+        preferences.setReaderMuditaDisplayMode(tabKey, mode)
+    }
+
+    fun setReaderMuditaDisplayMode(tabKey: HomeTabKey, mode: MuditaDisplayMode) {
+        preferences.setReaderMuditaDisplayMode(tabKey, mode)
     }
 
     fun selectCustomFontFolder(scope: CoroutineScope, treeUri: Uri) {

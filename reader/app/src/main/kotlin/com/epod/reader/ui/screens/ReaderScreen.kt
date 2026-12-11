@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
 import com.epod.eink.ui.components.EInkButton
@@ -204,6 +205,8 @@ fun ReaderScreen(
     onSetDualPane: (Boolean) -> Unit = {},
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetPaginationEnabled: (Boolean) -> Unit = {},
+    muditaDisplayMode: MuditaDisplayMode? = null,
+    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
     hasBookStyleOverride: Boolean = false,
     onSetPublisherStyles: (PublisherStyleOptions) -> Unit = {},
     onResetPublisherStyles: () -> Unit = {},
@@ -1361,6 +1364,8 @@ fun ReaderScreen(
                                         onSetDualPane = onSetDualPane,
                                         onSetNightModeSetting = onSetNightModeSetting,
                                         onSetPaginationEnabled = onSetPaginationEnabled,
+                                        muditaDisplayMode = muditaDisplayMode,
+                                        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
                                         isBook = doc?.isBook == true,
                                         hasBookStyleOverride = hasBookStyleOverride,
                                         onSetPublisherStyles = onSetPublisherStyles,
