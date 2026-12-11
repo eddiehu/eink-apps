@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
@@ -21,6 +22,7 @@ import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
 import com.epod.podcasts.ui.screens.PlayerSheetPagerPill
 import com.epod.podcasts.ui.screens.computeNowPlayingLayoutMetrics
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,6 +53,19 @@ class NowPlayingScreenTest {
         assertFalse(computeNowPlayingLayoutMetrics(360f, 650f).isCompact)
         assertFalse(computeNowPlayingLayoutMetrics(412f, 860f).isCompact)
         assertFalse(computeNowPlayingLayoutMetrics(800f, 1000f).isCompact)
+    }
+
+    @Test
+    fun computeNowPlayingLayoutMetrics_einkRequiresBothWidth380AndHeight680() {
+        assertTrue(computeNowPlayingLayoutMetrics(320f, 533f, isTonal = false).isCompact)
+        assertTrue(computeNowPlayingLayoutMetrics(360f, 600f, isTonal = false).isCompact)
+        assertTrue(computeNowPlayingLayoutMetrics(384f, 640f, isTonal = false).isCompact)
+        assertTrue(computeNowPlayingLayoutMetrics(379f, 800f, isTonal = false).isCompact)
+        assertTrue(computeNowPlayingLayoutMetrics(412f, 679f, isTonal = false).isCompact)
+
+        assertFalse(computeNowPlayingLayoutMetrics(380f, 680f, isTonal = false).isCompact)
+        assertFalse(computeNowPlayingLayoutMetrics(412f, 824f, isTonal = false).isCompact)
+        assertFalse(computeNowPlayingLayoutMetrics(536f, 724f, isTonal = false).isCompact)
     }
 
     @Test
@@ -238,6 +253,69 @@ class NowPlayingScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h600dp-hdpi")
+    fun einkKompaktWideDpi_usesCompactRectangularControlsAndHidesPagerPill() {
+        composeRule.setContent {
+            SampleEInkNowPlaying(hasEpisode = true)
+        }
+
+        composeRule.onNodeWithText("Chapters").assertDoesNotExist()
+        composeRule.onNodeWithText("Player").assertDoesNotExist()
+        composeRule.onNodeWithText("Details").assertDoesNotExist()
+
+        val skipBackBounds = composeRule.onNodeWithText("-15s").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val skipBackWidth = skipBackBounds.right - skipBackBounds.left
+        val skipBackHeight = skipBackBounds.bottom - skipBackBounds.top
+        assertTrue(
+            "Expected rectangular compact -15s button (width=$skipBackWidth > height=$skipBackHeight)",
+            skipBackWidth > skipBackHeight + 10.dp,
+        )
+        composeRule.onNodeWithText("+30s").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h824dp-xhdpi")
+    fun einkLargeScreen_usesCircularControlsAndPagerPill() {
+        var chaptersClicks = 0
+        var detailsClicks = 0
+        var backClicks = 0
+        var playPauseClicks = 0
+        var forwardClicks = 0
+
+        composeRule.setContent {
+            SampleEInkNowPlaying(
+                hasEpisode = true,
+                onOpenChapters = { chaptersClicks++ },
+                onOpenDescription = { detailsClicks++ },
+                onSkipBack15s = { backClicks++ },
+                onTogglePlayPause = { playPauseClicks++ },
+                onSkipForward30s = { forwardClicks++ },
+            )
+        }
+
+        val skipBackBounds = composeRule.onNodeWithText("-15s").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val skipBackWidth = skipBackBounds.right - skipBackBounds.left
+        val skipBackHeight = skipBackBounds.bottom - skipBackBounds.top
+        assertTrue(
+            "Expected circular -15s button with square bounds (width=$skipBackWidth, height=$skipBackHeight)",
+            abs(skipBackWidth.value - skipBackHeight.value) < 1f,
+        )
+
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Player").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("-15s").performClick()
+        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("+30s").assertIsDisplayed().performClick()
+
+        assertEquals(1, chaptersClicks)
+        assertEquals(1, detailsClicks)
+        assertEquals(1, backClicks)
+        assertEquals(1, playPauseClicks)
+        assertEquals(1, forwardClicks)
+    }
+
+    @Test
     @Config(qualifiers = "w412dp-h860dp-xhdpi")
     fun pagerPill_handlesNonFinitePositionAndRtlDirection() {
         var chaptersClicks = 0
@@ -325,6 +403,59 @@ class NowPlayingScreenTest {
                 nowPlayingEpisode = null,
                 chapters = emptyList(),
                 playbackSpeed = 1.5f,
+                topBarMode = NowPlayingTopBarMode.Default,
+                artworkBitmap = null,
+                onOpenQueue = {},
+                onOpenChapters = onOpenChapters,
+                onOpenDescription = onOpenDescription,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipBack15s = onSkipBack15s,
+                onSkipForward30s = onSkipForward30s,
+                onPreviousChapter = {},
+                onNextChapter = {},
+                onSeekTo = {},
+                onSpeedButtonClicked = {},
+                onSpeedSelected = {},
+                onMarkPlayedClicked = {},
+                onConfirmMarkPlayed = {},
+                onCancelMarkPlayed = {},
+                showBottomPagerFooter = showBottomPagerFooter,
+            )
+        }
+    }
+
+    @Composable
+    private fun SampleEInkNowPlaying(
+        hasEpisode: Boolean,
+        showBottomPagerFooter: Boolean = true,
+        onOpenChapters: () -> Unit = {},
+        onOpenDescription: () -> Unit = {},
+        onSkipBack15s: () -> Unit = {},
+        onTogglePlayPause: () -> Unit = {},
+        onSkipForward30s: () -> Unit = {},
+    ) {
+        EInkTheme(
+            nightMode = false,
+            nonEInkMode = false,
+        ) {
+            NowPlayingScreen(
+                playbackState = if (hasEpisode) {
+                    PlaybackState(
+                        episodeUuid = "ep-1",
+                        podcastUuid = "pod-1",
+                        podcastTitle = "The E-Ink Dispatch",
+                        episodeTitle = "E-Ink Layout Verification",
+                        isPlaying = true,
+                        positionMs = 120_000L,
+                        durationMs = 1_800_000L,
+                        playbackSpeed = 1.0f,
+                    )
+                } else {
+                    PlaybackState()
+                },
+                nowPlayingEpisode = null,
+                chapters = emptyList(),
+                playbackSpeed = 1.0f,
                 topBarMode = NowPlayingTopBarMode.Default,
                 artworkBitmap = null,
                 onOpenQueue = {},

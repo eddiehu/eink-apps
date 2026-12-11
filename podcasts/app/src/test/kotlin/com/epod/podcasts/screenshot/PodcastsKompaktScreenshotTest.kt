@@ -36,12 +36,14 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesBlock
 import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
+import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.LoginUiState
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NowPlayingTopBarMode
 import com.epod.podcasts.ui.PodcastsHomeTab
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
+import com.epod.podcasts.ui.screens.EInkPlayerHost
 import com.epod.podcasts.ui.screens.LoginScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
@@ -801,6 +803,208 @@ class PodcastsKompaktScreenshotTest {
         captureWaveformWideNowPlayingTonalDark()
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h600dp-hdpi")
+    fun nowPlayingScreen_kompaktWideDpi_einkDay() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                NowPlayingScreen(
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    chapters = sampleChapters(),
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h824dp-xhdpi")
+    fun einkPlayerHost_largeEink_nowPlaying_day() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        val artwork = createDeterministicArtworkBitmap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkPlayerHost(
+                    route = AppRoute.NowPlaying,
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 18 * 60_000L + 24_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    notesState = sampleMultiPageNotesState(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = artwork,
+                    onOpenQueue = {},
+                    onOpenNowPlaying = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h824dp-xhdpi")
+    fun einkPlayerHost_largeEink_chaptersMultiPage_day() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkPlayerHost(
+                    route = AppRoute.Chapters(nowPlaying.uuid),
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 260_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    notesState = sampleMultiPageNotesState(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onOpenQueue = {},
+                    onOpenNowPlaying = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h824dp-xhdpi")
+    fun einkPlayerHost_largeEink_descriptionMultiPage_day() {
+        val queue = sampleQueue()
+        val nowPlaying = queue.first()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkPlayerHost(
+                    route = AppRoute.Description(nowPlaying.uuid),
+                    playbackState = PlaybackState(
+                        episodeUuid = nowPlaying.uuid,
+                        podcastUuid = nowPlaying.podcastUuid,
+                        podcastTitle = nowPlaying.podcastTitle,
+                        episodeTitle = nowPlaying.title,
+                        isPlaying = true,
+                        isBuffering = false,
+                        positionMs = 260_000L,
+                        durationMs = 47 * 60_000L,
+                        playbackSpeed = 1.2f,
+                    ),
+                    nowPlayingEpisode = nowPlaying,
+                    notesState = sampleMultiPageNotesState(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.2f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onOpenQueue = {},
+                    onOpenNowPlaying = {},
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
     private fun captureWaveformWideNowPlayingTonalDark() {
         val artwork = createWaveformArtworkBitmap()
         composeRule.setContent {
@@ -1205,6 +1409,33 @@ class PodcastsKompaktScreenshotTest {
                 blocks = blocks,
             ),
             chapters = sampleChapters(),
+        )
+    }
+
+    private fun sampleMultiPageNotesState(): NotesChaptersUiState {
+        val base = sampleNotesState()
+        val extraBlocks = (1..18).map { idx ->
+            ShowNotesBlock(
+                text = "Section $idx: Detailed discussion of E-Ink waveform refresh discipline, battery-preserving background sync, and deterministic offline pagination across compact and large displays.",
+            )
+        }
+        val allBlocks = base.showNotes.blocks + extraBlocks
+        val extraChapters = (5..21).map { idx ->
+            ChapterEntity(
+                episodeUuid = "ep-1",
+                chapterIndex = idx,
+                startTimeMs = idx * 180_000L,
+                endTimeMs = (idx + 1) * 180_000L,
+                title = "Topic ${idx + 1}: Hardware & Display Architecture",
+                source = ChapterSource.PODCAST_INDEX_JSON,
+            )
+        }
+        return base.copy(
+            showNotes = ParsedShowNotes(
+                plainText = allBlocks.joinToString("\n\n") { it.text },
+                blocks = allBlocks,
+            ),
+            chapters = base.chapters + extraChapters,
         )
     }
 

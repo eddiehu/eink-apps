@@ -57,19 +57,15 @@ import com.epod.eink.ui.font.formatUiFontSelectionSummary
 import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
-import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.ui.AppRoute
-import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.PodcastsUiState
 import com.epod.podcasts.ui.PodcastsViewModel
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.isPodcastsRootRoute
 import com.epod.podcasts.ui.resolvePodcastsPushParent
 import com.epod.podcasts.ui.sanitizePodcastsReturnRoute
-import com.epod.podcasts.ui.screens.ChaptersScreen
-import com.epod.podcasts.ui.screens.DescriptionScreen
+import com.epod.podcasts.ui.screens.EInkPlayerHost
 import com.epod.podcasts.ui.screens.LoginScreen
-import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.PodcastPlayerSheetHost
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
@@ -403,38 +399,23 @@ private fun PodcastsAppShell(
                 when (route) {
                     AppRoute.Login -> Unit
 
-                    is AppRoute.Chapters -> {
-                        val targetUuid = activeEpisodeUuid ?: route.episodeUuid
-                        val matchingNotes = state.notesState.takeIf { it.episodeUuid == targetUuid }
-                        val matchingChapters = matchingNotes?.chapters.orEmpty()
-                        val activeChapterIndex = ChapterExtractor.activeChapterIndexAt(
-                            matchingChapters,
-                            state.playbackState.positionMs,
-                        )
-                        ChaptersScreen(
-                            chapters = matchingChapters,
-                            episodeUuid = matchingNotes?.episodeUuid ?: targetUuid,
-                            isLoading = matchingNotes?.isLoading ?: false,
-                            activeChapterIndex = activeChapterIndex,
-                            onCollapseToQueue = viewModel::openQueue,
-                            onSwipeToNowPlaying = viewModel::openNowPlaying,
-                            onChapterClick = viewModel::seekToTimestampAndReturnToPlayer,
-                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                            nonEInkMode = state.nonEInkMode,
-                        )
-                    }
-
-                    AppRoute.NowPlaying -> {
-                        NowPlayingScreen(
+                    is AppRoute.Chapters,
+                    AppRoute.NowPlaying,
+                    is AppRoute.Description -> {
+                        EInkPlayerHost(
+                            route = route,
                             playbackState = state.playbackState,
                             nowPlayingEpisode = state.nowPlayingEpisode,
-                            chapters = activeChapters,
+                            notesState = state.notesState,
+                            isLoggedIn = state.isLoggedIn,
                             playbackSpeed = state.playbackSpeed,
                             topBarMode = state.topBarMode,
                             artworkBitmap = artworkBitmap,
                             onOpenQueue = viewModel::openQueue,
+                            onOpenNowPlaying = viewModel::openNowPlaying,
                             onOpenChapters = viewModel::openChapters,
                             onOpenDescription = viewModel::openDescription,
+                            onChapterOrTimestampClick = viewModel::seekToTimestampAndReturnToPlayer,
                             onTogglePlayPause = viewModel::togglePlayPause,
                             onSkipBack15s = viewModel::skipBack15s,
                             onSkipForward30s = viewModel::skipForward30s,
@@ -446,28 +427,6 @@ private fun PodcastsAppShell(
                             onMarkPlayedClicked = viewModel::onMarkPlayedClicked,
                             onConfirmMarkPlayed = viewModel::onConfirmMarkPlayed,
                             onCancelMarkPlayed = viewModel::onCancelMarkPlayed,
-                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                        )
-                    }
-
-                    is AppRoute.Description -> {
-                        val targetUuid = activeEpisodeUuid ?: route.episodeUuid
-                        val matchingNotesState = state.notesState.takeIf { it.episodeUuid == targetUuid }
-                            ?: NotesChaptersUiState(
-                                episodeUuid = targetUuid,
-                                isLoading = state.isLoggedIn,
-                            )
-                        val fallbackPodcastTitle = state.playbackState.podcastTitle
-                            .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
-                        val fallbackEpisodeTitle = state.playbackState.episodeTitle
-                            .ifBlank { state.nowPlayingEpisode?.title.orEmpty() }
-                        DescriptionScreen(
-                            notesState = matchingNotesState,
-                            fallbackPodcastTitle = fallbackPodcastTitle,
-                            fallbackEpisodeTitle = fallbackEpisodeTitle,
-                            onCollapseToQueue = viewModel::openQueue,
-                            onSwipeToNowPlaying = viewModel::openNowPlaying,
-                            onTimestampClick = viewModel::seekToTimestampAndReturnToPlayer,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                             nonEInkMode = state.nonEInkMode,
                         )

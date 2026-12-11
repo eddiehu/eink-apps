@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.cancel
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -51,6 +52,7 @@ import com.epod.podcasts.toAnimatedShellRoute
 import com.epod.podcasts.ui.components.EInkFormatters
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
+import com.epod.podcasts.ui.screens.EInkPlayerHost
 import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_CHAPTERS
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_DESCRIPTION
@@ -1360,5 +1362,198 @@ class PodcastPlayerSheetTest {
         assertEquals(0, detailsClicks)
         assertEquals(1, playerClicks)
         assertEquals(AppRoute.NowPlaying, route)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h600dp-hdpi")
+    fun `EInkPlayerHost hides PlayerSheetPagerPill on compact E-Ink across all 3 panes`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        val queue = sampleQueue()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                EInkPlayerHost(
+                    route = route,
+                    playbackState = samplePlaybackState(),
+                    nowPlayingEpisode = queue.first(),
+                    notesState = sampleNotes(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onOpenQueue = { route = AppRoute.Queue },
+                    onOpenNowPlaying = { route = AppRoute.NowPlaying },
+                    onOpenChapters = { route = AppRoute.Chapters("ep-0") },
+                    onOpenDescription = { route = AppRoute.Description("ep-0") },
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Open Chapters").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Player").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Details").assertDoesNotExist()
+        composeRule.onNodeWithText("-15s").assertIsDisplayed()
+
+        route = AppRoute.Chapters("ep-0")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Open Chapters").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Player").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Details").assertDoesNotExist()
+
+        route = AppRoute.Description("ep-0")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Details").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Open Chapters").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Player").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open Details").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h824dp-xhdpi")
+    fun `EInkPlayerHost pins PlayerSheetPagerPill at exact same Y across panes and avoids EInkPagerBar overlap`() {
+        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
+        var hasEp by mutableStateOf(true)
+        var chaptersClicks = 0
+        var playerClicks = 0
+        var detailsClicks = 0
+        val queue = sampleQueue()
+        val manyChapters = sampleChapters(count = 24)
+        val manyBlocks = listOf(ShowNotesBlock(text = "Episode Overview", isHeading = true)) +
+            (1..50).map { idx ->
+                ShowNotesBlock(
+                    text = "Paragraph $idx: Long show notes body text verifying pagination above the pinned pill in E-Ink mode.",
+                )
+            }
+        val multiPageNotes = sampleNotes(chapters = manyChapters, blocks = manyBlocks)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                EInkPlayerHost(
+                    route = route,
+                    playbackState = samplePlaybackState(if (hasEp) "ep-0" else null),
+                    nowPlayingEpisode = if (hasEp) queue.first() else null,
+                    notesState = if (hasEp) multiPageNotes else NotesChaptersUiState(),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onOpenQueue = { route = AppRoute.Queue },
+                    onOpenNowPlaying = {
+                        playerClicks++
+                        route = AppRoute.NowPlaying
+                    },
+                    onOpenChapters = {
+                        chaptersClicks++
+                        route = AppRoute.Chapters("ep-0")
+                    },
+                    onOpenDescription = {
+                        detailsClicks++
+                        route = AppRoute.Description("ep-0")
+                    },
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val nowPlayingPillBounds = composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+
+        // Navigate to multi-page Chapters via pill
+        composeRule.onNodeWithContentDescription("Open Chapters").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, chaptersClicks)
+        assertTrue(route is AppRoute.Chapters)
+
+        val chaptersPillBounds = composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertEquals(nowPlayingPillBounds.top, chaptersPillBounds.top)
+        assertEquals(nowPlayingPillBounds.bottom, chaptersPillBounds.bottom)
+
+        val chaptersPagerNextBounds = composeRule.onNodeWithText("Next")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Chapters EInkPagerBar (${chaptersPagerNextBounds.bottom}) strictly above pinned pill (${chaptersPillBounds.top})",
+            chaptersPagerNextBounds.bottom <= chaptersPillBounds.top,
+        )
+
+        // Navigate to multi-page Description via pill
+        composeRule.onNodeWithContentDescription("Open Details").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, detailsClicks)
+        assertTrue(route is AppRoute.Description)
+
+        val descriptionPillBounds = composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertEquals(nowPlayingPillBounds.top, descriptionPillBounds.top)
+        assertEquals(nowPlayingPillBounds.bottom, descriptionPillBounds.bottom)
+
+        val descriptionPagerNextBounds = composeRule.onNodeWithText("Next")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Description EInkPagerBar (${descriptionPagerNextBounds.bottom}) strictly above pinned pill (${descriptionPillBounds.top})",
+            descriptionPagerNextBounds.bottom <= descriptionPillBounds.top,
+        )
+
+        // Return to NowPlaying via pill
+        composeRule.onNodeWithContentDescription("Open Player").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, playerClicks)
+        assertEquals(AppRoute.NowPlaying, route)
+
+        // hasEpisode = false disables Chapters and Details while keeping Player clickable
+        hasEp = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Open Chapters")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Open Details")
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+            .performClick()
+        composeRule.onNodeWithContentDescription("Open Player")
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, chaptersClicks)
+        assertEquals(1, detailsClicks)
+        assertEquals(2, playerClicks)
     }
 }

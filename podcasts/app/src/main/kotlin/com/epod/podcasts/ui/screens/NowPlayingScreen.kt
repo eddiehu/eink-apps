@@ -153,10 +153,12 @@ fun NowPlayingScreen(
         )
         val topBarHorizPadDp = screenPadding.topBarHorizontalDp
         val expandedOuterPadDp = screenPadding.expandedOuterHorizontalDp
-        val metrics = remember(maxWidth, maxHeight) {
+        val isTonal = EInkTheme.style.isTonal
+        val metrics = remember(maxWidth, maxHeight, isTonal) {
             computeNowPlayingLayoutMetrics(
                 viewportWidthDp = maxWidth.value,
                 viewportHeightDp = maxHeight.value,
+                isTonal = isTonal,
             )
         }
 
@@ -336,10 +338,11 @@ internal data class NowPlayingLayoutMetrics(
 internal fun computeNowPlayingLayoutMetrics(
     viewportWidthDp: Float,
     viewportHeightDp: Float,
+    isTonal: Boolean = true,
 ): NowPlayingLayoutMetrics {
     val safeW = viewportWidthDp.takeIf { it.isFinite() && it > 0f } ?: 320f
     val safeH = viewportHeightDp.takeIf { it.isFinite() && it > 0f } ?: 533f
-    val isCompact = safeW < 336f
+    val isCompact = if (isTonal) safeW < 336f else safeW < 380f || safeH < 680f
     val heightT = if (isCompact) {
         0f
     } else {
@@ -1282,6 +1285,7 @@ internal fun PlayerSheetPagerPill(
     onSelectDetails: () -> Unit,
     modifier: Modifier = Modifier,
     activePositionProvider: (() -> Float)? = null,
+    topPaddingDp: Dp = 6.dp,
     bottomPaddingDp: Dp = 14.dp,
 ) {
     val colors = EInkTheme.colors
@@ -1305,7 +1309,7 @@ internal fun PlayerSheetPagerPill(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = bottomPaddingDp),
+            .padding(top = topPaddingDp, bottom = bottomPaddingDp),
         contentAlignment = Alignment.Center,
     ) {
         Box(

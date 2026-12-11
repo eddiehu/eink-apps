@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
+import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.ChapterExtractor
@@ -501,10 +502,12 @@ fun PodcastPlayerSheetHost(
                     }
                     .background(colors.background),
             ) {
-                val metrics = remember(maxWidth, maxHeight) {
+                val isTonal = EInkTheme.style.isTonal
+                val metrics = remember(maxWidth, maxHeight, isTonal) {
                     computeNowPlayingLayoutMetrics(
                         viewportWidthDp = maxWidth.value,
                         viewportHeightDp = maxHeight.value,
+                        isTonal = isTonal,
                     )
                 }
                 val showPinnedPagerPill = !metrics.isCompact
@@ -621,6 +624,165 @@ fun PodcastPlayerSheetHost(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * E-Ink player host (`LocalEInkAnimationsEnabled == false`) wrapping `Chapters`, `NowPlaying`, and
+ * `Description` without horizontal pager animations. On compact E-Ink viewports (`width < 380.dp`
+ * or `height < 680.dp`, e.g. Mudita Kompakt) the bottom pill is omitted; on larger E-Ink viewports
+ * `PlayerSheetPagerPill` stays pinned at a fixed bottom Y position across all three panes.
+ */
+@Composable
+fun EInkPlayerHost(
+    route: AppRoute,
+    playbackState: PlaybackState,
+    nowPlayingEpisode: QueuedEpisodeEntity?,
+    notesState: NotesChaptersUiState,
+    isLoggedIn: Boolean,
+    playbackSpeed: Float,
+    topBarMode: NowPlayingTopBarMode,
+    artworkBitmap: Bitmap?,
+    onOpenQueue: () -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onOpenChapters: () -> Unit,
+    onOpenDescription: () -> Unit,
+    onChapterOrTimestampClick: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipBack15s: () -> Unit,
+    onSkipForward30s: () -> Unit,
+    onPreviousChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSpeedButtonClicked: () -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onMarkPlayedClicked: () -> Unit,
+    onConfirmMarkPlayed: () -> Unit,
+    onCancelMarkPlayed: () -> Unit,
+    modifier: Modifier = Modifier,
+    appliedHorizontalCutoutDp: Dp = 0.dp,
+    nonEInkMode: Boolean = false,
+) {
+    val colors = EInkTheme.colors
+    val isTonal = EInkTheme.style.isTonal
+    val activeEpisodeUuid = playbackState.episodeUuid ?: nowPlayingEpisode?.uuid
+    val hasEpisode = activeEpisodeUuid != null
+    val routeEpisodeUuid = when (route) {
+        is AppRoute.Chapters -> route.episodeUuid
+        is AppRoute.Description -> route.episodeUuid
+        else -> null
+    }
+    val targetUuid = activeEpisodeUuid ?: routeEpisodeUuid
+    val matchingNotes = notesState.takeIf { targetUuid != null && it.episodeUuid == targetUuid }
+    val matchingChapters = matchingNotes?.chapters.orEmpty()
+    val activeChapters = notesState.takeIf { activeEpisodeUuid != null && it.episodeUuid == activeEpisodeUuid }
+        ?.chapters
+        .orEmpty()
+    val activeChapterIndex = ChapterExtractor.activeChapterIndexAt(
+        matchingChapters,
+        playbackState.positionMs,
+    )
+    val descriptionNotesState = matchingNotes ?: NotesChaptersUiState(
+        episodeUuid = targetUuid,
+        isLoading = isLoggedIn && targetUuid != null,
+    )
+    val fallbackPodcastTitle = playbackState.podcastTitle
+        .ifBlank { nowPlayingEpisode?.podcastTitle.orEmpty() }
+    val fallbackEpisodeTitle = playbackState.episodeTitle
+        .ifBlank { nowPlayingEpisode?.title.orEmpty() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        val metrics = remember(maxWidth, maxHeight, isTonal) {
+            computeNowPlayingLayoutMetrics(
+                viewportWidthDp = maxWidth.value,
+                viewportHeightDp = maxHeight.value,
+                isTonal = isTonal,
+            )
+        }
+        val showPinnedPagerPill = !metrics.isCompact
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when (route) {
+                    is AppRoute.Chapters -> {
+                        ChaptersScreen(
+                            chapters = matchingChapters,
+                            episodeUuid = matchingNotes?.episodeUuid ?: targetUuid,
+                            isLoading = matchingNotes?.isLoading ?: false,
+                            activeChapterIndex = activeChapterIndex,
+                            onCollapseToQueue = onOpenQueue,
+                            onSwipeToNowPlaying = onOpenNowPlaying,
+                            onChapterClick = onChapterOrTimestampClick,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            nonEInkMode = nonEInkMode,
+                        )
+                    }
+
+                    is AppRoute.Description -> {
+                        DescriptionScreen(
+                            notesState = descriptionNotesState,
+                            fallbackPodcastTitle = fallbackPodcastTitle,
+                            fallbackEpisodeTitle = fallbackEpisodeTitle,
+                            onCollapseToQueue = onOpenQueue,
+                            onSwipeToNowPlaying = onOpenNowPlaying,
+                            onTimestampClick = onChapterOrTimestampClick,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            nonEInkMode = nonEInkMode,
+                        )
+                    }
+
+                    else -> {
+                        NowPlayingScreen(
+                            playbackState = playbackState,
+                            nowPlayingEpisode = nowPlayingEpisode,
+                            chapters = activeChapters,
+                            playbackSpeed = playbackSpeed,
+                            topBarMode = topBarMode,
+                            artworkBitmap = artworkBitmap,
+                            onOpenQueue = onOpenQueue,
+                            onOpenChapters = onOpenChapters,
+                            onOpenDescription = onOpenDescription,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipBack15s = onSkipBack15s,
+                            onSkipForward30s = onSkipForward30s,
+                            onPreviousChapter = onPreviousChapter,
+                            onNextChapter = onNextChapter,
+                            onSeekTo = onSeekTo,
+                            onSpeedButtonClicked = onSpeedButtonClicked,
+                            onSpeedSelected = onSpeedSelected,
+                            onMarkPlayedClicked = onMarkPlayedClicked,
+                            onConfirmMarkPlayed = onConfirmMarkPlayed,
+                            onCancelMarkPlayed = onCancelMarkPlayed,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            showBottomPagerFooter = false,
+                        )
+                    }
+                }
+            }
+
+            if (showPinnedPagerPill) {
+                if (route != AppRoute.NowPlaying) {
+                    EInkDivider(thickness = 1.dp)
+                }
+                PlayerSheetPagerPill(
+                    selectedPage = routeToPlayerPage(route),
+                    hasEpisode = hasEpisode,
+                    onSelectChapters = { if (hasEpisode) onOpenChapters() },
+                    onSelectPlayer = onOpenNowPlaying,
+                    onSelectDetails = { if (hasEpisode) onOpenDescription() },
+                    topPaddingDp = 10.dp,
+                    bottomPaddingDp = metrics.bottomFooterPaddingDp.dp,
+                )
             }
         }
     }
