@@ -8,17 +8,17 @@ REPO_ROOT="$(cd "$APP_DIR/.." && pwd)"
 # shellcheck source=../../scripts/adb-common.sh
 source "$REPO_ROOT/scripts/adb-common.sh"
 
-TARGET_ARG="${1:-}"
-DEVICE="$(epod_resolve_adb_target "$TARGET_ARG" "./kompakt-utilities/scripts/adb-deploy.sh [ip:port]")"
+ADB_BIN="$(resolve_adb "$APP_DIR")"
+connect_and_select_adb_target "$ADB_BIN" "${1:-}"
 
 "$SCRIPT_DIR/build.sh"
 APK="$APP_DIR/build/utilities.apk"
 
-echo "Installing $APK on $DEVICE..."
-adb -s "$DEVICE" install -r "$APK"
+echo "Installing $APK on ${ADB_TARGET:-default device}..."
+"$ADB_BIN" "${ADB_ARGS[@]}" install -r "$APK"
 
 echo "Granting WRITE_SETTINGS and enabling UtilitiesAccessibilityService..."
-adb -s "$DEVICE" shell '
+"$ADB_BIN" "${ADB_ARGS[@]}" shell '
   appops set com.epod.utilities WRITE_SETTINGS allow
   CUR=$(settings get secure enabled_accessibility_services)
   SVC="com.epod.utilities/com.epod.utilities.UtilitiesAccessibilityService"
