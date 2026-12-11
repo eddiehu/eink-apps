@@ -407,7 +407,7 @@ fun FormattingSheet(
                             pickerState?.toggle(
                                 EInkActivePicker(
                                     id = "reader_mudita_display_mode",
-                                    title = "E-INK MODE",
+                                    title = "DISPLAY MODE",
                                     items = modes.map { EInkPickerItem(key = it.storageKey, label = it.label) },
                                     selectedIndex = modes.indexOf(currentMode).coerceAtLeast(0),
                                     onSelectIndex = { idx ->
@@ -420,7 +420,7 @@ fun FormattingSheet(
                         },
                         minHeight = rowMinHeight,
                         textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        contentDescription = "E-Ink mode: ${currentMode.label}",
+                        contentDescription = "Display mode: ${currentMode.label}",
                         modifier = Modifier.widthIn(max = controlMaxWidth).fillMaxWidth(),
                     )
                 }
@@ -471,7 +471,7 @@ fun FormattingSheet(
                         add("WIDTH" to hMarginControl)
                         add("HEIGHT" to vMarginControl)
                         add("THEME" to themeControl)
-                        if (showMuditaDisplayMode) add("E-INK MODE" to displayModeControl)
+                        if (showMuditaDisplayMode) add("DISPLAY" to displayModeControl)
                         if (isBook) add("STYLES" to stylesControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
@@ -486,7 +486,7 @@ fun FormattingSheet(
                         add("ALIGN" to alignControl)
                         if (isBook) add("STYLES" to stylesControl)
                         add("THEME" to themeControl)
-                        if (showMuditaDisplayMode) add("E-INK MODE" to displayModeControl)
+                        if (showMuditaDisplayMode) add("DISPLAY" to displayModeControl)
                         if (nonEInkMode) add("PAGINATION" to paginationControl)
                         if (showLayoutToggle) add("LAYOUT" to layoutControl)
                     }

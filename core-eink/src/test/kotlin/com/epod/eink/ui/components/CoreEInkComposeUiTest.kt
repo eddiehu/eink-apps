@@ -139,6 +139,47 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
+    fun `EInkSettingsScaffold dismisses open DISPLAY MODE picker when switching to Non-E-Ink mode`() {
+        var nonEInkMode by mutableStateOf(false)
+        var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.CLEAR)
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.AUTO, nonEInkMode = nonEInkMode) {
+                EInkSettingsScaffold(
+                    nightModeSetting = NightModeSetting.AUTO,
+                    darkAppIcon = false,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    onSetDarkAppIcon = {},
+                    launcherIconStyle = LauncherIconStyle.WHITE,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = nonEInkMode,
+                    onSetNonEInkMode = { nonEInkMode = it },
+                    muditaDisplayMode = muditaDisplayMode,
+                    onSetMuditaDisplayMode = { muditaDisplayMode = it },
+                    onSetLightColorTheme = {},
+                    onSetDarkColorTheme = {},
+                    onOpenDevSettings = {},
+                    onSignOut = {},
+                    accountSubtitle = "user@epod.dev",
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("DISPLAY MODE: Clear").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Contrast").assertIsDisplayed()
+        composeRule.onNodeWithText("Speed").assertIsDisplayed()
+
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Contrast").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Speed").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("DISPLAY MODE").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()
+    }
+
+    @Test
     fun `EInkDevSettingsScreen refreshes stats, clears cache, and changes preview mode`() {
         var previewMode by mutableStateOf(KompaktPreviewMode.OFF)
         var refreshCount = 0

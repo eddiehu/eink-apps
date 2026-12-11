@@ -2148,7 +2148,7 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    fun `FormattingSheet shows E-INK MODE picker in E-Ink mode, selects mode, and hides in Non-E-Ink mode`() {
+    fun `FormattingSheet shows DISPLAY picker in E-Ink mode, selects mode, and dismisses open picker in Non-E-Ink mode`() {
         var nonEInkMode by mutableStateOf(false)
         var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.QUALITY)
 
@@ -2173,17 +2173,26 @@ class ReaderUiInteractionTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("E-INK MODE").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("E-Ink mode: Quality").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("DISPLAY").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Display mode: Quality").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Speed").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
-        composeRule.onNodeWithContentDescription("E-Ink mode: Speed").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Display mode: Speed").assertIsDisplayed()
+
+        // Re-open DISPLAY MODE picker and verify toggling nonEInkMode = true dismisses the open picker
+        composeRule.onNodeWithContentDescription("Display mode: Speed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Contrast").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear").assertIsDisplayed()
 
         nonEInkMode = true
         composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("E-INK MODE").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("DISPLAY").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Contrast").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Clear").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Quality").fetchSemanticsNodes().isEmpty())
     }
 }
