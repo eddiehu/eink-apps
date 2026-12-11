@@ -67,7 +67,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
             Prefs.setSavedBrightness(this, cur);
             Prefs.setTimedOutByUs(this, true);
             BrightnessHelper.set(this, offVal);
-            installWakeShield();
+            if (Prefs.isWakeShieldEnabled(this)) {
+                installWakeShield();
+            }
             Log.i(TAG, "Backlight timed out: " + cur + " -> " + offVal);
         }
     };
@@ -80,6 +82,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         UtilitiesAccessibilityService svc = instance;
         if (svc == null) return;
         svc.handler.post(() -> {
+            if (!Prefs.isWakeShieldEnabled(svc)) {
+                svc.removeWakeShield();
+            }
             if (Prefs.isBacklightTimeoutEnabled(svc)) {
                 svc.scheduleBacklightTimeout();
             } else {
@@ -140,12 +145,17 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
 
         if (Prefs.wasTimedOutByUs(this)) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                swallowingWakeKeyCode = keyCode;
+            if (Prefs.isWakeShieldEnabled(this)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    swallowingWakeKeyCode = keyCode;
+                    wakeBacklightFromTimeout();
+                    scheduleBacklightTimeout();
+                }
+                return true;
+            } else {
                 wakeBacklightFromTimeout();
                 scheduleBacklightTimeout();
             }
-            return true;
         }
 
         scheduleBacklightTimeout();
@@ -252,7 +262,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         View v = new View(this);
         v.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE || event.getAction() == MotionEvent.ACTION_DOWN) {
-                if (!Prefs.wasTimedOutByUs(this)) {
+                if (Prefs.wasTimedOutByUs(this)) {
+                    if (!Prefs.isWakeShieldEnabled(this)) {
+                        wakeBacklightFromTimeout();
+                        scheduleBacklightTimeout();
+                    }
+                } else {
                     scheduleBacklightTimeout();
                 }
             }

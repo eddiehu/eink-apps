@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
     private TextView delayBtn;
     private TextView chargingBtn;
     private TextView timeoutBtn;
+    private TextView wakeShieldBtn;
     private EditText offInput;
     private EditText lowInput;
     private EditText highInput;
@@ -104,7 +105,15 @@ public class MainActivity extends Activity {
             UtilitiesAccessibilityService.onSettingsChanged(this);
             refresh();
         });
-        root.addView(timeoutBtn, btnParams(dp(12)));
+        root.addView(timeoutBtn, btnParams(dp(8)));
+
+        wakeShieldBtn = makeButton(14, 11);
+        wakeShieldBtn.setOnClickListener(v -> {
+            Prefs.setWakeShieldEnabled(this, !Prefs.isWakeShieldEnabled(this));
+            UtilitiesAccessibilityService.onSettingsChanged(this);
+            refresh();
+        });
+        root.addView(wakeShieldBtn, btnParams(dp(12)));
 
         LinearLayout presetsRow = new LinearLayout(this);
         presetsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -302,6 +311,7 @@ public class MainActivity extends Activity {
         int delay = Prefs.getDelaySec(this);
         boolean keepCharging = Prefs.isKeepOnCharging(this);
         boolean timeoutEnabled = Prefs.isBacklightTimeoutEnabled(this);
+        boolean wakeShieldEnabled = Prefs.isWakeShieldEnabled(this);
 
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         boolean wifiOn = wm != null && wm.isWifiEnabled();
@@ -321,6 +331,10 @@ public class MainActivity extends Activity {
         styleToggle(timeoutBtn, timeoutEnabled,
                 "60s Backlight Timeout: ON",
                 "60s Backlight Timeout: OFF");
+
+        styleToggle(wakeShieldBtn, wakeShieldEnabled,
+                "First tap wakes light only: ON",
+                "First tap wakes light only: OFF");
 
         if (!offInput.hasFocus()) offInput.setText(String.valueOf(Prefs.getBrightOff(this)));
         if (!lowInput.hasFocus()) lowInput.setText(String.valueOf(Prefs.getBrightLow(this)));

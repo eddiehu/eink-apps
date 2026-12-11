@@ -1,0 +1,24 @@
+name: Kompakt Utilities CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kompakt-utilities/**'
+      - '.github/workflows/kompakt-utilities-ci.yml'
+  pull_request:
+    paths:
+      - 'kompakt-utilities/**'
+      - '.github/workflows/kompakt-utilities-ci.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build Kompakt Utilities APK
+        run: ./kompakt-utilities/scripts/build.sh

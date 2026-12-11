@@ -9,7 +9,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 | [`core-eink/`](./core-eink/) | `com.epod.eink` | Active | Shared composite Android library (E-Ink theme, primitives, glyphs, Settings/Dev Settings scaffolds, security, storage, monochrome artwork) |
 | [`podcasts/`](./podcasts/) | `com.epod.podcasts` | Active | Pocket Casts Up Next queue player with auto-downloads, Media3 background audio, and 3-tier chapters/show notes |
 | [`reader/`](./reader/) | `com.epod.reader` | Active | Multi-backend RSS, Read-Later & Books e-reader (Readwise, Feedbin v2, Google Reader API) with native `StaticLayout` pagination, EPUB support, and reading telemetry |
-| [`utilities/`](./utilities/) | `com.epod.utilities` | Active | Zero-dependency (~29 KB) Kompakt companion: Wi-Fi Sleep, long-press Back brightness bottom sheet (`1–255`), and 60s backlight timeout |
+| [`kompakt-utilities/`](./kompakt-utilities/) | `com.epod.utilities` | Active | Zero-dependency (~29 KB) Kompakt companion: Wi-Fi Sleep, long-press Back brightness bottom sheet (`1–255`), and 60s backlight timeout |
 | [`music/`](./music/) | `com.epod.music` | Planned | Lightweight streaming music player placeholder |
 
 ## Shared E-Ink Principles
@@ -25,11 +25,12 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 # Build, install, and launch over USB / Wi-Fi / Tailscale adb
 ./podcasts/scripts/adb-deploy.sh [--debug] [ip:port]
 ./reader/scripts/adb-deploy.sh [--debug] [ip:port]
-./utilities/scripts/adb-deploy.sh [ip:port]
+./kompakt-utilities/scripts/adb-deploy.sh [ip:port]
 
 # Trigger a GitHub Actions Obtainium release
 ./podcasts/scripts/publish-release.sh [version]
 ./reader/scripts/publish-release.sh [version]
+./kompakt-utilities/scripts/publish-release.sh [version]
 
 # Run unit tests and Android lint locally
 (cd core-eink && ./gradlew testDebugUnitTest lintDebug)

@@ -5,6 +5,37 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$APP_DIR/.." && pwd)"
 
+VERSION_CODE=""
+VERSION_NAME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version-code)
+      if [ $# -lt 2 ]; then
+        echo "Error: --version-code requires a value." >&2
+        exit 1
+      fi
+      VERSION_CODE="$2"
+      shift 2
+      ;;
+    --version-name)
+      if [ $# -lt 2 ]; then
+        echo "Error: --version-name requires a value." >&2
+        exit 1
+      fi
+      VERSION_NAME="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: ./kompakt-utilities/scripts/build.sh [--version-code <N>] [--version-name <vN>]"
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -z "$SDK" ] && [ -d "$HOME/Android/Sdk" ]; then
   SDK="$HOME/Android/Sdk"
@@ -27,11 +58,32 @@ BUILD="$APP_DIR/build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/obj" "$BUILD/res-compiled"
 
+MANIFEST="$BUILD/AndroidManifest.xml"
+cp "$APP_DIR/AndroidManifest.xml" "$MANIFEST"
+if [ -n "$VERSION_CODE" ] || [ -n "$VERSION_NAME" ]; then
+  python3 - "$MANIFEST" "$VERSION_CODE" "$VERSION_NAME" <<'PY'
+import re, sys
+path, vc, vn = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "r", encoding="utf-8") as f:
+    text = f.read()
+if vc:
+    text, n = re.subn(r'android:versionCode="[^"]*"', f'android:versionCode="{vc}"', text, count=1)
+    if n != 1:
+        raise SystemExit("Failed to substitute android:versionCode in AndroidManifest.xml")
+if vn:
+    text, n = re.subn(r'android:versionName="[^"]*"', f'android:versionName="{vn}"', text, count=1)
+    if n != 1:
+        raise SystemExit("Failed to substitute android:versionName in AndroidManifest.xml")
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+PY
+fi
+
 "$BT/aapt2" compile --dir "$APP_DIR/res" -o "$BUILD/res-compiled/res.zip"
 "$BT/aapt2" link \
   -o "$BUILD/unaligned.apk" \
   -I "$PLATFORM" \
-  --manifest "$APP_DIR/AndroidManifest.xml" \
+  --manifest "$MANIFEST" \
   --java "$BUILD/gen" \
   "$BUILD/res-compiled/res.zip"
 
@@ -50,7 +102,7 @@ javac -source 11 -target 11 \
 (cd "$BUILD" && zip -q -u unaligned.apk classes.dex)
 "$BT/zipalign" -f 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
 
-# Signing: utilities/keystore.properties -> EPOD_KEYSTORE_* -> local debug fallback
+# Signing: kompakt-utilities/keystore.properties -> EPOD_KEYSTORE_* -> local debug fallback
 KS_FILE=""
 KS_PASS=""
 KEY_ALIAS=""

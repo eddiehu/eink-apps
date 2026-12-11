@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$APP_DIR/.." && pwd)"
 source "$REPO_ROOT/scripts/adb-common.sh"
 
 TARGET_ARG="${1:-}"
-DEVICE="$(epod_resolve_adb_target "$TARGET_ARG" "./utilities/scripts/adb-deploy.sh [ip:port]")"
+DEVICE="$(epod_resolve_adb_target "$TARGET_ARG" "./kompakt-utilities/scripts/adb-deploy.sh [ip:port]")"
 
 "$SCRIPT_DIR/build.sh"
 APK="$APP_DIR/build/utilities.apk"

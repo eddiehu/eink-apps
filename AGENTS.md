@@ -1,7 +1,7 @@
 # epod-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **Fast Verification Wrapper (`scripts/verify.sh`)**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, keeps unit/lint separate from Roborazzi (so `isRoborazziRun` never skips unit tests), and stops daemons between modules on `all` to prevent OOM:
+- **`scripts/verify.sh` Wrapper**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, keeps unit/lint separate from Roborazzi (so `isRoborazziRun` never skips unit tests), and stops daemons between modules on `all` to prevent OOM:
   ```bash
   ./scripts/verify.sh core-eink                     # default: --unit --lint
   ./scripts/verify.sh reader --unit --lint --screenshots
@@ -36,7 +36,7 @@
 - **JVM Screenshots & UI Matrix (Roborazzi + Robolectric)**: `com.epod.*.screenshot.*` targets `w320dp-h533dp-hdpi` (SDK 34), prewarms via `prewarmComposeFontFamily`, runs separately (`*roborazzi*`). Cover E-Ink Day/Night, Non-E-Ink Tonal & `140%` font scale on new/reworked screens, plus Compose UI tests for stateful flows (tabs, strips, dismissals, toasts).
 
 ## Progressive Context Pointers
-- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`utilities/AGENTS.md`](./utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
+- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`kompakt-utilities/AGENTS.md`](./kompakt-utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
 - Device ops & releases: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 
 ## Documentation & Context Maintenance

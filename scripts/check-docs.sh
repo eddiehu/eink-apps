@@ -19,14 +19,14 @@ AGENTS_FILES = [
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
-    "utilities/AGENTS.md",
+    "kompakt-utilities/AGENTS.md",
     "music/AGENTS.md",
 ]
 README_FILES = [
     "README.md",
     "reader/README.md",
     "podcasts/README.md",
-    "utilities/README.md",
+    "kompakt-utilities/README.md",
     "music/README.md",
 ]
 TOKEN_CHECK_DOCS = [
@@ -38,8 +38,8 @@ TOKEN_CHECK_DOCS = [
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
-    "utilities/AGENTS.md",
-    "utilities/README.md",
+    "kompakt-utilities/AGENTS.md",
+    "kompakt-utilities/README.md",
 ]
 
 
