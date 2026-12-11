@@ -6,7 +6,11 @@ import android.os.IInterface
 import android.os.Parcel
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import java.io.FileDescriptor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -863,5 +867,167 @@ class MuditaDisplayModeControllerTest {
             transport.setDisplayMode("com.epod.reader", 3, forceAttempt = true),
         )
         assertEquals(1, lookupCount)
+    }
+
+    @Test
+    fun `isSlowerThanSpeed identifies CLEAR and QUALITY only`() {
+        assertFalse(MuditaDisplayMode.AUTO.isSlowerThanSpeed)
+        assertFalse(MuditaDisplayMode.CONTRAST.isSlowerThanSpeed)
+        assertFalse(MuditaDisplayMode.SPEED.isSlowerThanSpeed)
+        assertTrue(MuditaDisplayMode.CLEAR.isSlowerThanSpeed)
+        assertTrue(MuditaDisplayMode.QUALITY.isSlowerThanSpeed)
+    }
+
+    @Test
+    fun `setPreferredMode callback fires after transport apply when active and immediately when ineligible or unchanged`() {
+        val transport = FakeMeinkServiceTransport(supported = true)
+        val scheduler = FakeDisplayModeScheduler()
+        val coordinator = MuditaDisplayModeCoordinator(
+            packageName = "com.epod.reader",
+            transport = transport,
+            scheduler = scheduler,
+            isScreenInteractiveProvider = { true },
+            preferredMode = MuditaDisplayMode.QUALITY,
+        )
+
+        // While paused, callback fires immediately without waiting for resume
+        var pausedCalls = 0
+        coordinator.setPreferredMode(MuditaDisplayMode.SPEED) { pausedCalls++ }
+        assertEquals(1, pausedCalls)
+        assertTrue(scheduler.tasks.isEmpty())
+
+        // Reset back to QUALITY while resumed
+        coordinator.onResume()
+        scheduler.runAllPending()
+        coordinator.setPreferredMode(MuditaDisplayMode.QUALITY)
+        scheduler.runAllPending()
+        val callsBeforeSwitch = transport.calls.size
+
+        // Active switch: callback must wait until transport.setDisplayMode finishes
+        var activeCalls = 0
+        var transportCallsAtCallback = -1
+        coordinator.setPreferredMode(MuditaDisplayMode.SPEED) {
+            activeCalls++
+            transportCallsAtCallback = transport.calls.size
+            // Re-entrant call inside callback must not deadlock
+            coordinator.setPreferredMode(MuditaDisplayMode.SPEED)
+        }
+        assertEquals(0, activeCalls)
+        assertEquals(callsBeforeSwitch, transport.calls.size)
+
+        scheduler.runAllPending()
+        assertEquals(1, activeCalls)
+        assertEquals(callsBeforeSwitch + 1, transportCallsAtCallback)
+        assertEquals(MuditaDisplayMode.SPEED.modeValue, transport.calls.last().modeValue)
+
+        // Mode already applied and idle: callback fires immediately
+        var unchangedCalls = 0
+        coordinator.setPreferredMode(MuditaDisplayMode.SPEED) { unchangedCalls++ }
+        assertEquals(1, unchangedCalls)
+
+        // Non-E-Ink disabled: callback fires immediately
+        coordinator.setEnabled(false)
+        var disabledCalls = 0
+        coordinator.setPreferredMode(MuditaDisplayMode.CLEAR) { disabledCalls++ }
+        assertEquals(1, disabledCalls)
+
+        // Kompakt mode disabled: callback fires immediately
+        coordinator.setEnabled(true)
+        scheduler.runAllPending()
+        coordinator.setKompaktModeEnabled(false)
+        var nonKompaktCalls = 0
+        coordinator.setPreferredMode(MuditaDisplayMode.QUALITY) { nonKompaktCalls++ }
+        assertEquals(1, nonKompaktCalls)
+
+        // IME active where target stays CONTRAST across QUALITY -> CLEAR: callback fires immediately
+        coordinator.setKompaktModeEnabled(true)
+        scheduler.runAllPending()
+        coordinator.setImeVisible(true)
+        scheduler.runAllPending()
+        var imeSameTargetCalls = 0
+        coordinator.setPreferredMode(MuditaDisplayMode.CLEAR) { imeSameTargetCalls++ }
+        assertEquals(1, imeSameTargetCalls)
+    }
+
+    @Test
+    fun `setPreferredMode callback fires exactly once when cancelled by lifecycle, focus, disable, destroy, or superseding mode`() {
+        val triggers: List<(MuditaDisplayModeCoordinator) -> Unit> = listOf(
+            { it.onPause() },
+            { it.onWindowFocusChanged(false) },
+            { it.onScreenInteractiveChanged(false) },
+            { it.setEnabled(false) },
+            { it.setKompaktModeEnabled(false) },
+            { it.onDestroy() },
+            { it.setPreferredMode(MuditaDisplayMode.CLEAR) },
+        )
+
+        for (trigger in triggers) {
+            val transport = FakeMeinkServiceTransport(supported = true)
+            val scheduler = FakeDisplayModeScheduler()
+            val coordinator = MuditaDisplayModeCoordinator(
+                packageName = "com.epod.reader",
+                transport = transport,
+                scheduler = scheduler,
+                isScreenInteractiveProvider = { true },
+                preferredMode = MuditaDisplayMode.QUALITY,
+            )
+            coordinator.onResume()
+            scheduler.runAllPending()
+
+            val pendingTaskBefore = scheduler.tasks.size
+            var callbackCount = 0
+            coordinator.setPreferredMode(MuditaDisplayMode.SPEED) { callbackCount++ }
+            assertEquals(0, callbackCount)
+            val scheduledAction = scheduler.tasks[pendingTaskBefore].action
+
+            trigger(coordinator)
+            assertEquals(1, callbackCount)
+
+            // Even if an already-dispatched worker runs stale action later, callback does not double-fire
+            scheduledAction()
+            scheduler.runAllPending()
+            assertEquals(1, callbackCount)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `awaitPreferredMode on controller waits for same-frame pending immediate apply then resumes after transport`() = runTest {
+        val transport = FakeMeinkServiceTransport(supported = true)
+        val scheduler = FakeDisplayModeScheduler()
+        val coordinator = MuditaDisplayModeCoordinator(
+            packageName = "com.epod.reader",
+            transport = transport,
+            scheduler = scheduler,
+            isScreenInteractiveProvider = { true },
+            preferredMode = MuditaDisplayMode.QUALITY,
+        )
+        val controller = MuditaDisplayModeController(coordinator = coordinator, lifecycle = null)
+        coordinator.onResume()
+        scheduler.runAllPending()
+
+        // Simulate BindMuditaDisplayMode firing first without a callback on the same frame
+        controller.setPreferredMode(MuditaDisplayMode.SPEED)
+        var resumed = false
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            controller.awaitPreferredMode(MuditaDisplayMode.SPEED)
+            resumed = true
+        }
+        // Must stay suspended while immediate SPEED task is still queued
+        assertFalse(resumed)
+
+        scheduler.runAllPending()
+        assertTrue(resumed)
+        assertEquals(MuditaDisplayMode.SPEED.modeValue, transport.calls.last().modeValue)
+        job.cancel()
+
+        // Subsequent await when already applied and idle resumes immediately
+        var immediateResumed = false
+        val job2 = launch(UnconfinedTestDispatcher(testScheduler)) {
+            controller.awaitPreferredMode(MuditaDisplayMode.SPEED)
+            immediateResumed = true
+        }
+        assertTrue(immediateResumed)
+        job2.cancel()
     }
 }

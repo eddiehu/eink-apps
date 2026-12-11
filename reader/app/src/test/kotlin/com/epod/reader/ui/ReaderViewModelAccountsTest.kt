@@ -32,6 +32,7 @@ import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.resolveReaderMuditaDisplayMode
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -53,6 +54,7 @@ import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -1700,6 +1702,108 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
                 appMode,
                 resolveReaderMuditaDisplayMode(nonReaderRoute, appMode, HomeTabKey.BOOKS, readerModes),
             )
+            assertEquals(
+                appMode,
+                resolveReaderMuditaDisplayMode(
+                    route = nonReaderRoute,
+                    appDisplayMode = appMode,
+                    activeReadingTabKey = HomeTabKey.BOOKS,
+                    readerDisplayModes = readerModes,
+                    hasActiveReaderOverlay = true,
+                ),
+            )
+        }
+
+        val overlayTestModes = mapOf(
+            HomeTabKey.FEED to MuditaDisplayMode.AUTO,
+            HomeTabKey.LATER to MuditaDisplayMode.CONTRAST,
+            HomeTabKey.BOOKS to MuditaDisplayMode.QUALITY,
+        )
+        assertEquals(
+            MuditaDisplayMode.SPEED,
+            resolveReaderMuditaDisplayMode(
+                route = AppRoute.Reader("book"),
+                appDisplayMode = MuditaDisplayMode.CLEAR,
+                activeReadingTabKey = HomeTabKey.BOOKS,
+                readerDisplayModes = overlayTestModes,
+                hasActiveReaderOverlay = true,
+            ),
+        )
+        assertEquals(
+            MuditaDisplayMode.SPEED,
+            resolveReaderMuditaDisplayMode(
+                route = AppRoute.Reader("clear"),
+                appDisplayMode = MuditaDisplayMode.QUALITY,
+                activeReadingTabKey = HomeTabKey.BOOKS,
+                readerDisplayModes = mapOf(HomeTabKey.BOOKS to MuditaDisplayMode.CLEAR),
+                hasActiveReaderOverlay = true,
+            ),
+        )
+        assertEquals(
+            MuditaDisplayMode.SPEED,
+            resolveReaderMuditaDisplayMode(
+                route = AppRoute.Reader("speed"),
+                appDisplayMode = MuditaDisplayMode.CLEAR,
+                activeReadingTabKey = HomeTabKey.BOOKS,
+                readerDisplayModes = mapOf(HomeTabKey.BOOKS to MuditaDisplayMode.SPEED),
+                hasActiveReaderOverlay = true,
+            ),
+        )
+        assertEquals(
+            MuditaDisplayMode.CONTRAST,
+            resolveReaderMuditaDisplayMode(
+                route = AppRoute.Reader("later"),
+                appDisplayMode = MuditaDisplayMode.CLEAR,
+                activeReadingTabKey = HomeTabKey.LATER,
+                readerDisplayModes = overlayTestModes,
+                hasActiveReaderOverlay = true,
+            ),
+        )
+        assertEquals(
+            MuditaDisplayMode.AUTO,
+            resolveReaderMuditaDisplayMode(
+                route = AppRoute.Reader("feed"),
+                appDisplayMode = MuditaDisplayMode.CLEAR,
+                activeReadingTabKey = HomeTabKey.FEED,
+                readerDisplayModes = overlayTestModes,
+                hasActiveReaderOverlay = true,
+            ),
+        )
+    }
+
+    @Test
+    fun hasActiveReaderOverlay_tracksSevenOverlayFieldsExcludesReturnAnchorAndNonReaderRoutes() {
+        val baseReaderState = ReaderUiState(route = AppRoute.Reader("doc-1"))
+        assertFalse(hasActiveReaderOverlay(baseReaderState))
+        assertFalse(
+            hasActiveReaderOverlay(
+                baseReaderState.copy(footnoteReturnAnchor = ReaderReturnAnchor(charOffset = 42)),
+            ),
+        )
+
+        val activeOverlayStates = listOf(
+            baseReaderState.copy(showOverlay = true),
+            baseReaderState.copy(showFormattingSheet = true),
+            baseReaderState.copy(confirmAction = ConfirmAction.ARCHIVE_ARTICLE),
+            baseReaderState.copy(selectedLinkUrl = "https://example.com"),
+            baseReaderState.copy(activeFootnoteId = "fn-1"),
+            baseReaderState.copy(activeTableBlockIndex = 0),
+            baseReaderState.copy(activeImageAlt = ImageAltText(primary = "Alt description")),
+        )
+        for (state in activeOverlayStates) {
+            assertTrue(hasActiveReaderOverlay(state))
+        }
+
+        for (nonReaderRoute in listOf(
+            AppRoute.Home,
+            AppRoute.Toc("doc-1"),
+            AppRoute.Settings,
+            AppRoute.Accounts,
+            AppRoute.ConnectSource(ProviderType.READWISE),
+            AppRoute.UiFontPicker,
+            AppRoute.DevSettings,
+        )) {
+            assertFalse(hasActiveReaderOverlay(baseReaderState.copy(route = nonReaderRoute, showOverlay = true)))
         }
     }
 }

@@ -17,9 +17,11 @@ import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Mudita Kompakt display waveform modes exposed by `android.meink.IMeinkService` (`setDisplayMode`,
@@ -40,6 +42,9 @@ enum class MuditaDisplayMode(
 
     val pickerLabel: String
         get() = "$modeValue \u00B7 $label"
+
+    val isSlowerThanSpeed: Boolean
+        get() = this == CLEAR || this == QUALITY
 
     companion object {
         /**
@@ -307,6 +312,9 @@ internal class MuditaDisplayModeCoordinator(
     private var generation: Long = 0L
     private var immediateTask: DisplayModeScheduler.Cancellable? = null
     private var delayedTask: DisplayModeScheduler.Cancellable? = null
+    private var nextImmediateTaskId: Long = 0L
+    private var activeImmediateTaskId: Long = 0L
+    private val immediateCallbacks = mutableListOf<() -> Unit>()
 
     private val _diagnosticsSummaryFlow = MutableStateFlow<String?>(
         when {
@@ -318,36 +326,41 @@ internal class MuditaDisplayModeCoordinator(
     val diagnosticsSummaryFlow: StateFlow<String?> = _diagnosticsSummaryFlow.asStateFlow()
 
     fun onResume() {
-        synchronized(lock) {
+        val displaced = synchronized(lock) {
             if (isDestroyed) return
             isResumed = true
             windowFocusExplicitlyLost = false
             if (!canApplyNowLocked()) return
-            scheduleImmediateLocked()
+            val callbacks = scheduleImmediateLocked()
             scheduleDelayedLocked(resumeReapplyDelayMs)
+            callbacks
         }
+        invokeCallbacks(displaced)
     }
 
     fun onPause() {
-        synchronized(lock) {
+        val cancelled = synchronized(lock) {
             isResumed = false
             cancelPendingAndAdvanceGenerationLocked()
         }
+        invokeCallbacks(cancelled)
     }
 
     fun onWindowFocusChanged(hasFocus: Boolean) {
-        synchronized(lock) {
+        val cancelled = synchronized(lock) {
             if (isDestroyed) return
             if (hasFocus) {
                 windowFocusExplicitlyLost = false
                 if (canApplyNowLocked()) {
                     scheduleDelayedLocked(windowFocusReapplyDelayMs)
                 }
+                emptyList()
             } else {
                 windowFocusExplicitlyLost = true
                 cancelPendingAndAdvanceGenerationLocked()
             }
         }
+        invokeCallbacks(cancelled)
     }
 
     fun onConfigurationChanged() {
@@ -358,93 +371,148 @@ internal class MuditaDisplayModeCoordinator(
     }
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
-        synchronized(lock) {
+        val cancelled = synchronized(lock) {
             if (isDestroyed) return
             val previous = lastScreenInteractive
             lastScreenInteractive = interactive
             if (!interactive) {
                 cancelPendingAndAdvanceGenerationLocked()
-                return
-            }
-            if (previous == false && canApplyNowLocked()) {
-                scheduleDelayedLocked(screenOnReapplyDelayMs)
+            } else {
+                if (previous == false && canApplyNowLocked()) {
+                    scheduleDelayedLocked(screenOnReapplyDelayMs)
+                }
+                emptyList()
             }
         }
+        invokeCallbacks(cancelled)
     }
 
     fun setKompaktModeEnabled(enabled: Boolean) {
-        synchronized(lock) {
+        val callbacksToInvoke = synchronized(lock) {
             if (isDestroyed || this.kompaktModeEnabled == enabled) return
             this.kompaktModeEnabled = enabled
             if (!enabled) {
-                cancelPendingAndAdvanceGenerationLocked()
                 _diagnosticsSummaryFlow.value = null
+                cancelPendingAndAdvanceGenerationLocked()
             } else if (!this.enabled) {
                 _diagnosticsSummaryFlow.value = DISABLED_DIAGNOSTICS
+                emptyList()
             } else {
                 _diagnosticsSummaryFlow.value = formatPendingDiagnostics(resolveTargetModeLocked())
                 if (canApplyNowLocked()) {
                     scheduleImmediateLocked()
+                } else {
+                    emptyList()
                 }
             }
         }
+        invokeCallbacks(callbacksToInvoke)
     }
 
     fun setEnabled(enabled: Boolean) {
-        synchronized(lock) {
+        val callbacksToInvoke = synchronized(lock) {
             if (isDestroyed || this.enabled == enabled) return
             this.enabled = enabled
             if (!kompaktModeEnabled) {
                 if (!enabled) {
                     cancelPendingAndAdvanceGenerationLocked()
+                } else {
+                    emptyList()
                 }
-                return
-            }
-            if (!enabled) {
-                cancelPendingAndAdvanceGenerationLocked()
+            } else if (!enabled) {
                 _diagnosticsSummaryFlow.value = DISABLED_DIAGNOSTICS
+                cancelPendingAndAdvanceGenerationLocked()
             } else {
                 _diagnosticsSummaryFlow.value = formatPendingDiagnostics(resolveTargetModeLocked())
                 if (canApplyNowLocked()) {
                     scheduleImmediateLocked()
+                } else {
+                    emptyList()
                 }
             }
         }
+        invokeCallbacks(callbacksToInvoke)
     }
 
-    fun setPreferredMode(mode: MuditaDisplayMode) {
-        synchronized(lock) {
-            if (isDestroyed || this.preferredMode == mode) return
-            val previousTarget = resolveTargetModeLocked()
-            this.preferredMode = mode
-            if (!kompaktModeEnabled || !enabled) return
-            val newTarget = resolveTargetModeLocked()
-            if (newTarget == previousTarget) return
-            _diagnosticsSummaryFlow.value = formatPendingDiagnostics(newTarget)
-            if (canApplyNowLocked()) {
-                scheduleImmediateLocked()
+    fun setPreferredMode(
+        mode: MuditaDisplayMode,
+        onApplied: (() -> Unit)? = null,
+    ) {
+        val callbacksToInvoke = synchronized(lock) {
+            if (isDestroyed) {
+                listOfNotNull(onApplied)
+            } else if (this.preferredMode == mode) {
+                if (onApplied == null) {
+                    emptyList()
+                } else if (kompaktModeEnabled && enabled && canApplyNowLocked() && activeImmediateTaskId != 0L) {
+                    immediateCallbacks.add(onApplied)
+                    emptyList()
+                } else {
+                    listOf(onApplied)
+                }
+            } else {
+                val previousTarget = resolveTargetModeLocked()
+                this.preferredMode = mode
+                if (!kompaktModeEnabled || !enabled) {
+                    listOfNotNull(onApplied)
+                } else {
+                    val newTarget = resolveTargetModeLocked()
+                    if (newTarget == previousTarget) {
+                        if (onApplied == null) {
+                            emptyList()
+                        } else if (canApplyNowLocked() && activeImmediateTaskId != 0L) {
+                            immediateCallbacks.add(onApplied)
+                            emptyList()
+                        } else {
+                            listOf(onApplied)
+                        }
+                    } else {
+                        _diagnosticsSummaryFlow.value = formatPendingDiagnostics(newTarget)
+                        if (canApplyNowLocked()) {
+                            scheduleImmediateLocked(onApplied)
+                        } else {
+                            listOfNotNull(onApplied)
+                        }
+                    }
+                }
+            }
+        }
+        invokeCallbacks(callbacksToInvoke)
+    }
+
+    suspend fun awaitPreferredMode(mode: MuditaDisplayMode) {
+        suspendCancellableCoroutine { continuation ->
+            val resumed = AtomicBoolean(false)
+            setPreferredMode(mode) {
+                if (resumed.compareAndSet(false, true) && continuation.isActive) {
+                    continuation.resume(Unit)
+                }
             }
         }
     }
 
     fun setImeVisible(visible: Boolean) {
-        synchronized(lock) {
+        val displaced = synchronized(lock) {
             if (isDestroyed || isImeVisible == visible) return
             val previousTarget = resolveTargetModeLocked()
             isImeVisible = visible
             val newTarget = resolveTargetModeLocked()
             if (newTarget != previousTarget && canApplyNowLocked()) {
                 scheduleImmediateLocked()
+            } else {
+                emptyList()
             }
         }
+        invokeCallbacks(displaced)
     }
 
     fun onDestroy() {
-        synchronized(lock) {
+        val cancelled = synchronized(lock) {
             isDestroyed = true
             isResumed = false
             cancelPendingAndAdvanceGenerationLocked()
         }
+        invokeCallbacks(cancelled)
     }
 
     private fun canApplyNowLocked(): Boolean =
@@ -455,26 +523,41 @@ internal class MuditaDisplayModeCoordinator(
             !windowFocusExplicitlyLost &&
             isScreenInteractiveProvider()
 
-    private fun shouldDropToImeMode(mode: MuditaDisplayMode): Boolean =
-        mode == MuditaDisplayMode.QUALITY || mode == MuditaDisplayMode.CLEAR
-
     private fun resolveTargetModeLocked(): MuditaDisplayMode =
-        if (isImeVisible && shouldDropToImeMode(preferredMode)) imeMode else preferredMode
+        if (isImeVisible && preferredMode.isSlowerThanSpeed) imeMode else preferredMode
 
-    private fun cancelPendingAndAdvanceGenerationLocked() {
+    private fun cancelPendingAndAdvanceGenerationLocked(): List<() -> Unit> {
         generation++
         immediateTask?.cancel()
         immediateTask = null
         delayedTask?.cancel()
         delayedTask = null
+        activeImmediateTaskId = 0L
+        if (immediateCallbacks.isEmpty()) {
+            return emptyList()
+        }
+        val drained = immediateCallbacks.toList()
+        immediateCallbacks.clear()
+        return drained
     }
 
-    private fun scheduleImmediateLocked() {
+    private fun scheduleImmediateLocked(onApplied: (() -> Unit)? = null): List<() -> Unit> {
         immediateTask?.cancel()
-        val expectedGen = generation
-        immediateTask = scheduler.schedule(0L) {
-            runApplyAction(expectedGen)
+        val displacedCallbacks = if (immediateCallbacks.isEmpty()) {
+            emptyList()
+        } else {
+            immediateCallbacks.toList().also { immediateCallbacks.clear() }
         }
+        if (onApplied != null) {
+            immediateCallbacks.add(onApplied)
+        }
+        val expectedGen = generation
+        val taskId = ++nextImmediateTaskId
+        activeImmediateTaskId = taskId
+        immediateTask = scheduler.schedule(0L) {
+            runApplyAction(expectedGen, immediateTaskId = taskId)
+        }
+        return displacedCallbacks
     }
 
     private fun scheduleDelayedLocked(delayMs: Long) {
@@ -485,19 +568,63 @@ internal class MuditaDisplayModeCoordinator(
         }
     }
 
-    private fun runApplyAction(expectedGen: Long) {
+    private fun drainImmediateCallbacksIfMatchingLocked(immediateTaskId: Long?): List<() -> Unit> {
+        if (immediateTaskId == null || activeImmediateTaskId != immediateTaskId) {
+            return emptyList()
+        }
+        activeImmediateTaskId = 0L
+        immediateTask = null
+        if (immediateCallbacks.isEmpty()) {
+            return emptyList()
+        }
+        val drained = immediateCallbacks.toList()
+        immediateCallbacks.clear()
+        return drained
+    }
+
+    private fun invokeCallbacks(callbacks: List<() -> Unit>) {
+        for (callback in callbacks) {
+            callback()
+        }
+    }
+
+    private fun runApplyAction(
+        expectedGen: Long,
+        immediateTaskId: Long? = null,
+    ) {
+        var earlyCallbacks: List<() -> Unit> = emptyList()
         val targetMode = synchronized(lock) {
             if (generation != expectedGen || !canApplyNowLocked()) {
-                return
+                earlyCallbacks = drainImmediateCallbacksIfMatchingLocked(immediateTaskId)
+                null
+            } else {
+                resolveTargetModeLocked()
             }
-            resolveTargetModeLocked()
         }
-        val result = transport.setDisplayMode(packageName, targetMode.modeValue, forceAttempt = true)
-        synchronized(lock) {
-            if (isDestroyed || !kompaktModeEnabled || !enabled || generation != expectedGen || resolveTargetModeLocked() != targetMode) return
-            formatResultDiagnostics(targetMode, result)?.let { summary ->
-                _diagnosticsSummaryFlow.value = summary
+        if (targetMode == null) {
+            invokeCallbacks(earlyCallbacks)
+            return
+        }
+        var result: MeinkApplyResult? = null
+        try {
+            result = transport.setDisplayMode(packageName, targetMode.modeValue, forceAttempt = true)
+        } finally {
+            val completionCallbacks = synchronized(lock) {
+                val callbacks = drainImmediateCallbacksIfMatchingLocked(immediateTaskId)
+                if (result != null &&
+                    !isDestroyed &&
+                    kompaktModeEnabled &&
+                    enabled &&
+                    generation == expectedGen &&
+                    resolveTargetModeLocked() == targetMode
+                ) {
+                    formatResultDiagnostics(targetMode, result)?.let { summary ->
+                        _diagnosticsSummaryFlow.value = summary
+                    }
+                }
+                callbacks
             }
+            invokeCallbacks(completionCallbacks)
         }
     }
 
@@ -593,8 +720,16 @@ class MuditaDisplayModeController internal constructor(
         coordinator.setEnabled(enabled)
     }
 
-    fun setPreferredMode(mode: MuditaDisplayMode) {
-        coordinator.setPreferredMode(mode)
+    @JvmOverloads
+    fun setPreferredMode(
+        mode: MuditaDisplayMode,
+        onApplied: (() -> Unit)? = null,
+    ) {
+        coordinator.setPreferredMode(mode, onApplied)
+    }
+
+    suspend fun awaitPreferredMode(mode: MuditaDisplayMode) {
+        coordinator.awaitPreferredMode(mode)
     }
 
     fun setImeVisible(visible: Boolean) {

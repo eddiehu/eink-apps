@@ -24,11 +24,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -71,6 +73,8 @@ import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DisplayCutoutInsets
+import com.epod.reader.engine.FootnoteDefinition
+import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.ui.AppRoute
@@ -89,6 +93,7 @@ import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
 
@@ -222,19 +227,75 @@ private fun ReaderAppShell(
     val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var wasOnConnectSource by remember { mutableStateOf(false) }
     var lastCommittedSeq by remember { mutableLongStateOf(state.connectSourceAuthCommitSeq) }
+    val desiredHasOverlay = hasActiveReaderOverlay(state)
+    val baseReadingMode = resolveReaderMuditaDisplayMode(
+        route = state.route,
+        appDisplayMode = state.muditaDisplayMode,
+        activeReadingTabKey = state.activeReadingTabKey,
+        readerDisplayModes = state.readerMuditaDisplayModes,
+        hasActiveReaderOverlay = false,
+    )
+    val effectivePreferredMode = resolveReaderMuditaDisplayMode(
+        route = state.route,
+        appDisplayMode = state.muditaDisplayMode,
+        activeReadingTabKey = state.activeReadingTabKey,
+        readerDisplayModes = state.readerMuditaDisplayModes,
+        hasActiveReaderOverlay = desiredHasOverlay,
+    )
+    val shouldGateReaderOverlay =
+        state.muditaKompaktMode && !state.nonEInkMode && state.route is AppRoute.Reader
+    val desiredOverlaySnapshot = ReaderOverlayRenderSnapshot(
+        showOverlay = state.showOverlay,
+        showFormattingSheet = state.showFormattingSheet,
+        confirmAction = state.confirmAction,
+        selectedLinkUrl = state.selectedLinkUrl,
+        activeFootnote = state.activeFootnote,
+        activeTableBlockIndex = state.activeTableBlockIndex,
+        activeImageAlt = state.activeImageAlt,
+        hasAnyOverlay = desiredHasOverlay,
+    )
+    val latestDesiredOverlaySnapshot by rememberUpdatedState(desiredOverlaySnapshot)
+    var renderedOverlay by remember { mutableStateOf(desiredOverlaySnapshot) }
+    val shouldDeferOverlayTransition =
+        shouldGateReaderOverlay &&
+            baseReadingMode.isSlowerThanSpeed &&
+            renderedOverlay.hasAnyOverlay != desiredOverlaySnapshot.hasAnyOverlay
+    val effectiveOverlaySnapshot = if (shouldDeferOverlayTransition) {
+        renderedOverlay
+    } else {
+        desiredOverlaySnapshot
+    }
+
+    SideEffect {
+        if (!shouldDeferOverlayTransition && renderedOverlay != desiredOverlaySnapshot) {
+            renderedOverlay = desiredOverlaySnapshot
+        }
+    }
 
     BindMuditaDisplayMode(
         controller = muditaDisplayModeController,
         nonEInkMode = state.nonEInkMode,
         isScreenInteractive = isScreenInteractive,
-        preferredMode = resolveReaderMuditaDisplayMode(
-            route = state.route,
-            appDisplayMode = state.muditaDisplayMode,
-            activeReadingTabKey = state.activeReadingTabKey,
-            readerDisplayModes = state.readerMuditaDisplayModes,
-        ),
+        preferredMode = effectivePreferredMode,
         kompaktModeEnabled = state.muditaKompaktMode,
     )
+
+    LaunchedEffect(
+        shouldGateReaderOverlay,
+        desiredHasOverlay,
+        baseReadingMode,
+        state.route,
+    ) {
+        if (shouldGateReaderOverlay &&
+            baseReadingMode.isSlowerThanSpeed &&
+            renderedOverlay.hasAnyOverlay != desiredHasOverlay
+        ) {
+            withTimeoutOrNull(READER_OVERLAY_DISPLAY_MODE_GATE_TIMEOUT_MS) {
+                muditaDisplayModeController.awaitPreferredMode(effectivePreferredMode)
+            }
+        }
+        renderedOverlay = latestDesiredOverlaySnapshot
+    }
 
     LaunchedEffect(state.route, state.connectSourceAuthCommitSeq) {
         val onConnectSource = state.route is AppRoute.ConnectSource
@@ -603,18 +664,18 @@ private fun ReaderAppShell(
                             isDownloading = state.isDownloadingDocument,
                             isLoading = state.isLoadingDocument,
                             loadError = state.documentLoadError,
-                            showOverlay = state.showOverlay,
-                            showFormattingSheet = state.showFormattingSheet,
-                            confirmAction = state.confirmAction,
-                            selectedLinkUrl = state.selectedLinkUrl,
-                            activeFootnote = state.activeFootnote,
+                            showOverlay = effectiveOverlaySnapshot.showOverlay,
+                            showFormattingSheet = effectiveOverlaySnapshot.showFormattingSheet,
+                            confirmAction = effectiveOverlaySnapshot.confirmAction,
+                            selectedLinkUrl = effectiveOverlaySnapshot.selectedLinkUrl,
+                            activeFootnote = effectiveOverlaySnapshot.activeFootnote,
                             activeFootnotePage = state.activeFootnotePage,
-                            activeTableBlockIndex = state.activeTableBlockIndex,
+                            activeTableBlockIndex = effectiveOverlaySnapshot.activeTableBlockIndex,
                             activeTableTitle = state.activeTableTitle,
                             activeTableColPage = state.activeTableColPage,
                             activeTableRowPage = state.activeTableRowPage,
                             activeTablePinFirstColumn = state.activeTablePinFirstColumn,
-                            activeImageAlt = state.activeImageAlt,
+                            activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
                             footnoteReturnAnchor = state.footnoteReturnAnchor,
                             readerJumpSeq = state.readerJumpSeq,
                             cutoutInsets = rawCutoutInsets,
@@ -844,12 +905,36 @@ private fun ReaderAppShell(
     }
 }
 
+private const val READER_OVERLAY_DISPLAY_MODE_GATE_TIMEOUT_MS = 50L
+
+private data class ReaderOverlayRenderSnapshot(
+    val showOverlay: Boolean = false,
+    val showFormattingSheet: Boolean = false,
+    val confirmAction: ConfirmAction = ConfirmAction.NONE,
+    val selectedLinkUrl: String? = null,
+    val activeFootnote: FootnoteDefinition? = null,
+    val activeTableBlockIndex: Int? = null,
+    val activeImageAlt: ImageAltText? = null,
+    val hasAnyOverlay: Boolean = false,
+)
+
 private data class RetainedReaderRouteSnapshot(
     val doc: ReaderDocumentEntity?,
     val parsedDocument: ParsedDocument?,
     val paginatedDocument: PaginatedDocument?,
     val currentPage: Int,
 )
+
+internal fun hasActiveReaderOverlay(state: ReaderUiState): Boolean =
+    state.route is AppRoute.Reader && (
+        state.showOverlay ||
+            state.showFormattingSheet ||
+            state.confirmAction != ConfirmAction.NONE ||
+            state.selectedLinkUrl != null ||
+            state.activeFootnoteId != null ||
+            state.activeTableBlockIndex != null ||
+            state.activeImageAlt != null
+        )
 
 internal fun isReaderSwipeBackEnabled(
     pushNavRoute: AppRoute,
@@ -873,7 +958,15 @@ internal fun resolveReaderMuditaDisplayMode(
     appDisplayMode: MuditaDisplayMode,
     activeReadingTabKey: HomeTabKey,
     readerDisplayModes: Map<HomeTabKey, MuditaDisplayMode>,
+    hasActiveReaderOverlay: Boolean = false,
 ): MuditaDisplayMode = when (route) {
-    is AppRoute.Reader -> readerDisplayModes[activeReadingTabKey] ?: MuditaDisplayMode.READER_DEFAULT
+    is AppRoute.Reader -> {
+        val baseMode = readerDisplayModes[activeReadingTabKey] ?: MuditaDisplayMode.READER_DEFAULT
+        if (hasActiveReaderOverlay && baseMode.isSlowerThanSpeed) {
+            MuditaDisplayMode.SPEED
+        } else {
+            baseMode
+        }
+    }
     else -> appDisplayMode
 }
