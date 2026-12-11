@@ -9,7 +9,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 | [`core-eink/`](./core-eink/) | `com.epod.eink` | Active | Shared composite Android library (E-Ink theme, primitives, glyphs, Settings/Dev Settings scaffolds, security, storage, monochrome artwork) |
 | [`podcasts/`](./podcasts/) | `com.epod.podcasts` | Active | Pocket Casts Up Next queue player with auto-downloads, Media3 background audio, and 3-tier chapters/show notes |
 | [`reader/`](./reader/) | `com.epod.reader` | Active | Multi-backend RSS, Read-Later & Books e-reader (Readwise, Feedbin v2, Google Reader API) with native `StaticLayout` pagination, EPUB support, and reading telemetry |
-| [`kompakt-utilities/`](./kompakt-utilities/) | `com.epod.utilities` | Active | Zero-dependency (~29 KB) Kompakt companion: Wi-Fi Sleep, long-press Back brightness bottom sheet (`1–255`), and 60s backlight timeout |
+| [`kompakt-utilities/`](./kompakt-utilities/) | `com.epod.utilities` | Active | Zero-dependency (~29 KB) Kompakt companion: Wi-Fi Sleep, Quick Brightness (`1–255` long-press Back sheet), and Screen Sleep (`60s–10m` lock overlay) |
 | [`music/`](./music/) | `com.epod.music` | Planned | Lightweight streaming music player placeholder |
 
 ## Shared E-Ink Principles

@@ -15,9 +15,9 @@ final class Prefs {
     private static final String KEY_BRIGHT_LOW = "bright_low";
     private static final String KEY_BRIGHT_HIGH = "bright_high";
     private static final String KEY_TIMEOUT_ENABLED = "backlight_timeout_enabled";
+    private static final String KEY_SCREEN_SLEEP_DELAY_SEC = "screen_sleep_delay_sec";
     private static final String KEY_TIMED_OUT_BY_US = "timed_out_by_us";
     private static final String KEY_SAVED_BRIGHTNESS = "saved_brightness";
-    private static final String KEY_WAKE_SHIELD_ENABLED = "wake_shield_enabled";
 
     private static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
@@ -99,6 +99,14 @@ final class Prefs {
         sp(c).edit().putBoolean(KEY_TIMEOUT_ENABLED, enabled).apply();
     }
 
+    static int getScreenSleepDelaySec(Context c) {
+        return sp(c).getInt(KEY_SCREEN_SLEEP_DELAY_SEC, 60);
+    }
+
+    static void setScreenSleepDelaySec(Context c, int sec) {
+        sp(c).edit().putInt(KEY_SCREEN_SLEEP_DELAY_SEC, sec).apply();
+    }
+
     static boolean wasTimedOutByUs(Context c) {
         return sp(c).getBoolean(KEY_TIMED_OUT_BY_US, false);
     }
@@ -113,13 +121,5 @@ final class Prefs {
 
     static void setSavedBrightness(Context c, int v) {
         sp(c).edit().putInt(KEY_SAVED_BRIGHTNESS, clampBrightness(v)).apply();
-    }
-
-    static boolean isWakeShieldEnabled(Context c) {
-        return sp(c).getBoolean(KEY_WAKE_SHIELD_ENABLED, true);
-    }
-
-    static void setWakeShieldEnabled(Context c, boolean enabled) {
-        sp(c).edit().putBoolean(KEY_WAKE_SHIELD_ENABLED, enabled).apply();
     }
 }

@@ -22,13 +22,13 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class UtilitiesAccessibilityService extends AccessibilityService {
     private static final String TAG = "UtilitiesA11y";
     private static final long LONG_PRESS_MS = 350L;
-    private static final long BACKLIGHT_TIMEOUT_MS = 60_000L;
 
     private static volatile UtilitiesAccessibilityService instance;
 
@@ -59,19 +59,16 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null && !pm.isInteractive()) return;
-        if (!BrightnessHelper.canWrite(this)) return;
 
         int offVal = Prefs.getBrightOff(this);
         int cur = BrightnessHelper.get(this);
-        if (cur > offVal) {
-            Prefs.setSavedBrightness(this, cur);
-            Prefs.setTimedOutByUs(this, true);
+        Prefs.setSavedBrightness(this, cur);
+        Prefs.setTimedOutByUs(this, true);
+        if (BrightnessHelper.canWrite(this) && cur > offVal) {
             BrightnessHelper.set(this, offVal);
-            if (Prefs.isWakeShieldEnabled(this)) {
-                installWakeShield();
-            }
-            Log.i(TAG, "Backlight timed out: " + cur + " -> " + offVal);
         }
+        installWakeShield();
+        Log.i(TAG, "Screen Sleep activated (brightness=" + cur + ", off=" + offVal + ")");
     };
 
     public static boolean isRunning() {
@@ -82,9 +79,6 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         UtilitiesAccessibilityService svc = instance;
         if (svc == null) return;
         svc.handler.post(() -> {
-            if (!Prefs.isWakeShieldEnabled(svc)) {
-                svc.removeWakeShield();
-            }
             if (Prefs.isBacklightTimeoutEnabled(svc)) {
                 svc.scheduleBacklightTimeout();
             } else {
@@ -145,17 +139,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
 
         if (Prefs.wasTimedOutByUs(this)) {
-            if (Prefs.isWakeShieldEnabled(this)) {
-                if (action == KeyEvent.ACTION_DOWN) {
-                    swallowingWakeKeyCode = keyCode;
-                    wakeBacklightFromTimeout();
-                    scheduleBacklightTimeout();
-                }
-                return true;
-            } else {
+            if (action == KeyEvent.ACTION_DOWN) {
+                swallowingWakeKeyCode = keyCode;
                 wakeBacklightFromTimeout();
                 scheduleBacklightTimeout();
             }
+            return true;
         }
 
         scheduleBacklightTimeout();
@@ -200,12 +189,14 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         removeWakeShield();
         if (!Prefs.wasTimedOutByUs(this)) return;
         Prefs.setTimedOutByUs(this, false);
-        int offVal = Prefs.getBrightOff(this);
-        int cur = BrightnessHelper.get(this);
-        if (cur <= offVal) {
+        if (BrightnessHelper.canWrite(this)) {
             int saved = Prefs.getSavedBrightness(this);
-            BrightnessHelper.set(this, saved);
-            Log.i(TAG, "Restored backlight on interaction: " + saved);
+            int offVal = Prefs.getBrightOff(this);
+            int cur = BrightnessHelper.get(this);
+            if (saved > offVal && cur <= offVal) {
+                BrightnessHelper.set(this, saved);
+                Log.i(TAG, "Restored backlight on interaction: " + saved);
+            }
         }
     }
 
@@ -214,7 +205,8 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         if (!Prefs.isBacklightTimeoutEnabled(this)) return;
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null && !pm.isInteractive()) return;
-        handler.postDelayed(backlightTimeoutRunnable, BACKLIGHT_TIMEOUT_MS);
+        long delayMs = Prefs.getScreenSleepDelaySec(this) * 1000L;
+        handler.postDelayed(backlightTimeoutRunnable, delayMs);
     }
 
     private void cancelBacklightTimeout() {
@@ -223,7 +215,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
     private void installWakeShield() {
         if (windowManager == null || wakeShieldView != null) return;
-        View shield = new View(this);
+        FrameLayout shield = new FrameLayout(this);
         shield.setBackgroundColor(Color.TRANSPARENT);
         shield.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -232,6 +224,40 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
             }
             return true;
         });
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.HORIZONTAL);
+        sheet.setGravity(Gravity.CENTER);
+        sheet.setPadding(dp(16), dp(14), dp(16), dp(18));
+
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(Color.WHITE);
+        sheetBg.setStroke(dp(2), Color.BLACK);
+        float r = dp(14);
+        sheetBg.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
+        sheet.setBackground(sheetBg);
+
+        ImageView lockIcon = new ImageView(this);
+        lockIcon.setImageResource(R.drawable.ic_lock);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.rightMargin = dp(8);
+        sheet.addView(lockIcon, iconLp);
+
+        TextView label = new TextView(this);
+        label.setText("Tap to dismiss");
+        label.setTextColor(Color.BLACK);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        sheet.addView(label);
+
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        sheetLp.gravity = Gravity.BOTTOM;
+        sheetLp.setMargins(-dp(2), 0, -dp(2), -dp(2));
+        shield.addView(sheet, sheetLp);
+
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -262,12 +288,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         View v = new View(this);
         v.setOnTouchListener((view, event) -> {
             if (event.getAction() == MotionEvent.ACTION_OUTSIDE || event.getAction() == MotionEvent.ACTION_DOWN) {
-                if (Prefs.wasTimedOutByUs(this)) {
-                    if (!Prefs.isWakeShieldEnabled(this)) {
-                        wakeBacklightFromTimeout();
-                        scheduleBacklightTimeout();
-                    }
-                } else {
+                if (!Prefs.wasTimedOutByUs(this)) {
                     scheduleBacklightTimeout();
                 }
             }

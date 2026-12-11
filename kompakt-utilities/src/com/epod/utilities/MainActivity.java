@@ -26,13 +26,14 @@ import android.widget.TextView;
 
 public class MainActivity extends Activity {
     private static final int[] DELAYS = {0, 15, 30, 60};
+    private static final int[] SLEEP_DELAYS = {60, 120, 300, 600};
 
     private TextView statusView;
     private TextView wifiToggleBtn;
     private TextView delayBtn;
     private TextView chargingBtn;
-    private TextView timeoutBtn;
-    private TextView wakeShieldBtn;
+    private TextView screenSleepBtn;
+    private TextView screenSleepDelayBtn;
     private EditText offInput;
     private EditText lowInput;
     private EditText highInput;
@@ -97,23 +98,7 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         root.addView(permA11yBtn, btnParams(dp(12)));
 
-        root.addView(makeSectionHeader("Brightness"));
-
-        timeoutBtn = makeButton(14, 11);
-        timeoutBtn.setOnClickListener(v -> {
-            Prefs.setBacklightTimeoutEnabled(this, !Prefs.isBacklightTimeoutEnabled(this));
-            UtilitiesAccessibilityService.onSettingsChanged(this);
-            refresh();
-        });
-        root.addView(timeoutBtn, btnParams(dp(8)));
-
-        wakeShieldBtn = makeButton(14, 11);
-        wakeShieldBtn.setOnClickListener(v -> {
-            Prefs.setWakeShieldEnabled(this, !Prefs.isWakeShieldEnabled(this));
-            UtilitiesAccessibilityService.onSettingsChanged(this);
-            refresh();
-        });
-        root.addView(wakeShieldBtn, btnParams(dp(12)));
+        root.addView(makeSectionHeader("Quick Brightness"));
 
         LinearLayout presetsRow = new LinearLayout(this);
         presetsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -134,6 +119,32 @@ public class MainActivity extends Activity {
         rangeHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         rangeHint.setPadding(0, 0, 0, dp(10));
         root.addView(rangeHint);
+
+        root.addView(makeSectionHeader("Screen Sleep"));
+
+        screenSleepBtn = makeButton(14, 11);
+        screenSleepBtn.setOnClickListener(v -> {
+            Prefs.setBacklightTimeoutEnabled(this, !Prefs.isBacklightTimeoutEnabled(this));
+            UtilitiesAccessibilityService.onSettingsChanged(this);
+            refresh();
+        });
+        root.addView(screenSleepBtn, btnParams(dp(8)));
+
+        screenSleepDelayBtn = makeButton(14, 11);
+        screenSleepDelayBtn.setOnClickListener(v -> {
+            int cur = Prefs.getScreenSleepDelaySec(this);
+            int next = SLEEP_DELAYS[0];
+            for (int i = 0; i < SLEEP_DELAYS.length; i++) {
+                if (SLEEP_DELAYS[i] == cur) {
+                    next = SLEEP_DELAYS[(i + 1) % SLEEP_DELAYS.length];
+                    break;
+                }
+            }
+            Prefs.setScreenSleepDelaySec(this, next);
+            UtilitiesAccessibilityService.onSettingsChanged(this);
+            refresh();
+        });
+        root.addView(screenSleepDelayBtn, btnParams(dp(12)));
 
         root.addView(makeSectionHeader("Wi-Fi Sleep"));
 
@@ -310,8 +321,8 @@ public class MainActivity extends Activity {
         boolean wifiEnabled = Prefs.isEnabled(this);
         int delay = Prefs.getDelaySec(this);
         boolean keepCharging = Prefs.isKeepOnCharging(this);
-        boolean timeoutEnabled = Prefs.isBacklightTimeoutEnabled(this);
-        boolean wakeShieldEnabled = Prefs.isWakeShieldEnabled(this);
+        boolean screenSleepEnabled = Prefs.isBacklightTimeoutEnabled(this);
+        int sleepDelay = Prefs.getScreenSleepDelaySec(this);
 
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         boolean wifiOn = wm != null && wm.isWifiEnabled();
@@ -328,17 +339,18 @@ public class MainActivity extends Activity {
         permA11yBtn.setVisibility(a11yOn ? View.GONE : View.VISIBLE);
         permA11yBtn.setText("Enable Utilities Accessibility Service");
 
-        styleToggle(timeoutBtn, timeoutEnabled,
-                "60s Backlight Timeout: ON",
-                "60s Backlight Timeout: OFF");
-
-        styleToggle(wakeShieldBtn, wakeShieldEnabled,
-                "First tap wakes light only: ON",
-                "First tap wakes light only: OFF");
-
         if (!offInput.hasFocus()) offInput.setText(String.valueOf(Prefs.getBrightOff(this)));
         if (!lowInput.hasFocus()) lowInput.setText(String.valueOf(Prefs.getBrightLow(this)));
         if (!highInput.hasFocus()) highInput.setText(String.valueOf(Prefs.getBrightHigh(this)));
+
+        styleToggle(screenSleepBtn, screenSleepEnabled,
+                "Screen Sleep: ON",
+                "Screen Sleep: OFF");
+
+        String sleepDelayLabel = (sleepDelay > 60 && sleepDelay % 60 == 0)
+                ? (sleepDelay / 60) + "m"
+                : sleepDelay + "s";
+        screenSleepDelayBtn.setText("Screen sleep delay: " + sleepDelayLabel);
 
         styleToggle(wifiToggleBtn, wifiEnabled,
                 "Wi-Fi Sleep: ACTIVE",
