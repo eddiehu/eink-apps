@@ -1746,12 +1746,27 @@ class ReaderViewModel(
             }
             is FeedToLaterPlan.SaveExternalUrl -> {
                 val alreadySessionSeen = currentDoc.id in feedSeenController.sessionSeenIdsFlow.value
-                if (!currentDoc.isSeen && !alreadySessionSeen) {
-                    val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
-                    _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
+                val markedSessionSeen = if (!currentDoc.isSeen && !alreadySessionSeen) {
+                    feedSeenController.markSingleArticleSeen(currentDoc.id)
+                } else {
+                    null
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        sessionSeenIds = markedSessionSeen ?: cur.sessionSeenIds,
+                        feedUnseenArticles = cur.feedUnseenArticles.map { item ->
+                            if (item.id == currentDoc.id) item.copy(isSavedToLater = true) else item
+                        },
+                        feedSeenArticles = cur.feedSeenArticles.map { item ->
+                            if (item.id == currentDoc.id) item.copy(isSavedToLater = true) else item
+                        },
+                    )
                 }
                 showHomeToast("Saved")
                 (appScope ?: viewModelScope).launch {
+                    withContext(ioDispatcher) {
+                        documentDao.updateSavedToLater(currentDoc.id, true)
+                    }
                     syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
                 }
             }

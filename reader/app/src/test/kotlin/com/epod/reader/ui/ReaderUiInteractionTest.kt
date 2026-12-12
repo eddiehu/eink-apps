@@ -2195,4 +2195,41 @@ class ReaderUiInteractionTest {
         assertTrue(composeRule.onAllNodesWithText("Clear").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Quality").fetchSemanticsNodes().isEmpty())
     }
+
+    @Test
+    fun `ReaderTopOverlayBar toggles feed Save bookmark between Save and Saved and remains clickable`() {
+        var isSaved by mutableStateOf(false)
+        var saveClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ReaderTopOverlayBar(
+                    doc = ReaderDocumentEntity(
+                        id = "feed_saved_toggle",
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.FEED,
+                        title = "Feed Story",
+                        sourceUrl = "https://example.com/feed-story",
+                        isSavedToLater = isSaved,
+                    ),
+                    hasToc = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    onBack = {},
+                    onSaveFeedToLater = { saveClicks++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Save").assertIsDisplayed().performClick()
+        assertEquals(1, saveClicks)
+        composeRule.onNodeWithContentDescription("Saved").assertDoesNotExist()
+
+        isSaved = true
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Save").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Saved").assertIsDisplayed().performClick()
+        assertEquals(2, saveClicks)
+    }
 }

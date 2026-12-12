@@ -504,6 +504,7 @@ internal class CatalogReconciler(
             feedId = remote.feedId ?: local?.feedId,
             feedHomeUrl = remote.feedHomeUrl ?: local?.feedHomeUrl,
             sourceIconUrl = remote.sourceIconUrl ?: local?.sourceIconUrl,
+            isSavedToLater = local?.isSavedToLater ?: false,
         )
     }
 

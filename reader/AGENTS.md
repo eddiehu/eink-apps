@@ -11,7 +11,7 @@
 
 - **Sync/Auth**:
   - Home;DefaultAccountStore+DefaultBackendRegistry+StrictTransportGuardInterceptor(HTTPS/LAN).Locks:tabSync->tabFlush->outboxDb,feedPrefetchMutex(!tabSyncMutex),mutexFor->outboxDb,googleProbe->sem(4)->diskWrite;64DL.
-  - Room v9(seenAtMs,sync_outbox,isFullTextFetched),tx/dedupe;ARCHIVE/SET_BOOK drop prog;UPDATE_PROGRESS `createdAtMs` guard,no-op skip,`OutboxFlushScheduler`(4102).
+  - Room v10(seenAtMs,sync_outbox,isFullTextFetched,isSavedToLater),tx/dedupe;ARCHIVE/SET_BOOK drop prog;UPDATE_PROGRESS `createdAtMs` guard,no-op,`OutboxFlushScheduler`(4102).
   - TabSyncState(needsReauth,tab_sync_state/<TAB>.json,Frame1 can_load_more):boot feed30d(10k/20p r=o+stream)/arch200;24h Later/Books,delta(+FG/!trunc),+100p;DL Later/Books/covers,Range EPUB;RSS(1k/800+300/200 Q80 WiFi .sm.*,3d seen),25/7d Arch/Books/RW;4h FeedSyncScheduler/FeedSyncJobService(8m,awaitFeedPrefetch);ensureIntegrity;FG reconnect.
   - Favicons(ARTICLE):src->s2(30d)->mono;IcoDecoder+Transcoder(<=512px/256KB,<=64px);Cache(1MB/1k,24h .fail,epoch,40).
 

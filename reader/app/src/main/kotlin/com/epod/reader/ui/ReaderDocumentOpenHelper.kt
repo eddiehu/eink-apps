@@ -1563,7 +1563,10 @@ internal class ReaderDocumentOpenHelper(
                     if (cur.activeDoc?.id != doc.id) {
                         cur.copy(sessionSeenIds = sessionSeen)
                     } else {
-                        val updatedDoc = if (!doc.isSeen) doc.copy(isSeen = true) else doc
+                        val updatedDoc = cur.activeDoc.copy(
+                            isSeen = true,
+                            isSavedToLater = true,
+                        )
                         cur.clearReaderOverlays().copy(
                             activeDoc = updatedDoc,
                             sessionSeenIds = sessionSeen,
@@ -1573,6 +1576,9 @@ internal class ReaderDocumentOpenHelper(
                 sessionController.notifyReaderVisibilityChanged(uiState.value)
                 showReaderToast("Saved")
                 (appScope ?: scope).launch {
+                    withContext(ioDispatcher) {
+                        documentDao.updateSavedToLater(doc.id, true)
+                    }
                     syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
                 }
             }
@@ -1884,7 +1890,11 @@ internal class ReaderDocumentOpenHelper(
                 currentActive.id == loaded.id &&
                 currentActive.location == DocumentLocations.LATER &&
                 loaded.isFeed -> {
-                loaded.copy(location = DocumentLocations.LATER, isSeen = true)
+                loaded.copy(
+                    location = DocumentLocations.LATER,
+                    isSeen = true,
+                    isSavedToLater = currentActive.isSavedToLater || loaded.isSavedToLater,
+                )
             }
             currentActive != null &&
                 currentActive.id == loaded.id &&
@@ -1895,6 +1905,12 @@ internal class ReaderDocumentOpenHelper(
                     shelf = currentActive.shelf ?: "currently_reading",
                     readingProgress = currentActive.readingProgress,
                 )
+            }
+            currentActive != null &&
+                currentActive.id == loaded.id &&
+                currentActive.isSavedToLater &&
+                !loaded.isSavedToLater -> {
+                loaded.copy(isSavedToLater = true)
             }
             else -> loaded
         }

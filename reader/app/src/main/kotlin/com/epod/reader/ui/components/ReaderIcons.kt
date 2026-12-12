@@ -182,10 +182,11 @@ fun TocListGlyph(
 fun BookmarkGlyph(
     color: Color,
     modifier: Modifier = Modifier,
+    filled: Boolean = false,
 ) {
     Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
         val stroke = (size.minDimension * 0.115f).coerceAtLeast(1.3.dp.toPx())
-        val inset = stroke * 0.65f
+        val inset = if (filled) size.minDimension * 0.06f else stroke * 0.65f
         val left = (size.width * 0.22f).coerceAtLeast(inset)
         val right = (size.width * 0.78f).coerceAtMost(size.width - inset)
         val top = inset + size.height * 0.02f
@@ -201,11 +202,15 @@ fun BookmarkGlyph(
             lineTo(left, bottom)
             close()
         }
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
+        if (filled) {
+            drawPath(path = path, color = color)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
     }
 }
 

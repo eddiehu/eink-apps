@@ -2856,4 +2856,107 @@ class CatalogReconcilerAndOutboxTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun feedReconciliation_preservesIsSavedToLaterAcrossRoutineAndAuthoritativeSync() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("feed_saved_reconcile_test").toFile()
+        try {
+            val now = 1_760_000_000_000L
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val savedFeed = ReaderDocumentEntity(
+                id = "feed_saved_1",
+                tabSlot = TabSlot.FEED.name,
+                accountId = acc.id.value,
+                remoteId = "feed_saved_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Saved Feed Article",
+                sourceUrl = "https://example.com/saved-feed",
+                isSeen = true,
+                seenAtMs = now - 5_000L,
+                isSavedToLater = true,
+                feedPublishedAtMs = now - 10_000L,
+                addedAtMs = now - 10_000L,
+                remoteUpdatedAtMs = now - 10_000L,
+                sortTimestampMs = now - 10_000L,
+            )
+            val unsavedFeed = ReaderDocumentEntity(
+                id = "feed_unsaved_2",
+                tabSlot = TabSlot.FEED.name,
+                accountId = acc.id.value,
+                remoteId = "feed_unsaved_2",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Unsaved Feed Article",
+                sourceUrl = "https://example.com/unsaved-feed",
+                isSeen = false,
+                isSavedToLater = false,
+                feedPublishedAtMs = now - 8_000L,
+                addedAtMs = now - 8_000L,
+                remoteUpdatedAtMs = now - 8_000L,
+                sortTimestampMs = now - 8_000L,
+            )
+            val docDao = InMemoryReaderDocumentDao(listOf(savedFeed, unsavedFeed))
+            val feedBackend = FakeFeedBackend(
+                feedDocs = listOf(
+                    testNormalizedDocument(
+                        remoteId = "feed_saved_1",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Saved Feed Article (Updated)",
+                        sourceUrl = "https://example.com/saved-feed",
+                        isSeen = true,
+                        publishedAtMs = now - 10_000L,
+                        remoteUpdatedAtMs = now,
+                    ),
+                    testNormalizedDocument(
+                        remoteId = "feed_unsaved_2",
+                        tabSlot = TabSlot.FEED,
+                        location = NormalizedArticleLocation.FEED,
+                        title = "Unsaved Feed Article",
+                        sourceUrl = "https://example.com/unsaved-feed",
+                        isSeen = false,
+                        publishedAtMs = now - 8_000L,
+                        remoteUpdatedAtMs = now,
+                    ),
+                ),
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                feedBackend = feedBackend,
+                nowMs = { now },
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true))
+            val afterFull = docDao.getById("feed_saved_1")!!
+            assertEquals("Saved Feed Article (Updated)", afterFull.title)
+            assertTrue(afterFull.isSavedToLater)
+            assertFalse(docDao.getById("feed_unsaved_2")!!.isSavedToLater)
+
+            // Authoritative unread/starred sync updating other fields on existing feed rows also preserves isSavedToLater
+            val reconciler = CatalogReconciler(harness.downloadManager) { now + 5_000L }
+            reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = harness.outboxDao,
+                tabSlot = TabSlot.FEED,
+                account = acc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = emptyList(),
+                    authoritativeLocations = emptySet(),
+                    authoritativeUnreadRemoteIds = setOf("feed_unsaved_2"),
+                    authoritativeStarredRemoteIds = setOf("feed_saved_1"),
+                ),
+                feedCutoffMs = 0L,
+            )
+            val afterAuth = docDao.getById("feed_saved_1")!!
+            assertTrue(afterAuth.isFavorite)
+            assertTrue(afterAuth.isSavedToLater)
+            assertFalse(docDao.getById("feed_unsaved_2")!!.isSavedToLater)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

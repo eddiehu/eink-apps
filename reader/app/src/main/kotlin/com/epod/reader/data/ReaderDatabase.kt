@@ -136,6 +136,7 @@ data class ReaderDocumentEntity(
     val feedId: String? = null,
     val feedHomeUrl: String? = null,
     val sourceIconUrl: String? = null,
+    val isSavedToLater: Boolean = false,
 ) {
     val resolvedTabSlot: TabSlot
         get() = TabSlot.entries.firstOrNull { it.name == tabSlot } ?: TabSlot.LATER
@@ -585,6 +586,9 @@ interface ReaderDocumentDao {
     @Query("UPDATE reader_documents SET isFavorite = :isFavorite, tagsJson = :tagsJson WHERE id = :id")
     suspend fun updateFavoriteState(id: String, isFavorite: Boolean, tagsJson: String)
 
+    @Query("UPDATE reader_documents SET isSavedToLater = :isSavedToLater WHERE id = :id")
+    suspend fun updateSavedToLater(id: String, isSavedToLater: Boolean)
+
     @Query(
         """
         UPDATE reader_documents
@@ -792,7 +796,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -936,6 +940,12 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reader_documents ADD COLUMN isSavedToLater INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -951,6 +961,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_6_7,
                     MIGRATION_7_8,
                     MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

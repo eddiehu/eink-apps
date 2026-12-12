@@ -556,14 +556,16 @@ internal fun ReaderTopOverlayBar(
                     )
                 }
                 if (isFeedDoc) {
+                    val isSavedToLater = doc?.isSavedToLater == true
                     EInkIconButton(
-                        contentDescription = "Save",
+                        contentDescription = if (isSavedToLater) "Saved" else "Save",
                         onClick = onSaveFeedToLater,
                         buttonSize = buttonSize,
                         modifier = Modifier.size(buttonSize),
                     ) { fgColor ->
                         BookmarkGlyph(
-                            color = fgColor,
+                            filled = isSavedToLater,
+                            color = if (isSavedToLater) colors.accent else fgColor,
                             modifier = Modifier.size(16.dp),
                         )
                     }

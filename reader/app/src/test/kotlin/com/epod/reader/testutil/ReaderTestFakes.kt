@@ -983,6 +983,15 @@ open class InMemoryReaderDocumentDao(
         }
     }
 
+    override suspend fun updateSavedToLater(id: String, isSavedToLater: Boolean) {
+        state.update { current ->
+            val cur = current[id] ?: return@update current
+            val next = LinkedHashMap(current)
+            next[id] = cur.copy(isSavedToLater = isSavedToLater)
+            next
+        }
+    }
+
     override suspend fun updateBookSeriesMetadata(
         id: String,
         seriesName: String,

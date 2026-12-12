@@ -152,6 +152,8 @@ class SaveToLaterFlowTest {
             assertFalse(state.showOverlay)
             assertEquals(DocumentLocations.FEED, state.activeDoc?.location)
             assertEquals(TabSlot.FEED.name, state.activeDoc?.tabSlot)
+            assertFalse(state.activeDoc?.isSavedToLater == true)
+            assertFalse(docDao.getById(feedDocId)!!.isSavedToLater)
             assertTrue(harness.outboxDao.getAllOrdered().isEmpty())
 
             // Unconfigured Later toast via Link Action Sheet
@@ -305,9 +307,18 @@ class SaveToLaterFlowTest {
             assertEquals(TabSlot.FEED.name, activeAfterSave.tabSlot)
             assertEquals(DocumentLocations.FEED, activeAfterSave.location)
             assertTrue(activeAfterSave.isSeen)
+            assertTrue(activeAfterSave.isSavedToLater)
+            assertTrue(docDao.getById(feedDocId)!!.isSavedToLater)
             assertEquals(listOf("rss_1" to true), feedBackend.bulkSetSeenCalls.map { it.first.single() to it.second })
             assertEquals(listOf("https://news.example.com/story-1"), laterBackend.savedUrls)
             assertTrue(laterBackend.movedToLaterCalls.isEmpty())
+
+            // Closing Reader and reopening from DB preserves isSavedToLater == true
+            vm.closeReaderToHome()
+            advanceUntilIdle()
+            vm.openDocument(docDao.getById(feedDocId)!!)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.activeDoc!!.isSavedToLater)
 
             val savedLocalId = buildLocalDocId(readwiseAcc, "rw_saved_1")
             val reconciledLater = docDao.getById(savedLocalId)!!
@@ -666,24 +677,35 @@ class SaveToLaterFlowTest {
             runCurrent()
             assertEquals("Saved", crossVm.uiState.value.homeToastMessage)
             assertTrue(grUnseen.id in crossVm.uiState.value.sessionSeenIds)
+            assertTrue(crossVm.uiState.value.feedUnseenArticles.first { it.id == grUnseen.id }.isSavedToLater)
             advanceUntilIdle()
+            assertTrue(crossHarness.documentDao.getById(grUnseen.id)!!.isSavedToLater)
             assertTrue("https://example.com/unseen" in crossLaterBackend.savedUrls)
             assertTrue(crossFeedBackend.bulkSetSeenCalls.any { it.second && "gr_u1" in it.first })
+
+            // Opening the article saved from Home shows isSavedToLater == true in Reader
+            crossVm.openDocument(crossHarness.documentDao.getById(grUnseen.id)!!)
+            advanceUntilIdle()
+            assertTrue(crossVm.uiState.value.activeDoc!!.isSavedToLater)
+            crossVm.closeReaderToHome()
+            advanceUntilIdle()
 
             crossFeedBackend.bulkSetSeenCalls.clear()
             crossVm.saveFeedArticleToLater(grSeen)
             advanceUntilIdle()
+            assertTrue(crossHarness.documentDao.getById(grSeen.id)!!.isSavedToLater)
             assertFalse("Already-seen item must not enter sessionSeenIds", grSeen.id in crossVm.uiState.value.sessionSeenIds)
             assertTrue(crossFeedBackend.bulkSetSeenCalls.isEmpty())
             assertTrue("https://example.com/seen" in crossLaterBackend.savedUrls)
 
-            // Invalid/blank URL shows toast and does not queue
+            // Invalid/blank URL shows toast and does not queue or mark isSavedToLater
             val savedBeforeBad = crossLaterBackend.savedUrls.size
             crossVm.saveFeedArticleToLater(grInvalidUrl)
             runCurrent()
             assertEquals("No article URL available to save.", crossVm.uiState.value.homeToastMessage)
             advanceUntilIdle()
             assertEquals(savedBeforeBad, crossLaterBackend.savedUrls.size)
+            assertFalse(crossHarness.documentDao.getById(grInvalidUrl.id)!!.isSavedToLater)
 
             // 3. Unconfigured Later tab shows UNCONFIGURED_LATER_TOAST without mutation
             crossHarness.accountStore.unbindTab(TabSlot.LATER)
@@ -694,6 +716,7 @@ class SaveToLaterFlowTest {
             assertEquals(ReaderViewModel.UNCONFIGURED_LATER_TOAST, crossVm.uiState.value.homeToastMessage)
             advanceUntilIdle()
             assertEquals(feedCountBeforeUnconfigured, crossFeedBackend.bulkSetSeenCalls.size)
+            assertFalse(crossHarness.documentDao.getById(grInvalidUrl.id)!!.isSavedToLater)
 
             // 4. supportsSaveUrl = false shows provider unsupported toast without mutation
             val noSaveUrlProvider = FakeBackendProvider(
@@ -725,6 +748,7 @@ class SaveToLaterFlowTest {
             assertEquals("Readwise does not support saving URLs.", noSaveVm.uiState.value.homeToastMessage)
             advanceUntilIdle()
             assertFalse(noSaveHarness.documentDao.getById(grUnseen.id)!!.isSeen)
+            assertFalse(noSaveHarness.documentDao.getById(grUnseen.id)!!.isSavedToLater)
         } finally {
             tempDir.deleteRecursively()
         }
