@@ -148,29 +148,16 @@ public class MainActivity extends Activity {
         int ftFg = ftRunning ? Color.WHITE : Color.BLACK;
         fileTransferTile.title.setTextColor(ftFg);
         fileTransferTile.subtitle.setTextColor(ftFg);
-        fileTransferTile.subtitle.setText(ftRunning ? "ACTIVE" : "Stopped");
+        fileTransferTile.subtitle.setText(ftRunning ? "ON" : "OFF");
         if (ftRunning) {
             fileTransferTile.icon.setColorFilter(Color.WHITE);
         } else {
             fileTransferTile.icon.clearColorFilter();
         }
 
-        int off = Prefs.getBrightOff(this);
-        int low = Prefs.getBrightLow(this);
-        int high = Prefs.getBrightHigh(this);
-        quickBrightnessTile.subtitle.setText(off + " · " + low + " · " + high);
-
-        boolean screenSleepEnabled = Prefs.isBacklightTimeoutEnabled(this);
-        int sleepDelay = Prefs.getScreenSleepDelaySec(this);
-        screenSleepTile.subtitle.setText(screenSleepEnabled
-                ? ("ON · " + UiKit.formatSleepDelay(sleepDelay))
-                : "OFF");
-
-        boolean wifiEnabled = Prefs.isEnabled(this);
-        int delay = Prefs.getDelaySec(this);
-        wifiSleepTile.subtitle.setText(wifiEnabled
-                ? ("ON · " + (delay == 0 ? "Now" : delay + "s"))
-                : "PAUSED");
+        quickBrightnessTile.subtitle.setText(Prefs.isQuickBrightnessEnabled(this) ? "ON" : "OFF");
+        screenSleepTile.subtitle.setText(Prefs.isBacklightTimeoutEnabled(this) ? "ON" : "OFF");
+        wifiSleepTile.subtitle.setText(Prefs.isEnabled(this) ? "ON" : "OFF");
     }
 
     private static final class SquareTileLayout extends LinearLayout {

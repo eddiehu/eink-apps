@@ -25,6 +25,7 @@ public class QuickBrightnessActivity extends Activity {
     private TextView statusView;
     private TextView permWriteBtn;
     private TextView permA11yBtn;
+    private TextView quickBrightnessBtn;
     private EditText offInput;
     private EditText lowInput;
     private EditText highInput;
@@ -79,6 +80,14 @@ public class QuickBrightnessActivity extends Activity {
 
         permA11yBtn = UiKit.makeA11ySettingsButton(this);
         root.addView(permA11yBtn, UiKit.btnParams(this, 12));
+
+        quickBrightnessBtn = UiKit.makeButton(this, 14, 11);
+        quickBrightnessBtn.setOnClickListener(v -> {
+            Prefs.setQuickBrightnessEnabled(this, !Prefs.isQuickBrightnessEnabled(this));
+            UtilitiesAccessibilityService.onSettingsChanged(this);
+            refresh();
+        });
+        root.addView(quickBrightnessBtn, UiKit.btnParams(this, 12));
 
         LinearLayout presetsRow = new LinearLayout(this);
         presetsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -187,6 +196,9 @@ public class QuickBrightnessActivity extends Activity {
         statusView.setText("Current brightness: " + curBright + "/255");
 
         UiKit.refreshPermissionButtons(this, permWriteBtn, permA11yBtn);
+        UiKit.styleToggle(quickBrightnessBtn, Prefs.isQuickBrightnessEnabled(this),
+                "Quick Brightness: ON",
+                "Quick Brightness: OFF");
 
         if (!offInput.hasFocus()) offInput.setText(String.valueOf(Prefs.getBrightOff(this)));
         if (!lowInput.hasFocus()) lowInput.setText(String.valueOf(Prefs.getBrightLow(this)));

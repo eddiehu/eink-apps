@@ -11,6 +11,7 @@ final class Prefs {
     private static final String KEY_TURNED_OFF_BY_US = "turned_off_by_us";
     private static final String KEY_LAST_EVENT = "last_event";
 
+    private static final String KEY_QUICK_BRIGHTNESS_ENABLED = "quick_brightness_enabled";
     private static final String KEY_BRIGHT_OFF = "bright_off";
     private static final String KEY_BRIGHT_LOW = "bright_low";
     private static final String KEY_BRIGHT_HIGH = "bright_high";
@@ -71,6 +72,14 @@ final class Prefs {
 
     static void setLastEvent(Context c, String msg) {
         sp(c).edit().putString(KEY_LAST_EVENT, msg).apply();
+    }
+
+    static boolean isQuickBrightnessEnabled(Context c) {
+        return sp(c).getBoolean(KEY_QUICK_BRIGHTNESS_ENABLED, true);
+    }
+
+    static void setQuickBrightnessEnabled(Context c, boolean enabled) {
+        sp(c).edit().putBoolean(KEY_QUICK_BRIGHTNESS_ENABLED, enabled).apply();
     }
 
     static int clampBrightness(int v) {

@@ -45,7 +45,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private BroadcastReceiver screenReceiver;
 
     private final Runnable backLongPressRunnable = () -> {
-        if (backDown) {
+        if (backDown && Prefs.isQuickBrightnessEnabled(this)) {
             backLongPressed = true;
             toggleBrightnessPopup();
         }
@@ -79,6 +79,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         UtilitiesAccessibilityService svc = instance;
         if (svc == null) return;
         svc.handler.post(() -> {
+            if (!Prefs.isQuickBrightnessEnabled(svc)) {
+                svc.handler.removeCallbacks(svc.backLongPressRunnable);
+                svc.backDown = false;
+                svc.backLongPressed = false;
+                svc.dismissPopup();
+            }
             if (Prefs.isBacklightTimeoutEnabled(svc)) {
                 svc.scheduleBacklightTimeout();
             } else {
@@ -150,6 +156,16 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         scheduleBacklightTimeout();
 
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (!Prefs.isQuickBrightnessEnabled(this)) {
+                if (popupView != null) {
+                    if (action == KeyEvent.ACTION_UP) {
+                        dismissPopup();
+                    }
+                    return true;
+                }
+                return false;
+            }
+
             if (action == KeyEvent.ACTION_UP && backLongPressed) {
                 handler.removeCallbacks(backLongPressRunnable);
                 backDown = false;
