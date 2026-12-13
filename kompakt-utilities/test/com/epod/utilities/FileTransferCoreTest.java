@@ -1,5 +1,6 @@
 package com.epod.utilities;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -8,14 +9,18 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * Pure Java 11 zero-dependency unit test suite for FileTransferServer and QrEncoder.
@@ -28,6 +33,7 @@ public final class FileTransferCoreTest {
         testPathTraversalAndSymlinkEscape();
         testAuthAndRateLimiting();
         testUploadDownloadRangeMkdirDeleteList();
+        testDownloadZipAndSpaFeatures();
         testTextDropAndSizeLimit();
         testQrEncoder();
         System.out.println("ALL " + passed + " TESTS PASSED");
@@ -143,6 +149,9 @@ public final class FileTransferCoreTest {
             assertEquals(401, request("POST", base + "/api/delete", "application/json",
                     "{\"path\":\"foo.txt\"}".getBytes(StandardCharsets.UTF_8), null).status,
                     "unauthenticated /api/delete must return 401");
+            assertEquals(401, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"foo.txt\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "unauthenticated /api/download-zip must return 401");
             assertEquals(401, request("GET", base + "/api/text", null, null, null).status,
                     "unauthenticated GET /api/text must return 401");
             assertEquals(401, request("POST", base + "/api/text", "application/json",
@@ -327,11 +336,11 @@ public final class FileTransferCoreTest {
                     "application/octet-stream", "hi".getBytes(StandardCharsets.UTF_8), null);
             assertEquals(200, upSpecial.status, "upload special char filename");
 
-            // 7. List Download: verify defaultPath, dirs-first sorting, JSON escaping
+            // 7. List Download: verify defaultPath is root (""), dirs-first sorting, JSON escaping
             HttpResult listRes = request("GET", base + "/api/list?path=Download", null, null, null);
             assertEquals(200, listRes.status, "list Download");
             String listJson = listRes.bodyString();
-            assertTrue(listJson.contains("\"defaultPath\":\"Download\""), "defaultPath should be Download");
+            assertTrue(listJson.contains("\"defaultPath\":\"\""), "defaultPath should be empty root");
             int dirIdx = listJson.indexOf("\"name\":\"zeta_dir\"");
             int fileIdx = listJson.indexOf("\"name\":\"bin.dat\"");
             assertTrue(dirIdx > 0 && fileIdx > dirIdx, "directories must sort before files");
@@ -355,6 +364,118 @@ public final class FileTransferCoreTest {
             deleteTree(tempRoot.toFile());
         }
         pass("testUploadDownloadRangeMkdirDeleteList");
+    }
+
+    private static void testDownloadZipAndSpaFeatures() throws Exception {
+        Path tempParent = Files.createTempDirectory("ft-zip-test-");
+        File root = new File(tempParent.toFile(), "root");
+        File outside = new File(tempParent.toFile(), "outside");
+        assertTrue(root.mkdir(), "mkdir root");
+        assertTrue(outside.mkdir(), "mkdir outside");
+
+        File secret = new File(outside, "secret.txt");
+        writeBytes(secret, "outside-secret".getBytes(StandardCharsets.UTF_8));
+
+        File topFile = new File(root, "alpha.txt");
+        writeBytes(topFile, "alpha-content".getBytes(StandardCharsets.UTF_8));
+
+        File folder = new File(root, "docs");
+        File sub = new File(folder, "nested");
+        assertTrue(sub.mkdirs(), "mkdirs docs/nested");
+        writeBytes(new File(folder, "readme.md"), "# readme\n".getBytes(StandardCharsets.UTF_8));
+        writeBytes(new File(sub, "data.bin"), new byte[]{1, 2, 3, 4, 5});
+
+        // Escaping symlink at top level and inside folder + internal directory loop inside folder
+        Files.createSymbolicLink(new File(root, "escapeTop.txt").toPath(), secret.toPath());
+        Files.createSymbolicLink(new File(folder, "escapeInner.txt").toPath(), secret.toPath());
+        Files.createSymbolicLink(new File(sub, "loop").toPath(), folder.toPath());
+
+        FileTransferServer server = new FileTransferServer(root, 0, null, null);
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getPort();
+
+            // 1. Verify updated SPA HTML
+            HttpResult spaRes = request("GET", base + "/", null, null, null);
+            assertEquals(200, spaRes.status, "GET / must return 200");
+            String html = spaRes.bodyString();
+            assertTrue(html.contains("id=\"uploadBtn\"") && html.contains("id=\"refreshBtn\""),
+                    "SPA must contain #uploadBtn and #refreshBtn");
+            int uploadIdx = html.indexOf("id=\"uploadBtn\"");
+            int refreshIdx = html.indexOf("id=\"refreshBtn\"");
+            assertTrue(html.indexOf("<svg", uploadIdx) > uploadIdx && html.indexOf("<svg", uploadIdx) < refreshIdx,
+                    "#uploadBtn must contain inline <svg>");
+            assertTrue(html.indexOf("<svg", refreshIdx) > refreshIdx,
+                    "#refreshBtn must contain inline <svg>");
+            assertTrue(!html.contains("dropZone"), "SPA must NOT contain dropZone");
+            assertTrue(!html.contains("data-jump"), "SPA must NOT contain data-jump quick chips");
+            assertTrue(html.contains("selectAll") && html.contains("selBar"),
+                    "SPA must contain selectAll and selBar");
+            assertTrue(html.contains("popstate") && html.contains("pushState"),
+                    "SPA must contain popstate and pushState history navigation");
+
+            // 2. Security checks on POST /api/download-zip
+            assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"../outside/secret.txt\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "../ traversal in download-zip must return 403");
+            assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "empty root path in download-zip must return 403");
+            assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"/\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "slash root path in download-zip must return 403");
+            assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"escapeTop.txt\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "escaping symlink in download-zip must return 403");
+            assertEquals(404, request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"missing.txt\"]}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "missing path in download-zip must return 404");
+
+            // 3. Valid multi-file + nested folder ZIP via form-urlencoded (matching browser <form> POST)
+            String formBody = "paths=" + URLEncoder.encode("alpha.txt\r\ndocs", "UTF-8");
+            HttpResult zipForm = request("POST", base + "/api/download-zip",
+                    "application/x-www-form-urlencoded", formBody.getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(200, zipForm.status, "form POST /api/download-zip must return 200");
+            assertEquals("application/zip", zipForm.header("Content-Type"), "Content-Type must be application/zip");
+            String disp = zipForm.header("Content-Disposition");
+            assertTrue(disp != null && disp.contains("kompakt-files.zip"), "Content-Disposition must name kompakt-files.zip");
+
+            Map<String, byte[]> entries = readZipEntries(zipForm.body);
+            assertEquals("alpha-content", new String(entries.get("alpha.txt"), StandardCharsets.UTF_8),
+                    "alpha.txt content mismatch in zip");
+            assertEquals("# readme\n", new String(entries.get("docs/readme.md"), StandardCharsets.UTF_8),
+                    "docs/readme.md content mismatch in zip");
+            assertTrue(Arrays.equals(new byte[]{1, 2, 3, 4, 5}, entries.get("docs/nested/data.bin")),
+                    "docs/nested/data.bin content mismatch in zip");
+            assertTrue(!entries.containsKey("docs/escapeInner.txt"),
+                    "escaping symlink inside folder must be skipped in zip");
+
+            // 4. Valid multi-file + nested folder ZIP via JSON string array
+            HttpResult zipJson = request("POST", base + "/api/download-zip",
+                    "application/json", "{\"paths\":[\"alpha.txt\",\"docs\"]}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(200, zipJson.status, "JSON POST /api/download-zip must return 200");
+            Map<String, byte[]> jsonEntries = readZipEntries(zipJson.body);
+            assertEquals("alpha-content", new String(jsonEntries.get("alpha.txt"), StandardCharsets.UTF_8),
+                    "JSON zip alpha.txt mismatch");
+            assertEquals("# readme\n", new String(jsonEntries.get("docs/readme.md"), StandardCharsets.UTF_8),
+                    "JSON zip docs/readme.md mismatch");
+        } finally {
+            server.stop();
+            deleteTree(tempParent.toFile());
+        }
+        pass("testDownloadZipAndSpaFeatures");
+    }
+
+    private static Map<String, byte[]> readZipEntries(byte[] zipBytes) throws IOException {
+        Map<String, byte[]> map = new HashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                map.put(entry.getName(), readAll(zis));
+                zis.closeEntry();
+            }
+        }
+        return map;
     }
 
     private static void testTextDropAndSizeLimit() throws Exception {

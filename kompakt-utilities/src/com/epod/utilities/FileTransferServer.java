@@ -1,9 +1,11 @@
 package com.epod.utilities;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,6 +27,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -37,6 +40,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Pure Java 11 embedded HTTP/1.1 file transfer and text-drop server.
@@ -314,6 +319,8 @@ public final class FileTransferServer {
                     handleList(req, out);
                 } else if ("GET".equals(method) && "/api/download".equals(path)) {
                     handleDownload(req, out);
+                } else if ("POST".equals(method) && "/api/download-zip".equals(path)) {
+                    handleDownloadZip(req, in, out);
                 } else if ("POST".equals(method) && "/api/upload".equals(path)) {
                     handleUpload(req, in, out);
                 } else if ("POST".equals(method) && "/api/mkdir".equals(path)) {
@@ -525,8 +532,7 @@ public final class FileTransferServer {
 
         String relPath = toRelativePath(dir);
         String parentPath = computeParentPath(relPath);
-        File downloadDir = new File(rootDir, "Download");
-        String defaultPath = (downloadDir.exists() && downloadDir.isDirectory()) ? "Download" : "";
+        String defaultPath = "";
 
         File[] children = dir.listFiles();
         List<File> list = new ArrayList<>();
@@ -672,6 +678,122 @@ public final class FileTransferServer {
         headers.put("Content-Range", "bytes */" + totalLen);
         headers.put("Cache-Control", "no-store");
         sendResponse(out, 416, "Range Not Satisfiable", headers, new byte[0]);
+    }
+
+    private void handleDownloadZip(HttpRequest req, BufferedInputStream in, OutputStream out)
+            throws IOException, HttpStatusException {
+        byte[] body = readBoundedBody(req, in, MAX_TEXT_BODY_BYTES);
+        List<String> requestedPaths = parsePathsFromBody(req.headers.get("content-type"), body);
+        if (requestedPaths.isEmpty()) {
+            throw new HttpStatusException(400, "Bad Request", "Missing paths parameter");
+        }
+
+        List<File> targets = new ArrayList<>();
+        Set<String> seenTargets = new LinkedHashSet<>();
+        for (String rawPath : requestedPaths) {
+            File target = resolveSafePath(rawPath, true, false);
+            if (!target.exists()) {
+                throw new HttpStatusException(404, "Not Found", "Path not found");
+            }
+            String canon = target.getCanonicalPath();
+            if (seenTargets.add(canon)) {
+                targets.add(target);
+            }
+        }
+
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/zip");
+        headers.put("Content-Disposition", "attachment; filename=\"kompakt-files.zip\"");
+        headers.put("Cache-Control", "no-store");
+        headers.put("Transfer-Encoding", "chunked");
+        writeResponseHead(out, 200, "OK", headers);
+
+        ChunkedOutputStream chunkedOut = new ChunkedOutputStream(out);
+        Set<String> usedTopNames = new HashSet<>();
+        Set<String> activeDirCanons = new HashSet<>();
+        byte[] buf = new byte[STREAM_BUFFER_SIZE];
+        try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(chunkedOut, STREAM_BUFFER_SIZE))) {
+            for (File target : targets) {
+                String entryName = target.getName();
+                if (!usedTopNames.add(entryName)) {
+                    String rel = toRelativePath(target);
+                    entryName = (!rel.isEmpty() && usedTopNames.add(rel))
+                            ? rel
+                            : pickUniqueZipName(entryName, usedTopNames);
+                }
+                addToZip(zos, target, entryName, activeDirCanons, buf);
+            }
+            zos.finish();
+        }
+    }
+
+    private static String pickUniqueZipName(String baseName, Set<String> usedNames) {
+        int dot = baseName.lastIndexOf('.');
+        String base = (dot > 0) ? baseName.substring(0, dot) : baseName;
+        String ext = (dot > 0) ? baseName.substring(dot) : "";
+        for (int i = 1; i < 10_000; i++) {
+            String candidate = base + " (" + i + ")" + ext;
+            if (usedNames.add(candidate)) {
+                return candidate;
+            }
+        }
+        String fallback = base + "_" + System.currentTimeMillis() + ext;
+        usedNames.add(fallback);
+        return fallback;
+    }
+
+    private void addToZip(
+            ZipOutputStream zos, File file, String entryPath, Set<String> activeDirCanons, byte[] buf)
+            throws IOException {
+        if (!file.exists()) {
+            return;
+        }
+        String canon = file.getCanonicalPath();
+        if (!canon.equals(rootCanonical) && !canon.startsWith(rootPrefix)) {
+            return;
+        }
+        String name = file.getName();
+        if (name.startsWith(UPLOAD_TEMP_PREFIX) && name.endsWith(UPLOAD_TEMP_SUFFIX)) {
+            return;
+        }
+        if (file.isDirectory()) {
+            if (!activeDirCanons.add(canon)) {
+                return;
+            }
+            try {
+                ZipEntry dirEntry = new ZipEntry(entryPath + "/");
+                long mtime = file.lastModified();
+                if (mtime > 0) {
+                    dirEntry.setTime(mtime);
+                }
+                zos.putNextEntry(dirEntry);
+                zos.closeEntry();
+
+                File[] children = file.listFiles();
+                if (children != null) {
+                    Arrays.sort(children, Comparator.comparing(File::getName));
+                    for (File child : children) {
+                        addToZip(zos, child, entryPath + "/" + child.getName(), activeDirCanons, buf);
+                    }
+                }
+            } finally {
+                activeDirCanons.remove(canon);
+            }
+        } else if (file.isFile()) {
+            ZipEntry fileEntry = new ZipEntry(entryPath);
+            long mtime = file.lastModified();
+            if (mtime > 0) {
+                fileEntry.setTime(mtime);
+            }
+            zos.putNextEntry(fileEntry);
+            try (FileInputStream fis = new FileInputStream(file)) {
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    zos.write(buf, 0, n);
+                }
+            }
+            zos.closeEntry();
+        }
     }
 
     private void handleUpload(HttpRequest req, BufferedInputStream in, OutputStream out)
@@ -1262,6 +1384,109 @@ public final class FileTransferServer {
         return parseQueryString(raw);
     }
 
+    private static List<String> parsePathsFromBody(String contentType, byte[] body) throws HttpStatusException {
+        String raw = new String(body, StandardCharsets.UTF_8);
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if ((contentType != null && contentType.toLowerCase(Locale.US).contains("application/json"))
+                || trimmed.startsWith("{")) {
+            return parsePathsFromJson(trimmed);
+        }
+        List<String> paths = new ArrayList<>();
+        String[] pairs = raw.split("&");
+        for (String pair : pairs) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String rawKey = (eq >= 0) ? pair.substring(0, eq) : pair;
+            String rawVal = (eq >= 0) ? pair.substring(eq + 1) : "";
+            String key = urlDecodeStrict(rawKey);
+            String val = urlDecodeStrict(rawVal);
+            if ("paths".equals(key)) {
+                appendSplitPaths(val, paths);
+            }
+        }
+        return paths;
+    }
+
+    private static List<String> parsePathsFromJson(String json) throws HttpStatusException {
+        List<String> paths = new ArrayList<>();
+        int[] pos = new int[]{0};
+        skipWs(json, pos);
+        if (pos[0] >= json.length() || json.charAt(pos[0]) != '{') {
+            throw new HttpStatusException(400, "Bad Request", "Expected JSON object");
+        }
+        pos[0]++;
+        skipWs(json, pos);
+        if (pos[0] < json.length() && json.charAt(pos[0]) == '}') {
+            return paths;
+        }
+        while (pos[0] < json.length()) {
+            skipWs(json, pos);
+            String key = readJsonString(json, pos);
+            skipWs(json, pos);
+            if (pos[0] >= json.length() || json.charAt(pos[0]) != ':') {
+                throw new HttpStatusException(400, "Bad Request", "Expected ':' in JSON");
+            }
+            pos[0]++;
+            skipWs(json, pos);
+            if ("paths".equals(key) && pos[0] < json.length() && json.charAt(pos[0]) == '[') {
+                pos[0]++;
+                skipWs(json, pos);
+                if (pos[0] < json.length() && json.charAt(pos[0]) == ']') {
+                    pos[0]++;
+                } else {
+                    while (true) {
+                        skipWs(json, pos);
+                        paths.add(readJsonString(json, pos));
+                        skipWs(json, pos);
+                        if (pos[0] < json.length() && json.charAt(pos[0]) == ',') {
+                            pos[0]++;
+                            continue;
+                        }
+                        if (pos[0] < json.length() && json.charAt(pos[0]) == ']') {
+                            pos[0]++;
+                            break;
+                        }
+                        throw new HttpStatusException(400, "Bad Request", "Malformed JSON array");
+                    }
+                }
+            } else if ("paths".equals(key)) {
+                String val = readJsonValueAsString(json, pos);
+                appendSplitPaths(val, paths);
+            } else {
+                readJsonValueAsString(json, pos);
+            }
+            skipWs(json, pos);
+            if (pos[0] < json.length() && json.charAt(pos[0]) == ',') {
+                pos[0]++;
+                continue;
+            }
+            if (pos[0] < json.length() && json.charAt(pos[0]) == '}') {
+                return paths;
+            }
+            throw new HttpStatusException(400, "Bad Request", "Malformed JSON object");
+        }
+        throw new HttpStatusException(400, "Bad Request", "Unterminated JSON object");
+    }
+
+    private static void appendSplitPaths(String val, List<String> out) {
+        if (val == null) {
+            return;
+        }
+        if (val.isEmpty()) {
+            out.add("");
+            return;
+        }
+        String[] lines = val.split("\r?\n");
+        for (String line : lines) {
+            out.add(line);
+        }
+    }
+
     /**
      * Minimal, strict JSON object parser for flat string key-value pairs.
      */
@@ -1478,19 +1703,20 @@ public final class FileTransferServer {
             + "button{cursor:pointer;font-weight:600}\n"
             + "button:hover{background:#000;color:#fff}\n"
             + "button.secondary{border-width:1px;font-weight:500}\n"
-            + ".chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}\n"
-            + ".chip{padding:4px 10px;font-size:13px}\n"
+            + ".head-btns{display:flex;gap:8px;align-items:center}\n"
+            + ".icon-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0}\n"
             + ".crumbs{font-size:14px;margin-bottom:12px;padding:6px 10px;border:1px solid #000;border-radius:4px;word-break:break-all}\n"
             + ".crumbs a{color:#000;font-weight:600;text-decoration:underline;cursor:pointer}\n"
-            + ".drop{border:2px dashed #000;border-radius:6px;padding:18px;text-align:center;margin-bottom:12px;cursor:pointer}\n"
-            + ".drop.over{background:#eee}\n"
-            + ".progress-wrap{display:none;margin-top:10px;border:1px solid #000;height:18px;border-radius:3px;overflow:hidden}\n"
+            + ".progress-wrap{display:none;margin:0 0 10px;border:1px solid #000;height:18px;border-radius:3px;overflow:hidden}\n"
             + ".progress-bar{height:100%;width:0%;background:#000;transition:width .1s}\n"
             + ".toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center}\n"
+            + ".sel-bar{border:1.5px solid #000;border-radius:4px;padding:6px 10px;background:#fff}\n"
             + ".status{font-size:13px;min-height:18px;margin-left:auto}\n"
             + "table{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:20px}\n"
             + "th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #ccc;vertical-align:middle}\n"
             + "th{border-bottom:2px solid #000;font-size:12px;text-transform:uppercase}\n"
+            + ".chk-col{width:28px;text-align:center}\n"
+            + "input[type=\"checkbox\"]{width:16px;height:16px;padding:0;margin:0;accent-color:#000;cursor:pointer;vertical-align:middle}\n"
             + ".name-link{color:#000;text-decoration:none;font-weight:600;cursor:pointer;word-break:break-word}\n"
             + ".name-link:hover{text-decoration:underline}\n"
             + ".num{font-variant-numeric:tabular-nums;white-space:nowrap}\n"
@@ -1519,26 +1745,25 @@ public final class FileTransferServer {
             + "  </div>\n"
             + "</div>\n"
             + "<div id=\"appView\" class=\"" + ((locked && !authed) ? "hidden" : "") + "\">\n"
-            + "  <h1><span>Kompakt File Transfer</span><button class=\"secondary\" id=\"refreshBtn\">Refresh</button></h1>\n"
-            + "  <div class=\"chips\">\n"
-            + "    <button class=\"chip secondary\" data-jump=\"Download\">Download</button>\n"
-            + "    <button class=\"chip secondary\" data-jump=\"Music\">Music</button>\n"
-            + "    <button class=\"chip secondary\" data-jump=\"Documents\">Documents</button>\n"
-            + "    <button class=\"chip secondary\" data-jump=\"Pictures\">Pictures</button>\n"
-            + "    <button class=\"chip secondary\" data-jump=\"\">Root</button>\n"
-            + "  </div>\n"
+            + "  <h1><span>Kompakt File Transfer</span><span class=\"head-btns\">"
+            + "<button class=\"secondary icon-btn\" id=\"uploadBtn\" title=\"Upload files\" aria-label=\"Upload files\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><line x1=\"12\" y1=\"5\" x2=\"12\" y2=\"19\"/><line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\"/></svg></button>"
+            + "<button class=\"secondary icon-btn\" id=\"refreshBtn\" title=\"Refresh\" aria-label=\"Refresh\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polyline points=\"23 4 23 10 17 10\"/><path d=\"M20.49 15a9 9 0 1 1-2.12-9.36L23 10\"/></svg></button>"
+            + "</span></h1>\n"
             + "  <div id=\"crumbs\" class=\"crumbs\"></div>\n"
-            + "  <div id=\"dropZone\" class=\"drop\">\n"
-            + "    <div><strong>Drop files here</strong> or click to select files</div>\n"
-            + "    <input id=\"fileInput\" type=\"file\" multiple class=\"hidden\">\n"
-            + "    <div id=\"progWrap\" class=\"progress-wrap\"><div id=\"progBar\" class=\"progress-bar\"></div></div>\n"
-            + "  </div>\n"
+            + "  <input id=\"fileInput\" type=\"file\" multiple class=\"hidden\">\n"
             + "  <div class=\"toolbar\">\n"
             + "    <button id=\"mkdirBtn\">+ New Folder</button>\n"
             + "    <span id=\"status\" class=\"status\"></span>\n"
             + "  </div>\n"
+            + "  <div id=\"selBar\" class=\"toolbar sel-bar hidden\">\n"
+            + "    <strong id=\"selCount\">0 selected</strong>\n"
+            + "    <button id=\"selDownloadBtn\">Download</button>\n"
+            + "    <button id=\"selDeleteBtn\">Delete</button>\n"
+            + "    <button id=\"selClearBtn\" class=\"secondary\">Clear</button>\n"
+            + "  </div>\n"
+            + "  <div id=\"progWrap\" class=\"progress-wrap\"><div id=\"progBar\" class=\"progress-bar\"></div></div>\n"
             + "  <table>\n"
-            + "    <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style=\"text-align:right\">Actions</th></tr></thead>\n"
+            + "    <thead><tr><th class=\"chk-col\"><input type=\"checkbox\" id=\"selectAll\" aria-label=\"Select all\"></th><th>Name</th><th>Size</th><th>Modified</th><th style=\"text-align:right\">Actions</th></tr></thead>\n"
             + "    <tbody id=\"fileList\"></tbody>\n"
             + "  </table>\n"
             + "  <div class=\"panel\">\n"
@@ -1556,14 +1781,47 @@ public final class FileTransferServer {
             + "(function(){\n"
             + "  var curPath = null;\n"
             + "  var authed = " + (authed ? "true" : "false") + ";\n"
+            + "  var selected = {};\n"
+            + "  var currentEntries = [];\n"
             + "  function $(id){return document.getElementById(id);}\n"
             + "  function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}\n"
             + "  function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}\n"
             + "  function fmtDate(ms){if(!ms)return '';var d=new Date(ms);return d.toLocaleDateString()+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}\n"
             + "  function setStatus(msg){$('status').textContent=msg||'';}\n"
-            + "  function showPin(){$('pinView').classList.remove('hidden');$('appView').classList.add('hidden');$('pinInput').focus();}\n"
-            + "  function showApp(){$('pinView').classList.add('hidden');$('appView').classList.remove('hidden');}\n"
+            + "  function showPin(){authed=false;$('pinView').classList.remove('hidden');$('appView').classList.add('hidden');$('pinInput').focus();}\n"
+            + "  function showApp(){authed=true;$('pinView').classList.add('hidden');$('appView').classList.remove('hidden');}\n"
             + "  function apiFetch(url,opts){return fetch(url,opts).then(function(r){if(r.status===401){showPin();throw new Error('Unauthorized');}return r;});}\n"
+            + "  function hashFor(p){\n"
+            + "    if(!p)return '#';\n"
+            + "    var parts=p.split('/'),out=[];\n"
+            + "    for(var i=0;i<parts.length;i++){if(parts[i])out.push(encodeURIComponent(parts[i]));}\n"
+            + "    return out.length?('#/'+out.join('/')):'#';\n"
+            + "  }\n"
+            + "  function parseHash(){\n"
+            + "    var h=location.hash||'';\n"
+            + "    if(h.charAt(0)==='#')h=h.slice(1);\n"
+            + "    if(h.charAt(0)==='/')h=h.slice(1);\n"
+            + "    if(!h)return '';\n"
+            + "    var parts=h.split('/'),out=[];\n"
+            + "    for(var i=0;i<parts.length;i++){\n"
+            + "      if(!parts[i])continue;\n"
+            + "      try{out.push(decodeURIComponent(parts[i]));}catch(e){return '';}\n"
+            + "    }\n"
+            + "    return out.join('/');\n"
+            + "  }\n"
+            + "  function updateSelBar(){\n"
+            + "    var keys=Object.keys(selected);\n"
+            + "    if(keys.length>0){$('selCount').textContent=keys.length+' selected';$('selBar').classList.remove('hidden');}\n"
+            + "    else{$('selCount').textContent='0 selected';$('selBar').classList.add('hidden');}\n"
+            + "    var sa=$('selectAll');\n"
+            + "    if(sa){var total=currentEntries.length;sa.disabled=(total===0);sa.checked=(total>0&&keys.length===total);sa.indeterminate=(keys.length>0&&keys.length<total);}\n"
+            + "  }\n"
+            + "  function clearSelection(){\n"
+            + "    selected={};\n"
+            + "    var boxes=$('fileList').querySelectorAll('.row-chk');\n"
+            + "    for(var i=0;i<boxes.length;i++)boxes[i].checked=false;\n"
+            + "    updateSelBar();\n"
+            + "  }\n"
             + "  function renderCrumbs(p){\n"
             + "    var parts=p?p.split('/'):[];\n"
             + "    var html='<a data-path=\"\">Root</a>';\n"
@@ -1574,52 +1832,66 @@ public final class FileTransferServer {
             + "    }\n"
             + "    $('crumbs').innerHTML=html;\n"
             + "    var links=$('crumbs').querySelectorAll('a');\n"
-            + "    for(var j=0;j<links.length;j++){links[j].onclick=function(){loadDir(this.getAttribute('data-path'));};}\n"
+            + "    for(var j=0;j<links.length;j++){links[j].onclick=function(){loadDir(this.getAttribute('data-path'),true);};}\n"
             + "  }\n"
-            + "  function loadDir(p,useDefault){\n"
+            + "  function loadDir(p,push){\n"
+            + "    var target=p||'';\n"
+            + "    if(push&&target!==curPath){history.pushState({path:target},'',hashFor(target));}\n"
+            + "    selected={};\n"
+            + "    currentEntries=[];\n"
+            + "    updateSelBar();\n"
             + "    setStatus('Loading...');\n"
-            + "    apiFetch('/api/list?path='+encodeURIComponent(p||''))\n"
+            + "    apiFetch('/api/list?path='+encodeURIComponent(target))\n"
             + "      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Failed');return j;});})\n"
             + "      .then(function(data){\n"
-            + "        if(useDefault && !p && data.defaultPath){loadDir(data.defaultPath,false);return;}\n"
             + "        curPath=data.path||'';\n"
+            + "        selected={};\n"
+            + "        currentEntries=[];\n"
             + "        renderCrumbs(curPath);\n"
             + "        var tb=$('fileList');\n"
             + "        tb.innerHTML='';\n"
             + "        if(curPath){\n"
             + "          var up=document.createElement('tr');\n"
-            + "          up.innerHTML='<td colspan=\"4\"><a class=\"name-link\">.. (Up)</a></td>';\n"
-            + "          up.querySelector('a').onclick=function(){loadDir(data.parent||'');};\n"
+            + "          up.innerHTML='<td></td><td colspan=\"4\"><a class=\"name-link\">.. (Up)</a></td>';\n"
+            + "          up.querySelector('a').onclick=function(){loadDir(data.parent||'',true);};\n"
             + "          tb.appendChild(up);\n"
             + "        }\n"
             + "        var entries=data.entries||[];\n"
             + "        if(entries.length===0){\n"
             + "          var em=document.createElement('tr');\n"
-            + "          em.innerHTML='<td colspan=\"4\">Empty folder</td>';\n"
+            + "          em.innerHTML='<td colspan=\"5\">Empty folder</td>';\n"
             + "          tb.appendChild(em);\n"
             + "        }\n"
             + "        for(var i=0;i<entries.length;i++){\n"
             + "          (function(e){\n"
             + "            var full=curPath?(curPath+'/'+e.name):e.name;\n"
+            + "            currentEntries.push({full:full,name:e.name,dir:!!e.dir});\n"
             + "            var tr=document.createElement('tr');\n"
             + "            var icon=e.dir?'[DIR] ':'';\n"
             + "            var dlHref='/api/download?path='+encodeURIComponent(full);\n"
-            + "            tr.innerHTML='<td><a class=\"name-link\">'+icon+escHtml(e.name)+'</a></td>'\n"
+            + "            tr.innerHTML='<td class=\"chk-col\"><input type=\"checkbox\" class=\"row-chk\" aria-label=\"'+escHtml('Select '+e.name)+'\"></td>'\n"
+            + "              +'<td><a class=\"name-link\">'+icon+escHtml(e.name)+'</a></td>'\n"
             + "              +'<td class=\"num\">'+(e.dir?'-':fmtSize(e.size))+'</td>'\n"
             + "              +'<td class=\"num\">'+escHtml(fmtDate(e.mtime))+'</td>'\n"
             + "              +'<td class=\"actions\">'+(e.dir?'':'<a href=\"'+dlHref+'\">Download</a>')+'<button class=\"del-btn\">Delete</button></td>';\n"
+            + "            tr.querySelector('.row-chk').onchange=function(){\n"
+            + "              if(this.checked){selected[full]={name:e.name,dir:!!e.dir};}\n"
+            + "              else{delete selected[full];}\n"
+            + "              updateSelBar();\n"
+            + "            };\n"
             + "            var nameEl=tr.querySelector('.name-link');\n"
-            + "            if(e.dir){nameEl.onclick=function(){loadDir(full);};}\n"
+            + "            if(e.dir){nameEl.onclick=function(){loadDir(full,true);};}\n"
             + "            else{nameEl.href=dlHref;}\n"
             + "            tr.querySelector('.del-btn').onclick=function(){\n"
             + "              if(!confirm('Delete \"'+e.name+'\"?'))return;\n"
             + "              apiFetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:full})})\n"
-            + "                .then(function(r){if(!r.ok)throw new Error('Delete failed');loadDir(curPath);})\n"
+            + "                .then(function(r){if(!r.ok)throw new Error('Delete failed');loadDir(curPath||'',false);})\n"
             + "                .catch(function(err){setStatus(err.message);});\n"
             + "            };\n"
             + "            tb.appendChild(tr);\n"
             + "          })(entries[i]);\n"
             + "        }\n"
+            + "        updateSelBar();\n"
             + "        setStatus(entries.length+' item(s)');\n"
             + "      })\n"
             + "      .catch(function(err){setStatus(err.message);});\n"
@@ -1633,7 +1905,7 @@ public final class FileTransferServer {
             + "        $('progWrap').style.display='none';\n"
             + "        $('progBar').style.width='0%';\n"
             + "        setStatus('Uploaded '+files.length+' file(s)');\n"
-            + "        loadDir(curPath||'');\n"
+            + "        loadDir(curPath||'',false);\n"
             + "        return;\n"
             + "      }\n"
             + "      var f=files[idx++];\n"
@@ -1657,32 +1929,82 @@ public final class FileTransferServer {
             + "      $('textStatus').textContent='Loaded';\n"
             + "    }).catch(function(e){$('textStatus').textContent=e.message;});\n"
             + "  }\n"
+            + "  function initApp(){\n"
+            + "    var initPath=parseHash();\n"
+            + "    history.replaceState({path:initPath},'',hashFor(initPath));\n"
+            + "    loadDir(initPath,false);\n"
+            + "    loadText();\n"
+            + "  }\n"
+            + "  window.addEventListener('popstate',function(ev){\n"
+            + "    if(!authed)return;\n"
+            + "    var target=(ev.state&&typeof ev.state.path==='string')?ev.state.path:parseHash();\n"
+            + "    loadDir(target,false);\n"
+            + "  });\n"
             + "  $('pinForm').onsubmit=function(ev){\n"
             + "    ev.preventDefault();\n"
             + "    $('pinErr').textContent='';\n"
             + "    fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('pinInput').value})})\n"
             + "      .then(function(r){return r.json().then(function(j){return {ok:r.ok,status:r.status,body:j};});})\n"
             + "      .then(function(res){\n"
-            + "        if(res.ok){$('pinInput').value='';showApp();loadDir('',true);loadText();}\n"
+            + "        if(res.ok){$('pinInput').value='';showApp();initApp();}\n"
             + "        else{$('pinErr').textContent=res.body.error||('Error '+res.status);}\n"
             + "      }).catch(function(){$('pinErr').textContent='Connection failed';});\n"
             + "  };\n"
-            + "  $('refreshBtn').onclick=function(){loadDir(curPath||'');};\n"
-            + "  var chips=document.querySelectorAll('.chip');\n"
-            + "  for(var c=0;c<chips.length;c++){chips[c].onclick=function(){loadDir(this.getAttribute('data-jump'));};}\n"
+            + "  $('uploadBtn').onclick=function(){$('fileInput').click();};\n"
+            + "  $('refreshBtn').onclick=function(){loadDir(curPath||'',false);};\n"
             + "  $('mkdirBtn').onclick=function(){\n"
             + "    var name=prompt('New folder name:');\n"
             + "    if(!name)return;\n"
             + "    apiFetch('/api/mkdir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:curPath||'',name:name})})\n"
-            + "      .then(function(r){if(!r.ok)throw new Error('Could not create folder');loadDir(curPath||'');})\n"
+            + "      .then(function(r){if(!r.ok)throw new Error('Could not create folder');loadDir(curPath||'',false);})\n"
             + "      .catch(function(e){setStatus(e.message);});\n"
             + "  };\n"
-            + "  var dz=$('dropZone');\n"
-            + "  dz.onclick=function(){$('fileInput').click();};\n"
+            + "  $('selectAll').onchange=function(){\n"
+            + "    var checked=this.checked;\n"
+            + "    selected={};\n"
+            + "    var boxes=$('fileList').querySelectorAll('.row-chk');\n"
+            + "    for(var i=0;i<currentEntries.length;i++){\n"
+            + "      var item=currentEntries[i];\n"
+            + "      if(checked){selected[item.full]={name:item.name,dir:item.dir};}\n"
+            + "      if(boxes[i])boxes[i].checked=checked;\n"
+            + "    }\n"
+            + "    updateSelBar();\n"
+            + "  };\n"
+            + "  $('selClearBtn').onclick=clearSelection;\n"
+            + "  $('selDownloadBtn').onclick=function(){\n"
+            + "    var keys=Object.keys(selected);\n"
+            + "    if(!keys.length)return;\n"
+            + "    if(keys.length===1&&!selected[keys[0]].dir){\n"
+            + "      var a=document.createElement('a');\n"
+            + "      a.href='/api/download?path='+encodeURIComponent(keys[0]);\n"
+            + "      a.style.display='none';\n"
+            + "      document.body.appendChild(a);a.click();document.body.removeChild(a);\n"
+            + "      return;\n"
+            + "    }\n"
+            + "    var form=document.createElement('form');\n"
+            + "    form.method='POST';form.action='/api/download-zip';form.style.display='none';\n"
+            + "    var inp=document.createElement('input');\n"
+            + "    inp.type='hidden';inp.name='paths';inp.value=keys.join('\\n');\n"
+            + "    form.appendChild(inp);document.body.appendChild(form);form.submit();document.body.removeChild(form);\n"
+            + "  };\n"
+            + "  $('selDeleteBtn').onclick=function(){\n"
+            + "    var keys=Object.keys(selected);\n"
+            + "    if(!keys.length)return;\n"
+            + "    if(!confirm('Delete '+keys.length+' selected item(s)?'))return;\n"
+            + "    var idx=0;\n"
+            + "    function delNext(){\n"
+            + "      if(idx>=keys.length){loadDir(curPath||'',false);return;}\n"
+            + "      var p=keys[idx++];\n"
+            + "      setStatus('Deleting ('+idx+'/'+keys.length+')...');\n"
+            + "      apiFetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})})\n"
+            + "        .then(function(r){if(!r.ok)throw new Error('Delete failed');delNext();})\n"
+            + "        .catch(function(err){setStatus(err.message);loadDir(curPath||'',false);});\n"
+            + "    }\n"
+            + "    delNext();\n"
+            + "  };\n"
             + "  $('fileInput').onchange=function(){uploadFiles(this.files);this.value='';};\n"
-            + "  dz.ondragover=function(ev){ev.preventDefault();dz.classList.add('over');};\n"
-            + "  dz.ondragleave=function(){dz.classList.remove('over');};\n"
-            + "  dz.ondrop=function(ev){ev.preventDefault();dz.classList.remove('over');uploadFiles(ev.dataTransfer.files);};\n"
+            + "  document.body.ondragover=function(ev){if(authed){ev.preventDefault();}};\n"
+            + "  document.body.ondrop=function(ev){if(authed&&ev.dataTransfer&&ev.dataTransfer.files&&ev.dataTransfer.files.length){ev.preventDefault();uploadFiles(ev.dataTransfer.files);}};\n"
             + "  $('sendTextBtn').onclick=function(){\n"
             + "    apiFetch('/api/text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:$('textDrop').value})})\n"
             + "      .then(function(r){if(!r.ok)throw new Error('Failed ('+r.status+')');$('textStatus').textContent='Sent to device';})\n"
@@ -1693,7 +2015,7 @@ public final class FileTransferServer {
             + "    if(navigator.clipboard){navigator.clipboard.writeText($('textDrop').value).then(function(){$('textStatus').textContent='Copied';});}\n"
             + "    else{$('textDrop').select();document.execCommand('copy');$('textStatus').textContent='Copied';}\n"
             + "  };\n"
-            + "  if(authed){loadDir('',true);loadText();}\n"
+            + "  if(authed){initApp();}\n"
             + "})();\n"
             + "</script>\n"
             + "</body>\n"
@@ -1701,6 +2023,55 @@ public final class FileTransferServer {
     }
 
     // ==================== Internal Types ====================
+
+    private static final class ChunkedOutputStream extends OutputStream {
+        private final OutputStream out;
+        private final byte[] oneByte = new byte[1];
+        private boolean finished = false;
+
+        ChunkedOutputStream(OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            oneByte[0] = (byte) b;
+            write(oneByte, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (finished) {
+                throw new IOException("Chunked stream already finished");
+            }
+            if (len <= 0) {
+                return;
+            }
+            byte[] head = (Integer.toHexString(len) + "\r\n").getBytes(StandardCharsets.ISO_8859_1);
+            out.write(head);
+            out.write(b, off, len);
+            out.write('\r');
+            out.write('\n');
+        }
+
+        @Override
+        public void flush() throws IOException {
+            out.flush();
+        }
+
+        void finish() throws IOException {
+            if (!finished) {
+                finished = true;
+                out.write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            finish();
+        }
+    }
 
     private static final class HttpRequest {
         final String method;

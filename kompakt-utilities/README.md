@@ -10,7 +10,7 @@ The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×5
 
 ## Features
 
-- **File Transfer**: Built-in HTTP/1.1 browser file manager (`/storage/emulated/0`) with drag-and-drop uploads, Range downloads, folder creation/deletion, and **Text Drop** clipboard sharing:
+- **File Transfer**: Built-in HTTP/1.1 browser file manager starting at `/storage/emulated/0` root with top-bar `+` upload and Refresh icon buttons (plus page drag-and-drop), Range downloads, multi-select ZIP download & bulk delete, folder creation/deletion, browser Back directory history (`#/...`), and **Text Drop** clipboard sharing:
   - **Local Wi-Fi**: Serves files on port `8080–8089` over your current Wi-Fi network (and any active local/Tailscale interfaces) with an E-Ink QR code to open the URL. Defaults to a random 4-digit PIN (`Random / Custom / Off`).
   - **Direct Hotspot**: Starts an Android `LocalOnlyHotspot` for direct device-to-device transfers when no shared Wi-Fi is available (requires Location permission & Location Services enabled). Provides a `[1. Join Wi-Fi]` / `[2. Open URL]` QR toggle and defaults PIN to `Off` (configurable).
   - **Auto-Stop & Wi-Fi Guard**: Configurable idle auto-stop (`5m / 15m / 30m / Never`, default `15m`) and keeps Wi-Fi on during active transfers even when **Wi-Fi Sleep** is enabled.
