@@ -7,9 +7,6 @@ on:
         description: 'Optional integer version override (e.g. 1 or v1). Defaults to previous release + 1 (v1, v2, ...)'
         required: false
         type: string
-  push:
-    tags:
-      - 'podcasts-v*'
 
 permissions:
   contents: write

@@ -14,6 +14,14 @@ WAIT_FOR_CI=true
 MODE="local"
 EXPLICIT_LOCAL=false
 EXPLICIT_REMOTE=false
+STAGE_DIR=""
+
+cleanup_stage_dir() {
+  if [ -n "${STAGE_DIR:-}" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup_stage_dir EXIT
 
 usage() {
   cat <<EOF
@@ -251,10 +259,15 @@ run_local_release() {
     raw_num="${VERSION_ARG#${TAG_PREFIX}}"
     raw_num="${raw_num#v}"
   else
-    max_num=$({ gh release list --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null || true; } \
+    local release_tags
+    if ! release_tags="$(gh release list --limit 200 --json tagName --jq '.[].tagName')"; then
+      echo "Error: Failed to query existing GitHub releases via 'gh release list'." >&2
+      exit 1
+    fi
+    max_num="$(printf '%s\n' "$release_tags" \
       | sed -n "s/^${TAG_PREFIX}v\([0-9][0-9]*\)\$/\1/p" \
       | sort -n \
-      | tail -n 1)
+      | tail -n 1)"
     max_num="${max_num:-0}"
     raw_num=$((max_num + 1))
   fi
@@ -312,7 +325,7 @@ run_local_release() {
   echo "Building signed release APK ($APP_MODULE, versionCode=$version_code, versionName=$version_name)..."
   (cd "$APP_DIR" && ./gradlew :app:assembleRelease -PversionCode="$version_code" -PversionName="$version_name")
 
-  local release_dir signed_apk unsigned_apk stage_dir staged_apk
+  local release_dir signed_apk unsigned_apk staged_apk
   release_dir="$APP_DIR/app/build/outputs/apk/release"
   signed_apk="$release_dir/app-release.apk"
   unsigned_apk="$release_dir/app-release-unsigned.apk"
@@ -327,9 +340,8 @@ run_local_release() {
     exit 1
   fi
 
-  stage_dir="$(mktemp -d)"
-  trap 'rm -rf "${stage_dir:-}"' EXIT
-  staged_apk="${stage_dir}/${asset_name}"
+  STAGE_DIR="$(mktemp -d)"
+  staged_apk="${STAGE_DIR}/${asset_name}"
   cp "$signed_apk" "$staged_apk"
   ls -lh "$staged_apk"
 
