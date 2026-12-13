@@ -36,14 +36,18 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-home-cache-strict-match: true
 
       - name: Run unit tests and Android lint
-        run: ./gradlew testDebugUnitTest lintDebug
+        run: >-
+          ./gradlew testDebugUnitTest lintDebug
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"
 
       - name: Run JVM screenshot regression tests
-        run: ./gradlew verifyRoborazziDebug
+        run: >-
+          ./gradlew verifyRoborazziDebug
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"
 
       - name: Upload test & Roborazzi failure artifacts
         if: failure()

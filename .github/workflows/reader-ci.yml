@@ -21,9 +21,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  unit-and-screenshots:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: reader
@@ -40,17 +40,18 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-home-cache-strict-match: true
 
-      - name: Run unit tests and Android lint
-        run: ./gradlew :app:testDebugUnitTest :reader-backends:test :core-common:test :app:lintDebug
+      - name: Run unit tests
+        run: >-
+          ./gradlew :app:testDebugUnitTest :reader-backends:test :core-common:test
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"
 
       - name: Run JVM screenshot regression tests
-        run: ./gradlew :app:verifyRoborazziDebug
-
-      - name: Verify release APK build (R8 / ProGuard / resource shrink)
-        run: ./gradlew :app:assembleRelease
+        run: >-
+          ./gradlew :app:verifyRoborazziDebug
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"
 
       - name: Upload test & Roborazzi failure artifacts
         if: failure()
@@ -61,3 +62,55 @@ jobs:
           path: |
             reader/**/build/outputs/roborazzi/**
             reader/**/build/test-results/**
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: reader
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android lint
+        run: >-
+          ./gradlew :app:lintDebug
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"
+
+  release-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: reader
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify release APK build (R8 / ProGuard / resource shrink)
+        run: >-
+          ./gradlew :app:assembleRelease
+          -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pkotlin.daemon.jvmargs="-Xmx1536m"

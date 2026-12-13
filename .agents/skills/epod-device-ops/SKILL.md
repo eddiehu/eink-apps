@@ -32,19 +32,21 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 
 ## 4. Obtainium GitHub Releases (`publish-release.sh`)
 ```bash
-./reader/scripts/publish-release.sh [--no-wait] [version]     # triggers release-reader.yml
-./podcasts/scripts/publish-release.sh [--no-wait] [version]   # triggers release-podcasts.yml
+./reader/scripts/publish-release.sh [--local | --remote] [--no-wait] [version]
+./podcasts/scripts/publish-release.sh [--local | --remote] [--no-wait] [version]
 ```
 - Tag format: `reader-vN` / `podcasts-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
-- **Pre-Release CI Gate (Prevent Failure Emails)**:
-  - Before dispatching, confirm the target app has unreleased changes since its latest `reader-v*` / `podcasts-v*` tag and verify its latest `main` CI run (`reader-ci.yml` / `podcasts-ci.yml`) is green.
-  - Never pass `--no-wait` unless the user explicitly asks to bypass CI. `epod-publish-release.sh` checks `main`'s tip SHA first and falls back to the latest `push` CI run on `branch=main` (covering path-filtered commits when unrelated changes sit on top); `release-app-reusable.yml` resolves the latest commit touching `<app_dir>`, `core-eink`, `core-common`, or `.github/workflows/<ci_workflow>` via `git log -n 1`, waits for in-progress CI, refuses to publish on `failure`/`timed_out`/`cancelled`, and falls back to `testDebugUnitTest` (never `testReleaseUnitTest`) only when no CI run exists for that commit.
-  - If an app's latest CI run on `main` is red, **do not dispatch the release**—diagnose and fix CI on a branch, merge/push to `main`, and let `publish-release.sh` wait for the new CI run to pass before dispatching. If you just pushed to `main`, wait briefly for GitHub Actions to register the new CI run before invoking `publish-release.sh`.
+- **Default Local Signed Mode (`--local`, auto-fallback to `--remote`)**:
+  - When `<app>/keystore.properties` or all four `EPOD_KEYSTORE_*` env vars are configured locally, `publish-release.sh` builds, verifies, signs locally, and uploads directly via `gh release create` / `gh release upload` (without triggering GitHub Actions). Pass `--remote` to dispatch `release-reader.yml` / `release-podcasts.yml` on GitHub Actions instead (if no local signing config is detected and `--local` was not explicitly passed, the script automatically falls back to `--remote`).
+  - Local mode requires a clean working tree with `HEAD == origin/main`. It checks `main` CI on the latest commit touching `<app>`, `core-eink`, `core-common`, or `.github/workflows/<ci_workflow>`: if green, it skips redundant local verification; if `failure` or `timed_out`, it aborts immediately; otherwise (CI in progress or not yet run), it runs `./scripts/verify.sh <app> --unit --lint --screenshots` plus pure-JVM module tests (`:reader-backends:test :core-common:test` for `reader`, `:core-common:test` for `podcasts`) before building `:app:assembleRelease`, verifying the signed APK exists, and staging the asset in a temporary directory.
+- **Pre-Release CI Gate (`--remote` Mode)**:
+  - Before publishing, confirm the target app has unreleased changes since its latest `reader-v*` / `podcasts-v*` tag and verify its latest `main` CI run (`reader-ci.yml` / `podcasts-ci.yml`) is green.
+  - Never pass `--no-wait` unless the user explicitly asks to bypass CI. In `--remote` mode, `epod-publish-release.sh` checks `main`'s tip SHA first and falls back to the latest `push` CI run on `branch=main` (covering path-filtered commits when unrelated changes sit on top); `release-app-reusable.yml` resolves the latest commit touching `<app_dir>`, `core-eink`, `core-common`, or `.github/workflows/<ci_workflow>` via `git log -n 1`, waits for in-progress CI, refuses to publish on `failure`/`timed_out`/`cancelled`, and falls back to `testDebugUnitTest` (never `testReleaseUnitTest`) only when no CI run exists for that commit.
+  - If an app's latest CI run on `main` is red, **do not dispatch or publish the release**—diagnose and fix CI on a branch, merge/push to `main`, and wait for the new CI run to pass before releasing. If you just pushed to `main`, wait briefly for GitHub Actions to register the new CI run before invoking `publish-release.sh`.
 - **Monitor to Completion & Auto-Fix Failures**:
-  - Immediately share the dispatched `release-<app>.yml` run URL(s) with the user as soon as they are returned.
-  - Always monitor every dispatched release workflow until it finishes via `gh run watch <run-id> --exit-status` (run asynchronously with `NotificationTimeoutSeconds`; do not stop at dispatch).
+  - In `--remote` mode, immediately share the dispatched `release-<app>.yml` run URL(s) with the user as soon as they are returned and monitor every dispatched release workflow until it finishes via `gh run watch <run-id> --exit-status` (run asynchronously with `NotificationTimeoutSeconds`; do not stop at dispatch).
   - On success, confirm the published release tag (`gh release list --limit 5`) and report the final version to the user.
-  - On failure, inspect `gh run view <run-id> --log-failed`, diagnose and fix the root cause on a branch, verify locally (`./scripts/verify.sh ...`), merge and push to `main`, wait for app CI to go green, and re-run `./<app>/scripts/publish-release.sh` + monitor the new release run until it succeeds.
+  - On failure, inspect the error (or `gh run view <run-id> --log-failed` for `--remote`), diagnose and fix the root cause on a branch, verify locally (`./scripts/verify.sh ...`), merge and push to `main`, wait for app CI to go green, and re-run `./<app>/scripts/publish-release.sh`.
 - Obtainium config: Source `https://github.com/eddiehu/epod` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
 
 ## 5. Troubleshooting
