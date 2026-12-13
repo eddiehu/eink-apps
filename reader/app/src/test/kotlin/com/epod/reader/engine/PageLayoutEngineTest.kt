@@ -628,14 +628,14 @@ class PageLayoutEngineTest {
     }
 
     @Test
-    fun paginate_lineHeight1_0IsDenserThan1_2And2_0AndHeadingHonorsMinFloor() {
+    fun paginate_lineHeight0_7IsDenserThan1_0And1_2And2_0AndHeadingHonorsMinFloor() {
         val recordingMeasurer = RecordingParagraphMeasurer()
         val capturedRequests = recordingMeasurer.capturedRequests
         val localEngine = PageLayoutEngine(recordingMeasurer)
 
         val blocks = buildList {
             add(DocBlock.Heading(1, RichText.plain("Chapter Title")))
-            repeat(18) { idx ->
+            repeat(30) { idx ->
                 add(
                     DocBlock.Paragraph(
                         RichText.plain(
@@ -659,6 +659,19 @@ class PageLayoutEngineTest {
             verticalMarginDp = MarginPreset.SMALL.verticalDp,
         )
 
+        val pagesAt07 = localEngine.paginate(
+            doc = doc,
+            viewportWidthPx = 480,
+            viewportHeightPx = 768,
+            formatting = baseFmt.copy(lineHeightMultiplier = 0.7f),
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            finalPageFooterReservePx = 0,
+        )
+        assertEquals(0.7f, capturedRequests.first().style.lineHeightMultiplier, 0.0001f)
+        assertEquals(0.7f, capturedRequests[1].style.lineHeightMultiplier, 0.0001f)
+        capturedRequests.clear()
+
         val pagesAt10 = localEngine.paginate(
             doc = doc,
             viewportWidthPx = 480,
@@ -668,7 +681,7 @@ class PageLayoutEngineTest {
             scaledDensity = 1.5f,
             finalPageFooterReservePx = 0,
         )
-        assertEquals(1.0f, capturedRequests.first().style.lineHeightMultiplier, 0.0001f)
+        assertEquals(0.92f, capturedRequests.first().style.lineHeightMultiplier, 0.0001f)
         assertEquals(1.0f, capturedRequests[1].style.lineHeightMultiplier, 0.0001f)
 
         val pagesAt12 = localEngine.paginate(
@@ -690,6 +703,10 @@ class PageLayoutEngineTest {
             finalPageFooterReservePx = 0,
         )
 
+        assertTrue(
+            "Expected 0.7x (${pagesAt07.pageCount}) < 1.0x (${pagesAt10.pageCount})",
+            pagesAt07.pageCount < pagesAt10.pageCount,
+        )
         assertTrue(
             "Expected 1.0x (${pagesAt10.pageCount}) < 1.2x (${pagesAt12.pageCount})",
             pagesAt10.pageCount < pagesAt12.pageCount,
@@ -3440,6 +3457,10 @@ class PageLayoutEngineTest {
             lineHeightMultiplier = 1.4f,
         )
         assertEquals(7, single14)
+
+        // Sub-1.0x multipliers (0.7x..0.9x) safely return 0 trailing extra px
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 2, 0.7f))
+        assertEquals(0, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(67, -7, -9, 5, 0.9f))
 
         // Small multiplier (1.2x, 0 pad): round(20 * 0.2) = 4; larger (1.8x): round(20 * 0.8) = 16
         assertEquals(4, AndroidStaticLayoutMeasurer.computeStaticLayoutTrailingLineExtraPx(20, 0, 0, 2, 1.2f))

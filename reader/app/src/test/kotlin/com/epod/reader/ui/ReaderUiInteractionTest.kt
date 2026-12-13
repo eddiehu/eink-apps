@@ -2232,4 +2232,52 @@ class ReaderUiInteractionTest {
         composeRule.onNodeWithContentDescription("Saved").assertIsDisplayed().performClick()
         assertEquals(2, saveClicks)
     }
+
+    @Test
+    fun `FormattingSheet steps line spacing down to 0_7x and disables decrement at minimum`() {
+        var formatting by mutableStateOf(ReaderFormatting(lineHeightMultiplier = 1.0f))
+
+        composeRule.setContent {
+            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = false) {
+                EInkPickerHost {
+                    FormattingSheet(
+                        formatting = formatting,
+                        nightModeSetting = NightModeSetting.OFF,
+                        onSetFontSizeSp = {},
+                        onSetLineHeightMultiplier = { next ->
+                            formatting = formatting.copy(lineHeightMultiplier = next)
+                        },
+                        onSetHorizontalMarginDp = {},
+                        onSetVerticalMarginDp = {},
+                        onSetJustified = {},
+                        onSetNightModeSetting = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("1.0x").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0.9f, formatting.lineHeightMultiplier, 0.0001f)
+        composeRule.onNodeWithText("0.9x").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0.8f, formatting.lineHeightMultiplier, 0.0001f)
+        composeRule.onNodeWithText("0.8x").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0.7f, formatting.lineHeightMultiplier, 0.0001f)
+        composeRule.onNodeWithText("0.7x").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsNotEnabled()
+
+        composeRule.onNodeWithContentDescription("Increase line spacing").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0.8f, formatting.lineHeightMultiplier, 0.0001f)
+        composeRule.onNodeWithText("0.8x").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled()
+    }
 }

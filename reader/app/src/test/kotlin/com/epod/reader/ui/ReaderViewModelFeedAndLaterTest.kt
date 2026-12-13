@@ -430,13 +430,61 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
         harness.viewModel.navigateBack() // Dismiss FormattingSheet
         assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.navigateBack() // Dismiss Overlay
-        assertFalse(harness.viewModel.uiState.value.showOverlay)
-        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
-        harness.viewModel.navigateBack() // Close Reader -> Home
+        harness.viewModel.navigateBack() // With only overlay visible, Back closes Reader -> Home directly
         advanceUntilIdle()
         assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertNull(harness.viewModel.uiState.value.activeDoc)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        // 2b. Toggling overlay on and pressing Back exits Reader in one step; active footnoteReturnAnchor intercepts first
+        harness.viewModel.openDocument(laterDoc)
+        advanceUntilIdle()
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+        harness.viewModel.navigateBack()
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
+
+        val footnoteHtml = File(tempDir, "fn_overlay_back.html").apply {
+            writeText(
+                "<p>Intro paragraph with footnote marker<sup id=\"fnr1\"><a href=\"#fn1\">1</a></sup>.</p>" +
+                    (1..18).joinToString("") { "<p>Filler paragraph $it pushing the footnote definition onto another page.</p>" } +
+                    "<div class=\"footnotes\"><ol><li id=\"fn1\"><p>1. Footnote target content. <a href=\"#fnr1\">&#8617;</a></p></li></ol></div>",
+            )
+        }
+        val footnoteDoc = ReaderDocumentEntity(
+            id = "art_nav_fn",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Footnote Nav",
+            localContentPath = footnoteHtml.absolutePath,
+            isDownloaded = true,
+        )
+        harness.documentDao.upsertAll(listOf(footnoteDoc))
+        harness.viewModel.openDocument(footnoteDoc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+        harness.viewModel.openFootnote("fn1")
+        harness.viewModel.jumpToActiveFootnote()
+        advanceUntilIdle()
+        assertNotNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+        harness.viewModel.toggleReaderOverlay()
+        assertTrue(harness.viewModel.uiState.value.showOverlay)
+        harness.viewModel.navigateBack() // Returns from footnote jump instead of closing Reader
+        advanceUntilIdle()
+        assertEquals(AppRoute.Reader("art_nav_fn"), harness.viewModel.uiState.value.route)
+        assertNull(harness.viewModel.uiState.value.footnoteReturnAnchor)
+        harness.viewModel.navigateBack() // Even if overlay remained visible, next Back closes Reader -> Home
+        advanceUntilIdle()
+        assertEquals(AppRoute.Home, harness.viewModel.uiState.value.route)
+        assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 3. 400ms debounced goToReaderPage cancelled cleanly on confirmPendingAction (#17)

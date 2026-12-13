@@ -1986,7 +1986,6 @@ class ReaderViewModel(
                     state.activeTableBlockIndex != null -> dismissTableViewer()
                     state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
                     state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
-                    state.showOverlay -> hideReaderOverlay()
                     state.footnoteReturnAnchor != null -> returnFromFootnoteJump()
                     else -> closeReaderToHome()
                 }

@@ -249,14 +249,17 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun lineSpacingFormatting_stepsTenthsBetween1_0And2_0ClampsNormalizesLegacyAndUpdatesFlow() = runTest(testDispatcher) {
-        assertEquals(1.0f, ReaderFormatting.MIN_LINE_HEIGHT, 0.0001f)
+    fun lineSpacingFormatting_stepsTenthsBetween0_7And2_0ClampsNormalizesLegacyAndUpdatesFlow() = runTest(testDispatcher) {
+        assertEquals(0.7f, ReaderFormatting.MIN_LINE_HEIGHT, 0.0001f)
         assertEquals(2.0f, ReaderFormatting.MAX_LINE_HEIGHT, 0.0001f)
         assertEquals(0.1f, ReaderFormatting.LINE_HEIGHT_STEP, 0.0001f)
         assertEquals(1.2f, ReaderFormatting.DEFAULT_LINE_HEIGHT, 0.0001f)
 
         // Clamping, non-finite fallback, and legacy step normalization
-        assertEquals(1.0f, ReaderFormatting.normalizeLineHeight(0.5f), 0.0001f)
+        assertEquals(0.7f, ReaderFormatting.normalizeLineHeight(0.5f), 0.0001f)
+        assertEquals(0.7f, ReaderFormatting.normalizeLineHeight(0.7f), 0.0001f)
+        assertEquals(0.8f, ReaderFormatting.normalizeLineHeight(0.8f), 0.0001f)
+        assertEquals(0.9f, ReaderFormatting.normalizeLineHeight(0.9f), 0.0001f)
         assertEquals(2.0f, ReaderFormatting.normalizeLineHeight(2.5f), 0.0001f)
         assertEquals(1.2f, ReaderFormatting.normalizeLineHeight(Float.NaN), 0.0001f)
         assertEquals(1.2f, ReaderFormatting.normalizeLineHeight(Float.POSITIVE_INFINITY), 0.0001f)
@@ -264,16 +267,19 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(1.7f, ReaderFormatting.normalizeLineHeight(1.65f), 0.0001f)
         assertEquals(1.0f, ReaderFormatting.normalizeLineHeight(1.04f), 0.0001f)
 
+        assertEquals("0.7x", ReaderFormatting.formatLineHeight(0.7f))
+        assertEquals("0.8x", ReaderFormatting.formatLineHeight(0.8f))
+        assertEquals("0.9x", ReaderFormatting.formatLineHeight(0.9f))
         assertEquals("1.0x", ReaderFormatting.formatLineHeight(1.0f))
         assertEquals("1.2x", ReaderFormatting.formatLineHeight(1.2f))
         assertEquals("1.4x", ReaderFormatting.formatLineHeight(1.35f))
         assertEquals("2.0x", ReaderFormatting.formatLineHeight(2.0f))
 
-        // Full 0.1x stepping sequence 1.0 -> 2.0 and back 2.0 -> 1.0
-        val expectedUp = listOf(1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2.0f)
-        var current = 1.0f
+        // Full 0.1x stepping sequence 0.7 -> 2.0 and back 2.0 -> 0.7
+        val expectedUp = listOf(0.7f, 0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 1.9f, 2.0f)
+        var current = 0.7f
         val steppedUp = mutableListOf(current)
-        repeat(10) {
+        repeat(13) {
             current = ReaderFormatting.stepLineHeight(current, 1)
             steppedUp.add(current)
         }
@@ -285,7 +291,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         assertEquals(2.0f, ReaderFormatting.stepLineHeight(2.0f, 1), 0.0001f)
 
         val steppedDown = mutableListOf(current)
-        repeat(10) {
+        repeat(13) {
             current = ReaderFormatting.stepLineHeight(current, -1)
             steppedDown.add(current)
         }
@@ -293,7 +299,10 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         for (i in expectedDown.indices) {
             assertEquals(expectedDown[i], steppedDown[i], 0.0001f)
         }
-        assertEquals(1.0f, ReaderFormatting.stepLineHeight(1.0f, -1), 0.0001f)
+        assertEquals(0.9f, ReaderFormatting.stepLineHeight(1.0f, -1), 0.0001f)
+        assertEquals(0.8f, ReaderFormatting.stepLineHeight(0.9f, -1), 0.0001f)
+        assertEquals(0.7f, ReaderFormatting.stepLineHeight(0.8f, -1), 0.0001f)
+        assertEquals(0.7f, ReaderFormatting.stepLineHeight(0.7f, -1), 0.0001f)
 
         // Legacy preference value (1.35f) normalizes on init and through ViewModel/preferences flow
         val prefs = InMemoryAppPreferences(lineHeightMultiplier = 1.35f)
@@ -307,14 +316,23 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
         assertEquals(1.4f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
-        harness.viewModel.setLineHeightMultiplier(1.0f)
+        harness.viewModel.setLineHeightMultiplier(0.7f)
         advanceUntilIdle()
         assertEquals(
-            1.0f,
+            0.7f,
             prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
             0.0001f,
         )
-        assertEquals(1.0f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
+        assertEquals(0.7f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
+
+        harness.viewModel.setLineHeightMultiplier(0.8f)
+        advanceUntilIdle()
+        assertEquals(
+            0.8f,
+            prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+            0.0001f,
+        )
+        assertEquals(0.8f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
 
         harness.viewModel.setLineHeightMultiplier(1.65f)
         advanceUntilIdle()
@@ -332,13 +350,14 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             0.0001f,
         )
 
-        harness.viewModel.setLineHeightMultiplier(0.8f)
+        harness.viewModel.setLineHeightMultiplier(0.5f)
         advanceUntilIdle()
         assertEquals(
-            1.0f,
+            0.7f,
             prefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
             0.0001f,
         )
+        assertEquals(0.7f, harness.viewModel.uiState.value.formatting.lineHeightMultiplier, 0.0001f)
     }
 
     @Test

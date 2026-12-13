@@ -179,6 +179,25 @@ class AppPreferencesFormattingTest {
         val lowCompact = lowPrefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT)
         assertEquals(ReaderFormatting.MIN_FONT_SIZE_SP, lowCompact.fontSizeSp)
         assertEquals(ReaderFormatting.MAX_LINE_HEIGHT, lowCompact.lineHeightMultiplier, 0.0001f)
+
+        val subMinRawPrefs = EphemeralMemorySharedPreferences().apply {
+            edit()
+                .putFloat("line_height_multiplier", 0.4f)
+                .apply()
+        }
+        val subMinPrefs = SharedPrefsAppPreferences(subMinRawPrefs)
+        val subMinCompact = subMinPrefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT)
+        assertEquals(ReaderFormatting.MIN_LINE_HEIGHT, subMinCompact.lineHeightMultiplier, 0.0001f)
+        assertEquals(0.7f, subMinCompact.lineHeightMultiplier, 0.0001f)
+
+        for (target in listOf(0.7f, 0.8f, 0.9f)) {
+            subMinPrefs.setLineHeightMultiplier(DisplayConfigBucket.COMPACT_PORTRAIT, target)
+            assertEquals(
+                target,
+                subMinPrefs.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT).lineHeightMultiplier,
+                0.0001f,
+            )
+        }
     }
 
     @Test

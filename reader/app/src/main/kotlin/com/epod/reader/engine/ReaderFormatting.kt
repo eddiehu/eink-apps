@@ -210,7 +210,7 @@ data class ReaderFormatting(
         const val MAX_FONT_SIZE_SP = 26
         const val DEFAULT_FONT_SIZE_SP = 16
 
-        const val MIN_LINE_HEIGHT = 1.0f
+        const val MIN_LINE_HEIGHT = 0.7f
         const val MAX_LINE_HEIGHT = 2.0f
         const val LINE_HEIGHT_STEP = 0.1f
         const val DEFAULT_LINE_HEIGHT = 1.2f
