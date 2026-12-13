@@ -399,18 +399,33 @@ public final class FileTransferCoreTest {
             HttpResult spaRes = request("GET", base + "/", null, null, null);
             assertEquals(200, spaRes.status, "GET / must return 200");
             String html = spaRes.bodyString();
-            assertTrue(html.contains("id=\"uploadBtn\"") && html.contains("id=\"refreshBtn\""),
-                    "SPA must contain #uploadBtn and #refreshBtn");
+            assertTrue(html.contains("id=\"clipboardBtn\"") && html.contains("id=\"uploadBtn\"")
+                            && html.contains("id=\"refreshBtn\""),
+                    "SPA must contain #clipboardBtn, #uploadBtn, and #refreshBtn");
+            int clipboardIdx = html.indexOf("id=\"clipboardBtn\"");
             int uploadIdx = html.indexOf("id=\"uploadBtn\"");
             int refreshIdx = html.indexOf("id=\"refreshBtn\"");
+            assertTrue(html.indexOf("<svg", clipboardIdx) > clipboardIdx && html.indexOf("<svg", clipboardIdx) < uploadIdx,
+                    "#clipboardBtn must contain inline <svg>");
             assertTrue(html.indexOf("<svg", uploadIdx) > uploadIdx && html.indexOf("<svg", uploadIdx) < refreshIdx,
                     "#uploadBtn must contain inline <svg>");
             assertTrue(html.indexOf("<svg", refreshIdx) > refreshIdx,
                     "#refreshBtn must contain inline <svg>");
+            assertTrue(html.contains("id=\"clipboardModal\"") && html.contains("id=\"closeClipboardBtn\""),
+                    "SPA must contain #clipboardModal and #closeClipboardBtn");
+            assertTrue(!html.contains("class=\"panel\""), "SPA must NOT contain bottom .panel");
             assertTrue(!html.contains("dropZone"), "SPA must NOT contain dropZone");
             assertTrue(!html.contains("data-jump"), "SPA must NOT contain data-jump quick chips");
-            assertTrue(html.contains("selectAll") && html.contains("selBar"),
-                    "SPA must contain selectAll and selBar");
+            assertTrue(html.contains("selectAll") && html.contains("id=\"normalToolbar\"")
+                            && html.contains("id=\"selBar\""),
+                    "SPA must contain selectAll, #normalToolbar, and #selBar");
+            int toolbarIdx = html.indexOf("class=\"toolbar\"");
+            int normalToolbarIdx = html.indexOf("id=\"normalToolbar\"");
+            int selBarIdx = html.indexOf("id=\"selBar\"");
+            assertTrue(toolbarIdx > 0 && normalToolbarIdx > toolbarIdx && selBarIdx > normalToolbarIdx,
+                    "#normalToolbar and #selBar must share the single .toolbar container");
+            assertTrue(html.contains("loadText(false)") && html.contains("loadText(true)"),
+                    "SPA must silently load text on open and show Loaded only on explicit Load click");
             assertTrue(html.contains("popstate") && html.contains("pushState"),
                     "SPA must contain popstate and pushState history navigation");
 
