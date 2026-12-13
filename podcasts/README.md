@@ -60,7 +60,7 @@ Requires `podcasts/keystore.properties` (or `EPOD_KEYSTORE_*` env vars) so local
 ### Option 2: 1-Tap Updates via GitHub Releases + Obtainium
 
 - **CLI / UI**: Run `./podcasts/scripts/publish-release.sh [version]` or **Actions → Release Podcasts APK → Run workflow** (tags `podcasts-vN`).
-- **Obtainium**: Source `https://github.com/eddiehu/epod` · Tag regex `podcasts-v.*` · APK regex `epod-podcasts-.*\.apk` (add a read-only GitHub PAT in Obtainium if the repo is private).
+- **Obtainium**: Source `https://github.com/eddiehu/eink-apps` · Tag regex `podcasts-v.*` · APK regex `epod-podcasts-.*\.apk` (add a read-only GitHub PAT in Obtainium if the repo is private).
 
 ### Unit Tests, Lint & Manual Build
 

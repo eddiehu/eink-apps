@@ -1,4 +1,4 @@
-# epod-apps
+# eink-apps
 
 Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Carta 1300 E-Ink `480 × 800 px`, MuditaOS K / API 31, zero Google Mobile Services) and compatible Android E-Ink devices (`minSdk = 28`, `targetSdk = 34`).
 

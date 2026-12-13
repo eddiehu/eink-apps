@@ -1,4 +1,4 @@
-# epod-apps Agent Instructions
+# eink-apps Agent Instructions
 
 ## Toolchain & Fast Verification
 - **`scripts/verify.sh` Wrapper**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, keeps unit/lint separate from Roborazzi (so `isRoborazziRun` never skips unit tests), and stops daemons between modules on `all` to prevent OOM:

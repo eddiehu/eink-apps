@@ -1,6 +1,6 @@
 ---
 name: epod-device-ops
-description: Runbooks for building, deploying over adb, benchmarking, previewing 480x800 Kompakt layouts, and publishing Obtainium GitHub Releases for epod-apps (reader, podcasts, music). Use when sideloading APKs, debugging adb or signing failures, running perf-check, or cutting releases.
+description: Runbooks for building, deploying over adb, benchmarking, previewing 480x800 Kompakt layouts, and publishing Obtainium GitHub Releases for eink-apps (reader, podcasts, music). Use when sideloading APKs, debugging adb or signing failures, running perf-check, or cutting releases.
 ---
 
 # epod Device Ops & Release Runbooks
@@ -47,7 +47,7 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
   - In `--remote` mode, immediately share the dispatched `release-<app>.yml` run URL(s) with the user as soon as they are returned and monitor every dispatched release workflow until it finishes via `gh run watch <run-id> --exit-status` (run asynchronously with `NotificationTimeoutSeconds`; do not stop at dispatch).
   - On success, confirm the published release tag (`gh release list --limit 5`) and report the final version to the user.
   - On failure, inspect the error (or `gh run view <run-id> --log-failed` for `--remote`), diagnose and fix the root cause on a branch, verify locally (`./scripts/verify.sh ...`), merge and push to `main`, wait for app CI to go green, and re-run `./<app>/scripts/publish-release.sh`.
-- Obtainium config: Source `https://github.com/eddiehu/epod` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
+- Obtainium config: Source `https://github.com/eddiehu/eink-apps` · Tag regex `<app>-v.*` · APK regex `epod-<app>-.*\.apk` (+ read-only PAT if repo is private).
 
 ## 5. Troubleshooting
 - `INSTALL_FAILED_UPDATE_INCOMPATIBLE`: Signing key mismatch between installed Obtainium APK and local build—verify `<app>/keystore.properties` matches CI `EPOD_KEYSTORE_*` secrets, or uninstall the prior build first if migrating keys.
