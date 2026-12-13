@@ -1,6 +1,12 @@
 # Utilities (`com.epod.utilities`)
 
-Zero-dependency Mudita Kompakt companion utility providing **File Transfer** (local Wi-Fi / Direct Hotspot HTTP browser & text drop), **Wi-Fi Sleep**, **Quick Brightness** (long-press Back brightness bottom sheet), and **Screen Sleep** without root or Google Mobile Services.
+Zero-dependency Mudita Kompakt companion utility providing **File Transfer** (local Wi-Fi / Direct Hotspot HTTP browser & text drop), **Quick Brightness** (long-press Back brightness bottom sheet), **Screen Sleep**, and **Wi-Fi Sleep** without root or Google Mobile Services.
+
+## Interface
+
+The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×533 dp`):
+- **Home Grid**: Non-scrolling 2×2 grid of square feature tiles with vector icons and live status summaries (`File Transfer`, `Quick Brightness`, `Screen Sleep`, `Wi-Fi Sleep`), plus conditional permission banners when missing.
+- **Dedicated Config Pages**: Tapping any tile opens its focused configuration page with a `← Back` header.
 
 ## Features
 
