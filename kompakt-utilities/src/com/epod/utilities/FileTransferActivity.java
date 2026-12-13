@@ -266,7 +266,6 @@ public class FileTransferActivity extends Activity {
         customPinInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         customPinInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         customPinInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
-        customPinInput.setHint("0000");
         customPinInput.setTextColor(Color.BLACK);
         customPinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         customPinInput.setTypeface(Typeface.DEFAULT_BOLD);
@@ -425,8 +424,22 @@ public class FileTransferActivity extends Activity {
 
     // ==================== Actions & Permissions ====================
 
+    private boolean validateCustomPinForMode(String pinMode) {
+        saveCustomPinFromInput();
+        if (Prefs.PIN_CUSTOM.equals(pinMode) && Prefs.getCustomPin(this).length() != 4) {
+            errorBanner.setText("Custom PIN must be 4 digits.");
+            errorBanner.setVisibility(View.VISIBLE);
+            customPinInput.requestFocus();
+            return false;
+        }
+        return true;
+    }
+
     private void tryStartWifi() {
         FileTransferService.clearLastError();
+        if (!validateCustomPinForMode(Prefs.getWifiPinMode(this))) {
+            return;
+        }
         if (!hasStoragePermission()) {
             pendingStartMode = FileTransferService.MODE_WIFI;
             requestStoragePermissions();
@@ -439,6 +452,9 @@ public class FileTransferActivity extends Activity {
 
     private void tryStartHotspot() {
         FileTransferService.clearLastError();
+        if (!validateCustomPinForMode(Prefs.getHotspotPinMode(this))) {
+            return;
+        }
         if (!hasStoragePermission()) {
             pendingStartMode = FileTransferService.MODE_HOTSPOT;
             requestStoragePermissions();
@@ -721,7 +737,7 @@ public class FileTransferActivity extends Activity {
         StringBuilder sb = new StringBuilder(s.length() + 4);
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '\\' || c == ';' || c == ',' || c == ':') {
+            if (c == '\\' || c == ';' || c == ',' || c == ':' || c == '"') {
                 sb.append('\\');
             }
             sb.append(c);

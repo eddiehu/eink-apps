@@ -2,6 +2,7 @@ package com.epod.utilities;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -80,6 +82,7 @@ public final class FileTransferServer {
     private volatile String sharedText = "";
     private volatile boolean running = false;
     private volatile int boundPort = -1;
+    private final AtomicInteger activeRequests = new AtomicInteger(0);
 
     private ServerSocket serverSocket;
     private ExecutorService executor;
@@ -126,8 +129,13 @@ public final class FileTransferServer {
             return;
         }
         ServerSocket ss = new ServerSocket();
-        ss.setReuseAddress(true);
-        ss.bind(new java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), requestedPort), 32);
+        try {
+            ss.setReuseAddress(true);
+            ss.bind(new java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), requestedPort), 32);
+        } catch (IOException e) {
+            closeQuietly(ss);
+            throw e;
+        }
         this.serverSocket = ss;
         this.boundPort = ss.getLocalPort();
         this.running = true;
@@ -178,6 +186,10 @@ public final class FileTransferServer {
         return pin;
     }
 
+    public int getActiveRequestCount() {
+        return activeRequests.get();
+    }
+
     public void setPin(String pinOrNull) {
         String normalized = normalizePin(pinOrNull);
         this.pin = normalized;
@@ -210,7 +222,12 @@ public final class FileTransferServer {
                     closeQuietly(client);
                     break;
                 }
-                pool.execute(() -> handleConnection(client));
+                try {
+                    pool.execute(() -> handleConnection(client));
+                } catch (RejectedExecutionException e) {
+                    closeQuietly(client);
+                    break;
+                }
             } catch (SocketException e) {
                 if (!running) {
                     break;
@@ -224,6 +241,7 @@ public final class FileTransferServer {
     }
 
     private void handleConnection(Socket socket) {
+        activeRequests.incrementAndGet();
         try {
             socket.setSoTimeout(SOCKET_TIMEOUT_MS);
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE);
@@ -240,12 +258,7 @@ public final class FileTransferServer {
                 return;
             }
 
-            if (callback != null) {
-                try {
-                    callback.onActivity();
-                } catch (RuntimeException ignored) {
-                }
-            }
+            notifyActivity();
 
             String clientIp = socket.getInetAddress() != null
                     ? socket.getInetAddress().getHostAddress()
@@ -255,7 +268,18 @@ public final class FileTransferServer {
         } catch (SocketTimeoutException ignored) {
         } catch (IOException ignored) {
         } finally {
+            activeRequests.decrementAndGet();
+            notifyActivity();
             closeQuietly(socket);
+        }
+    }
+
+    private void notifyActivity() {
+        if (callback != null) {
+            try {
+                callback.onActivity();
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
@@ -356,18 +380,6 @@ public final class FileTransferServer {
             return;
         }
 
-        long now = System.currentTimeMillis();
-        long retryAfterSec = checkAuthRateLimit(clientIp, now);
-        if (retryAfterSec > 0) {
-            Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("Content-Type", "application/json; charset=utf-8");
-            headers.put("Cache-Control", "no-store");
-            headers.put("Retry-After", String.valueOf(retryAfterSec));
-            byte[] err = "{\"error\":\"Too many failed attempts\"}".getBytes(StandardCharsets.UTF_8);
-            sendResponse(out, 429, "Too Many Requests", headers, err);
-            return;
-        }
-
         Map<String, String> params;
         try {
             params = parseJsonOrForm(req.headers.get("content-type"), body);
@@ -380,66 +392,82 @@ public final class FileTransferServer {
             submittedPin = "";
         }
 
-        boolean valid = MessageDigest.isEqual(
-                submittedPin.getBytes(StandardCharsets.UTF_8),
-                currentPin.getBytes(StandardCharsets.UTF_8));
+        long retryAfterSec;
+        boolean valid = false;
+        synchronized (authFailures) {
+            long now = System.currentTimeMillis();
+            retryAfterSec = checkAuthRateLimitLocked(clientIp, now);
+            if (retryAfterSec == 0) {
+                String latestPin = this.pin;
+                if (latestPin == null || latestPin.isEmpty()) {
+                    sendJsonOk(out, "{\"ok\":true}", null);
+                    return;
+                }
+                valid = MessageDigest.isEqual(
+                        submittedPin.getBytes(StandardCharsets.UTF_8),
+                        latestPin.getBytes(StandardCharsets.UTF_8));
+                if (!valid) {
+                    recordAuthFailureLocked(clientIp, now);
+                } else {
+                    authFailures.remove(clientIp);
+                }
+            }
+        }
+
+        if (retryAfterSec > 0) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            headers.put("Cache-Control", "no-store");
+            headers.put("Retry-After", String.valueOf(retryAfterSec));
+            byte[] err = "{\"error\":\"Too many failed attempts\"}".getBytes(StandardCharsets.UTF_8);
+            sendResponse(out, 429, "Too Many Requests", headers, err);
+            return;
+        }
 
         if (!valid) {
-            recordAuthFailure(clientIp, now);
             sendJsonError(out, 403, "Forbidden", "Invalid PIN", true);
             return;
         }
 
-        clearAuthFailures(clientIp);
         String token = createSessionToken();
         Map<String, String> extraHeaders = new LinkedHashMap<>();
         extraHeaders.put("Set-Cookie", SESSION_COOKIE_NAME + "=" + token + "; HttpOnly; SameSite=Strict; Path=/");
         sendJsonOk(out, "{\"ok\":true}", extraHeaders);
     }
 
-    private long checkAuthRateLimit(String clientIp, long now) {
-        synchronized (authFailures) {
-            List<Long> times = authFailures.get(clientIp);
-            if (times == null || times.isEmpty()) {
-                return 0;
-            }
-            pruneOldTimestamps(times, now);
-            if (times.isEmpty()) {
-                authFailures.remove(clientIp);
-                return 0;
-            }
-            if (times.size() >= MAX_FAILED_AUTH_ATTEMPTS) {
-                long oldest = times.get(0);
-                long remainingMs = AUTH_WINDOW_MS - (now - oldest);
-                return Math.max(1L, (remainingMs + 999L) / 1000L);
-            }
+    private long checkAuthRateLimitLocked(String clientIp, long now) {
+        List<Long> times = authFailures.get(clientIp);
+        if (times == null || times.isEmpty()) {
             return 0;
         }
-    }
-
-    private void recordAuthFailure(String clientIp, long now) {
-        synchronized (authFailures) {
-            if (!authFailures.containsKey(clientIp) && authFailures.size() >= MAX_TRACKED_IPS) {
-                Iterator<String> it = authFailures.keySet().iterator();
-                if (it.hasNext()) {
-                    it.next();
-                    it.remove();
-                }
-            }
-            List<Long> times = authFailures.get(clientIp);
-            if (times == null) {
-                times = new ArrayList<>();
-                authFailures.put(clientIp, times);
-            }
-            pruneOldTimestamps(times, now);
-            times.add(now);
-        }
-    }
-
-    private void clearAuthFailures(String clientIp) {
-        synchronized (authFailures) {
+        pruneOldTimestamps(times, now);
+        if (times.isEmpty()) {
             authFailures.remove(clientIp);
+            return 0;
         }
+        if (times.size() >= MAX_FAILED_AUTH_ATTEMPTS) {
+            long oldest = times.get(0);
+            long remainingMs = AUTH_WINDOW_MS - (now - oldest);
+            return Math.max(1L, (remainingMs + 999L) / 1000L);
+        }
+        return 0;
+    }
+
+    private void recordAuthFailureLocked(String clientIp, long now) {
+        if (!authFailures.containsKey(clientIp) && authFailures.size() >= MAX_TRACKED_IPS) {
+            Iterator<String> it = authFailures.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        List<Long> times = authFailures.get(clientIp);
+        if (times == null) {
+            times = new ArrayList<>();
+            authFailures.put(clientIp, times);
+        }
+        pruneOldTimestamps(times, now);
+        times.add(now);
     }
 
     private static void pruneOldTimestamps(List<Long> times, long now) {
@@ -754,8 +782,8 @@ public final class FileTransferServer {
         if (rawPath == null || rawPath.trim().isEmpty()) {
             throw new HttpStatusException(403, "Forbidden", "Cannot delete root directory");
         }
-        File target = resolveSafePath(rawPath, true);
-        if (target.getCanonicalPath().equals(rootCanonical)) {
+        File target = resolveSafePath(rawPath, true, true);
+        if (!Files.isSymbolicLink(target.toPath()) && target.getCanonicalPath().equals(rootCanonical)) {
             throw new HttpStatusException(403, "Forbidden", "Cannot delete root directory");
         }
         if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
@@ -837,6 +865,11 @@ public final class FileTransferServer {
     // ==================== Path Security & File Helpers ====================
 
     private File resolveSafePath(String rawRelPath, boolean forbidRoot) throws HttpStatusException {
+        return resolveSafePath(rawRelPath, forbidRoot, false);
+    }
+
+    private File resolveSafePath(String rawRelPath, boolean forbidRoot, boolean allowFinalSymlink)
+            throws HttpStatusException {
         if (rawRelPath == null || rawRelPath.isEmpty()) {
             if (forbidRoot) {
                 throw new HttpStatusException(403, "Forbidden", "Root path not allowed");
@@ -866,6 +899,17 @@ public final class FileTransferServer {
                 throw new HttpStatusException(403, "Forbidden", "Path traversal denied");
             }
             current = new File(current, seg);
+        }
+        if (forbidRoot && current.equals(rootDir)) {
+            throw new HttpStatusException(403, "Forbidden", "Root path not allowed");
+        }
+        if (allowFinalSymlink && Files.isSymbolicLink(current.toPath())) {
+            File parent = current.getParentFile();
+            if (parent == null) {
+                throw new HttpStatusException(403, "Forbidden", "Invalid path");
+            }
+            verifyInsideRoot(parent);
+            return current;
         }
         verifyInsideRoot(current);
         if (forbidRoot) {
@@ -1408,10 +1452,10 @@ public final class FileTransferServer {
         return "application/octet-stream";
     }
 
-    private static void closeQuietly(Socket s) {
-        if (s != null) {
+    private static void closeQuietly(Closeable c) {
+        if (c != null) {
             try {
-                s.close();
+                c.close();
             } catch (IOException ignored) {
             }
         }

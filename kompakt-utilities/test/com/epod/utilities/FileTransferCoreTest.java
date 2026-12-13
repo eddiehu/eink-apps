@@ -42,9 +42,11 @@ public final class FileTransferCoreTest {
         File secretFile = new File(outsideDir, "secret.txt");
         writeBytes(secretFile, "top-secret".getBytes(StandardCharsets.UTF_8));
 
-        // Create a symlink inside root pointing to outsideDir/secret.txt
+        // Create a symlink inside root pointing to outsideDir/secret.txt and a symlink dir pointing to outsideDir
         Path symlinkPath = new File(rootDir, "escape.txt").toPath();
         Files.createSymbolicLink(symlinkPath, secretFile.toPath());
+        Path symlinkDirPath = new File(rootDir, "escapeDir").toPath();
+        Files.createSymbolicLink(symlinkDirPath, outsideDir.toPath());
 
         FileTransferServer server = new FileTransferServer(rootDir, 0, null, null);
         server.start();
@@ -63,9 +65,45 @@ public final class FileTransferCoreTest {
             HttpResult r3 = request("GET", base + "/api/list?path=foo%00bar", null, null, null);
             assertEquals(403, r3.status, "null byte path must return 403");
 
-            // Symlink escape
+            // Symlink escape download & list
             HttpResult r4 = request("GET", base + "/api/download?path=escape.txt", null, null, null);
             assertEquals(403, r4.status, "symlink escape download must return 403");
+
+            HttpResult r4Dir = request("GET", base + "/api/list?path=escapeDir", null, null, null);
+            assertEquals(403, r4Dir.status, "symlink escape list must return 403");
+
+            // Upload & mkdir through escaping symlink directory must return 403
+            HttpResult r4Upload = request("POST", base + "/api/upload?path=escapeDir&name=pwn.txt",
+                    "application/octet-stream", "pwn".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(403, r4Upload.status, "upload through escaping symlink dir must return 403");
+            assertTrue(!new File(outsideDir, "pwn.txt").exists(), "pwn.txt must not be created outside root");
+
+            HttpResult r4Mkdir = request("POST", base + "/api/mkdir", "application/json",
+                    "{\"path\":\"escapeDir\",\"name\":\"pwn_sub\"}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(403, r4Mkdir.status, "mkdir through escaping symlink dir must return 403");
+            assertTrue(!new File(outsideDir, "pwn_sub").exists(), "pwn_sub must not be created outside root");
+
+            HttpResult r4DelThrough = request("POST", base + "/api/delete", "application/json",
+                    "{\"path\":\"escapeDir/secret.txt\"}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(403, r4DelThrough.status, "delete through escaping symlink dir must return 403");
+            assertTrue(secretFile.exists(), "secret.txt must not be deleted through symlink dir");
+
+            // Deleting a symlink removes only the symlink and preserves the external target
+            HttpResult r4DelFile = request("POST", base + "/api/delete", "application/json",
+                    "{\"path\":\"escape.txt\"}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(200, r4DelFile.status, "deleting symlink file inside root must return 200");
+            assertTrue(!Files.isSymbolicLink(symlinkPath) && !symlinkPath.toFile().exists(),
+                    "escape.txt symlink must be removed");
+            assertTrue(secretFile.exists(), "external target secret.txt must remain intact");
+            assertEquals("top-secret", new String(Files.readAllBytes(secretFile.toPath()), StandardCharsets.UTF_8),
+                    "external target content must remain intact");
+
+            HttpResult r4DelDir = request("POST", base + "/api/delete", "application/json",
+                    "{\"path\":\"escapeDir\"}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(200, r4DelDir.status, "deleting symlink dir inside root must return 200");
+            assertTrue(!Files.isSymbolicLink(symlinkDirPath) && !symlinkDirPath.toFile().exists(),
+                    "escapeDir symlink must be removed");
+            assertTrue(outsideDir.exists() && secretFile.exists(), "external directory and files must remain intact");
 
             // Root delete attempts
             HttpResult r5 = request("POST", base + "/api/delete", "application/json",
@@ -91,14 +129,36 @@ public final class FileTransferCoreTest {
         try {
             String base = "http://127.0.0.1:" + server.getPort();
 
-            // Unauthenticated /api/list -> 401
-            HttpResult unauth = request("GET", base + "/api/list", null, null, null);
-            assertEquals(401, unauth.status, "unauthenticated /api/list must return 401");
+            // Unauthenticated /api/* endpoints -> 401
+            assertEquals(401, request("GET", base + "/api/list", null, null, null).status,
+                    "unauthenticated /api/list must return 401");
+            assertEquals(401, request("GET", base + "/api/download?path=foo.txt", null, null, null).status,
+                    "unauthenticated /api/download must return 401");
+            assertEquals(401, request("POST", base + "/api/upload?path=&name=foo.txt", "application/octet-stream",
+                    "hi".getBytes(StandardCharsets.UTF_8), null).status,
+                    "unauthenticated /api/upload must return 401");
+            assertEquals(401, request("POST", base + "/api/mkdir", "application/json",
+                    "{\"path\":\"\",\"name\":\"dir\"}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "unauthenticated /api/mkdir must return 401");
+            assertEquals(401, request("POST", base + "/api/delete", "application/json",
+                    "{\"path\":\"foo.txt\"}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "unauthenticated /api/delete must return 401");
+            assertEquals(401, request("GET", base + "/api/text", null, null, null).status,
+                    "unauthenticated GET /api/text must return 401");
+            assertEquals(401, request("POST", base + "/api/text", "application/json",
+                    "{\"text\":\"hi\"}".getBytes(StandardCharsets.UTF_8), null).status,
+                    "unauthenticated POST /api/text must return 401");
 
             // GET / serves PIN gate when locked and unauthenticated
             HttpResult rootPage = request("GET", base + "/", null, null, null);
             assertEquals(200, rootPage.status, "GET / must return 200");
-            assertTrue(rootPage.bodyString().contains("pinView"), "GET / should include PIN view");
+            String unauthHtml = rootPage.bodyString();
+            assertTrue(unauthHtml.contains("<div id=\"pinView\" class=\"\">"),
+                    "unauthenticated GET / must show pinView");
+            assertTrue(unauthHtml.contains("<div id=\"appView\" class=\"hidden\">"),
+                    "unauthenticated GET / must hide appView");
+            assertTrue(unauthHtml.contains("var authed = false;"),
+                    "unauthenticated GET / must set authed = false");
 
             // 5 wrong PIN attempts -> 403 each
             for (int i = 1; i <= 5; i++) {
@@ -127,12 +187,29 @@ public final class FileTransferCoreTest {
 
             String cookiePair = setCookie.split(";")[0].trim();
 
+            // Authenticated GET / serves unlocked appView
+            HttpResult authedPage = request("GET", base + "/", null, null, Map.of("Cookie", cookiePair));
+            assertEquals(200, authedPage.status, "authenticated GET / must return 200");
+            String authedHtml = authedPage.bodyString();
+            assertTrue(authedHtml.contains("<div id=\"pinView\" class=\"hidden\">"),
+                    "authenticated GET / must hide pinView");
+            assertTrue(authedHtml.contains("<div id=\"appView\" class=\"\">"),
+                    "authenticated GET / must show appView");
+            assertTrue(authedHtml.contains("var authed = true;"),
+                    "authenticated GET / must set authed = true");
+
             // Authenticated /api/list -> 200
             HttpResult authedList = request("GET", base + "/api/list", null, null,
                     Map.of("Cookie", cookiePair));
             assertEquals(200, authedList.status, "authenticated /api/list must return 200");
             assertEquals("nosniff", authedList.header("X-Content-Type-Options"), "nosniff header required");
             assertEquals("no-store", authedList.header("Cache-Control"), "no-store required on /api/*");
+
+            // Changing PIN invalidates existing session cookies
+            server.setPin("9999");
+            HttpResult afterPinChange = request("GET", base + "/api/list", null, null,
+                    Map.of("Cookie", cookiePair));
+            assertEquals(401, afterPinChange.status, "server.setPin must invalidate existing session cookies");
         } finally {
             server.stop();
             deleteTree(tempRoot.toFile());
@@ -185,6 +262,56 @@ public final class FileTransferCoreTest {
             assertEquals(206, dlRange.status, "range download must return 206");
             assertEquals("bytes 2-5/16", dlRange.header("Content-Range"), "Content-Range header mismatch");
             assertEquals("2345", dlRange.bodyString(), "range payload must match bytes 2..5");
+
+            // 5b. Open-ended Range: bytes=2-
+            HttpResult dlOpen = request("GET", base + "/api/download?path=Download/hello.txt",
+                    null, null, Map.of("Range", "bytes=2-"));
+            assertEquals(206, dlOpen.status, "open-ended range download must return 206");
+            assertEquals("bytes 2-15/16", dlOpen.header("Content-Range"), "open-ended Content-Range mismatch");
+            assertEquals("23456789abcdef", dlOpen.bodyString(), "open-ended range payload mismatch");
+
+            // 5c. Suffix Range: bytes=-4
+            HttpResult dlSuffix = request("GET", base + "/api/download?path=Download/hello.txt",
+                    null, null, Map.of("Range", "bytes=-4"));
+            assertEquals(206, dlSuffix.status, "suffix range download must return 206");
+            assertEquals("bytes 12-15/16", dlSuffix.header("Content-Range"), "suffix Content-Range mismatch");
+            assertEquals("cdef", dlSuffix.bodyString(), "suffix range payload mismatch");
+
+            // 5d. Out-of-bounds / invalid Range -> 416 Range Not Satisfiable
+            HttpResult dl416 = request("GET", base + "/api/download?path=Download/hello.txt",
+                    null, null, Map.of("Range", "bytes=100-200"));
+            assertEquals(416, dl416.status, "out-of-bounds range must return 416");
+            assertEquals("bytes */16", dl416.header("Content-Range"), "416 Content-Range mismatch");
+
+            HttpResult dl416Inv = request("GET", base + "/api/download?path=Download/hello.txt",
+                    null, null, Map.of("Range", "bytes=5-2"));
+            assertEquals(416, dl416Inv.status, "inverted range must return 416");
+            assertEquals("bytes */16", dl416Inv.header("Content-Range"), "416 inverted Content-Range mismatch");
+
+            // 5e. Chunked upload (Transfer-Encoding: chunked)
+            byte[] chunkedPayload = new byte[2500];
+            for (int i = 0; i < chunkedPayload.length; i++) {
+                chunkedPayload[i] = (byte) ((i * 17 + 3) & 0xFF);
+            }
+            HttpResult upChunked = requestWithChunkSize("POST", base + "/api/upload?path=Download&name=chunked.bin",
+                    "application/octet-stream", chunkedPayload, null, 64);
+            assertEquals(200, upChunked.status, "chunked upload must return 200");
+            HttpResult dlChunked = request("GET", base + "/api/download?path=Download/chunked.bin", null, null, null);
+            assertEquals(200, dlChunked.status, "chunked file download must return 200");
+            assertTrue(Arrays.equals(chunkedPayload, dlChunked.body), "chunked upload bytes must match");
+
+            // 5f. 0-byte file upload & download (+ 416 on range)
+            HttpResult upZero = request("POST", base + "/api/upload?path=Download&name=empty.txt",
+                    "application/octet-stream", new byte[0], null);
+            assertEquals(200, upZero.status, "0-byte upload must return 200");
+            HttpResult dlZero = request("GET", base + "/api/download?path=Download/empty.txt", null, null, null);
+            assertEquals(200, dlZero.status, "0-byte download must return 200");
+            assertEquals("0", dlZero.header("Content-Length"), "0-byte Content-Length must be 0");
+            assertEquals(0, dlZero.body.length, "0-byte download body must be empty");
+            HttpResult dlZeroRange = request("GET", base + "/api/download?path=Download/empty.txt",
+                    null, null, Map.of("Range", "bytes=0-0"));
+            assertEquals(416, dlZeroRange.status, "range on 0-byte file must return 416");
+            assertEquals("bytes */0", dlZeroRange.header("Content-Range"), "0-byte 416 Content-Range mismatch");
 
             // 6. Mkdir nested folder + file with quotes/special chars for JSON escaping & sorting
             HttpResult mk1 = request("POST", base + "/api/mkdir", "application/json",
@@ -299,6 +426,30 @@ public final class FileTransferCoreTest {
         verifyQrMatrix(QrEncoder.encode(wifiStr), 1, 10, "wifiStr");
         verifyQrMatrix(QrEncoder.encode(longV7Plus), 7, 10, "longV7Plus");
 
+        // Boundary checks: empty string (v1), max 213 bytes (v10), >213 bytes & null throw IllegalArgumentException
+        verifyQrMatrix(QrEncoder.encode(""), 1, 1, "empty");
+        StringBuilder max213 = new StringBuilder(213);
+        for (int i = 0; i < 213; i++) {
+            max213.append('x');
+        }
+        verifyQrMatrix(QrEncoder.encode(max213.toString()), 10, 10, "max213");
+
+        boolean threwTooLong = false;
+        try {
+            QrEncoder.encode(max213.toString() + "y");
+        } catch (IllegalArgumentException expected) {
+            threwTooLong = true;
+        }
+        assertTrue(threwTooLong, ">213-byte payload must throw IllegalArgumentException");
+
+        boolean threwNull = false;
+        try {
+            QrEncoder.encode(null);
+        } catch (IllegalArgumentException expected) {
+            threwNull = true;
+        }
+        assertTrue(threwNull, "null payload must throw IllegalArgumentException");
+
         pass("testQrEncoder");
     }
 
@@ -372,6 +523,13 @@ public final class FileTransferCoreTest {
     private static HttpResult request(
             String method, String urlStr, String contentType, byte[] body, Map<String, String> extraHeaders)
             throws IOException {
+        return requestWithChunkSize(method, urlStr, contentType, body, extraHeaders, 0);
+    }
+
+    private static HttpResult requestWithChunkSize(
+            String method, String urlStr, String contentType, byte[] body, Map<String, String> extraHeaders,
+            int chunkSize)
+            throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         conn.setInstanceFollowRedirects(false);
@@ -387,7 +545,11 @@ public final class FileTransferCoreTest {
         }
         if (body != null) {
             conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(body.length);
+            if (chunkSize > 0) {
+                conn.setChunkedStreamingMode(chunkSize);
+            } else {
+                conn.setFixedLengthStreamingMode(body.length);
+            }
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(body);
             }

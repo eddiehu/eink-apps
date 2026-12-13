@@ -85,12 +85,17 @@ public class FileTransferService extends Service {
     private WifiManager.LocalOnlyHotspotReservation hotspotReservation;
     private WifiManager.WifiLock wifiLock;
     private volatile long lastActivityElapsedMs;
-    private boolean destroyed = false;
+    private volatile boolean destroyed = false;
 
     private final Runnable idleCheckRunnable = new Runnable() {
         @Override
         public void run() {
             if (destroyed || !sRunning) {
+                return;
+            }
+            if (server != null && server.getActiveRequestCount() > 0) {
+                lastActivityElapsedMs = SystemClock.elapsedRealtime();
+                MAIN_HANDLER.postDelayed(this, IDLE_CHECK_INTERVAL_MS);
                 return;
             }
             int timeoutMin = Prefs.getIdleTimeoutMin(FileTransferService.this);
