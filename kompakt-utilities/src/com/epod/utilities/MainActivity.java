@@ -39,7 +39,10 @@ public class MainActivity extends Activity {
     private EditText highInput;
     private TextView permWriteBtn;
     private TextView permA11yBtn;
+    private TextView fileTransferBtn;
     private TextView lastEventView;
+
+    private final FileTransferService.Listener ftListener = this::refresh;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -51,11 +54,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        FileTransferService.addListener(ftListener);
         refresh();
     }
 
     @Override
     protected void onPause() {
+        FileTransferService.removeListener(ftListener);
         commitInputs();
         super.onPause();
     }
@@ -97,6 +102,11 @@ public class MainActivity extends Activity {
         permA11yBtn.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         root.addView(permA11yBtn, btnParams(dp(12)));
+
+        fileTransferBtn = makeButton(14, 11);
+        fileTransferBtn.setOnClickListener(v ->
+                startActivity(new Intent(this, FileTransferActivity.class)));
+        root.addView(fileTransferBtn, btnParams(dp(12)));
 
         root.addView(makeSectionHeader("Quick Brightness"));
 
@@ -338,6 +348,10 @@ public class MainActivity extends Activity {
         boolean a11yOn = UtilitiesAccessibilityService.isRunning();
         permA11yBtn.setVisibility(a11yOn ? View.GONE : View.VISIBLE);
         permA11yBtn.setText("Enable Utilities Accessibility Service");
+
+        styleToggle(fileTransferBtn, FileTransferService.isRunning(),
+                "File Transfer: ACTIVE",
+                "File Transfer");
 
         if (!offInput.hasFocus()) offInput.setText(String.valueOf(Prefs.getBrightOff(this)));
         if (!lowInput.hasFocus()) lowInput.setText(String.valueOf(Prefs.getBrightLow(this)));

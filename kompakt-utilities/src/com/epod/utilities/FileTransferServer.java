@@ -1,0 +1,1685 @@
+package com.epod.utilities;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Pure Java 11 embedded HTTP/1.1 file transfer and text-drop server.
+ * Zero Android or third-party dependencies.
+ */
+public final class FileTransferServer {
+
+    public interface Callback {
+        void onActivity();
+        void onTextDropReceived(String text);
+        String getSharedText();
+    }
+
+    private static final int WORKER_THREADS = 8;
+    private static final int SOCKET_TIMEOUT_MS = 30_000;
+    private static final int STREAM_BUFFER_SIZE = 64 * 1024;
+    private static final int MAX_HEADER_BYTES = 16 * 1024;
+    private static final int MAX_TEXT_BODY_BYTES = 64 * 1024;
+    private static final int MAX_SMALL_BODY_BYTES = 8 * 1024;
+    private static final int MAX_FAILED_AUTH_ATTEMPTS = 5;
+    private static final long AUTH_WINDOW_MS = 60_000L;
+    private static final int MAX_TRACKED_IPS = 256;
+    private static final int MAX_SESSIONS = 64;
+    private static final String SESSION_COOKIE_NAME = "epod_ft_session";
+    private static final String UPLOAD_TEMP_PREFIX = ".epod_upload_";
+    private static final String UPLOAD_TEMP_SUFFIX = ".part";
+
+    private final File rootDir;
+    private final String rootCanonical;
+    private final String rootPrefix;
+    private final int requestedPort;
+    private final Callback callback;
+    private final SecureRandom secureRandom = new SecureRandom();
+    private final Object renameLock = new Object();
+
+    // Active session tokens (guarded by sessions)
+    private final LinkedHashSet<String> sessions = new LinkedHashSet<>();
+
+    // Per-IP failed auth timestamps (guarded by authFailures)
+    private final LinkedHashMap<String, List<Long>> authFailures = new LinkedHashMap<>();
+
+    private volatile String pin;
+    private volatile String sharedText = "";
+    private volatile boolean running = false;
+    private volatile int boundPort = -1;
+
+    private ServerSocket serverSocket;
+    private ExecutorService executor;
+    private Thread acceptThread;
+
+    public FileTransferServer(File rootDir, int port, String pinOrNull, Callback callback) {
+        if (rootDir == null) {
+            throw new IllegalArgumentException("rootDir must not be null");
+        }
+        try {
+            this.rootCanonical = rootDir.getCanonicalPath();
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Failed to canonicalize rootDir: " + rootDir, e);
+        }
+        this.rootDir = new File(this.rootCanonical);
+        this.rootPrefix = this.rootCanonical.endsWith(File.separator)
+                ? this.rootCanonical
+                : this.rootCanonical + File.separator;
+        this.requestedPort = port;
+        this.pin = normalizePin(pinOrNull);
+        this.callback = callback;
+    }
+
+    /**
+     * Tries to bind and start a FileTransferServer on the first available port in [startPort, endPort].
+     */
+    public static FileTransferServer startOnAvailablePort(
+            File rootDir, int startPort, int endPort, String pinOrNull, Callback callback) throws IOException {
+        IOException lastError = null;
+        for (int p = startPort; p <= endPort; p++) {
+            FileTransferServer server = new FileTransferServer(rootDir, p, pinOrNull, callback);
+            try {
+                server.start();
+                return server;
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        throw lastError != null ? lastError : new IOException("No available port in range " + startPort + ".." + endPort);
+    }
+
+    public synchronized void start() throws IOException {
+        if (running) {
+            return;
+        }
+        ServerSocket ss = new ServerSocket();
+        ss.setReuseAddress(true);
+        ss.bind(new java.net.InetSocketAddress(InetAddress.getByName("0.0.0.0"), requestedPort), 32);
+        this.serverSocket = ss;
+        this.boundPort = ss.getLocalPort();
+        this.running = true;
+
+        final AtomicInteger threadCounter = new AtomicInteger(1);
+        this.executor = Executors.newFixedThreadPool(WORKER_THREADS, new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "epod-ft-worker-" + threadCounter.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        });
+
+        this.acceptThread = new Thread(this::acceptLoop, "epod-ft-accept");
+        this.acceptThread.setDaemon(true);
+        this.acceptThread.start();
+    }
+
+    public synchronized void stop() {
+        running = false;
+        if (serverSocket != null) {
+            try {
+                serverSocket.close();
+            } catch (IOException ignored) {
+            }
+            serverSocket = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+        if (acceptThread != null) {
+            acceptThread.interrupt();
+            acceptThread = null;
+        }
+    }
+
+    public boolean isRunning() {
+        return running;
+    }
+
+    public int getPort() {
+        return boundPort;
+    }
+
+    public String getPin() {
+        return pin;
+    }
+
+    public void setPin(String pinOrNull) {
+        String normalized = normalizePin(pinOrNull);
+        this.pin = normalized;
+        synchronized (sessions) {
+            sessions.clear();
+        }
+        synchronized (authFailures) {
+            authFailures.clear();
+        }
+    }
+
+    private static String normalizePin(String pinOrNull) {
+        if (pinOrNull == null) {
+            return null;
+        }
+        String trimmed = pinOrNull.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            ServerSocket ss = this.serverSocket;
+            if (ss == null || ss.isClosed()) {
+                break;
+            }
+            try {
+                final Socket client = ss.accept();
+                ExecutorService pool = this.executor;
+                if (pool == null || pool.isShutdown()) {
+                    closeQuietly(client);
+                    break;
+                }
+                pool.execute(() -> handleConnection(client));
+            } catch (SocketException e) {
+                if (!running) {
+                    break;
+                }
+            } catch (IOException e) {
+                if (!running) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private void handleConnection(Socket socket) {
+        try {
+            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE);
+            OutputStream out = socket.getOutputStream();
+
+            HttpRequest req;
+            try {
+                req = readRequestHead(in);
+            } catch (HttpStatusException e) {
+                sendJsonError(out, e.status, e.reason, e.getMessage(), false);
+                return;
+            }
+            if (req == null) {
+                return;
+            }
+
+            if (callback != null) {
+                try {
+                    callback.onActivity();
+                } catch (RuntimeException ignored) {
+                }
+            }
+
+            String clientIp = socket.getInetAddress() != null
+                    ? socket.getInetAddress().getHostAddress()
+                    : "unknown";
+
+            routeRequest(req, in, out, clientIp);
+        } catch (SocketTimeoutException ignored) {
+        } catch (IOException ignored) {
+        } finally {
+            closeQuietly(socket);
+        }
+    }
+
+    private void routeRequest(HttpRequest req, BufferedInputStream in, OutputStream out, String clientIp)
+            throws IOException {
+        String method = req.method;
+        String path = req.path;
+
+        if ("GET".equals(method) && "/".equals(path)) {
+            boolean locked = isPinEnabled();
+            boolean authed = !locked || isAuthenticated(req);
+            byte[] html = buildSpaHtml(locked, authed).getBytes(StandardCharsets.UTF_8);
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "text/html; charset=utf-8");
+            headers.put("Cache-Control", "no-store");
+            sendResponse(out, 200, "OK", headers, html);
+            return;
+        }
+
+        if ("POST".equals(method) && "/api/auth".equals(path)) {
+            handleAuth(req, in, out, clientIp);
+            return;
+        }
+
+        if (path.startsWith("/api/")) {
+            if (isPinEnabled() && !isAuthenticated(req)) {
+                sendJsonError(out, 401, "Unauthorized", "Authentication required", true);
+                return;
+            }
+            try {
+                if ("GET".equals(method) && "/api/list".equals(path)) {
+                    handleList(req, out);
+                } else if ("GET".equals(method) && "/api/download".equals(path)) {
+                    handleDownload(req, out);
+                } else if ("POST".equals(method) && "/api/upload".equals(path)) {
+                    handleUpload(req, in, out);
+                } else if ("POST".equals(method) && "/api/mkdir".equals(path)) {
+                    handleMkdir(req, in, out);
+                } else if ("POST".equals(method) && "/api/delete".equals(path)) {
+                    handleDelete(req, in, out);
+                } else if ("GET".equals(method) && "/api/text".equals(path)) {
+                    handleGetText(out);
+                } else if ("POST".equals(method) && "/api/text".equals(path)) {
+                    handlePostText(req, in, out);
+                } else {
+                    sendJsonError(out, 404, "Not Found", "Unknown endpoint", true);
+                }
+            } catch (HttpStatusException e) {
+                sendJsonError(out, e.status, e.reason, e.getMessage(), true);
+            }
+            return;
+        }
+
+        sendJsonError(out, 404, "Not Found", "Not found", false);
+    }
+
+    // ==================== Auth & Rate Limiting ====================
+
+    private boolean isPinEnabled() {
+        String currentPin = this.pin;
+        return currentPin != null && !currentPin.isEmpty();
+    }
+
+    private boolean isAuthenticated(HttpRequest req) {
+        String cookieHeader = req.headers.get("cookie");
+        if (cookieHeader == null || cookieHeader.isEmpty()) {
+            return false;
+        }
+        String token = extractCookie(cookieHeader, SESSION_COOKIE_NAME);
+        if (token == null || token.isEmpty()) {
+            return false;
+        }
+        byte[] candidateBytes = token.getBytes(StandardCharsets.UTF_8);
+        synchronized (sessions) {
+            boolean matched = false;
+            for (String active : sessions) {
+                if (MessageDigest.isEqual(candidateBytes, active.getBytes(StandardCharsets.UTF_8))) {
+                    matched = true;
+                }
+            }
+            return matched;
+        }
+    }
+
+    private void handleAuth(HttpRequest req, BufferedInputStream in, OutputStream out, String clientIp)
+            throws IOException {
+        byte[] body;
+        try {
+            body = readBoundedBody(req, in, MAX_SMALL_BODY_BYTES);
+        } catch (HttpStatusException e) {
+            sendJsonError(out, e.status, e.reason, e.getMessage(), true);
+            return;
+        }
+
+        String currentPin = this.pin;
+        if (currentPin == null || currentPin.isEmpty()) {
+            sendJsonOk(out, "{\"ok\":true}", null);
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        long retryAfterSec = checkAuthRateLimit(clientIp, now);
+        if (retryAfterSec > 0) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", "application/json; charset=utf-8");
+            headers.put("Cache-Control", "no-store");
+            headers.put("Retry-After", String.valueOf(retryAfterSec));
+            byte[] err = "{\"error\":\"Too many failed attempts\"}".getBytes(StandardCharsets.UTF_8);
+            sendResponse(out, 429, "Too Many Requests", headers, err);
+            return;
+        }
+
+        Map<String, String> params;
+        try {
+            params = parseJsonOrForm(req.headers.get("content-type"), body);
+        } catch (HttpStatusException e) {
+            sendJsonError(out, e.status, e.reason, e.getMessage(), true);
+            return;
+        }
+        String submittedPin = params.get("pin");
+        if (submittedPin == null) {
+            submittedPin = "";
+        }
+
+        boolean valid = MessageDigest.isEqual(
+                submittedPin.getBytes(StandardCharsets.UTF_8),
+                currentPin.getBytes(StandardCharsets.UTF_8));
+
+        if (!valid) {
+            recordAuthFailure(clientIp, now);
+            sendJsonError(out, 403, "Forbidden", "Invalid PIN", true);
+            return;
+        }
+
+        clearAuthFailures(clientIp);
+        String token = createSessionToken();
+        Map<String, String> extraHeaders = new LinkedHashMap<>();
+        extraHeaders.put("Set-Cookie", SESSION_COOKIE_NAME + "=" + token + "; HttpOnly; SameSite=Strict; Path=/");
+        sendJsonOk(out, "{\"ok\":true}", extraHeaders);
+    }
+
+    private long checkAuthRateLimit(String clientIp, long now) {
+        synchronized (authFailures) {
+            List<Long> times = authFailures.get(clientIp);
+            if (times == null || times.isEmpty()) {
+                return 0;
+            }
+            pruneOldTimestamps(times, now);
+            if (times.isEmpty()) {
+                authFailures.remove(clientIp);
+                return 0;
+            }
+            if (times.size() >= MAX_FAILED_AUTH_ATTEMPTS) {
+                long oldest = times.get(0);
+                long remainingMs = AUTH_WINDOW_MS - (now - oldest);
+                return Math.max(1L, (remainingMs + 999L) / 1000L);
+            }
+            return 0;
+        }
+    }
+
+    private void recordAuthFailure(String clientIp, long now) {
+        synchronized (authFailures) {
+            if (!authFailures.containsKey(clientIp) && authFailures.size() >= MAX_TRACKED_IPS) {
+                Iterator<String> it = authFailures.keySet().iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            List<Long> times = authFailures.get(clientIp);
+            if (times == null) {
+                times = new ArrayList<>();
+                authFailures.put(clientIp, times);
+            }
+            pruneOldTimestamps(times, now);
+            times.add(now);
+        }
+    }
+
+    private void clearAuthFailures(String clientIp) {
+        synchronized (authFailures) {
+            authFailures.remove(clientIp);
+        }
+    }
+
+    private static void pruneOldTimestamps(List<Long> times, long now) {
+        long cutoff = now - AUTH_WINDOW_MS;
+        Iterator<Long> it = times.iterator();
+        while (it.hasNext()) {
+            if (it.next() < cutoff) {
+                it.remove();
+            }
+        }
+    }
+
+    private String createSessionToken() {
+        byte[] bytes = new byte[32];
+        secureRandom.nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        String token = sb.toString();
+        synchronized (sessions) {
+            if (sessions.size() >= MAX_SESSIONS) {
+                Iterator<String> it = sessions.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            sessions.add(token);
+        }
+        return token;
+    }
+
+    private static String extractCookie(String cookieHeader, String name) {
+        String[] parts = cookieHeader.split(";");
+        for (String part : parts) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq > 0 && trimmed.substring(0, eq).trim().equals(name)) {
+                return trimmed.substring(eq + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    // ==================== API Handlers ====================
+
+    private void handleList(HttpRequest req, OutputStream out) throws IOException, HttpStatusException {
+        String rawPath = req.queryParams.get("path");
+        File dir = resolveSafePath(rawPath, false);
+        if (!dir.exists() || !dir.isDirectory()) {
+            throw new HttpStatusException(404, "Not Found", "Directory not found");
+        }
+
+        String relPath = toRelativePath(dir);
+        String parentPath = computeParentPath(relPath);
+        File downloadDir = new File(rootDir, "Download");
+        String defaultPath = (downloadDir.exists() && downloadDir.isDirectory()) ? "Download" : "";
+
+        File[] children = dir.listFiles();
+        List<File> list = new ArrayList<>();
+        if (children != null) {
+            for (File f : children) {
+                String n = f.getName();
+                if (n.startsWith(UPLOAD_TEMP_PREFIX) && n.endsWith(UPLOAD_TEMP_SUFFIX)) {
+                    continue;
+                }
+                list.add(f);
+            }
+        }
+
+        Collections.sort(list, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                boolean da = a.isDirectory();
+                boolean db = b.isDirectory();
+                if (da != db) {
+                    return da ? -1 : 1;
+                }
+                int ci = a.getName().compareToIgnoreCase(b.getName());
+                if (ci != 0) {
+                    return ci;
+                }
+                return a.getName().compareTo(b.getName());
+            }
+        });
+
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"path\":").append(jsonString(relPath))
+          .append(",\"parent\":").append(jsonString(parentPath))
+          .append(",\"defaultPath\":").append(jsonString(defaultPath))
+          .append(",\"entries\":[");
+        for (int i = 0; i < list.size(); i++) {
+            File f = list.get(i);
+            if (i > 0) {
+                sb.append(',');
+            }
+            boolean isDir = f.isDirectory();
+            sb.append("{\"name\":").append(jsonString(f.getName()))
+              .append(",\"dir\":").append(isDir)
+              .append(",\"size\":").append(isDir ? 0L : f.length())
+              .append(",\"mtime\":").append(f.lastModified())
+              .append('}');
+        }
+        sb.append("]}");
+
+        sendJsonOk(out, sb.toString(), null);
+    }
+
+    private void handleDownload(HttpRequest req, OutputStream out) throws IOException, HttpStatusException {
+        String rawPath = req.queryParams.get("path");
+        if (rawPath == null || rawPath.isEmpty()) {
+            throw new HttpStatusException(400, "Bad Request", "Missing path parameter");
+        }
+        File file = resolveSafePath(rawPath, false);
+        if (!file.exists() || !file.isFile()) {
+            throw new HttpStatusException(404, "Not Found", "File not found");
+        }
+
+        long totalLen = file.length();
+        String rangeHeader = req.headers.get("range");
+        long start = 0;
+        long end = totalLen - 1;
+        boolean partial = false;
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            String spec = rangeHeader.substring("bytes=".length()).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) {
+                spec = spec.substring(0, comma).trim();
+            }
+            int dash = spec.indexOf('-');
+            if (dash < 0) {
+                sendRangeNotSatisfiable(out, totalLen);
+                return;
+            }
+            String startStr = spec.substring(0, dash).trim();
+            String endStr = spec.substring(dash + 1).trim();
+            try {
+                if (startStr.isEmpty()) {
+                    long suffix = Long.parseLong(endStr);
+                    if (suffix <= 0 || totalLen == 0) {
+                        sendRangeNotSatisfiable(out, totalLen);
+                        return;
+                    }
+                    start = Math.max(0, totalLen - suffix);
+                    end = totalLen - 1;
+                } else {
+                    start = Long.parseLong(startStr);
+                    end = endStr.isEmpty() ? (totalLen - 1) : Long.parseLong(endStr);
+                    if (end >= totalLen) {
+                        end = totalLen - 1;
+                    }
+                }
+            } catch (NumberFormatException e) {
+                sendRangeNotSatisfiable(out, totalLen);
+                return;
+            }
+            if (start < 0 || start > end || start >= totalLen) {
+                sendRangeNotSatisfiable(out, totalLen);
+                return;
+            }
+            partial = true;
+        }
+
+        long contentLen = (totalLen == 0) ? 0 : (end - start + 1);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", guessContentType(file.getName()));
+        headers.put("Content-Disposition", buildContentDisposition(file.getName()));
+        headers.put("Accept-Ranges", "bytes");
+        headers.put("Cache-Control", "no-store");
+        headers.put("Content-Length", String.valueOf(contentLen));
+        if (partial) {
+            headers.put("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+            writeResponseHead(out, 206, "Partial Content", headers);
+        } else {
+            writeResponseHead(out, 200, "OK", headers);
+        }
+
+        if (contentLen > 0) {
+            byte[] buf = new byte[STREAM_BUFFER_SIZE];
+            try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                raf.seek(start);
+                long remaining = contentLen;
+                while (remaining > 0) {
+                    int toRead = (int) Math.min(buf.length, remaining);
+                    int n = raf.read(buf, 0, toRead);
+                    if (n < 0) {
+                        break;
+                    }
+                    out.write(buf, 0, n);
+                    remaining -= n;
+                }
+            }
+        }
+        out.flush();
+    }
+
+    private void sendRangeNotSatisfiable(OutputStream out, long totalLen) throws IOException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Range", "bytes */" + totalLen);
+        headers.put("Cache-Control", "no-store");
+        sendResponse(out, 416, "Range Not Satisfiable", headers, new byte[0]);
+    }
+
+    private void handleUpload(HttpRequest req, BufferedInputStream in, OutputStream out)
+            throws IOException, HttpStatusException {
+        String rawDir = req.queryParams.get("path");
+        String rawName = req.queryParams.get("name");
+        String safeName = sanitizeFilename(rawName);
+        File targetDir = resolveSafePath(rawDir, false);
+        if (!targetDir.exists() || !targetDir.isDirectory()) {
+            throw new HttpStatusException(404, "Not Found", "Target directory not found");
+        }
+
+        boolean chunked = isChunkedTransfer(req.headers.get("transfer-encoding"));
+        long contentLength = -1;
+        if (!chunked) {
+            String clHeader = req.headers.get("content-length");
+            if (clHeader == null) {
+                throw new HttpStatusException(411, "Length Required", "Content-Length required");
+            }
+            try {
+                contentLength = Long.parseLong(clHeader.trim());
+                if (contentLength < 0) {
+                    throw new HttpStatusException(400, "Bad Request", "Invalid Content-Length");
+                }
+            } catch (NumberFormatException e) {
+                throw new HttpStatusException(400, "Bad Request", "Invalid Content-Length");
+            }
+        }
+
+        String randHex = Long.toHexString(secureRandom.nextLong());
+        File tempFile = new File(targetDir, UPLOAD_TEMP_PREFIX + randHex + UPLOAD_TEMP_SUFFIX);
+        verifyInsideRoot(tempFile);
+
+        long written = 0;
+        boolean moved = false;
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                if (chunked) {
+                    written = streamChunkedTo(in, fos, -1);
+                } else {
+                    written = streamFixedTo(in, fos, contentLength);
+                }
+                fos.flush();
+            }
+
+            File finalFile;
+            synchronized (renameLock) {
+                finalFile = pickNonCollidingFile(targetDir, safeName);
+                verifyInsideRoot(finalFile);
+                try {
+                    Files.move(tempFile.toPath(), finalFile.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException atomicFallback) {
+                    if (!tempFile.renameTo(finalFile)) {
+                        Files.move(tempFile.toPath(), finalFile.toPath());
+                    }
+                }
+                moved = true;
+            }
+
+            String json = "{\"ok\":true,\"name\":" + jsonString(finalFile.getName()) + ",\"size\":" + written + "}";
+            sendJsonOk(out, json, null);
+        } finally {
+            if (!moved && tempFile.exists()) {
+                tempFile.delete();
+            }
+        }
+    }
+
+    private void handleMkdir(HttpRequest req, BufferedInputStream in, OutputStream out)
+            throws IOException, HttpStatusException {
+        byte[] body = readBoundedBody(req, in, MAX_SMALL_BODY_BYTES);
+        Map<String, String> params;
+        try {
+            params = parseJsonOrForm(req.headers.get("content-type"), body);
+        } catch (HttpStatusException e) {
+            sendJsonError(out, e.status, e.reason, e.getMessage(), true);
+            return;
+        }
+        String rawDir = params.get("path");
+        String rawName = params.get("name");
+        String safeName = sanitizeFilename(rawName);
+        File parentDir = resolveSafePath(rawDir, false);
+        if (!parentDir.exists() || !parentDir.isDirectory()) {
+            throw new HttpStatusException(404, "Not Found", "Parent directory not found");
+        }
+        File newDir = new File(parentDir, safeName);
+        verifyInsideRoot(newDir);
+        if (newDir.exists()) {
+            throw new HttpStatusException(409, "Conflict", "Already exists");
+        }
+        if (!newDir.mkdir()) {
+            throw new HttpStatusException(500, "Internal Server Error", "Failed to create directory");
+        }
+        sendJsonOk(out, "{\"ok\":true}", null);
+    }
+
+    private void handleDelete(HttpRequest req, BufferedInputStream in, OutputStream out)
+            throws IOException, HttpStatusException {
+        byte[] body = readBoundedBody(req, in, MAX_SMALL_BODY_BYTES);
+        Map<String, String> params;
+        try {
+            params = parseJsonOrForm(req.headers.get("content-type"), body);
+        } catch (HttpStatusException e) {
+            sendJsonError(out, e.status, e.reason, e.getMessage(), true);
+            return;
+        }
+        String rawPath = params.get("path");
+        if (rawPath == null || rawPath.trim().isEmpty()) {
+            throw new HttpStatusException(403, "Forbidden", "Cannot delete root directory");
+        }
+        File target = resolveSafePath(rawPath, true);
+        if (target.getCanonicalPath().equals(rootCanonical)) {
+            throw new HttpStatusException(403, "Forbidden", "Cannot delete root directory");
+        }
+        if (!target.exists() && !Files.isSymbolicLink(target.toPath())) {
+            throw new HttpStatusException(404, "Not Found", "Path not found");
+        }
+        deleteRecursively(target);
+        sendJsonOk(out, "{\"ok\":true}", null);
+    }
+
+    private void deleteRecursively(File file) throws IOException, HttpStatusException {
+        if (Files.isSymbolicLink(file.toPath())) {
+            if (!file.delete()) {
+                throw new IOException("Failed to delete symlink: " + file.getName());
+            }
+            return;
+        }
+        verifyInsideRoot(file);
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        if (!file.delete()) {
+            throw new IOException("Failed to delete: " + file.getName());
+        }
+    }
+
+    private void handleGetText(OutputStream out) throws IOException {
+        String text = null;
+        if (callback != null) {
+            try {
+                text = callback.getSharedText();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (text == null) {
+            text = this.sharedText;
+        }
+        if (text == null) {
+            text = "";
+        }
+        sendJsonOk(out, "{\"text\":" + jsonString(text) + "}", null);
+    }
+
+    private void handlePostText(HttpRequest req, BufferedInputStream in, OutputStream out)
+            throws IOException, HttpStatusException {
+        byte[] body = readBoundedBody(req, in, MAX_TEXT_BODY_BYTES);
+        String contentType = req.headers.get("content-type");
+        String text;
+        if (contentType != null && contentType.toLowerCase(Locale.US).startsWith("text/plain")) {
+            text = new String(body, StandardCharsets.UTF_8);
+        } else {
+            Map<String, String> params = parseJsonOrForm(contentType, body);
+            if (params.containsKey("text")) {
+                text = params.get("text");
+            } else {
+                text = new String(body, StandardCharsets.UTF_8);
+            }
+        }
+        if (text == null) {
+            text = "";
+        }
+        if (text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT_BODY_BYTES) {
+            throw new HttpStatusException(413, "Payload Too Large", "Text exceeds 64 KB limit");
+        }
+        this.sharedText = text;
+        if (callback != null) {
+            try {
+                callback.onTextDropReceived(text);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        sendJsonOk(out, "{\"ok\":true}", null);
+    }
+
+    // ==================== Path Security & File Helpers ====================
+
+    private File resolveSafePath(String rawRelPath, boolean forbidRoot) throws HttpStatusException {
+        if (rawRelPath == null || rawRelPath.isEmpty()) {
+            if (forbidRoot) {
+                throw new HttpStatusException(403, "Forbidden", "Root path not allowed");
+            }
+            return rootDir;
+        }
+        if (rawRelPath.indexOf('\0') >= 0 || rawRelPath.indexOf('\\') >= 0) {
+            throw new HttpStatusException(403, "Forbidden", "Invalid path");
+        }
+        String normalized = rawRelPath;
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        if (normalized.isEmpty()) {
+            if (forbidRoot) {
+                throw new HttpStatusException(403, "Forbidden", "Root path not allowed");
+            }
+            return rootDir;
+        }
+        String[] segments = normalized.split("/");
+        File current = rootDir;
+        for (String seg : segments) {
+            if (seg.isEmpty() || ".".equals(seg)) {
+                continue;
+            }
+            if ("..".equals(seg) || seg.indexOf('\0') >= 0) {
+                throw new HttpStatusException(403, "Forbidden", "Path traversal denied");
+            }
+            current = new File(current, seg);
+        }
+        verifyInsideRoot(current);
+        if (forbidRoot) {
+            try {
+                if (current.getCanonicalPath().equals(rootCanonical)) {
+                    throw new HttpStatusException(403, "Forbidden", "Root path not allowed");
+                }
+            } catch (IOException e) {
+                throw new HttpStatusException(403, "Forbidden", "Invalid path");
+            }
+        }
+        return current;
+    }
+
+    private void verifyInsideRoot(File target) throws HttpStatusException {
+        try {
+            String canon = target.getCanonicalPath();
+            if (!canon.equals(rootCanonical) && !canon.startsWith(rootPrefix)) {
+                throw new HttpStatusException(403, "Forbidden", "Path outside root");
+            }
+        } catch (IOException e) {
+            throw new HttpStatusException(403, "Forbidden", "Path validation failed");
+        }
+    }
+
+    private static String sanitizeFilename(String rawName) throws HttpStatusException {
+        if (rawName == null) {
+            throw new HttpStatusException(400, "Bad Request", "Missing filename");
+        }
+        String name = rawName.trim();
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+            throw new HttpStatusException(400, "Bad Request", "Invalid filename");
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c == '/' || c == '\\' || c == '\0' || c < 0x20) {
+                throw new HttpStatusException(400, "Bad Request", "Invalid characters in filename");
+            }
+        }
+        if (name.contains("..")) {
+            throw new HttpStatusException(400, "Bad Request", "Invalid filename");
+        }
+        return name;
+    }
+
+    private static File pickNonCollidingFile(File dir, String name) {
+        File candidate = new File(dir, name);
+        if (!candidate.exists()) {
+            return candidate;
+        }
+        int dot = name.lastIndexOf('.');
+        String base = (dot > 0) ? name.substring(0, dot) : name;
+        String ext = (dot > 0) ? name.substring(dot) : "";
+        for (int i = 1; i < 10_000; i++) {
+            candidate = new File(dir, base + " (" + i + ")" + ext);
+            if (!candidate.exists()) {
+                return candidate;
+            }
+        }
+        return new File(dir, base + " (" + System.currentTimeMillis() + ")" + ext);
+    }
+
+    private String toRelativePath(File file) throws IOException {
+        String canon = file.getCanonicalPath();
+        if (canon.equals(rootCanonical)) {
+            return "";
+        }
+        if (canon.startsWith(rootPrefix)) {
+            return canon.substring(rootPrefix.length()).replace(File.separatorChar, '/');
+        }
+        return "";
+    }
+
+    private static String computeParentPath(String relPath) {
+        if (relPath == null || relPath.isEmpty()) {
+            return "";
+        }
+        int slash = relPath.lastIndexOf('/');
+        return (slash < 0) ? "" : relPath.substring(0, slash);
+    }
+
+    // ==================== HTTP I/O ====================
+
+    private static HttpRequest readRequestHead(BufferedInputStream in) throws IOException, HttpStatusException {
+        ByteArrayOutputStream headerBuf = new ByteArrayOutputStream(512);
+        int state = 0; // matches \r\n\r\n
+        int b;
+        while ((b = in.read()) != -1) {
+            headerBuf.write(b);
+            if (headerBuf.size() > MAX_HEADER_BYTES) {
+                throw new HttpStatusException(431, "Request Header Fields Too Large", "Headers exceed 16 KB limit");
+            }
+            if (state == 0 && b == '\r') state = 1;
+            else if (state == 1 && b == '\n') state = 2;
+            else if (state == 2 && b == '\r') state = 3;
+            else if (state == 3 && b == '\n') break;
+            else state = (b == '\r') ? 1 : 0;
+        }
+        if (headerBuf.size() == 0) {
+            return null;
+        }
+
+        String raw = new String(headerBuf.toByteArray(), StandardCharsets.ISO_8859_1);
+        String[] lines = raw.split("\r\n");
+        if (lines.length == 0 || lines[0].isEmpty()) {
+            return null;
+        }
+        String[] reqLine = lines[0].split(" ");
+        if (reqLine.length < 2) {
+            throw new HttpStatusException(400, "Bad Request", "Malformed request line");
+        }
+        String method = reqLine[0].toUpperCase(Locale.US);
+        String rawTarget = reqLine[1];
+
+        String path = rawTarget;
+        String query = "";
+        int q = rawTarget.indexOf('?');
+        if (q >= 0) {
+            path = rawTarget.substring(0, q);
+            query = rawTarget.substring(q + 1);
+        }
+
+        Map<String, String> headers = new HashMap<>();
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isEmpty()) {
+                break;
+            }
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+                String k = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                String v = line.substring(colon + 1).trim();
+                headers.put(k, v);
+            }
+        }
+
+        Map<String, String> queryParams = parseQueryString(query);
+        return new HttpRequest(method, path, queryParams, headers);
+    }
+
+    private static byte[] readBoundedBody(HttpRequest req, BufferedInputStream in, int maxBytes)
+            throws IOException, HttpStatusException {
+        boolean chunked = isChunkedTransfer(req.headers.get("transfer-encoding"));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        if (chunked) {
+            streamChunkedTo(in, baos, maxBytes);
+            return baos.toByteArray();
+        }
+        String clHeader = req.headers.get("content-length");
+        if (clHeader == null) {
+            return new byte[0];
+        }
+        long cl;
+        try {
+            cl = Long.parseLong(clHeader.trim());
+        } catch (NumberFormatException e) {
+            throw new HttpStatusException(400, "Bad Request", "Invalid Content-Length");
+        }
+        if (cl < 0) {
+            throw new HttpStatusException(400, "Bad Request", "Invalid Content-Length");
+        }
+        if (cl > maxBytes) {
+            throw new HttpStatusException(413, "Payload Too Large", "Body exceeds limit");
+        }
+        streamFixedTo(in, baos, cl);
+        return baos.toByteArray();
+    }
+
+    private static long streamFixedTo(InputStream in, OutputStream out, long length)
+            throws IOException, HttpStatusException {
+        byte[] buf = new byte[STREAM_BUFFER_SIZE];
+        long remaining = length;
+        long total = 0;
+        while (remaining > 0) {
+            int toRead = (int) Math.min(buf.length, remaining);
+            int n = in.read(buf, 0, toRead);
+            if (n < 0) {
+                throw new HttpStatusException(400, "Bad Request", "Unexpected EOF in request body");
+            }
+            out.write(buf, 0, n);
+            remaining -= n;
+            total += n;
+        }
+        return total;
+    }
+
+    private static long streamChunkedTo(BufferedInputStream in, OutputStream out, int maxBytes)
+            throws IOException, HttpStatusException {
+        byte[] buf = new byte[STREAM_BUFFER_SIZE];
+        long total = 0;
+        while (true) {
+            String sizeLine = readLineCrlf(in);
+            if (sizeLine == null) {
+                throw new HttpStatusException(400, "Bad Request", "Unexpected EOF in chunked body");
+            }
+            int semi = sizeLine.indexOf(';');
+            if (semi >= 0) {
+                sizeLine = sizeLine.substring(0, semi);
+            }
+            int chunkSize;
+            try {
+                chunkSize = Integer.parseInt(sizeLine.trim(), 16);
+            } catch (NumberFormatException e) {
+                throw new HttpStatusException(400, "Bad Request", "Invalid chunk size");
+            }
+            if (chunkSize < 0) {
+                throw new HttpStatusException(400, "Bad Request", "Negative chunk size");
+            }
+            if (chunkSize == 0) {
+                // Consume trailing CRLF (and optional trailer headers)
+                while (true) {
+                    String trailer = readLineCrlf(in);
+                    if (trailer == null || trailer.isEmpty()) {
+                        break;
+                    }
+                }
+                return total;
+            }
+            if (maxBytes >= 0 && total + chunkSize > maxBytes) {
+                throw new HttpStatusException(413, "Payload Too Large", "Body exceeds limit");
+            }
+            int remaining = chunkSize;
+            while (remaining > 0) {
+                int toRead = Math.min(buf.length, remaining);
+                int n = in.read(buf, 0, toRead);
+                if (n < 0) {
+                    throw new HttpStatusException(400, "Bad Request", "Unexpected EOF in chunk");
+                }
+                out.write(buf, 0, n);
+                remaining -= n;
+                total += n;
+            }
+            // Consume chunk trailing CRLF
+            String crlf = readLineCrlf(in);
+            if (crlf == null) {
+                throw new HttpStatusException(400, "Bad Request", "Missing chunk CRLF");
+            }
+        }
+    }
+
+    private static String readLineCrlf(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(64);
+        int prev = -1;
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                byte[] bytes = baos.toByteArray();
+                int len = bytes.length;
+                if (prev == '\r' && len > 0) {
+                    len--;
+                }
+                return new String(bytes, 0, len, StandardCharsets.ISO_8859_1);
+            }
+            baos.write(b);
+            if (baos.size() > 4096) {
+                throw new IOException("Chunk line too long");
+            }
+            prev = b;
+        }
+        return baos.size() == 0 ? null : new String(baos.toByteArray(), StandardCharsets.ISO_8859_1);
+    }
+
+    private static boolean isChunkedTransfer(String te) {
+        return te != null && te.toLowerCase(Locale.US).contains("chunked");
+    }
+
+    private static void sendJsonOk(OutputStream out, String json, Map<String, String> extraHeaders) throws IOException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        headers.put("Cache-Control", "no-store");
+        if (extraHeaders != null) {
+            headers.putAll(extraHeaders);
+        }
+        sendResponse(out, 200, "OK", headers, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void sendJsonError(OutputStream out, int status, String reason, String message, boolean isApi)
+            throws IOException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        if (isApi) {
+            headers.put("Cache-Control", "no-store");
+        }
+        String body = "{\"error\":" + jsonString(message != null ? message : reason) + "}";
+        sendResponse(out, status, reason, headers, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void sendResponse(OutputStream out, int status, String reason, Map<String, String> headers, byte[] body)
+            throws IOException {
+        headers.put("Content-Length", String.valueOf(body.length));
+        writeResponseHead(out, status, reason, headers);
+        if (body.length > 0) {
+            out.write(body);
+        }
+        out.flush();
+    }
+
+    private static void writeResponseHead(OutputStream out, int status, String reason, Map<String, String> headers)
+            throws IOException {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n");
+        sb.append("X-Content-Type-Options: nosniff\r\n");
+        sb.append("Connection: close\r\n");
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+        }
+        sb.append("\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+    }
+
+    // ==================== Parsing & Escaping ====================
+
+    private static Map<String, String> parseQueryString(String query) throws HttpStatusException {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (query == null || query.isEmpty()) {
+            return map;
+        }
+        String[] pairs = query.split("&");
+        for (String pair : pairs) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String rawKey = (eq >= 0) ? pair.substring(0, eq) : pair;
+            String rawVal = (eq >= 0) ? pair.substring(eq + 1) : "";
+            String key = urlDecodeStrict(rawKey);
+            String val = urlDecodeStrict(rawVal);
+            map.put(key, val);
+        }
+        return map;
+    }
+
+    private static String urlDecodeStrict(String s) throws HttpStatusException {
+        try {
+            return URLDecoder.decode(s, "UTF-8");
+        } catch (Exception e) {
+            throw new HttpStatusException(400, "Bad Request", "Malformed URL encoding");
+        }
+    }
+
+    private static Map<String, String> parseJsonOrForm(String contentType, byte[] body) throws HttpStatusException {
+        String raw = new String(body, StandardCharsets.UTF_8).trim();
+        if (raw.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        if ((contentType != null && contentType.toLowerCase(Locale.US).contains("application/json"))
+                || raw.startsWith("{")) {
+            return parseFlatJsonObject(raw);
+        }
+        return parseQueryString(raw);
+    }
+
+    /**
+     * Minimal, strict JSON object parser for flat string key-value pairs.
+     */
+    private static Map<String, String> parseFlatJsonObject(String json) throws HttpStatusException {
+        Map<String, String> map = new LinkedHashMap<>();
+        int[] pos = new int[]{0};
+        skipWs(json, pos);
+        if (pos[0] >= json.length() || json.charAt(pos[0]) != '{') {
+            throw new HttpStatusException(400, "Bad Request", "Expected JSON object");
+        }
+        pos[0]++;
+        skipWs(json, pos);
+        if (pos[0] < json.length() && json.charAt(pos[0]) == '}') {
+            return map;
+        }
+        while (pos[0] < json.length()) {
+            skipWs(json, pos);
+            String key = readJsonString(json, pos);
+            skipWs(json, pos);
+            if (pos[0] >= json.length() || json.charAt(pos[0]) != ':') {
+                throw new HttpStatusException(400, "Bad Request", "Expected ':' in JSON");
+            }
+            pos[0]++;
+            skipWs(json, pos);
+            String val = readJsonValueAsString(json, pos);
+            map.put(key, val);
+            skipWs(json, pos);
+            if (pos[0] < json.length() && json.charAt(pos[0]) == ',') {
+                pos[0]++;
+                continue;
+            }
+            if (pos[0] < json.length() && json.charAt(pos[0]) == '}') {
+                return map;
+            }
+            throw new HttpStatusException(400, "Bad Request", "Malformed JSON object");
+        }
+        throw new HttpStatusException(400, "Bad Request", "Unterminated JSON object");
+    }
+
+    private static void skipWs(String s, int[] pos) {
+        while (pos[0] < s.length()) {
+            char c = s.charAt(pos[0]);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                pos[0]++;
+            } else {
+                break;
+            }
+        }
+    }
+
+    private static String readJsonValueAsString(String s, int[] pos) throws HttpStatusException {
+        if (pos[0] >= s.length()) {
+            throw new HttpStatusException(400, "Bad Request", "Unexpected end of JSON");
+        }
+        char c = s.charAt(pos[0]);
+        if (c == '"') {
+            return readJsonString(s, pos);
+        }
+        int start = pos[0];
+        while (pos[0] < s.length()) {
+            char ch = s.charAt(pos[0]);
+            if (ch == ',' || ch == '}' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                break;
+            }
+            pos[0]++;
+        }
+        String token = s.substring(start, pos[0]);
+        return "null".equals(token) ? "" : token;
+    }
+
+    private static String readJsonString(String s, int[] pos) throws HttpStatusException {
+        if (pos[0] >= s.length() || s.charAt(pos[0]) != '"') {
+            throw new HttpStatusException(400, "Bad Request", "Expected JSON string");
+        }
+        pos[0]++;
+        StringBuilder sb = new StringBuilder();
+        while (pos[0] < s.length()) {
+            char c = s.charAt(pos[0]++);
+            if (c == '"') {
+                return sb.toString();
+            }
+            if (c == '\\') {
+                if (pos[0] >= s.length()) {
+                    throw new HttpStatusException(400, "Bad Request", "Unterminated escape");
+                }
+                char esc = s.charAt(pos[0]++);
+                switch (esc) {
+                    case '"': sb.append('"'); break;
+                    case '\\': sb.append('\\'); break;
+                    case '/': sb.append('/'); break;
+                    case 'b': sb.append('\b'); break;
+                    case 'f': sb.append('\f'); break;
+                    case 'n': sb.append('\n'); break;
+                    case 'r': sb.append('\r'); break;
+                    case 't': sb.append('\t'); break;
+                    case 'u':
+                        if (pos[0] + 4 > s.length()) {
+                            throw new HttpStatusException(400, "Bad Request", "Invalid unicode escape");
+                        }
+                        try {
+                            int code = Integer.parseInt(s.substring(pos[0], pos[0] + 4), 16);
+                            sb.append((char) code);
+                            pos[0] += 4;
+                        } catch (NumberFormatException e) {
+                            throw new HttpStatusException(400, "Bad Request", "Invalid unicode escape");
+                        }
+                        break;
+                    default:
+                        throw new HttpStatusException(400, "Bad Request", "Unknown escape: \\" + esc);
+                }
+            } else {
+                sb.append(c);
+            }
+        }
+        throw new HttpStatusException(400, "Bad Request", "Unterminated JSON string");
+    }
+
+    static String jsonString(String s) {
+        if (s == null) {
+            return "null";
+        }
+        StringBuilder sb = new StringBuilder(s.length() + 2);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '<': sb.append("\\u003c"); break;
+                case '>': sb.append("\\u003e"); break;
+                case '&': sb.append("\\u0026"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                    break;
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    private static String buildContentDisposition(String filename) {
+        StringBuilder ascii = new StringBuilder(filename.length());
+        for (int i = 0; i < filename.length(); i++) {
+            char c = filename.charAt(i);
+            if (c >= 0x20 && c <= 0x7E && c != '"' && c != '\\' && c != ';') {
+                ascii.append(c);
+            } else {
+                ascii.append('_');
+            }
+        }
+        byte[] utf8 = filename.getBytes(StandardCharsets.UTF_8);
+        StringBuilder encoded = new StringBuilder(utf8.length * 3);
+        for (byte b : utf8) {
+            int v = b & 0xFF;
+            if ((v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9')
+                    || v == '-' || v == '.' || v == '_' || v == '~') {
+                encoded.append((char) v);
+            } else {
+                encoded.append('%');
+                encoded.append(Character.toUpperCase(Character.forDigit((v >>> 4) & 0xF, 16)));
+                encoded.append(Character.toUpperCase(Character.forDigit(v & 0xF, 16)));
+            }
+        }
+        return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
+    }
+
+    private static String guessContentType(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".md")) return "text/plain; charset=utf-8";
+        if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".epub")) return "application/epub+zip";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".zip")) return "application/zip";
+        return "application/octet-stream";
+    }
+
+    private static void closeQuietly(Socket s) {
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    // ==================== Self-Contained Web SPA ====================
+
+    private static String buildSpaHtml(boolean locked, boolean authed) {
+        return "<!DOCTYPE html>\n"
+            + "<html lang=\"en\">\n"
+            + "<head>\n"
+            + "<meta charset=\"utf-8\">\n"
+            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
+            + "<title>Kompakt File Transfer</title>\n"
+            + "<style>\n"
+            + "*{box-sizing:border-box}\n"
+            + "body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#fff;color:#000;max-width:900px;margin-left:auto;margin-right:auto}\n"
+            + "h1{font-size:20px;margin:0 0 12px;border-bottom:2px solid #000;padding-bottom:8px;display:flex;justify-content:space-between;align-items:center}\n"
+            + "button,input,textarea{font:inherit;color:#000;background:#fff;border:1.5px solid #000;padding:6px 12px;border-radius:4px}\n"
+            + "button{cursor:pointer;font-weight:600}\n"
+            + "button:hover{background:#000;color:#fff}\n"
+            + "button.secondary{border-width:1px;font-weight:500}\n"
+            + ".chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}\n"
+            + ".chip{padding:4px 10px;font-size:13px}\n"
+            + ".crumbs{font-size:14px;margin-bottom:12px;padding:6px 10px;border:1px solid #000;border-radius:4px;word-break:break-all}\n"
+            + ".crumbs a{color:#000;font-weight:600;text-decoration:underline;cursor:pointer}\n"
+            + ".drop{border:2px dashed #000;border-radius:6px;padding:18px;text-align:center;margin-bottom:12px;cursor:pointer}\n"
+            + ".drop.over{background:#eee}\n"
+            + ".progress-wrap{display:none;margin-top:10px;border:1px solid #000;height:18px;border-radius:3px;overflow:hidden}\n"
+            + ".progress-bar{height:100%;width:0%;background:#000;transition:width .1s}\n"
+            + ".toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center}\n"
+            + ".status{font-size:13px;min-height:18px;margin-left:auto}\n"
+            + "table{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:20px}\n"
+            + "th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #ccc;vertical-align:middle}\n"
+            + "th{border-bottom:2px solid #000;font-size:12px;text-transform:uppercase}\n"
+            + ".name-link{color:#000;text-decoration:none;font-weight:600;cursor:pointer;word-break:break-word}\n"
+            + ".name-link:hover{text-decoration:underline}\n"
+            + ".num{font-variant-numeric:tabular-nums;white-space:nowrap}\n"
+            + ".actions{white-space:nowrap;text-align:right}\n"
+            + ".actions a,.actions button{margin-left:4px;font-size:12px;padding:3px 8px;text-decoration:none;color:#000;border:1px solid #000;border-radius:3px;display:inline-block}\n"
+            + ".actions a:hover,.actions button:hover{background:#000;color:#fff}\n"
+            + ".panel{border:1.5px solid #000;border-radius:6px;padding:12px;margin-top:16px}\n"
+            + ".panel h2{font-size:15px;margin:0 0 8px}\n"
+            + "textarea{width:100%;min-height:90px;resize:vertical;margin-bottom:8px}\n"
+            + ".pin-box{max-width:320px;margin:60px auto;border:2px solid #000;border-radius:6px;padding:20px;text-align:center}\n"
+            + ".pin-box input{width:100%;text-align:center;font-size:20px;letter-spacing:4px;margin:12px 0}\n"
+            + ".err{color:#b00020;font-size:13px;min-height:18px;margin-top:6px}\n"
+            + ".hidden{display:none}\n"
+            + "</style>\n"
+            + "</head>\n"
+            + "<body>\n"
+            + "<div id=\"pinView\" class=\"" + ((locked && !authed) ? "" : "hidden") + "\">\n"
+            + "  <div class=\"pin-box\">\n"
+            + "    <h2>Kompakt File Transfer</h2>\n"
+            + "    <div>Enter PIN shown on device</div>\n"
+            + "    <form id=\"pinForm\">\n"
+            + "      <input id=\"pinInput\" type=\"password\" inputmode=\"numeric\" autocomplete=\"one-time-code\" placeholder=\"PIN\" required>\n"
+            + "      <button type=\"submit\" style=\"width:100%\">Unlock</button>\n"
+            + "    </form>\n"
+            + "    <div id=\"pinErr\" class=\"err\"></div>\n"
+            + "  </div>\n"
+            + "</div>\n"
+            + "<div id=\"appView\" class=\"" + ((locked && !authed) ? "hidden" : "") + "\">\n"
+            + "  <h1><span>Kompakt File Transfer</span><button class=\"secondary\" id=\"refreshBtn\">Refresh</button></h1>\n"
+            + "  <div class=\"chips\">\n"
+            + "    <button class=\"chip secondary\" data-jump=\"Download\">Download</button>\n"
+            + "    <button class=\"chip secondary\" data-jump=\"Music\">Music</button>\n"
+            + "    <button class=\"chip secondary\" data-jump=\"Documents\">Documents</button>\n"
+            + "    <button class=\"chip secondary\" data-jump=\"Pictures\">Pictures</button>\n"
+            + "    <button class=\"chip secondary\" data-jump=\"\">Root</button>\n"
+            + "  </div>\n"
+            + "  <div id=\"crumbs\" class=\"crumbs\"></div>\n"
+            + "  <div id=\"dropZone\" class=\"drop\">\n"
+            + "    <div><strong>Drop files here</strong> or click to select files</div>\n"
+            + "    <input id=\"fileInput\" type=\"file\" multiple class=\"hidden\">\n"
+            + "    <div id=\"progWrap\" class=\"progress-wrap\"><div id=\"progBar\" class=\"progress-bar\"></div></div>\n"
+            + "  </div>\n"
+            + "  <div class=\"toolbar\">\n"
+            + "    <button id=\"mkdirBtn\">+ New Folder</button>\n"
+            + "    <span id=\"status\" class=\"status\"></span>\n"
+            + "  </div>\n"
+            + "  <table>\n"
+            + "    <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style=\"text-align:right\">Actions</th></tr></thead>\n"
+            + "    <tbody id=\"fileList\"></tbody>\n"
+            + "  </table>\n"
+            + "  <div class=\"panel\">\n"
+            + "    <h2>Clipboard / Text Drop</h2>\n"
+            + "    <textarea id=\"textDrop\" placeholder=\"Type or paste text to share with your Kompakt...\"></textarea>\n"
+            + "    <div class=\"toolbar\">\n"
+            + "      <button id=\"sendTextBtn\">Send to Device</button>\n"
+            + "      <button id=\"loadTextBtn\" class=\"secondary\">Load from Device</button>\n"
+            + "      <button id=\"copyTextBtn\" class=\"secondary\">Copy</button>\n"
+            + "      <span id=\"textStatus\" class=\"status\"></span>\n"
+            + "    </div>\n"
+            + "  </div>\n"
+            + "</div>\n"
+            + "<script>\n"
+            + "(function(){\n"
+            + "  var curPath = null;\n"
+            + "  var authed = " + (authed ? "true" : "false") + ";\n"
+            + "  function $(id){return document.getElementById(id);}\n"
+            + "  function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}\n"
+            + "  function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}\n"
+            + "  function fmtDate(ms){if(!ms)return '';var d=new Date(ms);return d.toLocaleDateString()+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}\n"
+            + "  function setStatus(msg){$('status').textContent=msg||'';}\n"
+            + "  function showPin(){$('pinView').classList.remove('hidden');$('appView').classList.add('hidden');$('pinInput').focus();}\n"
+            + "  function showApp(){$('pinView').classList.add('hidden');$('appView').classList.remove('hidden');}\n"
+            + "  function apiFetch(url,opts){return fetch(url,opts).then(function(r){if(r.status===401){showPin();throw new Error('Unauthorized');}return r;});}\n"
+            + "  function renderCrumbs(p){\n"
+            + "    var parts=p?p.split('/'):[];\n"
+            + "    var html='<a data-path=\"\">Root</a>';\n"
+            + "    var acc='';\n"
+            + "    for(var i=0;i<parts.length;i++){\n"
+            + "      acc=acc?(acc+'/'+parts[i]):parts[i];\n"
+            + "      html+=' / <a data-path=\"'+escHtml(acc)+'\">'+escHtml(parts[i])+'</a>';\n"
+            + "    }\n"
+            + "    $('crumbs').innerHTML=html;\n"
+            + "    var links=$('crumbs').querySelectorAll('a');\n"
+            + "    for(var j=0;j<links.length;j++){links[j].onclick=function(){loadDir(this.getAttribute('data-path'));};}\n"
+            + "  }\n"
+            + "  function loadDir(p,useDefault){\n"
+            + "    setStatus('Loading...');\n"
+            + "    apiFetch('/api/list?path='+encodeURIComponent(p||''))\n"
+            + "      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Failed');return j;});})\n"
+            + "      .then(function(data){\n"
+            + "        if(useDefault && !p && data.defaultPath){loadDir(data.defaultPath,false);return;}\n"
+            + "        curPath=data.path||'';\n"
+            + "        renderCrumbs(curPath);\n"
+            + "        var tb=$('fileList');\n"
+            + "        tb.innerHTML='';\n"
+            + "        if(curPath){\n"
+            + "          var up=document.createElement('tr');\n"
+            + "          up.innerHTML='<td colspan=\"4\"><a class=\"name-link\">.. (Up)</a></td>';\n"
+            + "          up.querySelector('a').onclick=function(){loadDir(data.parent||'');};\n"
+            + "          tb.appendChild(up);\n"
+            + "        }\n"
+            + "        var entries=data.entries||[];\n"
+            + "        if(entries.length===0){\n"
+            + "          var em=document.createElement('tr');\n"
+            + "          em.innerHTML='<td colspan=\"4\">Empty folder</td>';\n"
+            + "          tb.appendChild(em);\n"
+            + "        }\n"
+            + "        for(var i=0;i<entries.length;i++){\n"
+            + "          (function(e){\n"
+            + "            var full=curPath?(curPath+'/'+e.name):e.name;\n"
+            + "            var tr=document.createElement('tr');\n"
+            + "            var icon=e.dir?'[DIR] ':'';\n"
+            + "            var dlHref='/api/download?path='+encodeURIComponent(full);\n"
+            + "            tr.innerHTML='<td><a class=\"name-link\">'+icon+escHtml(e.name)+'</a></td>'\n"
+            + "              +'<td class=\"num\">'+(e.dir?'-':fmtSize(e.size))+'</td>'\n"
+            + "              +'<td class=\"num\">'+escHtml(fmtDate(e.mtime))+'</td>'\n"
+            + "              +'<td class=\"actions\">'+(e.dir?'':'<a href=\"'+dlHref+'\">Download</a>')+'<button class=\"del-btn\">Delete</button></td>';\n"
+            + "            var nameEl=tr.querySelector('.name-link');\n"
+            + "            if(e.dir){nameEl.onclick=function(){loadDir(full);};}\n"
+            + "            else{nameEl.href=dlHref;}\n"
+            + "            tr.querySelector('.del-btn').onclick=function(){\n"
+            + "              if(!confirm('Delete \"'+e.name+'\"?'))return;\n"
+            + "              apiFetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:full})})\n"
+            + "                .then(function(r){if(!r.ok)throw new Error('Delete failed');loadDir(curPath);})\n"
+            + "                .catch(function(err){setStatus(err.message);});\n"
+            + "            };\n"
+            + "            tb.appendChild(tr);\n"
+            + "          })(entries[i]);\n"
+            + "        }\n"
+            + "        setStatus(entries.length+' item(s)');\n"
+            + "      })\n"
+            + "      .catch(function(err){setStatus(err.message);});\n"
+            + "  }\n"
+            + "  function uploadFiles(files){\n"
+            + "    if(!files||!files.length)return;\n"
+            + "    var idx=0;\n"
+            + "    $('progWrap').style.display='block';\n"
+            + "    function next(){\n"
+            + "      if(idx>=files.length){\n"
+            + "        $('progWrap').style.display='none';\n"
+            + "        $('progBar').style.width='0%';\n"
+            + "        setStatus('Uploaded '+files.length+' file(s)');\n"
+            + "        loadDir(curPath||'');\n"
+            + "        return;\n"
+            + "      }\n"
+            + "      var f=files[idx++];\n"
+            + "      setStatus('Uploading '+f.name+' ('+idx+'/'+files.length+')...');\n"
+            + "      var xhr=new XMLHttpRequest();\n"
+            + "      xhr.open('POST','/api/upload?path='+encodeURIComponent(curPath||'')+'&name='+encodeURIComponent(f.name));\n"
+            + "      xhr.upload.onprogress=function(ev){if(ev.lengthComputable){$('progBar').style.width=Math.round(ev.loaded*100/ev.total)+'%';}};\n"
+            + "      xhr.onload=function(){\n"
+            + "        if(xhr.status===401){showPin();return;}\n"
+            + "        if(xhr.status>=200&&xhr.status<300){next();}\n"
+            + "        else{setStatus('Upload failed: '+xhr.status);$('progWrap').style.display='none';}\n"
+            + "      };\n"
+            + "      xhr.onerror=function(){setStatus('Upload error');$('progWrap').style.display='none';};\n"
+            + "      xhr.send(f);\n"
+            + "    }\n"
+            + "    next();\n"
+            + "  }\n"
+            + "  function loadText(){\n"
+            + "    apiFetch('/api/text').then(function(r){return r.json();}).then(function(d){\n"
+            + "      $('textDrop').value=d.text||'';\n"
+            + "      $('textStatus').textContent='Loaded';\n"
+            + "    }).catch(function(e){$('textStatus').textContent=e.message;});\n"
+            + "  }\n"
+            + "  $('pinForm').onsubmit=function(ev){\n"
+            + "    ev.preventDefault();\n"
+            + "    $('pinErr').textContent='';\n"
+            + "    fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:$('pinInput').value})})\n"
+            + "      .then(function(r){return r.json().then(function(j){return {ok:r.ok,status:r.status,body:j};});})\n"
+            + "      .then(function(res){\n"
+            + "        if(res.ok){$('pinInput').value='';showApp();loadDir('',true);loadText();}\n"
+            + "        else{$('pinErr').textContent=res.body.error||('Error '+res.status);}\n"
+            + "      }).catch(function(){$('pinErr').textContent='Connection failed';});\n"
+            + "  };\n"
+            + "  $('refreshBtn').onclick=function(){loadDir(curPath||'');};\n"
+            + "  var chips=document.querySelectorAll('.chip');\n"
+            + "  for(var c=0;c<chips.length;c++){chips[c].onclick=function(){loadDir(this.getAttribute('data-jump'));};}\n"
+            + "  $('mkdirBtn').onclick=function(){\n"
+            + "    var name=prompt('New folder name:');\n"
+            + "    if(!name)return;\n"
+            + "    apiFetch('/api/mkdir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:curPath||'',name:name})})\n"
+            + "      .then(function(r){if(!r.ok)throw new Error('Could not create folder');loadDir(curPath||'');})\n"
+            + "      .catch(function(e){setStatus(e.message);});\n"
+            + "  };\n"
+            + "  var dz=$('dropZone');\n"
+            + "  dz.onclick=function(){$('fileInput').click();};\n"
+            + "  $('fileInput').onchange=function(){uploadFiles(this.files);this.value='';};\n"
+            + "  dz.ondragover=function(ev){ev.preventDefault();dz.classList.add('over');};\n"
+            + "  dz.ondragleave=function(){dz.classList.remove('over');};\n"
+            + "  dz.ondrop=function(ev){ev.preventDefault();dz.classList.remove('over');uploadFiles(ev.dataTransfer.files);};\n"
+            + "  $('sendTextBtn').onclick=function(){\n"
+            + "    apiFetch('/api/text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:$('textDrop').value})})\n"
+            + "      .then(function(r){if(!r.ok)throw new Error('Failed ('+r.status+')');$('textStatus').textContent='Sent to device';})\n"
+            + "      .catch(function(e){$('textStatus').textContent=e.message;});\n"
+            + "  };\n"
+            + "  $('loadTextBtn').onclick=loadText;\n"
+            + "  $('copyTextBtn').onclick=function(){\n"
+            + "    if(navigator.clipboard){navigator.clipboard.writeText($('textDrop').value).then(function(){$('textStatus').textContent='Copied';});}\n"
+            + "    else{$('textDrop').select();document.execCommand('copy');$('textStatus').textContent='Copied';}\n"
+            + "  };\n"
+            + "  if(authed){loadDir('',true);loadText();}\n"
+            + "})();\n"
+            + "</script>\n"
+            + "</body>\n"
+            + "</html>\n";
+    }
+
+    // ==================== Internal Types ====================
+
+    private static final class HttpRequest {
+        final String method;
+        final String path;
+        final Map<String, String> queryParams;
+        final Map<String, String> headers;
+
+        HttpRequest(String method, String path, Map<String, String> queryParams, Map<String, String> headers) {
+            this.method = method;
+            this.path = path;
+            this.queryParams = queryParams;
+            this.headers = headers;
+        }
+    }
+
+    private static final class HttpStatusException extends Exception {
+        final int status;
+        final String reason;
+
+        HttpStatusException(int status, String reason, String message) {
+            super(message);
+            this.status = status;
+            this.reason = reason;
+        }
+    }
+}

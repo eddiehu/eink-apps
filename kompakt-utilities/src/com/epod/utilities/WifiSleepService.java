@@ -146,6 +146,10 @@ public class WifiSleepService extends Service {
         if (pm != null && pm.isInteractive()) {
             return;
         }
+        if (FileTransferService.isRunning()) {
+            Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (File Transfer)"));
+            return;
+        }
         if (Prefs.isKeepOnCharging(context) && isCharging(context)) {
             Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (charging)"));
             return;

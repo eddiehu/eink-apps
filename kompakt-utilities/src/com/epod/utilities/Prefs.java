@@ -19,6 +19,16 @@ final class Prefs {
     private static final String KEY_TIMED_OUT_BY_US = "timed_out_by_us";
     private static final String KEY_SAVED_BRIGHTNESS = "saved_brightness";
 
+    static final String PIN_OFF = "off";
+    static final String PIN_RANDOM = "random";
+    static final String PIN_CUSTOM = "custom";
+
+    private static final String KEY_FT_WIFI_PIN_MODE = "ft_wifi_pin_mode";
+    private static final String KEY_FT_HOTSPOT_PIN_MODE = "ft_hotspot_pin_mode";
+    private static final String KEY_FT_CUSTOM_PIN = "ft_custom_pin";
+    private static final String KEY_FT_IDLE_TIMEOUT_MIN = "ft_idle_timeout_min";
+    private static final String KEY_FT_LAST_TEXT_DROP = "ft_last_text_drop";
+
     private static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }
@@ -121,5 +131,72 @@ final class Prefs {
 
     static void setSavedBrightness(Context c, int v) {
         sp(c).edit().putInt(KEY_SAVED_BRIGHTNESS, clampBrightness(v)).apply();
+    }
+
+    private static String normalizePinMode(String mode, String fallback) {
+        if (PIN_OFF.equals(mode) || PIN_RANDOM.equals(mode) || PIN_CUSTOM.equals(mode)) {
+            return mode;
+        }
+        return fallback;
+    }
+
+    static String getWifiPinMode(Context c) {
+        return normalizePinMode(sp(c).getString(KEY_FT_WIFI_PIN_MODE, PIN_RANDOM), PIN_RANDOM);
+    }
+
+    static void setWifiPinMode(Context c, String mode) {
+        sp(c).edit().putString(KEY_FT_WIFI_PIN_MODE, normalizePinMode(mode, PIN_RANDOM)).apply();
+    }
+
+    static String getHotspotPinMode(Context c) {
+        return normalizePinMode(sp(c).getString(KEY_FT_HOTSPOT_PIN_MODE, PIN_OFF), PIN_OFF);
+    }
+
+    static void setHotspotPinMode(Context c, String mode) {
+        sp(c).edit().putString(KEY_FT_HOTSPOT_PIN_MODE, normalizePinMode(mode, PIN_OFF)).apply();
+    }
+
+    static String sanitizePin(String pin) {
+        if (pin == null || pin.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(4);
+        for (int i = 0; i < pin.length() && sb.length() < 4; i++) {
+            char ch = pin.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    static String getCustomPin(Context c) {
+        return sanitizePin(sp(c).getString(KEY_FT_CUSTOM_PIN, ""));
+    }
+
+    static void setCustomPin(Context c, String pin) {
+        sp(c).edit().putString(KEY_FT_CUSTOM_PIN, sanitizePin(pin)).apply();
+    }
+
+    static int getIdleTimeoutMin(Context c) {
+        int val = sp(c).getInt(KEY_FT_IDLE_TIMEOUT_MIN, 15);
+        if (val == 5 || val == 15 || val == 30 || val == 0) {
+            return val;
+        }
+        return 15;
+    }
+
+    static void setIdleTimeoutMin(Context c, int min) {
+        int normalized = (min == 5 || min == 15 || min == 30 || min == 0) ? min : 15;
+        sp(c).edit().putInt(KEY_FT_IDLE_TIMEOUT_MIN, normalized).apply();
+    }
+
+    static String getLastTextDrop(Context c) {
+        String s = sp(c).getString(KEY_FT_LAST_TEXT_DROP, "");
+        return s != null ? s : "";
+    }
+
+    static void setLastTextDrop(Context c, String text) {
+        sp(c).edit().putString(KEY_FT_LAST_TEXT_DROP, text != null ? text : "").apply();
     }
 }

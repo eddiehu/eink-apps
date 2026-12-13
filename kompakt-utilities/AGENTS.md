@@ -7,16 +7,22 @@
 - Release via `./kompakt-utilities/scripts/publish-release.sh [version]` (triggers `.github/workflows/release-kompakt-utilities.yml`, tag `kompakt-utilities-vN`, asset `epod-kompakt-utilities-vN.apk`).
 
 ## Source Map
-- `kompakt-utilities/AndroidManifest.xml`: `com.epod.utilities`, `targetSdkVersion="28"`, `WRITE_SETTINGS`, `CHANGE_WIFI_STATE`, `FOREGROUND_SERVICE`, `RECEIVE_BOOT_COMPLETED`, `BIND_ACCESSIBILITY_SERVICE`.
-- `kompakt-utilities/src/com/epod/utilities/MainActivity.java`: E-Ink monochrome UI (**Quick Brightness** `1–255` Off/Low/High inputs that save without live-applying, **Screen Sleep** toggle + `60s / 2m / 5m / 10m` delay cycle, **Wi-Fi Sleep** controls, permission prompts).
+- `kompakt-utilities/AndroidManifest.xml`: `com.epod.utilities`, `targetSdkVersion="28"`, `WRITE_SETTINGS`, `CHANGE_WIFI_STATE`, `ACCESS_NETWORK_STATE`, `ACCESS_FINE_LOCATION`, `INTERNET`, `WAKE_LOCK`, `READ/WRITE_EXTERNAL_STORAGE`, `FOREGROUND_SERVICE`, `RECEIVE_BOOT_COMPLETED`, `BIND_ACCESSIBILITY_SERVICE`.
+- `kompakt-utilities/src/com/epod/utilities/MainActivity.java`: E-Ink monochrome UI (File Transfer launcher button, **Quick Brightness** `1–255` Off/Low/High inputs that save without live-applying, **Screen Sleep** toggle + `60s / 2m / 5m / 10m` delay cycle, **Wi-Fi Sleep** controls, permission prompts).
+- `kompakt-utilities/src/com/epod/utilities/FileTransferActivity.java`: E-Ink UI for Local Wi-Fi / Direct Hotspot transfer (`QrEncoder` QR view with 4-module quiet zone, Hotspot `[1. Join Wi-Fi]` / `[2. Open URL]` toggle, PIN modes, idle auto-stop, Text Drop copy/share, inline storage & location prompts).
+- `kompakt-utilities/src/com/epod/utilities/FileTransferService.java`: `IMPORTANCE_LOW` foreground service (`NOTIF_ID = 1002`) hosting `FileTransferServer` (`8080..8089`), `LocalOnlyHotspot` + AP IPv4 discovery, `WIFI_MODE_FULL_HIGH_PERF` `WifiLock`, idle auto-stop, and clipboard/text-drop sync.
+- `kompakt-utilities/src/com/epod/utilities/FileTransferServer.java`, `QrEncoder.java`: Pure Java 11 zero-dep HTTP/1.1 file/text-drop server (canonical path guard, optional 4-digit PIN + rate limiting, Range downloads, atomic uploads) and ISO 18004 QR encoder (v1..10, ECC M).
+- `kompakt-utilities/test/com/epod/utilities/FileTransferCoreTest.java`: Pure-JVM unit tests for `FileTransferServer` and `QrEncoder`.
 - `kompakt-utilities/src/com/epod/utilities/UtilitiesAccessibilityService.java`: Long-press `KEYCODE_BACK` (350 ms) edge-to-edge **Off / Low / High** `TYPE_ACCESSIBILITY_OVERLAY` bottom sheet; short-press Back via `GLOBAL_ACTION_BACK`; 1×1 `FLAG_WATCH_OUTSIDE_TOUCH` activity watcher + **Screen Sleep** (`Prefs.getScreenSleepDelaySec`, default `60s`) that triggers regardless of brightness level, dims to **Off** if `cur > offVal`, installs an always-on full-screen touch shield with a centered `ic_lock` **"Tap to dismiss"** popup, and swallows the first tap/key to dismiss and restore brightness.
 - `kompakt-utilities/res/drawable/ic_lock.xml`: 24×24dp pure `#000000` vector padlock icon for the Screen Sleep popup.
-- `kompakt-utilities/src/com/epod/utilities/WifiSleepService.java`: Silent `IMPORTANCE_MIN` foreground service listening for `ACTION_SCREEN_OFF`/`ACTION_SCREEN_ON`, scheduling a single `AlarmManager.setExactAndAllowWhileIdle` alarm, respecting manual Wi-Fi off and charging.
+- `kompakt-utilities/src/com/epod/utilities/WifiSleepService.java`: Silent `IMPORTANCE_MIN` foreground service listening for `ACTION_SCREEN_OFF`/`ACTION_SCREEN_ON`, scheduling a single `AlarmManager.setExactAndAllowWhileIdle` alarm, skipping disable while `FileTransferService.isRunning()`, respecting manual Wi-Fi off and charging.
 - `kompakt-utilities/src/com/epod/utilities/BrightnessHelper.java`: `Settings.System.SCREEN_BRIGHTNESS` (`1..255`, where `1` = `mActualBacklight 0.0` on MuditaOS K; `0` is ignored by Android 12).
 - `kompakt-utilities/src/com/epod/utilities/Prefs.java`, `BootReceiver.java`, `DisableWifiReceiver.java`: SharedPreferences persistence, boot auto-start, and alarm receiver.
 
 ## Non-Negotiable Invariants
-- Keep `targetSdkVersion="28"` in `AndroidManifest.xml`—bumping to `29+` breaks `WifiManager.setWifiEnabled()`.
+- Keep `targetSdkVersion="28"` in `AndroidManifest.xml`—bumping to `29+` breaks `WifiManager.setWifiEnabled()` and legacy shared-storage access for File Transfer.
 - Keep `canRetrieveWindowContent="false"` in `accessibility_service_config.xml`.
 - Always remove the wake shield on `ACTION_SCREEN_OFF`, popup open, timeout disable, and service destroy so touches can never be left blocked.
 - Do not dismiss the brightness bottom sheet on the `ACTION_UP` of the same long-press Back that opened it (`backLongPressed` guard).
+- Keep `FileTransferServer.java` and `QrEncoder.java` pure Java 11 (zero Android imports) so `FileTransferCoreTest` compiles and runs directly on JVM.
+- `WifiSleepService.disableWifiNow()` must keep Wi-Fi on while `FileTransferService.isRunning()` is true.
