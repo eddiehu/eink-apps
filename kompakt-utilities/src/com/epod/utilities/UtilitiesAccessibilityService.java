@@ -457,8 +457,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private TextView makePresetButton(String label, int level, boolean selected) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setSingleLine(true);
+        tv.setMaxLines(1);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        tv.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, TypedValue.COMPLEX_UNIT_SP);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(4), dp(14), dp(4), dp(14));
