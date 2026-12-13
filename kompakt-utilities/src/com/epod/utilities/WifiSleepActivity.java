@@ -50,11 +50,11 @@ public class WifiSleepActivity extends Activity {
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 12));
         root.addView(statusView);
 
-        wifiToggleBtn = UiKit.makeButton(this, 14, 11);
+        wifiToggleBtn = UiKit.makeButton(this, 16, 11);
         wifiToggleBtn.setOnClickListener(v -> {
             Prefs.setEnabled(this, !Prefs.isEnabled(this));
             WifiSleepService.syncState(this);
@@ -62,7 +62,7 @@ public class WifiSleepActivity extends Activity {
         });
         root.addView(wifiToggleBtn, UiKit.btnParams(this, 8));
 
-        delayBtn = UiKit.makeButton(this, 14, 11);
+        delayBtn = UiKit.makeButton(this, 16, 11);
         delayBtn.setOnClickListener(v -> {
             int cur = Prefs.getDelaySec(this);
             int next = DELAYS[0];
@@ -77,7 +77,7 @@ public class WifiSleepActivity extends Activity {
         });
         root.addView(delayBtn, UiKit.btnParams(this, 8));
 
-        chargingBtn = UiKit.makeButton(this, 14, 11);
+        chargingBtn = UiKit.makeButton(this, 16, 11);
         chargingBtn.setOnClickListener(v -> {
             Prefs.setKeepOnCharging(this, !Prefs.isKeepOnCharging(this));
             refresh();
@@ -86,7 +86,7 @@ public class WifiSleepActivity extends Activity {
 
         lastEventView = new TextView(this);
         lastEventView.setTextColor(Color.BLACK);
-        lastEventView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        lastEventView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         root.addView(lastEventView);
 
         scroll.addView(root);

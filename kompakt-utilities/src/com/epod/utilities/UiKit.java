@@ -49,7 +49,7 @@ final class UiKit {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(0, dp(ctx, 10), 0, dp(ctx, 8));
         return tv;
@@ -60,7 +60,7 @@ final class UiKit {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView backBtn = makeButton(activity, 13, 7);
+        TextView backBtn = makeButton(activity, 15, 7);
         backBtn.setText("← Back");
         backBtn.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
         backBtn.setOnClickListener(v -> activity.finish());
@@ -72,7 +72,7 @@ final class UiKit {
         TextView title = new TextView(activity);
         title.setText(titleText);
         title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         topBar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -111,7 +111,7 @@ final class UiKit {
     }
 
     static TextView makeWriteSettingsButton(Context ctx) {
-        TextView btn = makeButton(ctx, 13, 10);
+        TextView btn = makeButton(ctx, 15, 10);
         btn.setText("Grant Modify System Settings");
         btn.setOnClickListener(v -> ctx.startActivity(new Intent(
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
@@ -120,7 +120,7 @@ final class UiKit {
     }
 
     static TextView makeA11ySettingsButton(Context ctx) {
-        TextView btn = makeButton(ctx, 13, 10);
+        TextView btn = makeButton(ctx, 15, 10);
         btn.setText("Enable Utilities Accessibility Service");
         btn.setOnClickListener(v -> ctx.startActivity(
                 new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));

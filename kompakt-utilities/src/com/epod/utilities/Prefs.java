@@ -14,6 +14,7 @@ final class Prefs {
     private static final String KEY_QUICK_BRIGHTNESS_ENABLED = "quick_brightness_enabled";
     private static final String KEY_BRIGHT_OFF = "bright_off";
     private static final String KEY_BRIGHT_LOW = "bright_low";
+    private static final String KEY_BRIGHT_MED = "bright_med";
     private static final String KEY_BRIGHT_HIGH = "bright_high";
     private static final String KEY_TIMEOUT_ENABLED = "backlight_timeout_enabled";
     private static final String KEY_SCREEN_SLEEP_DELAY_SEC = "screen_sleep_delay_sec";
@@ -100,6 +101,14 @@ final class Prefs {
 
     static void setBrightLow(Context c, int v) {
         sp(c).edit().putInt(KEY_BRIGHT_LOW, clampBrightness(v)).apply();
+    }
+
+    static int getBrightMed(Context c) {
+        return clampBrightness(sp(c).getInt(KEY_BRIGHT_MED, 8));
+    }
+
+    static void setBrightMed(Context c, int v) {
+        sp(c).edit().putInt(KEY_BRIGHT_MED, clampBrightness(v)).apply();
     }
 
     static int getBrightHigh(Context c) {

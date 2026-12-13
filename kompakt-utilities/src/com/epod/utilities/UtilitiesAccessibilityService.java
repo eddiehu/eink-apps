@@ -261,7 +261,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         TextView label = new TextView(this);
         label.setText("Tap to dismiss");
         label.setTextColor(Color.BLACK);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         label.setTypeface(Typeface.DEFAULT_BOLD);
         popup.addView(label);
 
@@ -384,6 +384,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
         int offVal = Prefs.getBrightOff(this);
         int lowVal = Prefs.getBrightLow(this);
+        int medVal = Prefs.getBrightMed(this);
         int highVal = Prefs.getBrightHigh(this);
         int curVal = BrightnessHelper.get(this);
 
@@ -393,7 +394,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setPadding(dp(16), dp(14), dp(16), dp(22));
+        sheet.setPadding(dp(12), dp(14), dp(12), dp(22));
 
         GradientDrawable sheetBg = new GradientDrawable();
         sheetBg.setColor(Color.WHITE);
@@ -416,7 +417,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         TextView header = new TextView(this);
         header.setText("Brightness");
         header.setTextColor(Color.BLACK);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setGravity(Gravity.CENTER);
         header.setPadding(0, 0, 0, dp(14));
@@ -424,8 +425,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(makePresetButton("Off", offVal, curVal == offVal), weightParams(0, dp(8)));
-        row.addView(makePresetButton("Low", lowVal, curVal == lowVal), weightParams(0, dp(8)));
+        row.addView(makePresetButton("Off", offVal, curVal == offVal), weightParams(0, dp(6)));
+        row.addView(makePresetButton("Low", lowVal, curVal == lowVal), weightParams(0, dp(6)));
+        row.addView(makePresetButton("Medium", medVal, curVal == medVal), weightParams(0, dp(6)));
         row.addView(makePresetButton("High", highVal, curVal == highVal), weightParams(0, 0));
         sheet.addView(row);
 
@@ -455,10 +457,11 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private TextView makePresetButton(String label, int level, boolean selected) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setSingleLine(true);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(8), dp(14), dp(8), dp(14));
+        tv.setPadding(dp(4), dp(14), dp(4), dp(14));
 
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(6));

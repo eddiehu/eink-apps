@@ -66,13 +66,13 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Utilities");
         title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         statusView.setPadding(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 12));
         root.addView(statusView);
 
@@ -184,14 +184,14 @@ public class MainActivity extends Activity {
             title = new TextView(ctx);
             title.setText(titleText);
             title.setTextColor(Color.BLACK);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             title.setTypeface(Typeface.DEFAULT_BOLD);
             title.setGravity(Gravity.CENTER);
             addView(title);
 
             subtitle = new TextView(ctx);
             subtitle.setTextColor(Color.BLACK);
-            subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             subtitle.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

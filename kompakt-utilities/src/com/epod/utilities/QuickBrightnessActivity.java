@@ -1,34 +1,36 @@
 package com.epod.utilities;
 
 import android.app.Activity;
+import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
-import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.inputmethod.EditorInfo;
-import android.widget.EditText;
+import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Stage 2 config screen for Quick Brightness (Off / Low / High values).
+ * Stage 2 config screen for Quick Brightness (Off / Low / Medium / High sliders).
  */
 public class QuickBrightnessActivity extends Activity {
+    private static final int MAX_PROGRESS = 100;
+
     private TextView statusView;
     private TextView permWriteBtn;
     private TextView permA11yBtn;
     private TextView quickBrightnessBtn;
-    private EditText offInput;
-    private EditText lowInput;
-    private EditText highInput;
+    private PresetSliderRow offRow;
+    private PresetSliderRow lowRow;
+    private PresetSliderRow medRow;
+    private PresetSliderRow highRow;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -42,12 +44,6 @@ public class QuickBrightnessActivity extends Activity {
         refresh();
     }
 
-    @Override
-    protected void onPause() {
-        commitInputs();
-        super.onPause();
-    }
-
     private View buildUi() {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
@@ -57,138 +53,93 @@ public class QuickBrightnessActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
-        root.setPadding(pad, UiKit.dp(this, 14), pad, UiKit.dp(this, 20));
-        root.setFocusableInTouchMode(true);
+        root.setPadding(pad, UiKit.dp(this, 14), pad, UiKit.dp(this, 16));
 
         root.addView(UiKit.makeTopBar(this, "Quick Brightness"));
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
         root.addView(statusView);
 
         TextView hintView = new TextView(this);
-        hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Off / Low / High brightness sheet.");
+        hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Off / Low / Medium / High brightness sheet.");
         hintView.setTextColor(Color.BLACK);
-        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hintView.setPadding(0, 0, 0, UiKit.dp(this, 12));
+        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        hintView.setPadding(0, 0, 0, UiKit.dp(this, 10));
         root.addView(hintView);
 
         permWriteBtn = UiKit.makeWriteSettingsButton(this);
         root.addView(permWriteBtn, UiKit.btnParams(this, 8));
 
         permA11yBtn = UiKit.makeA11ySettingsButton(this);
-        root.addView(permA11yBtn, UiKit.btnParams(this, 12));
+        root.addView(permA11yBtn, UiKit.btnParams(this, 10));
 
-        quickBrightnessBtn = UiKit.makeButton(this, 14, 11);
+        quickBrightnessBtn = UiKit.makeButton(this, 16, 10);
         quickBrightnessBtn.setOnClickListener(v -> {
             Prefs.setQuickBrightnessEnabled(this, !Prefs.isQuickBrightnessEnabled(this));
             UtilitiesAccessibilityService.onSettingsChanged(this);
             refresh();
         });
-        root.addView(quickBrightnessBtn, UiKit.btnParams(this, 12));
+        root.addView(quickBrightnessBtn, UiKit.btnParams(this, 10));
 
-        LinearLayout presetsRow = new LinearLayout(this);
-        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
-        offInput = addPresetColumn(presetsRow, "Off",
-                v -> Prefs.setBrightOff(this, v), UiKit.dp(this, 8));
-        lowInput = addPresetColumn(presetsRow, "Low",
-                v -> Prefs.setBrightLow(this, v), UiKit.dp(this, 8));
-        highInput = addPresetColumn(presetsRow, "High",
-                v -> Prefs.setBrightHigh(this, v), 0);
-        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        prLp.bottomMargin = UiKit.dp(this, 8);
-        root.addView(presetsRow, prLp);
-
-        TextView rangeHint = new TextView(this);
-        rangeHint.setText("Values: 1 (off) – 255 (max)");
-        rangeHint.setTextColor(Color.BLACK);
-        rangeHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        root.addView(rangeHint);
+        offRow = addPresetRow(root, "Off", v -> Prefs.setBrightOff(this, v));
+        lowRow = addPresetRow(root, "Low", v -> Prefs.setBrightLow(this, v));
+        medRow = addPresetRow(root, "Medium", v -> Prefs.setBrightMed(this, v));
+        highRow = addPresetRow(root, "High", v -> Prefs.setBrightHigh(this, v));
 
         scroll.addView(root);
         return scroll;
     }
 
-    private interface IntSetter { void set(int v); }
+    private interface IntSetter {
+        void set(int v);
+    }
 
-    private EditText addPresetColumn(LinearLayout parent, String labelText, IntSetter setter, int rightMargin) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
+    private PresetSliderRow addPresetRow(LinearLayout parent, String labelText, IntSetter setter) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView label = new TextView(this);
         label.setText(labelText);
         label.setTextColor(Color.BLACK);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         label.setTypeface(Typeface.DEFAULT_BOLD);
-        label.setGravity(Gravity.CENTER);
-        label.setPadding(0, 0, 0, UiKit.dp(this, 4));
-        col.addView(label);
+        header.addView(label, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        EditText et = new EditText(this);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER);
-        et.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        et.setFilters(new InputFilter[]{new InputFilter.LengthFilter(3)});
-        et.setTextColor(Color.BLACK);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        et.setTypeface(Typeface.DEFAULT_BOLD);
-        et.setGravity(Gravity.CENTER);
-        et.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
-        et.setBackground(UiKit.makeBorderBox(this, 6));
+        TextView valueView = new TextView(this);
+        valueView.setTextColor(Color.BLACK);
+        valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        valueView.setGravity(Gravity.END);
+        valueView.setFontFeatureSettings("tnum");
+        header.addView(valueView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        et.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override
-            public void afterTextChanged(Editable s) {
-                String str = s.toString().trim();
-                if (str.isEmpty()) return;
-                try {
-                    int val = Integer.parseInt(str);
-                    if (val >= 1 && val <= 255) {
-                        setter.set(val);
-                    }
-                } catch (NumberFormatException ignored) {
-                }
-            }
-        });
-        et.setOnFocusChangeListener((v, hasFocus) -> {
-            if (!hasFocus) {
-                commitOne(et, setter);
-            }
-        });
-
-        col.addView(et, new LinearLayout.LayoutParams(
+        row.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        colLp.rightMargin = rightMargin;
-        parent.addView(col, colLp);
-        return et;
-    }
+        MonochromeSliderView slider = new MonochromeSliderView(this, MAX_PROGRESS);
+        slider.setOnProgressChangeListener(progress -> {
+            int brightness = BrightnessScale.progressToBrightness(progress, MAX_PROGRESS);
+            valueView.setText(String.valueOf(brightness));
+            setter.set(brightness);
+        });
+        row.addView(slider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-    private void commitInputs() {
-        commitOne(offInput, v -> Prefs.setBrightOff(this, v));
-        commitOne(lowInput, v -> Prefs.setBrightLow(this, v));
-        commitOne(highInput, v -> Prefs.setBrightHigh(this, v));
-    }
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.bottomMargin = UiKit.dp(this, 6);
+        parent.addView(row, rowLp);
 
-    private void commitOne(EditText et, IntSetter setter) {
-        if (et == null) return;
-        String str = et.getText().toString().trim();
-        int val;
-        try {
-            val = Prefs.clampBrightness(Integer.parseInt(str));
-        } catch (NumberFormatException e) {
-            return;
-        }
-        setter.set(val);
-        String clampedStr = String.valueOf(val);
-        if (!clampedStr.equals(str)) {
-            et.setText(clampedStr);
-        }
+        return new PresetSliderRow(valueView, slider);
     }
 
     private void refresh() {
@@ -200,8 +151,166 @@ public class QuickBrightnessActivity extends Activity {
                 "Quick Brightness: ON",
                 "Quick Brightness: OFF");
 
-        if (!offInput.hasFocus()) offInput.setText(String.valueOf(Prefs.getBrightOff(this)));
-        if (!lowInput.hasFocus()) lowInput.setText(String.valueOf(Prefs.getBrightLow(this)));
-        if (!highInput.hasFocus()) highInput.setText(String.valueOf(Prefs.getBrightHigh(this)));
+        offRow.bind(Prefs.getBrightOff(this));
+        lowRow.bind(Prefs.getBrightLow(this));
+        medRow.bind(Prefs.getBrightMed(this));
+        highRow.bind(Prefs.getBrightHigh(this));
+    }
+
+    private static final class PresetSliderRow {
+        final TextView valueView;
+        final MonochromeSliderView slider;
+
+        PresetSliderRow(TextView valueView, MonochromeSliderView slider) {
+            this.valueView = valueView;
+            this.slider = slider;
+        }
+
+        void bind(int brightness) {
+            valueView.setText(String.valueOf(brightness));
+            slider.setProgress(BrightnessScale.brightnessToProgress(brightness, MAX_PROGRESS));
+        }
+    }
+
+    /**
+     * Pure-monochrome E-Ink horizontal slider with 40dp touch target and ScrollView drag guard.
+     */
+    private static final class MonochromeSliderView extends View {
+        interface OnProgressChangeListener {
+            void onProgressChanged(int progress);
+        }
+
+        private final int maxProgress;
+        private final Paint trackBgPaint = new Paint();
+        private final Paint trackFillPaint = new Paint();
+        private final Paint trackBorderPaint = new Paint();
+        private final Paint thumbPaint = new Paint();
+
+        private int progress = 0;
+        private OnProgressChangeListener listener;
+
+        MonochromeSliderView(Context context, int maxProgress) {
+            super(context);
+            this.maxProgress = maxProgress;
+
+            trackBgPaint.setColor(Color.WHITE);
+            trackBgPaint.setStyle(Paint.Style.FILL);
+            trackBgPaint.setAntiAlias(false);
+
+            trackFillPaint.setColor(Color.BLACK);
+            trackFillPaint.setStyle(Paint.Style.FILL);
+            trackFillPaint.setAntiAlias(false);
+
+            trackBorderPaint.setColor(Color.BLACK);
+            trackBorderPaint.setStyle(Paint.Style.STROKE);
+            trackBorderPaint.setAntiAlias(false);
+
+            thumbPaint.setColor(Color.BLACK);
+            thumbPaint.setStyle(Paint.Style.FILL);
+            thumbPaint.setAntiAlias(false);
+        }
+
+        void setOnProgressChangeListener(OnProgressChangeListener listener) {
+            this.listener = listener;
+        }
+
+        /**
+         * Updates displayed thumb position programmatically without triggering {@link #listener}.
+         */
+        void setProgress(int newProgress) {
+            int clamped = Math.max(0, Math.min(maxProgress, newProgress));
+            if (clamped != progress) {
+                progress = clamped;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int desiredW = MeasureSpec.getSize(widthMeasureSpec);
+            int desiredH = UiKit.dp(getContext(), 40);
+            setMeasuredDimension(
+                    resolveSize(desiredW, widthMeasureSpec),
+                    resolveSize(desiredH, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            Context ctx = getContext();
+            int padX = UiKit.dp(ctx, 8);
+            int trackLeft = padX;
+            int trackRight = Math.max(trackLeft + 1, getWidth() - padX);
+            int trackW = trackRight - trackLeft;
+            int centerY = getHeight() / 2;
+            int trackHalfH = UiKit.dp(ctx, 5);
+            int strokePx = Math.max(1, UiKit.dp(ctx, 2));
+            trackBorderPaint.setStrokeWidth(strokePx);
+
+            float frac = maxProgress > 0 ? (progress / (float) maxProgress) : 0f;
+            int thumbX = Math.round(trackLeft + frac * trackW);
+
+            canvas.drawRect(trackLeft, centerY - trackHalfH, trackRight, centerY + trackHalfH, trackBgPaint);
+            if (thumbX > trackLeft) {
+                canvas.drawRect(trackLeft, centerY - trackHalfH, thumbX, centerY + trackHalfH, trackFillPaint);
+            }
+            float halfStroke = strokePx / 2f;
+            canvas.drawRect(
+                    trackLeft + halfStroke,
+                    centerY - trackHalfH + halfStroke,
+                    trackRight - halfStroke,
+                    centerY + trackHalfH - halfStroke,
+                    trackBorderPaint);
+
+            int thumbHalfW = UiKit.dp(ctx, 6);
+            int thumbHalfH = UiKit.dp(ctx, 12);
+            canvas.drawRect(
+                    thumbX - thumbHalfW,
+                    centerY - thumbHalfH,
+                    thumbX + thumbHalfW,
+                    centerY + thumbHalfH,
+                    thumbPaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                ViewParent parent = getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(true);
+                }
+                updateFromTouchX(event.getX());
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                updateFromTouchX(event.getX());
+                return true;
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                ViewParent parent = getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(false);
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    updateFromTouchX(event.getX());
+                }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        private void updateFromTouchX(float x) {
+            int padX = UiKit.dp(getContext(), 8);
+            int trackLeft = padX;
+            int trackRight = Math.max(trackLeft + 1, getWidth() - padX);
+            float frac = Math.max(0f, Math.min(1f, (x - trackLeft) / (float) (trackRight - trackLeft)));
+            int next = Math.round(frac * maxProgress);
+            if (next != progress) {
+                progress = next;
+                invalidate();
+                if (listener != null) {
+                    listener.onProgressChanged(progress);
+                }
+            }
+        }
     }
 }

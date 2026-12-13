@@ -43,6 +43,10 @@ public class FileTransferActivity extends Activity {
     };
     private static final int[] IDLE_TIMEOUTS_MIN = {5, 15, 30, 0};
 
+    private static final int TAB_WIFI = 0;
+    private static final int TAB_URL = 1;
+    private static final int TAB_TEXT = 2;
+
     private TextView statusView;
     private TextView errorBanner;
     private TextView permStorageBtn;
@@ -64,11 +68,14 @@ public class FileTransferActivity extends Activity {
     private TextView secondaryUrlsView;
     private TextView activePinView;
     private TextView hotspotCredsView;
-    private LinearLayout qrToggleRow;
-    private TextView qrWifiTabBtn;
-    private TextView qrUrlTabBtn;
+    private LinearLayout tabRow;
+    private TextView tabWifiBtn;
+    private TextView tabUrlBtn;
+    private TextView tabTextBtn;
+    private LinearLayout qrContainer;
     private QrCodeView qrCodeView;
     private TextView qrCaptionView;
+    private LinearLayout textDropContainer;
     private TextView textDropPreview;
     private TextView copyTextBtn;
     private TextView shareClipBtn;
@@ -76,7 +83,7 @@ public class FileTransferActivity extends Activity {
 
     private int pendingStartMode = FileTransferService.MODE_STOPPED;
     private boolean showHotspotLocationPrompt = false;
-    private boolean hotspotQrShowUrl = false;
+    private int activeTab = TAB_URL;
     private int lastObservedMode = FileTransferService.MODE_STOPPED;
     private String lastTextFeedback = "";
 
@@ -143,42 +150,21 @@ public class FileTransferActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
-        root.setPadding(pad, dp(14), pad, dp(20));
+        root.setPadding(pad, dp(10), pad, dp(12));
         root.setFocusableInTouchMode(true);
 
-        // Top bar: Back button + Title
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView backBtn = makeButton(13, 7);
-        backBtn.setText("← Back");
-        backBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        backBtn.setOnClickListener(v -> finish());
-        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        backLp.rightMargin = dp(12);
-        topBar.addView(backBtn, backLp);
-
-        TextView title = new TextView(this);
-        title.setText("File Transfer");
-        title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        topBar.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        root.addView(topBar);
+        root.addView(UiKit.makeTopBar(this, "File Transfer"));
 
         statusView = new TextView(this);
         statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        statusView.setPadding(0, dp(6), 0, dp(10));
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        statusView.setTypeface(Typeface.DEFAULT_BOLD);
+        statusView.setPadding(0, dp(6), 0, dp(6));
         root.addView(statusView);
 
         errorBanner = new TextView(this);
         errorBanner.setTextColor(Color.BLACK);
-        errorBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        errorBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         errorBanner.setTypeface(Typeface.DEFAULT_BOLD);
         errorBanner.setPadding(dp(10), dp(8), dp(10), dp(8));
         errorBanner.setBackground(makeBorderBox());
@@ -186,17 +172,17 @@ public class FileTransferActivity extends Activity {
         root.addView(errorBanner, btnParams(dp(10)));
 
         // Inline permission prompts (visible only when needed)
-        permStorageBtn = makeButton(13, 9);
+        permStorageBtn = makeButton(15, 9);
         permStorageBtn.setText("Grant Storage Permission");
         permStorageBtn.setOnClickListener(v -> requestStoragePermissions());
         root.addView(permStorageBtn, btnParams(dp(8)));
 
-        permLocationBtn = makeButton(13, 9);
+        permLocationBtn = makeButton(15, 9);
         permLocationBtn.setText("Grant Location Permission (for Hotspot)");
         permLocationBtn.setOnClickListener(v -> requestLocationPermission());
         root.addView(permLocationBtn, btnParams(dp(8)));
 
-        permLocServicesBtn = makeButton(13, 9);
+        permLocServicesBtn = makeButton(15, 9);
         permLocServicesBtn.setText("Enable Location Services (for Hotspot)");
         permLocServicesBtn.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
@@ -220,19 +206,19 @@ public class FileTransferActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
 
-        startWifiBtn = makeButton(15, 12);
+        startWifiBtn = makeButton(17, 12);
         startWifiBtn.setText("Start Local Wi-Fi");
         startWifiBtn.setOnClickListener(v -> tryStartWifi());
         panel.addView(startWifiBtn, btnParams(dp(8)));
 
-        startHotspotBtn = makeButton(15, 12);
+        startHotspotBtn = makeButton(17, 12);
         startHotspotBtn.setText("Start Direct Hotspot");
         startHotspotBtn.setOnClickListener(v -> tryStartHotspot());
         panel.addView(startHotspotBtn, btnParams(dp(12)));
 
         panel.addView(makeSectionHeader("Security (PIN)"));
 
-        wifiPinBtn = makeButton(14, 10);
+        wifiPinBtn = makeButton(16, 10);
         wifiPinBtn.setOnClickListener(v -> {
             String next = nextPinMode(Prefs.getWifiPinMode(this));
             Prefs.setWifiPinMode(this, next);
@@ -240,7 +226,7 @@ public class FileTransferActivity extends Activity {
         });
         panel.addView(wifiPinBtn, btnParams(dp(8)));
 
-        hotspotPinBtn = makeButton(14, 10);
+        hotspotPinBtn = makeButton(16, 10);
         hotspotPinBtn.setOnClickListener(v -> {
             String next = nextPinMode(Prefs.getHotspotPinMode(this));
             Prefs.setHotspotPinMode(this, next);
@@ -255,7 +241,7 @@ public class FileTransferActivity extends Activity {
         TextView pinLbl = new TextView(this);
         pinLbl.setText("Custom PIN (4 digits):");
         pinLbl.setTextColor(Color.BLACK);
-        pinLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        pinLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         pinLbl.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -267,7 +253,7 @@ public class FileTransferActivity extends Activity {
         customPinInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         customPinInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         customPinInput.setTextColor(Color.BLACK);
-        customPinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        customPinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         customPinInput.setTypeface(Typeface.DEFAULT_BOLD);
         customPinInput.setGravity(Gravity.CENTER);
         customPinInput.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -286,7 +272,7 @@ public class FileTransferActivity extends Activity {
 
         panel.addView(makeSectionHeader("Auto-Stop"));
 
-        idleTimeoutBtn = makeButton(14, 10);
+        idleTimeoutBtn = makeButton(16, 10);
         idleTimeoutBtn.setOnClickListener(v -> {
             int cur = Prefs.getIdleTimeoutMin(this);
             int next = IDLE_TIMEOUTS_MIN[0];
@@ -308,97 +294,113 @@ public class FileTransferActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
 
-        stopServerBtn = makeButton(15, 11);
+        stopServerBtn = makeButton(17, 9);
         styleToggle(stopServerBtn, true, "Stop Server", "Stop Server");
         stopServerBtn.setOnClickListener(v -> FileTransferService.stop(this));
-        panel.addView(stopServerBtn, btnParams(dp(10)));
+        panel.addView(stopServerBtn, btnParams(dp(8)));
 
         // Info card
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setPadding(dp(10), dp(8), dp(10), dp(8));
         card.setBackground(makeBorderBox());
 
         primaryUrlView = new TextView(this);
         primaryUrlView.setTextColor(Color.BLACK);
-        primaryUrlView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        primaryUrlView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         primaryUrlView.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(primaryUrlView);
 
         secondaryUrlsView = new TextView(this);
         secondaryUrlsView.setTextColor(Color.BLACK);
-        secondaryUrlsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        secondaryUrlsView.setPadding(0, dp(4), 0, 0);
+        secondaryUrlsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        secondaryUrlsView.setPadding(0, dp(2), 0, 0);
         card.addView(secondaryUrlsView);
 
         activePinView = new TextView(this);
         activePinView.setTextColor(Color.BLACK);
-        activePinView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        activePinView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         activePinView.setTypeface(Typeface.DEFAULT_BOLD);
-        activePinView.setPadding(0, dp(6), 0, 0);
+        activePinView.setPadding(0, dp(3), 0, 0);
         card.addView(activePinView);
 
         hotspotCredsView = new TextView(this);
         hotspotCredsView.setTextColor(Color.BLACK);
-        hotspotCredsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hotspotCredsView.setPadding(0, dp(6), 0, 0);
+        hotspotCredsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        hotspotCredsView.setPadding(0, dp(3), 0, 0);
         card.addView(hotspotCredsView);
 
-        panel.addView(card, btnParams(dp(10)));
+        panel.addView(card, btnParams(dp(8)));
 
-        // Hotspot QR mode toggle (1. Join Wi-Fi / 2. Open URL)
-        qrToggleRow = new LinearLayout(this);
-        qrToggleRow.setOrientation(LinearLayout.HORIZONTAL);
+        // Tab row: [1. Wi-Fi | 2. URL | Text] in Hotspot mode, [QR Code | Text Drop] in Local Wi-Fi
+        tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        qrWifiTabBtn = makeButton(13, 8);
-        qrWifiTabBtn.setOnClickListener(v -> {
-            hotspotQrShowUrl = false;
+        tabWifiBtn = makeTabButton();
+        tabWifiBtn.setOnClickListener(v -> {
+            activeTab = TAB_WIFI;
             refresh();
         });
-        LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams tWifiLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        t1Lp.rightMargin = dp(8);
-        qrToggleRow.addView(qrWifiTabBtn, t1Lp);
+        tWifiLp.rightMargin = dp(6);
+        tabRow.addView(tabWifiBtn, tWifiLp);
 
-        qrUrlTabBtn = makeButton(13, 8);
-        qrUrlTabBtn.setOnClickListener(v -> {
-            hotspotQrShowUrl = true;
+        tabUrlBtn = makeTabButton();
+        tabUrlBtn.setOnClickListener(v -> {
+            activeTab = TAB_URL;
             refresh();
         });
-        qrToggleRow.addView(qrUrlTabBtn, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panel.addView(qrToggleRow, btnParams(dp(8)));
+        LinearLayout.LayoutParams tUrlLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tUrlLp.rightMargin = dp(6);
+        tabRow.addView(tabUrlBtn, tUrlLp);
 
-        // QR Code View
+        tabTextBtn = makeTabButton();
+        tabTextBtn.setOnClickListener(v -> {
+            activeTab = TAB_TEXT;
+            refresh();
+        });
+        tabRow.addView(tabTextBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        panel.addView(tabRow, btnParams(dp(8)));
+
+        // QR Code tab content
+        qrContainer = new LinearLayout(this);
+        qrContainer.setOrientation(LinearLayout.VERTICAL);
+
         qrCodeView = new QrCodeView(this);
         LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         qrLp.gravity = Gravity.CENTER_HORIZONTAL;
         qrLp.bottomMargin = dp(4);
-        panel.addView(qrCodeView, qrLp);
+        qrContainer.addView(qrCodeView, qrLp);
 
         qrCaptionView = new TextView(this);
         qrCaptionView.setTextColor(Color.BLACK);
-        qrCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        qrCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         qrCaptionView.setGravity(Gravity.CENTER);
-        qrCaptionView.setPadding(0, 0, 0, dp(10));
-        panel.addView(qrCaptionView);
+        qrContainer.addView(qrCaptionView);
 
-        // Text Drop section
-        panel.addView(makeSectionHeader("Text Drop"));
+        panel.addView(qrContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Text Drop tab content
+        textDropContainer = new LinearLayout(this);
+        textDropContainer.setOrientation(LinearLayout.VERTICAL);
 
         textDropPreview = new TextView(this);
         textDropPreview.setTextColor(Color.BLACK);
-        textDropPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        textDropPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         textDropPreview.setMaxLines(5);
         textDropPreview.setPadding(dp(10), dp(8), dp(10), dp(8));
         textDropPreview.setBackground(makeBorderBox());
-        panel.addView(textDropPreview, btnParams(dp(8)));
+        textDropContainer.addView(textDropPreview, btnParams(dp(8)));
 
         LinearLayout textBtnRow = new LinearLayout(this);
         textBtnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        copyTextBtn = makeButton(13, 9);
+        copyTextBtn = makeButton(15, 9);
         copyTextBtn.setText("Copy");
         copyTextBtn.setOnClickListener(v -> copyLatestTextDrop());
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
@@ -406,18 +408,21 @@ public class FileTransferActivity extends Activity {
         copyLp.rightMargin = dp(8);
         textBtnRow.addView(copyTextBtn, copyLp);
 
-        shareClipBtn = makeButton(13, 9);
+        shareClipBtn = makeButton(15, 9);
         shareClipBtn.setText("Share Clipboard");
         shareClipBtn.setOnClickListener(v -> shareClipboardToServer());
         textBtnRow.addView(shareClipBtn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panel.addView(textBtnRow, btnParams(dp(4)));
+        textDropContainer.addView(textBtnRow, btnParams(dp(4)));
 
         textFeedbackView = new TextView(this);
         textFeedbackView.setTextColor(Color.BLACK);
-        textFeedbackView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        textFeedbackView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         textFeedbackView.setVisibility(View.GONE);
-        panel.addView(textFeedbackView);
+        textDropContainer.addView(textFeedbackView);
+
+        panel.addView(textDropContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         return panel;
     }
@@ -561,7 +566,7 @@ public class FileTransferActivity extends Activity {
         String err = FileTransferService.getLastError();
 
         if (running && lastObservedMode != mode) {
-            hotspotQrShowUrl = false;
+            activeTab = (mode == FileTransferService.MODE_HOTSPOT) ? TAB_WIFI : TAB_URL;
             lastTextFeedback = "";
         } else if (!running) {
             lastTextFeedback = "";
@@ -670,29 +675,42 @@ public class FileTransferActivity extends Activity {
         }
 
         boolean isHotspot = (mode == FileTransferService.MODE_HOTSPOT);
+        if (!isHotspot && activeTab == TAB_WIFI) {
+            activeTab = TAB_URL;
+        }
         if (isHotspot) {
             String ssid = FileTransferService.getHotspotSsid();
             String pass = FileTransferService.getHotspotPassword();
             hotspotCredsView.setText("Wi-Fi: " + ssid + "\nPassword: " + pass);
             hotspotCredsView.setVisibility(View.VISIBLE);
 
-            qrToggleRow.setVisibility(View.VISIBLE);
-            styleToggle(qrWifiTabBtn, !hotspotQrShowUrl, "1. Join Wi-Fi", "1. Join Wi-Fi");
-            styleToggle(qrUrlTabBtn, hotspotQrShowUrl, "2. Open URL", "2. Open URL");
+            tabWifiBtn.setVisibility(View.VISIBLE);
+            styleToggle(tabWifiBtn, activeTab == TAB_WIFI, "1. Wi-Fi", "1. Wi-Fi");
+            styleToggle(tabUrlBtn, activeTab == TAB_URL, "2. URL", "2. URL");
+            styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text", "Text");
 
-            if (!hotspotQrShowUrl) {
+            if (activeTab == TAB_WIFI) {
                 qrCodeView.setPayload(buildWifiQrPayload(ssid, pass));
                 qrCaptionView.setText("Scan to join hotspot Wi-Fi");
-            } else {
+            } else if (activeTab == TAB_URL) {
                 qrCodeView.setPayload(primaryUrl);
                 qrCaptionView.setText("Scan to open " + primaryUrl);
             }
         } else {
             hotspotCredsView.setVisibility(View.GONE);
-            qrToggleRow.setVisibility(View.GONE);
-            qrCodeView.setPayload(primaryUrl);
-            qrCaptionView.setText("Scan to open " + primaryUrl);
+            tabWifiBtn.setVisibility(View.GONE);
+            styleToggle(tabUrlBtn, activeTab == TAB_URL, "QR Code", "QR Code");
+            styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text Drop", "Text Drop");
+
+            if (activeTab == TAB_URL) {
+                qrCodeView.setPayload(primaryUrl);
+                qrCaptionView.setText("Scan to open " + primaryUrl);
+            }
         }
+
+        boolean showTextTab = (activeTab == TAB_TEXT);
+        qrContainer.setVisibility(showTextTab ? View.GONE : View.VISIBLE);
+        textDropContainer.setVisibility(showTextTab ? View.VISIBLE : View.GONE);
 
         String textDrop = Prefs.getLastTextDrop(this);
         textDropPreview.setText(textDrop.isEmpty() ? "(none)" : textDrop);
@@ -747,11 +765,18 @@ public class FileTransferActivity extends Activity {
 
     // ==================== Monochrome UI Helpers ====================
 
+    private TextView makeTabButton() {
+        TextView tv = makeButton(14, 7);
+        tv.setSingleLine(true);
+        tv.setPadding(dp(4), dp(7), dp(4), dp(7));
+        return tv;
+    }
+
     private TextView makeSectionHeader(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(0, dp(6), 0, dp(6));
         return tv;
@@ -846,9 +871,9 @@ public class FileTransferActivity extends Activity {
             }
             int availW = MeasureSpec.getSize(widthMeasureSpec);
             if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED || availW <= 0) {
-                availW = dp(220);
+                availW = dp(168);
             }
-            int targetPx = Math.min(availW, dp(220));
+            int targetPx = Math.min(availW, dp(168));
             int totalModules = matrix.length + QUIET_MODULES * 2;
             int modulePx = Math.max(1, targetPx / totalModules);
             int sizePx = modulePx * totalModules;
