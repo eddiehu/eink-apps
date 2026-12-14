@@ -17,6 +17,7 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.RemoteProgressState
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -112,6 +113,7 @@ interface LaterBackend {
         account: AccountRecord,
         url: String,
         syncState: TabSyncState?,
+        metadata: SaveUrlMetadata? = null,
     ): SavedRemoteDoc
 
     suspend fun moveToLater(

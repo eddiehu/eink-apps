@@ -12,7 +12,9 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.TabSlot
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -71,6 +73,11 @@ internal data class SetFavoriteMutationPayload(
 @Serializable
 internal data class SaveUrlMutationPayload(
     val url: String,
+    val sourceDocId: String? = null,
+    val title: String? = null,
+    val author: String? = null,
+    val publishedAtMs: Long? = null,
+    val imageUrl: String? = null,
 )
 
 internal data class OutboxFlushOutcome(
@@ -94,6 +101,7 @@ internal class SyncOutboxProcessor(
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
     private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean = isTabValid,
     private val nowMs: () -> Long,
+    private val downloadManager: ContentDownloadManager? = null,
     private val onDocumentSavedToLater: (
         suspend (
             savedRemoteId: String,
@@ -518,11 +526,13 @@ internal class SyncOutboxProcessor(
                                     )
                                 }.getOrNull()
                                 val targetUrl = payload?.url?.trim().orEmpty()
-                                if (targetUrl.isNotEmpty() && laterBackend != null) {
+                                if (payload != null && targetUrl.isNotEmpty() && laterBackend != null) {
+                                    val metadata = buildSaveUrlMetadata(payload)
                                     val saved = laterBackend.saveUrl(
                                         account = account,
                                         url = targetUrl,
                                         syncState = tabSyncStateStore.get(TabSlot.LATER),
+                                        metadata = metadata,
                                     )
                                     outboxDbMutex.withLock {
                                         if (isTabBoundToAccount(tab, callerEpoch, account.id)) {
@@ -809,6 +819,54 @@ internal class SyncOutboxProcessor(
         )
     }
 
+    private suspend fun buildSaveUrlMetadata(payload: SaveUrlMutationPayload): SaveUrlMetadata? {
+        val title = payload.title?.trim()?.takeIf { it.isNotEmpty() }
+        val author = payload.author?.trim()?.takeIf { it.isNotEmpty() }
+        val publishedAtMs = payload.publishedAtMs?.takeIf { it > 0L }
+        val imageUrl = payload.imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val sourceDocId = payload.sourceDocId?.trim()?.takeIf { it.isNotEmpty() }
+        var html: String? = null
+        var shouldCleanHtml = false
+        if (sourceDocId != null && downloadManager != null) {
+            val sourceDoc = outboxDbMutex.withLock { documentDao.getById(sourceDocId) }
+            if (sourceDoc != null &&
+                sourceDoc.isFullTextFetched &&
+                downloadManager.hasValidLocalContent(sourceDoc)
+            ) {
+                val localPath = sourceDoc.localContentPath
+                val readHtml = if (localPath != null) {
+                    val file = File(localPath)
+                    if (file.exists() && file.isFile && file.length() in 1L..MAX_SAVE_URL_HTML_BYTES.toLong()) {
+                        runCatching {
+                            ContentDownloadManager.readBoundedHtmlFile(file, MAX_SAVE_URL_HTML_BYTES)
+                                .takeIf { it.isNotBlank() }
+                        }.onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (readHtml != null) {
+                    html = readHtml
+                    shouldCleanHtml = true
+                }
+            }
+        }
+        if (title == null && author == null && publishedAtMs == null && imageUrl == null && html == null) {
+            return null
+        }
+        return SaveUrlMetadata(
+            title = title,
+            author = author,
+            publishedAtMs = publishedAtMs,
+            imageUrl = imageUrl,
+            html = html,
+            shouldCleanHtml = shouldCleanHtml,
+        )
+    }
+
     private fun extractRemoteIdFallback(account: AccountRecord, docId: String): String {
         if (account.useBareLocalIds) return docId
         val prefix = "${account.id.value}:"
@@ -822,5 +880,6 @@ internal class SyncOutboxProcessor(
 
     companion object {
         private const val MAX_OUTBOX_ATTEMPTS = 10
+        private const val MAX_SAVE_URL_HTML_BYTES = 2_000_000
     }
 }

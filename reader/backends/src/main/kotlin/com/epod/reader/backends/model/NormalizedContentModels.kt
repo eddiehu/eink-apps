@@ -118,6 +118,15 @@ data class SavedRemoteDoc(
     val updatedExtrasJson: String? = null,
 )
 
+data class SaveUrlMetadata(
+    val title: String? = null,
+    val author: String? = null,
+    val publishedAtMs: Long? = null,
+    val imageUrl: String? = null,
+    val html: String? = null,
+    val shouldCleanHtml: Boolean = false,
+)
+
 data class ExtractedArticleContent(
     val htmlContent: String,
     val title: String? = null,

@@ -1767,7 +1767,7 @@ class ReaderViewModel(
                     withContext(ioDispatcher) {
                         documentDao.updateSavedToLater(currentDoc.id, true)
                     }
-                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
+                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl, sourceDoc = currentDoc)
                 }
             }
         }

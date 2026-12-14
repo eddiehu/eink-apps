@@ -19,6 +19,7 @@ import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.RemoteProgressState
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -130,7 +131,8 @@ internal class ReadwiseBackend(
             account: AccountRecord,
             url: String,
             syncState: TabSyncState?,
-        ) = this@ReadwiseBackend.saveUrl(account, url, syncState)
+            metadata: SaveUrlMetadata?,
+        ) = this@ReadwiseBackend.saveUrl(account, url, syncState, metadata)
 
         override suspend fun moveToLater(
             account: AccountRecord,
@@ -689,8 +691,14 @@ internal class ReadwiseBackend(
         account: AccountRecord,
         url: String,
         syncState: TabSyncState?,
+        metadata: SaveUrlMetadata? = null,
     ): SavedRemoteDoc {
-        val saved = apiClient.saveDocumentUrl(account = account, url = url, location = LOC_LATER)
+        val saved = apiClient.saveDocumentUrl(
+            account = account,
+            url = url,
+            location = LOC_LATER,
+            metadata = metadata,
+        )
         return SavedRemoteDoc(
             remoteId = saved.id,
             canonicalUrl = saved.url.takeIf { it.isNotBlank() },

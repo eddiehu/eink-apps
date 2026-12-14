@@ -2,6 +2,7 @@ package com.epod.reader.backends.readwise
 
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.common.BoundedResponseReader
+import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
@@ -13,6 +14,7 @@ import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SaveUrlMetadata
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -202,6 +204,7 @@ internal class ReadwiseReaderApiClient(
         account: AccountRecord,
         url: String,
         location: String = "later",
+        metadata: SaveUrlMetadata? = null,
     ): ReaderSaveUrlResponse = withContext(ioDispatcher) {
         val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
             ?.takeUnless {
@@ -211,10 +214,28 @@ internal class ReadwiseReaderApiClient(
             ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
             ?: throw IllegalArgumentException("Invalid http(s) URL")
         val normalizedLocation = location.trim().takeIf { it.isNotEmpty() }
+        val cleanTitle = PlainTextSanitizer.sanitizeTitle(metadata?.title).takeIf { it.isNotEmpty() }
+        val cleanAuthor = PlainTextSanitizer.sanitizeAuthor(metadata?.author).takeIf { it.isNotEmpty() }
+        val cleanPublishedDate = metadata?.publishedAtMs?.takeIf { it > 0L }?.let(IsoTimestamps::formatEpochMs)
+        val cleanImageUrl = PlainTextSanitizer.sanitizeHttpUrl(metadata?.imageUrl)
+            ?.takeUnless {
+                it.startsWith("http:///", ignoreCase = true) ||
+                    it.startsWith("https:///", ignoreCase = true)
+            }
+            ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
+        val cleanHtml = metadata?.html
+            ?.takeIf { it.isNotBlank() && it.length <= MAX_SAVE_HTML_CHARS }
+        val shouldCleanHtml = if (cleanHtml != null && metadata?.shouldCleanHtml == true) true else null
         val token = requireToken(account)
         val payload = ReaderSaveUrlRequest(
             url = cleanUrl,
             location = normalizedLocation,
+            html = cleanHtml,
+            shouldCleanHtml = shouldCleanHtml,
+            title = cleanTitle,
+            author = cleanAuthor,
+            publishedDate = cleanPublishedDate,
+            imageUrl = cleanImageUrl,
         )
         val jsonBody = SharedJson.json.encodeToString(payload)
         val saveUrl = "$normalizedBaseUrl/api/v3/save/".toHttpUrl()
@@ -537,6 +558,7 @@ internal class ReadwiseReaderApiClient(
         const val DEFAULT_MAX_LIST_PAGES = 50
         const val MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
         const val MAX_ERROR_BODY_BYTES = 8 * 1024
+        const val MAX_SAVE_HTML_CHARS = 2_000_000
         private val PERMANENT_HTTP_CODES = setOf(400, 404, 410, 422)
 
         suspend fun paginateBatch(

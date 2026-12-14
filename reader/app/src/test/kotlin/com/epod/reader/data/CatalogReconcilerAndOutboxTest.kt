@@ -16,6 +16,7 @@ import com.epod.reader.backends.model.NormalizedBook
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -2955,6 +2956,100 @@ class CatalogReconcilerAndOutboxTest {
             assertTrue(afterAuth.isFavorite)
             assertTrue(afterAuth.isSavedToLater)
             assertFalse(docDao.getById("feed_unsaved_2")!!.isSavedToLater)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveExternalUrlToLater_legacyOutboxPayloadAndOversizedHtmlFallbackAndNoRawHtmlInOutbox() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("save_url_legacy_oversized_test").toFile()
+        try {
+            val now = 1_760_600_000_000L
+            val accId = InMemoryAccountStore.LEGACY_ACCOUNT_ID
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val laterBackend = FakeLaterBackend()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                networkMonitor = network,
+                laterBackend = laterBackend,
+                nowMs = { now },
+            )
+
+            // 1. Legacy {"url":"..."} row in sync_outbox deserializes and flushes with metadata == null
+            val legacyUrl = "https://legacy.example.com/article"
+            outboxDao.insert(
+                OutboxMutationEntity(
+                    tabSlot = TabSlot.LATER.name,
+                    accountId = accId.value,
+                    docId = buildSaveUrlOutboxDocId(accId, legacyUrl),
+                    mutationType = MutationTypes.SAVE_URL_TO_LATER,
+                    payloadJson = """{"url":"$legacyUrl"}""",
+                    createdAtMs = now - 5_000L,
+                ),
+            )
+
+            // 2. Oversized full-text HTML (> 2_000_000 bytes) is never stored in outbox and falls back to metadata-only
+            val oversizedFile = harness.downloadManager.articleHtmlFile("feed_oversized").apply {
+                parentFile?.mkdirs()
+                writeText("<p>" + "a".repeat(2_000_050) + "</p>")
+            }
+            val oversizedSourceDoc = ReaderDocumentEntity(
+                id = "feed_oversized",
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = "fb_1",
+                remoteId = "oversized_1",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Oversized Article",
+                author = "Dana",
+                coverUrl = "https://cdn.example.com/oversized.jpg",
+                feedPublishedAtMs = 1_710_000_000_000L,
+                sourceUrl = "https://oversized.example.com/post",
+                isDownloaded = true,
+                localContentPath = oversizedFile.absolutePath,
+                isFullTextFetched = true,
+            )
+            docDao.upsert(oversizedSourceDoc)
+
+            assertTrue(
+                harness.syncCoordinator.saveExternalUrlToLater(
+                    rawUrl = "https://oversized.example.com/post",
+                    sourceDoc = oversizedSourceDoc,
+                ),
+            )
+            val queued = outboxDao.getAllOrdered()
+            assertEquals(2, queued.size)
+            val oversizedRow = queued.first { it.payloadJson.contains("oversized.example.com") }
+            assertFalse("Raw HTML must never be stored in sync_outbox", oversizedRow.payloadJson.contains("<p>"))
+            assertFalse(oversizedRow.payloadJson.contains("aaaa"))
+
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            assertTrue(harness.syncCoordinator.flushOutbox())
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
+
+            val legacyCall = laterBackend.saveUrlCalls.first { it.url == legacyUrl }
+            assertNull(legacyCall.metadata)
+
+            val oversizedCall = laterBackend.saveUrlCalls.first { it.url == "https://oversized.example.com/post" }
+            assertEquals(
+                SaveUrlMetadata(
+                    title = "Oversized Article",
+                    author = "Dana",
+                    publishedAtMs = 1_710_000_000_000L,
+                    imageUrl = "https://cdn.example.com/oversized.jpg",
+                    html = null,
+                    shouldCleanHtml = false,
+                ),
+                oversizedCall.metadata,
+            )
         } finally {
             tempDir.deleteRecursively()
         }

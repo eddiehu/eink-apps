@@ -16,6 +16,7 @@ import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedBookShelf
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.net.InetAddress
@@ -1326,5 +1327,116 @@ class ReadwiseBackendTest {
         )
         assertEquals(setOf(NormalizedArticleLocation.FEED), res.truncatedLocations)
         assertEquals(prevWatermark, res.syncWatermarkIsoOrMs)
+    }
+
+    @Test
+    fun `saveDocumentUrl and LaterBackend saveUrl omit nulls, sanitize metadata, and gate should_clean_html on html`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl = baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, endpointUrl = "$baseUrl/mcp")
+        val backend = ReadwiseBackend(api, mcp)
+        val laterBackend = backend.asLaterBackend()
+        val account = testAccount()
+
+        // 1. URL-only: omits all optional null fields from JSON body
+        server.enqueue(
+            MockResponse().setResponseCode(201)
+                .setBody("""{"id":"rw_1","url":"https://read.readwise.io/read/rw_1"}"""),
+        )
+        val res1 = laterBackend.saveUrl(account, "https://example.com/url-only", syncState = null)
+        assertEquals("rw_1", res1.remoteId)
+        val req1 = server.takeRequest()
+        val raw1 = req1.body.readUtf8()
+        val obj1 = SharedJson.json.parseToJsonElement(raw1).jsonObject
+        assertEquals("https://example.com/url-only", obj1["url"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("later", obj1["location"]?.jsonPrimitive?.contentOrNull)
+        assertFalse("html" in obj1)
+        assertFalse("should_clean_html" in obj1)
+        assertFalse("title" in obj1)
+        assertFalse("author" in obj1)
+        assertFalse("published_date" in obj1)
+        assertFalse("image_url" in obj1)
+        assertFalse(raw1.contains("null"))
+
+        // 2. Metadata-only (bad image_url stripped, shouldCleanHtml=true ignored when html is null)
+        server.enqueue(
+            MockResponse().setResponseCode(201)
+                .setBody("""{"id":"rw_2","url":"https://read.readwise.io/read/rw_2"}"""),
+        )
+        api.saveDocumentUrl(
+            account = account,
+            url = "https://example.com/meta-only",
+            location = "later",
+            metadata = SaveUrlMetadata(
+                title = "  <b>Title &amp; Co</b>  " + "x".repeat(600),
+                author = "  Jane   Doe  " + "y".repeat(300),
+                publishedAtMs = 1_700_000_000_000L,
+                imageUrl = "javascript:alert(1)",
+                html = "   ",
+                shouldCleanHtml = true,
+            ),
+        )
+        val req2 = server.takeRequest()
+        val obj2 = SharedJson.json.parseToJsonElement(req2.body.readUtf8()).jsonObject
+        assertEquals("https://example.com/meta-only", obj2["url"]?.jsonPrimitive?.contentOrNull)
+        val sentTitle = obj2["title"]?.jsonPrimitive?.contentOrNull
+        assertNotNull(sentTitle)
+        assertTrue(sentTitle!!.startsWith("Title & Co"))
+        assertTrue(sentTitle.length <= 512)
+        val sentAuthor = obj2["author"]?.jsonPrimitive?.contentOrNull
+        assertNotNull(sentAuthor)
+        assertTrue(sentAuthor!!.startsWith("Jane Doe"))
+        assertTrue(sentAuthor.length <= 256)
+        assertEquals("2023-11-14T22:13:20Z", obj2["published_date"]?.jsonPrimitive?.contentOrNull)
+        assertFalse("Bad scheme image_url must be omitted", "image_url" in obj2)
+        assertFalse("Blank html must be omitted", "html" in obj2)
+        assertFalse("should_clean_html must never be sent without html", "should_clean_html" in obj2)
+
+        // 3. Metadata + full HTML via LaterBackend.saveUrl sends html + should_clean_html=true + valid image_url
+        server.enqueue(
+            MockResponse().setResponseCode(201)
+                .setBody("""{"id":"rw_3","url":"https://read.readwise.io/read/rw_3"}"""),
+        )
+        val res3 = laterBackend.saveUrl(
+            account = account,
+            url = "https://example.com/full-html",
+            syncState = null,
+            metadata = SaveUrlMetadata(
+                title = "Full Story",
+                author = "Bob",
+                publishedAtMs = 1_704_067_200_000L,
+                imageUrl = "https://cdn.example.com/cover.jpg",
+                html = "<article><p>Full article body</p></article>",
+                shouldCleanHtml = true,
+            ),
+        )
+        assertEquals("rw_3", res3.remoteId)
+        val req3 = server.takeRequest()
+        val obj3 = SharedJson.json.parseToJsonElement(req3.body.readUtf8()).jsonObject
+        assertEquals("Full Story", obj3["title"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("Bob", obj3["author"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("2024-01-01T00:00:00Z", obj3["published_date"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("https://cdn.example.com/cover.jpg", obj3["image_url"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("<article><p>Full article body</p></article>", obj3["html"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, obj3["should_clean_html"]?.jsonPrimitive?.booleanOrNull)
+
+        // 4. Oversized html (> 2_000_000 chars) drops html and should_clean_html cleanly
+        server.enqueue(
+            MockResponse().setResponseCode(201)
+                .setBody("""{"id":"rw_4","url":"https://read.readwise.io/read/rw_4"}"""),
+        )
+        api.saveDocumentUrl(
+            account = account,
+            url = "https://example.com/oversized",
+            metadata = SaveUrlMetadata(
+                title = "Huge Story",
+                html = "a".repeat(ReadwiseReaderApiClient.MAX_SAVE_HTML_CHARS + 1),
+                shouldCleanHtml = true,
+            ),
+        )
+        val obj4 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("Huge Story", obj4["title"]?.jsonPrimitive?.contentOrNull)
+        assertFalse("html" in obj4)
+        assertFalse("should_clean_html" in obj4)
     }
 }

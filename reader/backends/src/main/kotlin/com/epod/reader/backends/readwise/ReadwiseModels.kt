@@ -114,6 +114,12 @@ internal data class ReaderBulkUpdateRequest(
 internal data class ReaderSaveUrlRequest(
     val url: String,
     val location: String? = null,
+    val html: String? = null,
+    @SerialName("should_clean_html") val shouldCleanHtml: Boolean? = null,
+    val title: String? = null,
+    val author: String? = null,
+    @SerialName("published_date") val publishedDate: String? = null,
+    @SerialName("image_url") val imageUrl: String? = null,
 )
 
 @Serializable

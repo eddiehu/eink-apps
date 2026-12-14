@@ -1579,7 +1579,7 @@ internal class ReaderDocumentOpenHelper(
                     withContext(ioDispatcher) {
                         documentDao.updateSavedToLater(doc.id, true)
                     }
-                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl)
+                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl, sourceDoc = doc)
                 }
             }
         }

@@ -18,6 +18,7 @@ import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.RemotePageBatch
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -174,6 +175,7 @@ internal class FeedbinBackend(
             account: AccountRecord,
             url: String,
             syncState: TabSyncState?,
+            metadata: SaveUrlMetadata?,
         ): SavedRemoteDoc =
             this@FeedbinBackend.saveUrl(account = account, url = url)
 

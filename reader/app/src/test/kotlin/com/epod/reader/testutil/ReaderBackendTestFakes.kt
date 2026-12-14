@@ -48,6 +48,7 @@ import com.epod.reader.backends.model.NormalizedDocument
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.RemotePageBatch
 import com.epod.reader.backends.model.RemoteProgressState
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
@@ -967,8 +968,14 @@ open class FakeLaterBackend(
         val sharedMinWatermark: String?,
     )
 
+    data class SaveUrlCall(
+        val url: String,
+        val metadata: SaveUrlMetadata?,
+    )
+
     val syncCalls = ArrayList<LaterSyncCall>()
     val savedUrls = ArrayList<String>()
+    val saveUrlCalls = ArrayList<SaveUrlCall>()
     val movedToLaterCalls = ArrayList<Pair<String, Boolean>>()
     val archivedCalls = ArrayList<String>()
     val bulkSetSeenCalls = ArrayList<Pair<List<String>, Boolean>>()
@@ -1054,12 +1061,14 @@ open class FakeLaterBackend(
         account: AccountRecord,
         url: String,
         syncState: TabSyncState?,
+        metadata: SaveUrlMetadata?,
     ): SavedRemoteDoc {
         val cleanUrl = PlainTextSanitizer.sanitizeHttpUrl(url)
             ?.takeIf { it.toHttpUrlOrNull()?.host?.isNotBlank() == true }
             ?: throw IllegalArgumentException("Invalid http(s) URL")
         failSaveUrlException?.let { throw it }
         savedUrls.add(cleanUrl)
+        saveUrlCalls.add(SaveUrlCall(cleanUrl, metadata))
         saveUrlHandler?.let { return it(cleanUrl) }
         val existing = (laterDocs + archiveDocs + docById.values)
             .firstOrNull { it.sourceUrl == cleanUrl }

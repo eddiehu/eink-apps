@@ -193,6 +193,7 @@ class SyncCoordinator internal constructor(
         isTabValid = ::isTabValid,
         isTabBoundToAccount = ::isTabBoundToAccount,
         nowMs = nowMs,
+        downloadManager = downloadManager,
         onDocumentSavedToLater = { savedRemoteId, savedDoc, account, callerEpoch ->
             mutationDelegate.reconcileNewlySavedLaterDocument(
                 savedRemoteId = savedRemoteId,
@@ -1463,8 +1464,11 @@ class SyncCoordinator internal constructor(
     suspend fun moveArticleToLater(docId: String) =
         mutationDelegate.moveArticleToLater(docId)
 
-    suspend fun saveExternalUrlToLater(rawUrl: String): Boolean =
-        mutationDelegate.saveExternalUrlToLater(rawUrl)
+    suspend fun saveExternalUrlToLater(
+        rawUrl: String,
+        sourceDoc: ReaderDocumentEntity? = null,
+    ): Boolean =
+        mutationDelegate.saveExternalUrlToLater(rawUrl, sourceDoc)
 
     suspend fun fetchAndStoreFullArticle(docId: String): ReaderDocumentEntity? =
         mutationDelegate.fetchAndStoreFullArticle(docId)

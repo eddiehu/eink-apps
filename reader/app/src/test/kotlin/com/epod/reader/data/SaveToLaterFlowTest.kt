@@ -2,6 +2,7 @@ package com.epod.reader.data
 
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendCapabilities
@@ -9,6 +10,7 @@ import com.epod.reader.backends.model.BackendDescriptor
 import com.epod.reader.backends.model.ExtractedArticleContent
 import com.epod.reader.backends.model.NormalizedArticleLocation
 import com.epod.reader.backends.model.ProviderType
+import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.buildLocalDocId
@@ -749,6 +751,206 @@ class SaveToLaterFlowTest {
             advanceUntilIdle()
             assertFalse(noSaveHarness.documentDao.getById(grUnseen.id)!!.isSeen)
             assertFalse(noSaveHarness.documentDao.getById(grUnseen.id)!!.isSavedToLater)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crossBackendSaveToLater_forwardsMetadataAlwaysAndGatesHtmlStrictlyOnFullTextAndValidFile() = runTest(testDispatcher) {
+        val dispatcher = testDispatcher
+        val tempDir = Files.createTempDirectory("save_later_metadata_gate").toFile()
+        try {
+            val feedbinAcc = AccountRecord(
+                id = AccountId("fb_feed"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+                useBareLocalIds = false,
+            )
+            val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord(
+                token = "rw_tok",
+                id = AccountId("rw_later"),
+                useBareLocalIds = false,
+            )
+            val accountStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(feedbinAcc, readwiseAcc),
+                    tabBindings = mapOf(
+                        TabSlot.FEED to feedbinAcc.id,
+                        TabSlot.LATER to readwiseAcc.id,
+                    ),
+                ),
+            )
+            val excerptDocId = buildLocalDocId(feedbinAcc, "fb_excerpt")
+            val fullDocId = buildLocalDocId(feedbinAcc, "fb_full")
+            val missingFileDocId = buildLocalDocId(feedbinAcc, "fb_missing")
+
+            val feedBackend = FakeFeedBackend()
+            val laterBackend = FakeLaterBackend()
+            val fbProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.FEEDBIN,
+                    displayName = "Feedbin",
+                    supportedTabs = ProviderType.FEEDBIN.supportedTabs,
+                    authSpec = AuthSpec.BasicAuth(helperText = "FB"),
+                    capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS.copy(canMoveFromFeedInPlace = false)),
+                ),
+                feed = feedBackend,
+            )
+            val rwProvider = FakeBackendProvider(
+                descriptor = BackendDescriptor(
+                    provider = ProviderType.READWISE,
+                    displayName = ProviderType.READWISE.displayName,
+                    supportedTabs = ProviderType.READWISE.supportedTabs,
+                    authSpec = AuthSpec.TokenAuth(helperText = "RW"),
+                    capabilitiesByTab = mapOf(TabSlot.LATER to TEST_READWISE_LATER_CAPS),
+                ),
+                later = laterBackend,
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+                accountStore = accountStore,
+                documentDao = docDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                feedBackend = feedBackend,
+                laterBackend = laterBackend,
+                backendRegistry = FakeBackendRegistry(listOf(fbProvider, rwProvider)),
+            )
+
+            val excerptFile = harness.downloadManager.articleHtmlFile(excerptDocId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>RSS Excerpt only</p>")
+            }
+            val fullFile = harness.downloadManager.articleHtmlFile(fullDocId).apply {
+                parentFile?.mkdirs()
+                writeText("<article><p>Full extracted body</p></article>")
+            }
+            val missingFile = harness.downloadManager.articleHtmlFile(missingFileDocId)
+
+            val excerptEntity = ReaderDocumentEntity(
+                id = excerptDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = feedbinAcc.id.value,
+                remoteId = "fb_excerpt",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Excerpt Story",
+                author = "Alice",
+                coverUrl = "https://cdn.example.com/excerpt.png",
+                feedPublishedAtMs = 1_700_000_000_000L,
+                sourceUrl = "https://example.com/excerpt",
+                isDownloaded = true,
+                localContentPath = excerptFile.absolutePath,
+                isFullTextFetched = false,
+            )
+            val fullEntity = ReaderDocumentEntity(
+                id = fullDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = feedbinAcc.id.value,
+                remoteId = "fb_full",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Full Story",
+                author = "Bob",
+                coverUrl = "https://cdn.example.com/full.png",
+                feedPublishedAtMs = 0L,
+                addedAtMs = 1_705_000_000_000L,
+                sourceUrl = "https://example.com/full",
+                isDownloaded = true,
+                localContentPath = fullFile.absolutePath,
+                isFullTextFetched = true,
+            )
+            val missingFileEntity = ReaderDocumentEntity(
+                id = missingFileDocId,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.FEEDBIN.id,
+                accountId = feedbinAcc.id.value,
+                remoteId = "fb_missing",
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Missing Local File Story",
+                author = "Carol",
+                coverUrl = "https://cdn.example.com/missing.png",
+                feedPublishedAtMs = 1_706_000_000_000L,
+                sourceUrl = "https://example.com/missing",
+                isDownloaded = true,
+                localContentPath = missingFile.absolutePath,
+                isFullTextFetched = true,
+            )
+            docDao.upsertAll(listOf(excerptEntity, fullEntity, missingFileEntity))
+
+            val vm = createViewModel(harness, dispatcher, dispatcher)
+            advanceUntilIdle()
+
+            // 1. RSS excerpt (isFullTextFetched=false): forwards metadata, omits html & shouldCleanHtml=false
+            vm.saveFeedArticleToLater(excerptEntity)
+            advanceUntilIdle()
+            val excerptCall = laterBackend.saveUrlCalls.last()
+            assertEquals("https://example.com/excerpt", excerptCall.url)
+            assertEquals(
+                SaveUrlMetadata(
+                    title = "Excerpt Story",
+                    author = "Alice",
+                    publishedAtMs = 1_700_000_000_000L,
+                    imageUrl = "https://cdn.example.com/excerpt.png",
+                    html = null,
+                    shouldCleanHtml = false,
+                ),
+                excerptCall.metadata,
+            )
+
+            // 2. Full text fetched + valid local HTML via ReaderDocumentOpenHelper: forwards metadata + html + shouldCleanHtml=true
+            vm.openDocument(fullEntity)
+            advanceUntilIdle()
+            vm.saveActiveFeedArticleToLater()
+            advanceUntilIdle()
+            val fullCall = laterBackend.saveUrlCalls.last()
+            assertEquals("https://example.com/full", fullCall.url)
+            assertEquals(
+                SaveUrlMetadata(
+                    title = "Full Story",
+                    author = "Bob",
+                    publishedAtMs = 1_705_000_000_000L,
+                    imageUrl = "https://cdn.example.com/full.png",
+                    html = "<article><p>Full extracted body</p></article>",
+                    shouldCleanHtml = true,
+                ),
+                fullCall.metadata,
+            )
+
+            // 3. Inline link save while viewing full-text article: metadata MUST be null (no parent cross-contamination)
+            vm.openLinkActionSheet("https://external.example.com/inline-link")
+            vm.saveLinkUrlToLater("https://external.example.com/inline-link")
+            advanceUntilIdle()
+            val inlineCall = laterBackend.saveUrlCalls.last()
+            assertEquals("https://external.example.com/inline-link", inlineCall.url)
+            assertNull(inlineCall.metadata)
+            vm.closeReaderToHome()
+            advanceUntilIdle()
+
+            // 4. Full text flag true but missing local file on disk: gracefully falls back to metadata-only
+            vm.saveFeedArticleToLater(missingFileEntity)
+            advanceUntilIdle()
+            val missingCall = laterBackend.saveUrlCalls.last()
+            assertEquals("https://example.com/missing", missingCall.url)
+            assertEquals(
+                SaveUrlMetadata(
+                    title = "Missing Local File Story",
+                    author = "Carol",
+                    publishedAtMs = 1_706_000_000_000L,
+                    imageUrl = "https://cdn.example.com/missing.png",
+                    html = null,
+                    shouldCleanHtml = false,
+                ),
+                missingCall.metadata,
+            )
         } finally {
             tempDir.deleteRecursively()
         }

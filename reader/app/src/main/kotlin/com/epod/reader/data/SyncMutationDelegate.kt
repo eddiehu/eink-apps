@@ -475,7 +475,10 @@ internal class SyncMutationDelegate(
         }
     }
 
-    suspend fun saveExternalUrlToLater(rawUrl: String): Boolean {
+    suspend fun saveExternalUrlToLater(
+        rawUrl: String,
+        sourceDoc: ReaderDocumentEntity? = null,
+    ): Boolean {
         val normalizedUrl = resolveExternalHttpUrl(rawUrl) ?: return false
         val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return false
         val laterAccount = accountStore.accountFor(laterAccountId) ?: return false
@@ -486,9 +489,22 @@ internal class SyncMutationDelegate(
         if (!isTabBoundToAccount(TabSlot.LATER, callerEpoch, laterAccountId)) return false
 
         val syntheticDocId = buildSaveUrlOutboxDocId(laterAccountId, normalizedUrl)
+        val payload = if (sourceDoc != null) {
+            SaveUrlMutationPayload(
+                url = normalizedUrl,
+                sourceDocId = sourceDoc.id.trim().takeIf { it.isNotEmpty() },
+                title = sourceDoc.title.trim().takeIf { it.isNotEmpty() },
+                author = sourceDoc.author.trim().takeIf { it.isNotEmpty() },
+                publishedAtMs = sourceDoc.feedPublishedAtMs.takeIf { it > 0L }
+                    ?: sourceDoc.addedAtMs.takeIf { it > 0L },
+                imageUrl = sourceDoc.coverUrl?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        } else {
+            SaveUrlMutationPayload(url = normalizedUrl)
+        }
         val payloadJson = SharedJson.json.encodeToString(
             SaveUrlMutationPayload.serializer(),
-            SaveUrlMutationPayload(url = normalizedUrl),
+            payload,
         )
         return withContext(ioDispatcher) {
             val updatedArticles = outboxDbMutex.withLock {
