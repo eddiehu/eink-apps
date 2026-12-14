@@ -104,8 +104,10 @@ internal class CatalogReconciler(
             }
             if (tabSlot == TabSlot.LATER &&
                 local != null &&
-                local.location != DocumentLocations.ARCHIVE &&
-                entity.location == DocumentLocations.ARCHIVE
+                (
+                    (local.location != DocumentLocations.ARCHIVE && entity.location == DocumentLocations.ARCHIVE) ||
+                        (!local.localContentPath.isNullOrBlank() && entity.localContentPath == null)
+                    )
             ) {
                 prunedContentDocIds.add(localId)
             }
@@ -412,24 +414,6 @@ internal class CatalogReconciler(
         val transitionedToArchive = local != null &&
             local.location != DocumentLocations.ARCHIVE &&
             location == DocumentLocations.ARCHIVE
-        val keepLocalContent = local != null &&
-            !transitionedToArchive &&
-            downloadManager.hasValidLocalContent(local)
-
-        // Never regress already-fetched full-text HTML back to an RSS feed excerpt on routine sync
-        val streamedFullTextFlag = streamedHtmlFullTextById[localId]
-        val hadRemoteHtml = remote.htmlContent != null || streamedFullTextFlag != null
-        val remoteIsFullText = remote.isFullTextContent || (streamedFullTextFlag == true)
-        val preserveFullText = local?.isFullTextFetched == true &&
-            !remoteIsFullText &&
-            !transitionedToArchive
-        val resolvedIsFullText = when {
-            remoteIsFullText -> true
-            preserveFullText -> true
-            hadRemoteHtml -> false
-            transitionedToArchive -> !supportsManualFullTextFetch
-            else -> local?.isFullTextFetched ?: !supportsManualFullTextFetch
-        }
 
         val sanitizedTitle = PlainTextSanitizer.sanitizeTitle(remote.title)
             .ifEmpty { PlainTextSanitizer.sanitizeTitle(local?.title) }
@@ -443,6 +427,31 @@ internal class CatalogReconciler(
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.coverUrl)
         val sanitizedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(remote.sourceUrl)
             ?: PlainTextSanitizer.sanitizeHttpUrl(local?.sourceUrl)
+
+        val contentMetadataChanged = !supportsManualFullTextFetch &&
+            local != null &&
+            !transitionedToArchive &&
+            hasRemoteContentMateriallyChanged(local, remote, sanitizedTitle)
+        val keepLocalContent = local != null &&
+            !transitionedToArchive &&
+            !contentMetadataChanged &&
+            downloadManager.hasValidLocalContent(local)
+
+        // Never regress already-fetched full-text HTML back to an RSS feed excerpt on routine sync
+        val streamedFullTextFlag = streamedHtmlFullTextById[localId]
+        val hadRemoteHtml = remote.htmlContent != null || streamedFullTextFlag != null
+        val remoteIsFullText = remote.isFullTextContent || (streamedFullTextFlag == true)
+        val preserveFullText = supportsManualFullTextFetch &&
+            local?.isFullTextFetched == true &&
+            !remoteIsFullText &&
+            !transitionedToArchive
+        val resolvedIsFullText = when {
+            remoteIsFullText -> true
+            local?.isFullTextFetched == true && !transitionedToArchive -> true
+            hadRemoteHtml -> false
+            transitionedToArchive -> !supportsManualFullTextFetch
+            else -> local?.isFullTextFetched ?: !supportsManualFullTextFetch
+        }
 
         val (resolvedFavorite, resolvedTagsJson) = resolveFavoriteAndTags(
             remoteRemoteId = remote.remoteId,
@@ -685,6 +694,26 @@ internal class CatalogReconciler(
             else -> local.isFavorite
         }
         return resolvedFavorite to tagsJson
+    }
+
+    internal fun hasRemoteContentMateriallyChanged(
+        local: ReaderDocumentEntity,
+        remote: NormalizedDocument,
+        sanitizedTitle: String,
+    ): Boolean {
+        if (local.title.equals("Untitled Article", ignoreCase = true) &&
+            !sanitizedTitle.equals("Untitled Article", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (remote.wordCount > 0 && local.wordCount != remote.wordCount) {
+            if (local.wordCount <= 0) return true
+            val threshold = maxOf(25, (local.wordCount * 0.10).toInt())
+            if (kotlin.math.abs(remote.wordCount - local.wordCount) >= threshold) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun remoteUpdatedAtBeatsLocal(remoteMs: Long, local: ReaderDocumentEntity): Boolean {

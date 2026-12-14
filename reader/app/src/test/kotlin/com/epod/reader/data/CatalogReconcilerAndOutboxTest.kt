@@ -290,7 +290,11 @@ class CatalogReconcilerAndOutboxTest {
             val acc = InMemoryAccountStore.readwiseLegacyRecord()
             val docDao = InMemoryReaderDocumentDao()
             val outboxDao = InMemoryOutboxDao()
-            val feedBackend = FakeFeedBackend()
+            val feedBackend = FakeFeedBackend(
+                capabilities = com.epod.reader.testutil.TEST_READWISE_FEED_CAPS.copy(
+                    supportsManualFullTextFetch = true,
+                ),
+            )
             val harness = TestSyncHarness(
                 tempDir = tempDir,
                 ioDispatcher = ioDispatcher,
@@ -3050,6 +3054,455 @@ class CatalogReconcilerAndOutboxTest {
                 ),
                 oversizedCall.metadata,
             )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun catalogReconciler_readwiseMetadataSync_updatesUntitledAndInvalidatesAndRedownloadsStaleHtml() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("readwise_untitled_refresh_test").toFile()
+        try {
+            val now = 1_760_700_000_000L
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val fetchedIds = ArrayList<String>()
+            val laterBackend = FakeLaterBackend(
+                onFetchDocumentHook = { remoteId -> fetchedIds.add(remoteId) },
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(rwAcc, TabSlot.LATER),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                laterBackend = laterBackend,
+                nowMs = { now },
+            )
+            val reconciler = CatalogReconciler(
+                downloadManager = harness.downloadManager,
+                nowMs = harness.nowMs,
+            )
+
+            // 1. Direct reconciler check: Readwise LATER doc stuck on "Untitled Article" with stale cached HTML
+            val directRemoteId = "rw_untitled_direct"
+            val directLocalId = buildLocalDocId(rwAcc, directRemoteId)
+            val directHtmlFile = harness.downloadManager.articleHtmlFile(directLocalId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Stale placeholder HTML</p>")
+            }
+            val directDocDao = InMemoryReaderDocumentDao(
+                listOf(
+                    ReaderDocumentEntity(
+                        id = directLocalId,
+                        tabSlot = TabSlot.LATER.name,
+                        providerId = ProviderType.READWISE.id,
+                        accountId = rwAcc.id.value,
+                        remoteId = directRemoteId,
+                        kind = DocumentKinds.ARTICLE,
+                        location = DocumentLocations.LATER,
+                        title = "Untitled Article",
+                        author = "",
+                        wordCount = 0,
+                        readingMinutes = 1,
+                        charCount = 27,
+                        isDownloaded = true,
+                        localContentPath = directHtmlFile.absolutePath,
+                        isFullTextFetched = true,
+                        remoteUpdatedAtMs = now - 10_000L,
+                    ),
+                ),
+            )
+            val directOutcome = reconciler.reconcileArticlesForTab(
+                documentDao = directDocDao,
+                outboxDao = InMemoryOutboxDao(),
+                tabSlot = TabSlot.LATER,
+                account = rwAcc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(
+                        testNormalizedDocument(
+                            remoteId = directRemoteId,
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "Resolved Title",
+                            author = "Ada Lovelace",
+                            wordCount = 880,
+                            readingMinutes = 4,
+                            htmlContent = null,
+                            isFullTextContent = false,
+                            remoteUpdatedAtMs = now,
+                        ),
+                    ),
+                    authoritativeLocations = emptySet(),
+                ),
+                feedCutoffMs = 0L,
+                supportsRemoteProgressSync = true,
+                supportsManualFullTextFetch = false,
+            )
+            val reconciledDirect = directDocDao.getById(directLocalId)!!
+            assertEquals("Resolved Title", reconciledDirect.title)
+            assertEquals("Ada Lovelace", reconciledDirect.author)
+            assertEquals(880, reconciledDirect.wordCount)
+            assertEquals(4, reconciledDirect.readingMinutes)
+            assertTrue(reconciledDirect.isFullTextFetched)
+            assertFalse(reconciledDirect.isDownloaded)
+            assertNull(reconciledDirect.localContentPath)
+            assertEquals(0, reconciledDirect.charCount)
+            assertEquals(listOf(directLocalId), directOutcome.prunedContentDocIds)
+
+            // 2. End-to-end SyncCoordinator sync: prunes stale HTML and auto-redownloads fresh HTML on same sync cycle
+            val e2eRemoteId = "rw_untitled_e2e"
+            val e2eLocalId = buildLocalDocId(rwAcc, e2eRemoteId)
+            val staleE2eFile = harness.downloadManager.articleHtmlFile(e2eLocalId).apply {
+                parentFile?.mkdirs()
+                writeText("<p>Untitled placeholder body</p>")
+            }
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = e2eLocalId,
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = rwAcc.id.value,
+                    remoteId = e2eRemoteId,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = "Untitled Article",
+                    author = "",
+                    wordCount = 0,
+                    readingMinutes = 1,
+                    charCount = 31,
+                    isDownloaded = true,
+                    localContentPath = staleE2eFile.absolutePath,
+                    isFullTextFetched = true,
+                    addedAtMs = now - 20_000L,
+                    remoteUpdatedAtMs = now - 10_000L,
+                ),
+            )
+            laterBackend.laterDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = e2eRemoteId,
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    title = "Deep Work in Practice",
+                    author = "Cal Newport",
+                    wordCount = 1100,
+                    readingMinutes = 5,
+                    htmlContent = null,
+                    isFullTextContent = false,
+                    addedAtMs = now - 20_000L,
+                    remoteUpdatedAtMs = now,
+                ),
+            )
+            laterBackend.docById[e2eRemoteId] = testNormalizedDocument(
+                remoteId = e2eRemoteId,
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.LATER,
+                title = "Deep Work in Practice",
+                author = "Cal Newport",
+                wordCount = 1100,
+                readingMinutes = 5,
+                htmlContent = "<article><p>Fresh Readwise HTML body with complete article content.</p></article>",
+                isFullTextContent = true,
+                addedAtMs = now - 20_000L,
+                remoteUpdatedAtMs = now,
+            )
+
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+            assertEquals(listOf(e2eRemoteId), fetchedIds)
+
+            val refreshed = docDao.getById(e2eLocalId)!!
+            assertEquals("Deep Work in Practice", refreshed.title)
+            assertEquals("Cal Newport", refreshed.author)
+            assertEquals(1100, refreshed.wordCount)
+            assertEquals(5, refreshed.readingMinutes)
+            assertTrue(refreshed.isFullTextFetched)
+            assertTrue(refreshed.isDownloaded)
+            assertNotNull(refreshed.localContentPath)
+            assertTrue(refreshed.charCount > 0)
+            assertEquals(
+                "<article><p>Fresh Readwise HTML body with complete article content.</p></article>",
+                harness.downloadManager.articleHtmlFile(e2eLocalId).readText(),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun catalogReconciler_readwiseWordCountChangeInvalidatesWhileJitterAndRoutineEditsKeepCache() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("readwise_wordcount_invalidation_test").toFile()
+        try {
+            val now = 1_760_800_000_000L
+            val rwAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val fetchedIds = ArrayList<String>()
+            val laterBackend = FakeLaterBackend(
+                onFetchDocumentHook = { remoteId -> fetchedIds.add(remoteId) },
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(rwAcc, TabSlot.LATER),
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                preferences = InMemoryAppPreferences(wifiOnlyDownloads = false),
+                laterBackend = laterBackend,
+                nowMs = { now },
+            )
+            val reconciler = CatalogReconciler(
+                downloadManager = harness.downloadManager,
+                nowMs = harness.nowMs,
+            )
+
+            fun seedCachedDoc(remoteId: String, title: String, wordCount: Int): ReaderDocumentEntity {
+                val localId = buildLocalDocId(rwAcc, remoteId)
+                val htmlFile = harness.downloadManager.articleHtmlFile(localId).apply {
+                    parentFile?.mkdirs()
+                    writeText("<article><p>Cached HTML for $remoteId</p></article>")
+                }
+                return ReaderDocumentEntity(
+                    id = localId,
+                    tabSlot = TabSlot.LATER.name,
+                    providerId = ProviderType.READWISE.id,
+                    accountId = rwAcc.id.value,
+                    remoteId = remoteId,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.LATER,
+                    title = title,
+                    author = "Author",
+                    wordCount = wordCount,
+                    readingMinutes = 3,
+                    charCount = 40,
+                    isDownloaded = true,
+                    localContentPath = htmlFile.absolutePath,
+                    isFullTextFetched = true,
+                    addedAtMs = now - 10_000L,
+                    remoteUpdatedAtMs = now - 5_000L,
+                )
+            }
+
+            // Material wordCount changes: 0 -> 800 and 500 -> 600 invalidate cached HTML
+            val docZeroTo800 = seedCachedDoc("rw_zero_800", "Zero Word Article", wordCount = 0)
+            val doc500To600 = seedCachedDoc("rw_500_600", "Growing Article", wordCount = 500)
+            // Non-material updates: 500 -> 510 jitter (+ progress/favorite/tags) and 100 -> 120 (< 25 words) and title tweak
+            val docJitter = seedCachedDoc("rw_jitter", "Stable Article", wordCount = 500)
+            val docSmallFloor = seedCachedDoc("rw_floor", "Short Article", wordCount = 100)
+            val docTitleTweak = seedCachedDoc("rw_title_tweak", "Old Title", wordCount = 400)
+
+            val localDao = InMemoryReaderDocumentDao(
+                listOf(docZeroTo800, doc500To600, docJitter, docSmallFloor, docTitleTweak),
+            )
+            val outcome = reconciler.reconcileArticlesForTab(
+                documentDao = localDao,
+                outboxDao = InMemoryOutboxDao(),
+                tabSlot = TabSlot.LATER,
+                account = rwAcc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(
+                        testNormalizedDocument(
+                            remoteId = "rw_zero_800",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "Zero Word Article",
+                            wordCount = 800,
+                            readingMinutes = 4,
+                            remoteUpdatedAtMs = now,
+                        ),
+                        testNormalizedDocument(
+                            remoteId = "rw_500_600",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "Growing Article",
+                            wordCount = 600,
+                            readingMinutes = 3,
+                            remoteUpdatedAtMs = now,
+                        ),
+                        testNormalizedDocument(
+                            remoteId = "rw_jitter",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "Stable Article",
+                            wordCount = 510,
+                            readingProgress = 0.45f,
+                            isFavorite = true,
+                            opaqueTagsJson = """["focus"]""",
+                            remoteUpdatedAtMs = now,
+                        ),
+                        testNormalizedDocument(
+                            remoteId = "rw_floor",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "Short Article",
+                            wordCount = 120,
+                            remoteUpdatedAtMs = now,
+                        ),
+                        testNormalizedDocument(
+                            remoteId = "rw_title_tweak",
+                            tabSlot = TabSlot.LATER,
+                            location = NormalizedArticleLocation.LATER,
+                            title = "New Title",
+                            wordCount = 400,
+                            remoteUpdatedAtMs = now,
+                        ),
+                    ),
+                    authoritativeLocations = emptySet(),
+                ),
+                feedCutoffMs = 0L,
+                supportsRemoteProgressSync = true,
+                supportsManualFullTextFetch = false,
+            )
+
+            assertEquals(setOf(docZeroTo800.id, doc500To600.id), outcome.prunedContentDocIds.toSet())
+            assertFalse(localDao.getById(docZeroTo800.id)!!.isDownloaded)
+            assertNull(localDao.getById(docZeroTo800.id)!!.localContentPath)
+            assertEquals(800, localDao.getById(docZeroTo800.id)!!.wordCount)
+
+            assertFalse(localDao.getById(doc500To600.id)!!.isDownloaded)
+            assertNull(localDao.getById(doc500To600.id)!!.localContentPath)
+            assertEquals(600, localDao.getById(doc500To600.id)!!.wordCount)
+
+            val savedJitter = localDao.getById(docJitter.id)!!
+            assertTrue(savedJitter.isDownloaded)
+            assertEquals(docJitter.localContentPath, savedJitter.localContentPath)
+            assertEquals(510, savedJitter.wordCount)
+            assertEquals(0.45f, savedJitter.readingProgress, 0.0001f)
+            assertTrue(savedJitter.isFavorite)
+            assertEquals("""["focus"]""", savedJitter.tagsJson)
+
+            val savedFloor = localDao.getById(docSmallFloor.id)!!
+            assertTrue(savedFloor.isDownloaded)
+            assertEquals(docSmallFloor.localContentPath, savedFloor.localContentPath)
+
+            val savedTitleTweak = localDao.getById(docTitleTweak.id)!!
+            assertEquals("New Title", savedTitleTweak.title)
+            assertTrue(savedTitleTweak.isDownloaded)
+            assertEquals(docTitleTweak.localContentPath, savedTitleTweak.localContentPath)
+
+            // End-to-end SyncCoordinator check: routine jitter/progress/favorite sync triggers ZERO re-downloads
+            val e2eJitterDoc = seedCachedDoc("rw_e2e_jitter", "Routine Article", wordCount = 500)
+            docDao.upsert(e2eJitterDoc)
+            laterBackend.laterDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "rw_e2e_jitter",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    title = "Routine Article",
+                    wordCount = 510,
+                    readingProgress = 0.6f,
+                    isFavorite = true,
+                    opaqueTagsJson = """["read"]""",
+                    addedAtMs = now - 10_000L,
+                    remoteUpdatedAtMs = now,
+                ),
+            )
+            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+            assertTrue("Minor jitter/progress/favorite update must not trigger re-download", fetchedIds.isEmpty())
+            val afterE2e = docDao.getById(e2eJitterDoc.id)!!
+            assertTrue(afterE2e.isDownloaded)
+            assertEquals(e2eJitterDoc.localContentPath, afterE2e.localContentPath)
+            assertEquals(510, afterE2e.wordCount)
+            assertEquals(0.6f, afterE2e.readingProgress, 0.0001f)
+            assertTrue(afterE2e.isFavorite)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun catalogReconciler_rssFullTextPreservesMetadataAndHtmlOverRoutineExcerptSync() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("rss_fulltext_metadata_preserve_test").toFile()
+        try {
+            val now = 1_760_900_000_000L
+            val fbAcc = AccountRecord(
+                id = AccountId("fb_meta_preserve"),
+                provider = ProviderType.FEEDBIN,
+                displayLabel = "fb@example.com",
+                serverHost = "api.feedbin.com",
+                credentials = AuthCredentials.FeedbinBasic("fb@example.com", "pw"),
+            )
+            val docDao = InMemoryReaderDocumentDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = InMemoryAccountStore.singleAccount(fbAcc, TabSlot.FEED),
+                documentDao = docDao,
+                nowMs = { now },
+            )
+            val reconciler = CatalogReconciler(
+                downloadManager = harness.downloadManager,
+                nowMs = harness.nowMs,
+            )
+
+            val remoteId = "rss_entry_full"
+            val localId = buildLocalDocId(fbAcc, remoteId)
+            val fullTextFile = harness.downloadManager.articleHtmlFile(localId).apply {
+                parentFile?.mkdirs()
+                writeText("<article><p>Full extracted RSS article content.</p></article>")
+            }
+            docDao.upsert(
+                ReaderDocumentEntity(
+                    id = localId,
+                    tabSlot = TabSlot.FEED.name,
+                    providerId = ProviderType.FEEDBIN.id,
+                    accountId = fbAcc.id.value,
+                    remoteId = remoteId,
+                    kind = DocumentKinds.ARTICLE,
+                    location = DocumentLocations.FEED,
+                    title = "Extracted Full Title",
+                    author = "Extracted Author",
+                    wordCount = 1500,
+                    readingMinutes = 7,
+                    charCount = 8500,
+                    isDownloaded = true,
+                    localContentPath = fullTextFile.absolutePath,
+                    isFullTextFetched = true,
+                    remoteUpdatedAtMs = now - 5_000L,
+                ),
+            )
+
+            val outcome = reconciler.reconcileArticlesForTab(
+                documentDao = docDao,
+                outboxDao = InMemoryOutboxDao(),
+                tabSlot = TabSlot.FEED,
+                account = fbAcc,
+                syncResult = com.epod.reader.backends.model.BackendSyncResult(
+                    items = listOf(
+                        testNormalizedDocument(
+                            remoteId = remoteId,
+                            tabSlot = TabSlot.FEED,
+                            location = NormalizedArticleLocation.FEED,
+                            title = "RSS Snippet Title",
+                            author = "Feed Stub",
+                            wordCount = 35,
+                            readingMinutes = 1,
+                            htmlContent = "<p>Excerpt</p>",
+                            isFullTextContent = false,
+                            remoteUpdatedAtMs = now,
+                        ),
+                    ),
+                    authoritativeLocations = emptySet(),
+                ),
+                feedCutoffMs = 0L,
+                supportsRemoteProgressSync = false,
+                supportsManualFullTextFetch = true,
+            )
+
+            assertTrue(outcome.prunedContentDocIds.isEmpty())
+            val preserved = docDao.getById(localId)!!
+            assertEquals("Extracted Full Title", preserved.title)
+            assertEquals("Extracted Author", preserved.author)
+            assertEquals(1500, preserved.wordCount)
+            assertEquals(7, preserved.readingMinutes)
+            assertEquals(8500, preserved.charCount)
+            assertTrue(preserved.isFullTextFetched)
+            assertTrue(preserved.isDownloaded)
+            assertEquals(fullTextFile.absolutePath, preserved.localContentPath)
         } finally {
             tempDir.deleteRecursively()
         }

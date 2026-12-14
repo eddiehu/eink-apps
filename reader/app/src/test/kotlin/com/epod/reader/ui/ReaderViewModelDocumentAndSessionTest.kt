@@ -3054,6 +3054,7 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             kind = DocumentKinds.ARTICLE,
             location = DocumentLocations.LATER,
             title = "Progress Test",
+            wordCount = 100,
             readingProgress = 0.10f,
             lastReadAtMs = initialTs,
             remoteUpdatedAtMs = initialTs,
