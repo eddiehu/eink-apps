@@ -55,6 +55,20 @@ public final class FileTransferServer {
         String getSharedText();
     }
 
+    public interface ThumbnailProvider {
+        ThumbnailResult getThumbnail(File file, int maxDimPx);
+    }
+
+    public static final class ThumbnailResult {
+        public final byte[] bytes;
+        public final String contentType;
+
+        public ThumbnailResult(byte[] bytes, String contentType) {
+            this.bytes = bytes;
+            this.contentType = contentType;
+        }
+    }
+
     private static final int WORKER_THREADS = 8;
     private static final int SOCKET_TIMEOUT_MS = 30_000;
     private static final int STREAM_BUFFER_SIZE = 64 * 1024;
@@ -87,6 +101,7 @@ public final class FileTransferServer {
     private volatile String sharedText = "";
     private volatile boolean running = false;
     private volatile int boundPort = -1;
+    private volatile ThumbnailProvider thumbnailProvider;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
 
     private ServerSocket serverSocket;
@@ -193,6 +208,10 @@ public final class FileTransferServer {
 
     public int getActiveRequestCount() {
         return activeRequests.get();
+    }
+
+    public void setThumbnailProvider(ThumbnailProvider provider) {
+        this.thumbnailProvider = provider;
     }
 
     public void setPin(String pinOrNull) {
@@ -319,6 +338,8 @@ public final class FileTransferServer {
                     handleList(req, out);
                 } else if ("GET".equals(method) && "/api/download".equals(path)) {
                     handleDownload(req, out);
+                } else if ("GET".equals(method) && "/api/thumb".equals(path)) {
+                    handleThumb(req, out);
                 } else if ("POST".equals(method) && "/api/download-zip".equals(path)) {
                     handleDownloadZip(req, in, out);
                 } else if ("POST".equals(method) && "/api/upload".equals(path)) {
@@ -641,9 +662,11 @@ public final class FileTransferServer {
         }
 
         long contentLen = (totalLen == 0) ? 0 : (end - start + 1);
+        String contentType = guessContentType(file.getName());
+        boolean inline = "1".equals(req.queryParams.get("inline")) && isSafeInlineMediaType(contentType);
         Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("Content-Type", guessContentType(file.getName()));
-        headers.put("Content-Disposition", buildContentDisposition(file.getName()));
+        headers.put("Content-Type", contentType);
+        headers.put("Content-Disposition", inline ? "inline" : buildContentDisposition(file.getName()));
         headers.put("Accept-Ranges", "bytes");
         headers.put("Cache-Control", "no-store");
         headers.put("Content-Length", String.valueOf(contentLen));
@@ -678,6 +701,84 @@ public final class FileTransferServer {
         headers.put("Content-Range", "bytes */" + totalLen);
         headers.put("Cache-Control", "no-store");
         sendResponse(out, 416, "Range Not Satisfiable", headers, new byte[0]);
+    }
+
+    private void handleThumb(HttpRequest req, OutputStream out) throws IOException, HttpStatusException {
+        String rawPath = req.queryParams.get("path");
+        if (rawPath == null || rawPath.isEmpty()) {
+            throw new HttpStatusException(400, "Bad Request", "Missing path parameter");
+        }
+        File file = resolveSafePath(rawPath, false);
+        if (!file.exists() || !file.isFile()) {
+            throw new HttpStatusException(404, "Not Found", "File not found");
+        }
+
+        int maxDim = 128;
+        String rawSize = req.queryParams.get("s");
+        if (rawSize != null && !rawSize.isEmpty()) {
+            try {
+                maxDim = Integer.parseInt(rawSize.trim());
+            } catch (NumberFormatException ignored) {
+                maxDim = 128;
+            }
+            if (maxDim < 32) {
+                maxDim = 32;
+            } else if (maxDim > 320) {
+                maxDim = 320;
+            }
+        }
+
+        ThumbnailProvider provider = this.thumbnailProvider;
+        if (provider == null || !isThumbnailCandidate(file.getName())) {
+            throw new HttpStatusException(404, "Not Found", "Thumbnail unavailable");
+        }
+
+        String etag = "\"" + file.length() + "-" + file.lastModified() + "-" + maxDim + "\"";
+        String ifNoneMatch = req.headers.get("if-none-match");
+        if (matchesETag(ifNoneMatch, etag)) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("ETag", etag);
+            headers.put("Cache-Control", "private, max-age=300");
+            writeResponseHead(out, 304, "Not Modified", headers);
+            out.flush();
+            return;
+        }
+
+        ThumbnailResult result = provider.getThumbnail(file, maxDim);
+        if (result == null || result.bytes == null || result.bytes.length == 0) {
+            throw new HttpStatusException(404, "Not Found", "Thumbnail unavailable");
+        }
+
+        String contentType = (result.contentType != null && !result.contentType.isEmpty())
+                ? result.contentType
+                : "image/jpeg";
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", contentType);
+        headers.put("Content-Disposition", "inline");
+        headers.put("ETag", etag);
+        headers.put("Cache-Control", "private, max-age=300");
+        sendResponse(out, 200, "OK", headers, result.bytes);
+    }
+
+    private static boolean matchesETag(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isEmpty()) {
+            return false;
+        }
+        String trimmed = ifNoneMatch.trim();
+        if (trimmed.equals(etag) || trimmed.contains(etag)) {
+            return true;
+        }
+        String[] tokens = trimmed.split(",");
+        for (String token : tokens) {
+            String t = token.trim();
+            if (t.startsWith("W/")) {
+                t = t.substring(2).trim();
+            }
+            if (t.equals(etag)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void handleDownloadZip(HttpRequest req, BufferedInputStream in, OutputStream out)
@@ -1670,11 +1771,86 @@ public final class FileTransferServer {
         if (lower.endsWith(".epub")) return "application/epub+zip";
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".bmp")) return "image/bmp";
+        if (lower.endsWith(".heic") || lower.endsWith(".heif")) return "image/heic";
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".3gp")) return "video/3gpp";
         if (lower.endsWith(".mp3")) return "audio/mpeg";
         if (lower.endsWith(".m4a")) return "audio/mp4";
         if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+        if (lower.endsWith(".aac")) return "audio/aac";
         if (lower.endsWith(".zip")) return "application/zip";
         return "application/octet-stream";
+    }
+
+    private static boolean isSafeInlineMediaType(String contentType) {
+        if (contentType == null || contentType.isEmpty()) {
+            return false;
+        }
+        String base = contentType.toLowerCase(Locale.US);
+        int semi = base.indexOf(';');
+        if (semi >= 0) {
+            base = base.substring(0, semi);
+        }
+        base = base.trim();
+        return "image/png".equals(base)
+                || "image/jpeg".equals(base)
+                || "image/webp".equals(base)
+                || "image/gif".equals(base)
+                || "image/bmp".equals(base)
+                || "image/heic".equals(base)
+                || base.startsWith("audio/")
+                || base.startsWith("video/");
+    }
+
+    static String getMediaKind(String name) {
+        if (name == null) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return "";
+        }
+        String ext = name.substring(dot + 1).toLowerCase(Locale.US);
+        switch (ext) {
+            case "jpg":
+            case "jpeg":
+            case "png":
+            case "webp":
+            case "gif":
+            case "bmp":
+            case "heic":
+            case "heif":
+                return "image";
+            case "mp4":
+            case "m4v":
+            case "webm":
+            case "mov":
+            case "mkv":
+            case "3gp":
+                return "video";
+            case "mp3":
+            case "m4a":
+            case "flac":
+            case "wav":
+            case "ogg":
+            case "opus":
+            case "aac":
+                return "audio";
+            default:
+                return "";
+        }
+    }
+
+    private static boolean isThumbnailCandidate(String name) {
+        return !getMediaKind(name).isEmpty();
     }
 
     private static void closeQuietly(Closeable c) {
@@ -1722,6 +1898,10 @@ public final class FileTransferServer {
             + ".sort-ind{display:inline-block;margin-left:4px;font-size:10px}\n"
             + ".chk-col{width:28px;text-align:center}\n"
             + "input[type=\"checkbox\"]{width:16px;height:16px;padding:0;margin:0;accent-color:#000;cursor:pointer;vertical-align:middle}\n"
+            + ".name-cell{display:flex;align-items:center;gap:10px}\n"
+            + ".thumb-wrap{width:36px;height:36px;flex:0 0 36px;border:1px solid #000;border-radius:3px;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;background:#fff;cursor:pointer}\n"
+            + ".thumb{width:100%;height:100%;object-fit:cover;display:block}\n"
+            + ".thumb-badge{font-size:10px;font-weight:700;letter-spacing:.5px;color:#000}\n"
             + ".name-link{color:#000;text-decoration:none;font-weight:600;cursor:pointer;word-break:break-word}\n"
             + ".name-link:hover{text-decoration:underline}\n"
             + ".num{font-variant-numeric:tabular-nums;white-space:nowrap}\n"
@@ -1730,9 +1910,22 @@ public final class FileTransferServer {
             + ".actions a:hover,.actions button:hover{background:#000;color:#fff}\n"
             + ".modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:100}\n"
             + ".modal-box{background:#fff;border:2px solid #000;border-radius:6px;padding:14px;width:100%;max-width:520px;max-height:90vh;overflow-y:auto}\n"
-            + ".modal-head{display:flex;justify-content:space-between;align-items:center;margin:0 0 10px;padding-bottom:8px;border-bottom:1.5px solid #000}\n"
+            + ".modal-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 10px;padding-bottom:8px;border-bottom:1.5px solid #000}\n"
             + ".modal-head h2{font-size:16px;margin:0}\n"
             + ".modal-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}\n"
+            + "#previewModal .modal-box{max-width:760px}\n"
+            + ".preview-head-info{display:flex;align-items:center;gap:10px;min-width:0;flex:1}\n"
+            + ".preview-title{font-size:16px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n"
+            + ".preview-counter{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}\n"
+            + ".preview-head-btns{display:flex;gap:6px;align-items:center;flex-shrink:0}\n"
+            + ".preview-head-btns a,.preview-head-btns button{font-size:12px;padding:4px 8px;text-decoration:none;color:#000;border:1px solid #000;border-radius:3px;background:#fff;cursor:pointer;font-weight:600}\n"
+            + ".preview-head-btns a:hover,.preview-head-btns button:hover:not(:disabled){background:#000;color:#fff}\n"
+            + ".preview-head-btns button:disabled{opacity:.35;cursor:default}\n"
+            + ".preview-head-btns .icon-btn{width:30px;height:30px;padding:0;font-size:20px;line-height:1}\n"
+            + ".preview-body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:100px}\n"
+            + ".preview-media{max-width:100%;max-height:70vh;object-fit:contain;display:block;border:1px solid #000;background:#fff}\n"
+            + "video.preview-media{background:#000}\n"
+            + ".preview-art{width:256px;height:256px;max-width:100%;object-fit:contain;border:1px solid #000;display:block;background:#fff}\n"
             + "textarea{width:100%;min-height:110px;resize:vertical;margin-bottom:8px}\n"
             + ".pin-box{max-width:320px;margin:60px auto;border:2px solid #000;border-radius:6px;padding:20px;text-align:center}\n"
             + ".pin-box input{width:100%;text-align:center;font-size:20px;letter-spacing:4px;margin:12px 0}\n"
@@ -1792,6 +1985,23 @@ public final class FileTransferServer {
             + "      </div>\n"
             + "    </div>\n"
             + "  </div>\n"
+            + "  <div id=\"previewModal\" class=\"modal-backdrop hidden\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"previewTitle\">\n"
+            + "    <div class=\"modal-box\">\n"
+            + "      <div class=\"modal-head\">\n"
+            + "        <div class=\"preview-head-info\">\n"
+            + "          <h2 id=\"previewTitle\" class=\"preview-title\"></h2>\n"
+            + "          <span id=\"previewCounter\" class=\"preview-counter\"></span>\n"
+            + "        </div>\n"
+            + "        <div class=\"preview-head-btns\">\n"
+            + "          <button id=\"prevMediaBtn\" type=\"button\" title=\"Previous\">Prev</button>\n"
+            + "          <button id=\"nextMediaBtn\" type=\"button\" title=\"Next\">Next</button>\n"
+            + "          <a id=\"previewDownloadLink\" href=\"#\">Download</a>\n"
+            + "          <button id=\"closePreviewBtn\" class=\"secondary icon-btn\" type=\"button\" title=\"Close\" aria-label=\"Close\">&times;</button>\n"
+            + "        </div>\n"
+            + "      </div>\n"
+            + "      <div id=\"previewBody\" class=\"preview-body\"></div>\n"
+            + "    </div>\n"
+            + "  </div>\n"
             + "</div>\n"
             + "<script>\n"
             + "(function(){\n"
@@ -1801,6 +2011,8 @@ public final class FileTransferServer {
             + "  var selected = {};\n"
             + "  var currentEntries = [];\n"
             + "  var rawEntries = [];\n"
+            + "  var previewList = [];\n"
+            + "  var previewIndex = -1;\n"
             + "  var sortKey = 'name';\n"
             + "  var sortDir = 'asc';\n"
             + "  try{\n"
@@ -1822,7 +2034,102 @@ public final class FileTransferServer {
             + "  }\n"
             + "  function closeClipboard(){$('clipboardModal').classList.add('hidden');setTextStatus('',false);}\n"
             + "  function openClipboard(){setTextStatus('',false);$('clipboardModal').classList.remove('hidden');$('textDrop').focus();loadText(false);}\n"
-            + "  function showPin(){authed=false;closeClipboard();$('pinView').classList.remove('hidden');$('appView').classList.add('hidden');$('pinInput').focus();}\n"
+            + "  function mediaKind(name){\n"
+            + "    var idx=(name||'').lastIndexOf('.');\n"
+            + "    if(idx<0)return '';\n"
+            + "    var ext=name.slice(idx+1).toLowerCase();\n"
+            + "    if(ext==='jpg'||ext==='jpeg'||ext==='png'||ext==='webp'||ext==='gif'||ext==='bmp'||ext==='heic'||ext==='heif')return 'image';\n"
+            + "    if(ext==='mp4'||ext==='m4v'||ext==='webm'||ext==='mov'||ext==='mkv'||ext==='3gp')return 'video';\n"
+            + "    if(ext==='mp3'||ext==='m4a'||ext==='flac'||ext==='wav'||ext==='ogg'||ext==='opus'||ext==='aac')return 'audio';\n"
+            + "    return '';\n"
+            + "  }\n"
+            + "  function mediaBadge(kind){\n"
+            + "    if(kind==='image')return 'IMG';\n"
+            + "    if(kind==='video')return 'VID';\n"
+            + "    if(kind==='audio')return 'AUD';\n"
+            + "    return '';\n"
+            + "  }\n"
+            + "  function stopPreviewMedia(){\n"
+            + "    var body=$('previewBody');\n"
+            + "    if(!body)return;\n"
+            + "    var els=body.querySelectorAll('video,audio');\n"
+            + "    for(var i=0;i<els.length;i++){\n"
+            + "      try{els[i].pause();}catch(e){}\n"
+            + "      try{els[i].removeAttribute('src');if(typeof els[i].load==='function')els[i].load();}catch(e){}\n"
+            + "    }\n"
+            + "  }\n"
+            + "  function closePreview(){\n"
+            + "    stopPreviewMedia();\n"
+            + "    $('previewBody').innerHTML='';\n"
+            + "    $('previewModal').classList.add('hidden');\n"
+            + "    previewList=[];\n"
+            + "    previewIndex=-1;\n"
+            + "  }\n"
+            + "  function renderPreview(){\n"
+            + "    if(previewIndex<0||previewIndex>=previewList.length)return;\n"
+            + "    stopPreviewMedia();\n"
+            + "    var item=previewList[previewIndex];\n"
+            + "    $('previewTitle').textContent=item.name;\n"
+            + "    $('previewCounter').textContent=(previewIndex+1)+' / '+previewList.length;\n"
+            + "    $('prevMediaBtn').disabled=(previewIndex<=0);\n"
+            + "    $('nextMediaBtn').disabled=(previewIndex>=previewList.length-1);\n"
+            + "    var dlUrl='/api/download?path='+encodeURIComponent(item.full);\n"
+            + "    var inlineUrl=dlUrl+'&inline=1';\n"
+            + "    $('previewDownloadLink').href=dlUrl;\n"
+            + "    var body=$('previewBody');\n"
+            + "    body.innerHTML='';\n"
+            + "    if(item.kind==='image'){\n"
+            + "      var img=document.createElement('img');\n"
+            + "      img.className='preview-media';\n"
+            + "      img.alt='';\n"
+            + "      img.src=inlineUrl;\n"
+            + "      body.appendChild(img);\n"
+            + "    }else if(item.kind==='video'){\n"
+            + "      var vid=document.createElement('video');\n"
+            + "      vid.className='preview-media';\n"
+            + "      vid.controls=true;\n"
+            + "      vid.autoplay=true;\n"
+            + "      vid.playsInline=true;\n"
+            + "      vid.src=inlineUrl;\n"
+            + "      body.appendChild(vid);\n"
+            + "    }else if(item.kind==='audio'){\n"
+            + "      var art=document.createElement('img');\n"
+            + "      art.className='preview-art';\n"
+            + "      art.alt='';\n"
+            + "      art.src='/api/thumb?path='+encodeURIComponent(item.full)+'&s=256&v='+encodeURIComponent((item.mtime||0)+'-'+(item.size||0));\n"
+            + "      art.onerror=function(){this.style.display='none';};\n"
+            + "      body.appendChild(art);\n"
+            + "      var aud=document.createElement('audio');\n"
+            + "      aud.controls=true;\n"
+            + "      aud.autoplay=true;\n"
+            + "      aud.style.width='100%';\n"
+            + "      aud.src=inlineUrl;\n"
+            + "      body.appendChild(aud);\n"
+            + "    }\n"
+            + "  }\n"
+            + "  function openPreview(fullPath){\n"
+            + "    var items=[];\n"
+            + "    for(var i=0;i<currentEntries.length;i++){\n"
+            + "      if(currentEntries[i].kind)items.push(currentEntries[i]);\n"
+            + "    }\n"
+            + "    var found=-1;\n"
+            + "    for(var j=0;j<items.length;j++){\n"
+            + "      if(items[j].full===fullPath){found=j;break;}\n"
+            + "    }\n"
+            + "    if(found<0)return;\n"
+            + "    previewList=items;\n"
+            + "    previewIndex=found;\n"
+            + "    $('previewModal').classList.remove('hidden');\n"
+            + "    renderPreview();\n"
+            + "  }\n"
+            + "  function stepPreview(delta){\n"
+            + "    if($('previewModal').classList.contains('hidden'))return;\n"
+            + "    var next=previewIndex+delta;\n"
+            + "    if(next<0||next>=previewList.length)return;\n"
+            + "    previewIndex=next;\n"
+            + "    renderPreview();\n"
+            + "  }\n"
+            + "  function showPin(){authed=false;closeClipboard();closePreview();$('pinView').classList.remove('hidden');$('appView').classList.add('hidden');$('pinInput').focus();}\n"
             + "  function showApp(){authed=true;$('pinView').classList.add('hidden');$('appView').classList.remove('hidden');}\n"
             + "  function apiFetch(url,opts){return fetch(url,opts).then(function(r){if(r.status===401){showPin();throw new Error('Unauthorized');}return r;});}\n"
             + "  function hashFor(p){\n"
@@ -1922,12 +2229,20 @@ public final class FileTransferServer {
             + "    for(var i=0;i<entries.length;i++){\n"
             + "      (function(e){\n"
             + "        var full=curPath?(curPath+'/'+e.name):e.name;\n"
-            + "        currentEntries.push({full:full,name:e.name,dir:!!e.dir});\n"
+            + "        var kind=e.dir?'':mediaKind(e.name);\n"
+            + "        currentEntries.push({full:full,name:e.name,dir:!!e.dir,size:e.size||0,mtime:e.mtime||0,kind:kind});\n"
             + "        var tr=document.createElement('tr');\n"
             + "        var icon=e.dir?'[DIR] ':'';\n"
             + "        var dlHref='/api/download?path='+encodeURIComponent(full);\n"
+            + "        var nameCellHtml='';\n"
+            + "        if(kind){\n"
+            + "          var thumbSrc='/api/thumb?path='+encodeURIComponent(full)+'&s=96&v='+encodeURIComponent((e.mtime||0)+'-'+(e.size||0));\n"
+            + "          nameCellHtml='<div class=\"name-cell\"><span class=\"thumb-wrap\" title=\"Preview\"><img class=\"thumb\" loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"'+thumbSrc+'\"></span><a class=\"name-link\">'+escHtml(e.name)+'</a></div>';\n"
+            + "        }else{\n"
+            + "          nameCellHtml='<a class=\"name-link\">'+icon+escHtml(e.name)+'</a>';\n"
+            + "        }\n"
             + "        tr.innerHTML='<td class=\"chk-col\"><input type=\"checkbox\" class=\"row-chk\" aria-label=\"'+escHtml('Select '+e.name)+'\"></td>'\n"
-            + "          +'<td><a class=\"name-link\">'+icon+escHtml(e.name)+'</a></td>'\n"
+            + "          +'<td>'+nameCellHtml+'</td>'\n"
             + "          +'<td class=\"num\">'+(e.dir?'-':fmtSize(e.size))+'</td>'\n"
             + "          +'<td class=\"num\">'+escHtml(fmtDate(e.mtime))+'</td>'\n"
             + "          +'<td class=\"actions\">'+(e.dir?'':'<a href=\"'+dlHref+'\">Download</a>')+'<button class=\"del-btn\">Delete</button></td>';\n"
@@ -1940,6 +2255,19 @@ public final class FileTransferServer {
             + "        };\n"
             + "        var nameEl=tr.querySelector('.name-link');\n"
             + "        if(e.dir){nameEl.onclick=function(){loadDir(full,true);};}\n"
+            + "        else if(kind){\n"
+            + "          nameEl.href=dlHref;\n"
+            + "          nameEl.onclick=function(ev){if(ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)return;ev.preventDefault();openPreview(full);};\n"
+            + "          var tw=tr.querySelector('.thumb-wrap');\n"
+            + "          var tImg=tr.querySelector('.thumb');\n"
+            + "          if(tImg){\n"
+            + "            tImg.onerror=function(){\n"
+            + "              if(this.parentNode)this.parentNode.removeChild(this);\n"
+            + "              if(tw){var b=document.createElement('span');b.className='thumb-badge';b.textContent=mediaBadge(kind);tw.appendChild(b);}\n"
+            + "            };\n"
+            + "          }\n"
+            + "          if(tw){tw.onclick=function(){openPreview(full);};}\n"
+            + "        }\n"
             + "        else{nameEl.href=dlHref;}\n"
             + "        tr.querySelector('.del-btn').onclick=function(){\n"
             + "          if(!confirm('Delete \"'+e.name+'\"?'))return;\n"
@@ -1953,6 +2281,7 @@ public final class FileTransferServer {
             + "    updateSelBar();\n"
             + "  }\n"
             + "  function loadDir(p,push){\n"
+            + "    closePreview();\n"
             + "    var target=p||'';\n"
             + "    if(push&&target!==curPath){history.pushState({path:target},'',hashFor(target));}\n"
             + "    selected={};\n"
@@ -2029,7 +2358,19 @@ public final class FileTransferServer {
             + "  $('clipboardBtn').onclick=openClipboard;\n"
             + "  $('closeClipboardBtn').onclick=closeClipboard;\n"
             + "  $('clipboardModal').onclick=function(ev){if(ev.target===this)closeClipboard();};\n"
-            + "  document.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&!$('clipboardModal').classList.contains('hidden'))closeClipboard();});\n"
+            + "  $('closePreviewBtn').onclick=closePreview;\n"
+            + "  $('previewModal').onclick=function(ev){if(ev.target===this)closePreview();};\n"
+            + "  $('prevMediaBtn').onclick=function(){stepPreview(-1);};\n"
+            + "  $('nextMediaBtn').onclick=function(){stepPreview(1);};\n"
+            + "  document.addEventListener('keydown',function(ev){\n"
+            + "    if(!$('previewModal').classList.contains('hidden')){\n"
+            + "      if(ev.key==='Escape'){closePreview();}\n"
+            + "      else if(ev.key==='ArrowLeft'){ev.preventDefault();stepPreview(-1);}\n"
+            + "      else if(ev.key==='ArrowRight'){ev.preventDefault();stepPreview(1);}\n"
+            + "      return;\n"
+            + "    }\n"
+            + "    if(ev.key==='Escape'&&!$('clipboardModal').classList.contains('hidden'))closeClipboard();\n"
+            + "  });\n"
             + "  $('uploadBtn').onclick=function(){$('fileInput').click();};\n"
             + "  $('refreshBtn').onclick=function(){loadDir(curPath||'',false);};\n"
             + "  $('mkdirBtn').onclick=function(){\n"

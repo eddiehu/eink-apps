@@ -34,6 +34,7 @@ public final class FileTransferCoreTest {
         testAuthAndRateLimiting();
         testUploadDownloadRangeMkdirDeleteList();
         testDownloadZipAndSpaFeatures();
+        testThumbEndpointAndInlineDownload();
         testTextDropAndSizeLimit();
         testQrEncoder();
         System.out.println("ALL " + passed + " TESTS PASSED");
@@ -140,6 +141,8 @@ public final class FileTransferCoreTest {
                     "unauthenticated /api/list must return 401");
             assertEquals(401, request("GET", base + "/api/download?path=foo.txt", null, null, null).status,
                     "unauthenticated /api/download must return 401");
+            assertEquals(401, request("GET", base + "/api/thumb?path=photo.jpg", null, null, null).status,
+                    "unauthenticated /api/thumb must return 401");
             assertEquals(401, request("POST", base + "/api/upload?path=&name=foo.txt", "application/octet-stream",
                     "hi".getBytes(StandardCharsets.UTF_8), null).status,
                     "unauthenticated /api/upload must return 401");
@@ -434,6 +437,14 @@ public final class FileTransferCoreTest {
             assertTrue(html.contains("function setSort(") && html.contains("function sortEntries(")
                             && html.contains("aria-sort="),
                     "SPA must contain client-side sort logic and aria-sort indicators");
+            assertTrue(html.contains("id=\"previewModal\"") && html.contains("id=\"prevMediaBtn\"")
+                            && html.contains("id=\"nextMediaBtn\""),
+                    "SPA must contain #previewModal, #prevMediaBtn, and #nextMediaBtn");
+            assertTrue(html.contains("/api/thumb?path=") && html.contains("&inline=1")
+                            && html.contains("loading=\"lazy\""),
+                    "SPA must contain /api/thumb?path=, &inline=1, and loading=\"lazy\"");
+            assertTrue(!html.toLowerCase(java.util.Locale.US).contains("grid"),
+                    "SPA must remain list view only without any grid toggle");
 
             // 2. Security checks on POST /api/download-zip
             assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
@@ -485,6 +496,138 @@ public final class FileTransferCoreTest {
             deleteTree(tempParent.toFile());
         }
         pass("testDownloadZipAndSpaFeatures");
+    }
+
+    private static void testThumbEndpointAndInlineDownload() throws Exception {
+        Path tempParent = Files.createTempDirectory("ft-media-test-");
+        File root = new File(tempParent.toFile(), "root");
+        File outside = new File(tempParent.toFile(), "outside");
+        assertTrue(root.mkdir(), "mkdir root");
+        assertTrue(outside.mkdir(), "mkdir outside");
+
+        File outsideImg = new File(outside, "secret.jpg");
+        writeBytes(outsideImg, new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00});
+
+        File subDir = new File(root, "media");
+        assertTrue(subDir.mkdir(), "mkdir media");
+        File jpg = new File(subDir, "photo.jpg");
+        File mp4 = new File(subDir, "clip.mp4");
+        File mp3 = new File(subDir, "song.mp3");
+        File txt = new File(subDir, "notes.txt");
+        File htmlFile = new File(subDir, "page.html");
+        File svgFile = new File(subDir, "icon.svg");
+        writeBytes(jpg, "0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+        writeBytes(mp4, "mp4-video-bytes".getBytes(StandardCharsets.UTF_8));
+        writeBytes(mp3, "mp3-audio-bytes".getBytes(StandardCharsets.UTF_8));
+        writeBytes(txt, "plain-text".getBytes(StandardCharsets.UTF_8));
+        writeBytes(htmlFile, "<h1>xss</h1>".getBytes(StandardCharsets.UTF_8));
+        writeBytes(svgFile, "<svg></svg>".getBytes(StandardCharsets.UTF_8));
+
+        Files.createSymbolicLink(new File(root, "escape.jpg").toPath(), outsideImg.toPath());
+
+        FileTransferServer server = new FileTransferServer(root, 0, null, null);
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getPort();
+
+            // 1. Null ThumbnailProvider -> 404
+            assertEquals(404, request("GET", base + "/api/thumb?path=media/photo.jpg", null, null, null).status,
+                    "null ThumbnailProvider must return 404");
+
+            // Install fake ThumbnailProvider capturing requested maxDimPx
+            AtomicInteger lastMaxDim = new AtomicInteger(-1);
+            byte[] fakeJpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9};
+            server.setThumbnailProvider((file, maxDimPx) -> {
+                lastMaxDim.set(maxDimPx);
+                if ("clip.mp4".equals(file.getName())) {
+                    return null;
+                }
+                return new FileTransferServer.ThumbnailResult(fakeJpeg, "image/jpeg");
+            });
+
+            // 2. Missing path -> 400; traversal & escaping symlink -> 403; missing/dir/non-media/null-result -> 404
+            assertEquals(400, request("GET", base + "/api/thumb", null, null, null).status,
+                    "missing path on /api/thumb must return 400");
+            assertEquals(403, request("GET", base + "/api/thumb?path=../outside/secret.jpg", null, null, null).status,
+                    "../ traversal on /api/thumb must return 403");
+            assertEquals(403, request("GET", base + "/api/thumb?path=escape.jpg", null, null, null).status,
+                    "escaping symlink on /api/thumb must return 403");
+            assertEquals(404, request("GET", base + "/api/thumb?path=media/missing.jpg", null, null, null).status,
+                    "missing file on /api/thumb must return 404");
+            assertEquals(404, request("GET", base + "/api/thumb?path=media", null, null, null).status,
+                    "directory on /api/thumb must return 404");
+            assertEquals(404, request("GET", base + "/api/thumb?path=media/notes.txt", null, null, null).status,
+                    "non-media .txt on /api/thumb must return 404");
+            assertEquals(404, request("GET", base + "/api/thumb?path=media/page.html", null, null, null).status,
+                    "non-media .html on /api/thumb must return 404");
+            assertEquals(404, request("GET", base + "/api/thumb?path=media/clip.mp4", null, null, null).status,
+                    "provider returning null must return 404");
+
+            // 3. Valid thumbnail request (default s=128) + ETag + Cache-Control
+            HttpResult thumbOk = request("GET", base + "/api/thumb?path=media/photo.jpg", null, null, null);
+            assertEquals(200, thumbOk.status, "valid /api/thumb must return 200");
+            assertEquals(128, lastMaxDim.get(), "default thumbnail size must be 128");
+            assertEquals("image/jpeg", thumbOk.header("Content-Type"), "thumb Content-Type must be image/jpeg");
+            assertEquals("inline", thumbOk.header("Content-Disposition"), "thumb Content-Disposition must be inline");
+            assertEquals("private, max-age=300", thumbOk.header("Cache-Control"), "thumb Cache-Control mismatch");
+            String expectedEtag = "\"" + jpg.length() + "-" + jpg.lastModified() + "-128\"";
+            assertEquals(expectedEtag, thumbOk.header("ETag"), "thumb ETag mismatch");
+            assertTrue(Arrays.equals(fakeJpeg, thumbOk.body), "thumb body bytes mismatch");
+
+            // 4. 304 Not Modified on matching If-None-Match
+            HttpResult thumb304 = request("GET", base + "/api/thumb?path=media/photo.jpg",
+                    null, null, Map.of("If-None-Match", expectedEtag));
+            assertEquals(304, thumb304.status, "matching If-None-Match must return 304");
+            assertEquals(expectedEtag, thumb304.header("ETag"), "304 must include ETag");
+            assertEquals("private, max-age=300", thumb304.header("Cache-Control"), "304 must include Cache-Control");
+            assertEquals(0, thumb304.body.length, "304 must have empty body");
+
+            // 5. Size clamping [32, 320]
+            HttpResult thumbLow = request("GET", base + "/api/thumb?path=media/photo.jpg&s=10", null, null, null);
+            assertEquals(200, thumbLow.status, "clamped low s must return 200");
+            assertEquals(32, lastMaxDim.get(), "s=10 must clamp to 32");
+            assertTrue(thumbLow.header("ETag").endsWith("-32\""), "low clamped ETag must reflect 32");
+
+            HttpResult thumbHigh = request("GET", base + "/api/thumb?path=media/photo.jpg&s=999", null, null, null);
+            assertEquals(200, thumbHigh.status, "clamped high s must return 200");
+            assertEquals(320, lastMaxDim.get(), "s=999 must clamp to 320");
+            assertTrue(thumbHigh.header("ETag").endsWith("-320\""), "high clamped ETag must reflect 320");
+
+            // 6. GET /api/download?inline=1 safety and disposition
+            HttpResult jpgInline = request("GET", base + "/api/download?path=media/photo.jpg&inline=1", null, null, null);
+            assertEquals(200, jpgInline.status, "inline jpg download");
+            assertEquals("image/jpeg", jpgInline.header("Content-Type"), "jpg Content-Type");
+            assertEquals("inline", jpgInline.header("Content-Disposition"), "jpg with inline=1 must be inline");
+
+            HttpResult mp4Inline = request("GET", base + "/api/download?path=media/clip.mp4&inline=1",
+                    null, null, Map.of("Range", "bytes=0-3"));
+            assertEquals(206, mp4Inline.status, "inline mp4 range download must return 206");
+            assertEquals("video/mp4", mp4Inline.header("Content-Type"), "mp4 Content-Type");
+            assertEquals("inline", mp4Inline.header("Content-Disposition"), "mp4 with inline=1 must be inline");
+            assertEquals("mp4-", mp4Inline.bodyString(), "mp4 range bytes mismatch");
+
+            HttpResult mp3Inline = request("GET", base + "/api/download?path=media/song.mp3&inline=1", null, null, null);
+            assertEquals(200, mp3Inline.status, "inline mp3 download");
+            assertEquals("audio/mpeg", mp3Inline.header("Content-Type"), "mp3 Content-Type");
+            assertEquals("inline", mp3Inline.header("Content-Disposition"), "mp3 with inline=1 must be inline");
+
+            HttpResult jpgAttach = request("GET", base + "/api/download?path=media/photo.jpg", null, null, null);
+            assertEquals(200, jpgAttach.status, "default jpg download");
+            assertTrue(jpgAttach.header("Content-Disposition").startsWith("attachment;"),
+                    "jpg without inline=1 must use attachment disposition");
+
+            for (String unsafe : new String[]{"media/page.html", "media/icon.svg", "media/notes.txt"}) {
+                HttpResult unsafeInline = request("GET",
+                        base + "/api/download?path=" + unsafe + "&inline=1", null, null, null);
+                assertEquals(200, unsafeInline.status, "download " + unsafe);
+                assertTrue(unsafeInline.header("Content-Disposition").startsWith("attachment;"),
+                        unsafe + " must ALWAYS use attachment even with inline=1");
+            }
+        } finally {
+            server.stop();
+            deleteTree(tempParent.toFile());
+        }
+        pass("testThumbEndpointAndInlineDownload");
     }
 
     private static Map<String, byte[]> readZipEntries(byte[] zipBytes) throws IOException {

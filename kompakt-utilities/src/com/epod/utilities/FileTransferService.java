@@ -80,6 +80,7 @@ public class FileTransferService extends Service {
 
     private final SecureRandom secureRandom = new SecureRandom();
     private final AtomicInteger sessionSeq = new AtomicInteger(0);
+    private final MediaThumbnailProvider thumbnailProvider = new MediaThumbnailProvider();
 
     private FileTransferServer server;
     private WifiManager.LocalOnlyHotspotReservation hotspotReservation;
@@ -312,6 +313,7 @@ public class FileTransferService extends Service {
             try {
                 started = FileTransferServer.startOnAvailablePort(
                         rootDir, PORT_START, PORT_END, pin, serverCallback);
+                started.setThumbnailProvider(thumbnailProvider);
             } catch (IOException e) {
                 failStartOnMain(seq, "Could not start server: " + e.getMessage());
                 return;
@@ -385,6 +387,7 @@ public class FileTransferService extends Service {
                         try {
                             started = FileTransferServer.startOnAvailablePort(
                                     rootDir, PORT_START, PORT_END, pin, serverCallback);
+                            started.setThumbnailProvider(thumbnailProvider);
                         } catch (IOException e) {
                             failStartOnMain(seq, "Could not start server: " + e.getMessage());
                             return;
@@ -515,6 +518,7 @@ public class FileTransferService extends Service {
             }
             server = null;
         }
+        thumbnailProvider.clearCache();
         if (hotspotReservation != null) {
             try {
                 hotspotReservation.close();
