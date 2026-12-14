@@ -428,6 +428,12 @@ public final class FileTransferCoreTest {
                     "SPA must silently load text on open and show Loaded only on explicit Load click");
             assertTrue(html.contains("popstate") && html.contains("pushState"),
                     "SPA must contain popstate and pushState history navigation");
+            assertTrue(html.contains("data-sort=\"name\"") && html.contains("data-sort=\"size\"")
+                            && html.contains("data-sort=\"mtime\""),
+                    "SPA must contain sortable Name, Size, and Modified headers");
+            assertTrue(html.contains("function setSort(") && html.contains("function sortEntries(")
+                            && html.contains("aria-sort="),
+                    "SPA must contain client-side sort logic and aria-sort indicators");
 
             // 2. Security checks on POST /api/download-zip
             assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
