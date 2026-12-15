@@ -221,16 +221,16 @@ public class MainActivity extends Activity {
             super(ctx);
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
-            int pad = UiKit.dp(ctx, 8);
+            int pad = UiKit.dp(ctx, 6);
             setPadding(pad, pad, pad, pad);
             setBackground(UiKit.makeBorderBox(ctx, 8));
 
             icon = new ImageView(ctx);
             icon.setImageResource(iconRes);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int iconSize = UiKit.dp(ctx, 34);
+            int iconSize = UiKit.dp(ctx, 28);
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSize, iconSize);
-            iconLp.bottomMargin = UiKit.dp(ctx, 6);
+            iconLp.bottomMargin = UiKit.dp(ctx, 4);
             addView(icon, iconLp);
 
             title = UiKit.makeText(ctx, UiKit.FONT_HEADING, true);
@@ -242,7 +242,7 @@ public class MainActivity extends Activity {
             subtitle.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            subLp.topMargin = UiKit.dp(ctx, 4);
+            subLp.topMargin = UiKit.dp(ctx, 2);
             addView(subtitle, subLp);
         }
 

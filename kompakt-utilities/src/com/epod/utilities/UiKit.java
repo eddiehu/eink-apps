@@ -20,13 +20,13 @@ import android.widget.Toast;
  * Shared pure-monochrome E-Ink UI building blocks for kompakt-utilities.
  */
 final class UiKit {
-    static final int FONT_DISPLAY = 24;
-    static final int FONT_TITLE = 22;
-    static final int FONT_HEADING = 18;
-    static final int FONT_BUTTON = 16;
-    static final int FONT_BODY = 16;
-    static final int FONT_CAPTION = 14;
-    static final int FONT_BADGE = 12;
+    static final int FONT_DISPLAY = 30;
+    static final int FONT_TITLE = 26;
+    static final int FONT_HEADING = 22;
+    static final int FONT_BUTTON = 20;
+    static final int FONT_BODY = 18;
+    static final int FONT_CAPTION = 16;
+    static final int FONT_BADGE = 14;
 
     private UiKit() {}
 

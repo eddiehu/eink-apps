@@ -14,7 +14,7 @@
 - `ScreenSleepActivity.java`, `WifiSleepActivity.java`: **Screen Sleep** (`ON/OFF`, `60s/2m/5m/10m`) and **Wi-Fi Sleep** (`ACTIVE/PAUSED`, `Immediate/15s/30s/60s`, charging guard).
 - `FileTransferActivity.java`, `FileTransferService.java`, `MediaThumbnailProvider.java`: Wi-Fi / `LocalOnlyHotspot` UI (`168dp` QR, `Text Drop`, PIN, idle auto-stop), `IMPORTANCE_LOW` foreground service (`NOTIF_ID = 1002`), `WifiLock`, `4 MB` thumbnail cache (`Semaphore(2)`).
 - `FileTransferServer.java`, `QrEncoder.java`: Pure Java 11 HTTP/1.1 file/text-drop server (canonical guard, PIN + rate limit, Range, `/api/thumb` ETag, chunked ZIP, atomic uploads) & QR encoder (v1..10, ECC M).
-- `NotificationLogActivity.java`: Paged (4/page) E-Ink log (`All` / `Pings` / `Active` tabs, `Logging: ON/OFF`, 2-tap `Clear`, expandable channel/importance/app-settings details).
+- `NotificationLogActivity.java`: Paged (3/page) E-Ink log (`All` / `Pings` / `Active` tabs, `Logging: ON/OFF`, 2-tap `Clear`, expandable channel/importance/app-settings details).
 - `UtilitiesNotificationListener.java`, `NotificationLogStore.java`: `NotificationListenerService` (seeds active notifications into `All` via `syncActiveIntoLog` on connect & `Logging: ON` toggle, label cache, single-thread async TSV persistence); pure Java 11 store (100-entry ring buffer, smart dedup, `mergeActive`, `classifyAlert`).
 - `kompakt-utilities/test/com/epod/utilities/`: Pure-JVM tests (`FileTransferCoreTest.java`, `BrightnessScaleTest.java`, `NotificationLogStoreTest.java`).
 - `UtilitiesAccessibilityService.java`: Long-press `KEYCODE_BACK` (350 ms) brightness sheet; `FLAG_WATCH_OUTSIDE_TOUCH` + **Screen Sleep** touch shield & `ic_lock` popup.

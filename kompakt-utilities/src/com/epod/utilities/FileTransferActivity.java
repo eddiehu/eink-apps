@@ -742,7 +742,7 @@ public class FileTransferActivity extends Activity {
 
     private TextView makeTabButton() {
         TextView tv = UiKit.makeButton(this, UiKit.FONT_CAPTION, 7);
-        tv.setSingleLine(true);
+        UiKit.enableAutoSize(tv, UiKit.FONT_BADGE, UiKit.FONT_CAPTION);
         tv.setPadding(dp(4), dp(7), dp(4), dp(7));
         return tv;
     }

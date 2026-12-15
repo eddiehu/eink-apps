@@ -22,7 +22,7 @@ public class NotificationLogActivity extends Activity {
     private static final int TAB_ALL = 0;
     private static final int TAB_PINGS = 1;
     private static final int TAB_ACTIVE = 2;
-    private static final int PAGE_SIZE = 4;
+    private static final int PAGE_SIZE = 3;
 
     private TextView permAccessBtn;
     private TextView adbHintView;
@@ -106,7 +106,7 @@ public class NotificationLogActivity extends Activity {
         int ctrlPadY = UiKit.dp(this, 7);
         loggingToggleBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 7);
         loggingToggleBtn.setPadding(ctrlPadX, ctrlPadY, ctrlPadX, ctrlPadY);
-        loggingToggleBtn.setSingleLine(true);
+        UiKit.enableAutoSize(loggingToggleBtn, UiKit.FONT_BADGE, UiKit.FONT_BUTTON);
         loggingToggleBtn.setEllipsize(TextUtils.TruncateAt.END);
         loggingToggleBtn.setOnClickListener(v -> {
             boolean next = !Prefs.isNotificationLogEnabled(this);
@@ -124,7 +124,7 @@ public class NotificationLogActivity extends Activity {
 
         clearBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 7);
         clearBtn.setPadding(ctrlPadX, ctrlPadY, ctrlPadX, ctrlPadY);
-        clearBtn.setSingleLine(true);
+        UiKit.enableAutoSize(clearBtn, UiKit.FONT_BADGE, UiKit.FONT_BUTTON);
         clearBtn.setEllipsize(TextUtils.TruncateAt.END);
         clearBtn.setOnClickListener(v -> {
             if (!clearArmed) {
@@ -210,7 +210,7 @@ public class NotificationLogActivity extends Activity {
     private TextView makeTabButton(int tabId, int rightMarginDp) {
         TextView btn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 7);
         btn.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 7), UiKit.dp(this, 4), UiKit.dp(this, 7));
-        btn.setSingleLine(true);
+        UiKit.enableAutoSize(btn, UiKit.FONT_BADGE, UiKit.FONT_CAPTION);
         btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setOnClickListener(v -> {
             if (currentTab != tabId) {
