@@ -3643,6 +3643,146 @@ class HtmlAndEpubParserTest {
     }
 
     @Test
+    fun htmlBlockParser_extractsPlainTextAsteriskAndSymbolFootnotes() {
+        // 1. Real-world Atlantic pattern: inline `article*.` + `<hr/><p><small>*“...”` (no space after `*`)
+        val atlanticHtml = """
+            <p>It totals 630 words, but I wonder how many of you have the patience to get through even a mere excerpt, which I’ve put at the end of this article*. (Look at the length of that one sentence!)</p>
+            <p>All that’s required to improve the status quo is plain language, common sense, and respect for the reader.</p>
+            <hr/>
+            <p><small>*“With very limited exceptions, California makes a person criminally liable for keeping any firearm.”</small></p>
+        """.trimIndent()
+
+        val atlanticDoc = HtmlBlockParser.parseDocument(
+            docId = "atlantic_asterisk_fn",
+            title = "Why Can't America's Public Schools Communicate in Simple Language?",
+            author = "Conor Friedersdorf",
+            html = atlanticHtml,
+        )
+
+        assertEquals(1, atlanticDoc.footnotes.size)
+        val starDef = atlanticDoc.footnotes.getValue("plain-footnote-star")
+        assertEquals("*", starDef.label)
+        assertEquals(3, starDef.targetBlockIndex)
+        assertEquals(0, starDef.targetCharOffset)
+        assertEquals(
+            "“With very limited exceptions, California makes a person criminally liable for keeping any firearm.”",
+            starDef.paragraphs.single().plainText,
+        )
+        val atlanticP0 = atlanticDoc.blocks[0] as DocBlock.Paragraph
+        assertEquals(1, atlanticP0.text.footnotes.size)
+        val atlanticSpan = atlanticP0.text.footnotes.single()
+        assertEquals("plain-footnote-star", atlanticSpan.footnoteId)
+        assertEquals("*", atlanticSpan.label)
+        assertEquals("*", atlanticP0.text.plainText.substring(atlanticSpan.start, atlanticSpan.end))
+
+        // 2. Multi-symbol sequence (*, **, †, ‡), post-punctuation (.*), percentage (42%*), inline markdown *Dune* coexistence, and post-<hr> disambiguation over earlier manual bullets
+        val multiHtml = """
+            <p>* Earlier manual bullet one.</p>
+            <p>* Earlier manual bullet two.</p>
+            <p>I watched *Dune* and read a claim.* Another stat is 42%** and a third note† plus fourth‡.</p>
+            <hr/>
+            <p>* First endnote with <a href="https://example.com/source">source link</a>.</p>
+            <p>** Second endnote.</p>
+            <p>† Dagger note.</p>
+            <p>‡ Double dagger note.</p>
+        """.trimIndent()
+
+        val multiDoc = HtmlBlockParser.parseDocument(
+            docId = "multi_symbol_fn",
+            title = "Multi Symbol",
+            author = null,
+            html = multiHtml,
+        )
+
+        assertEquals(4, multiDoc.footnotes.size)
+        assertEquals("First endnote with source link.", multiDoc.footnotes.getValue("plain-footnote-star").paragraphs.single().plainText)
+        assertEquals("https://example.com/source", multiDoc.footnotes.getValue("plain-footnote-star").paragraphs.single().links.single().url)
+        assertEquals("Second endnote.", multiDoc.footnotes.getValue("plain-footnote-star2").paragraphs.single().plainText)
+        assertEquals("Dagger note.", multiDoc.footnotes.getValue("plain-footnote-dagger").paragraphs.single().plainText)
+        assertEquals("Double dagger note.", multiDoc.footnotes.getValue("plain-footnote-ddagger").paragraphs.single().plainText)
+
+        val bodyPara = multiDoc.blocks[2] as DocBlock.Paragraph
+        assertEquals(listOf("*", "**", "†", "‡"), bodyPara.text.footnotes.map { it.label })
+        assertEquals(
+            listOf("*", "**", "†", "‡"),
+            bodyPara.text.footnotes.map { bodyPara.text.plainText.substring(it.start, it.end) },
+        )
+    }
+
+    @Test
+    fun htmlBlockParser_rejectsFalsePositivePlainTextSymbolFootnotesAndSuppressesInEpub() {
+        val negativeCases = listOf(
+            "markdown_emphasis_body_and_def" to """
+                <p>I really enjoyed *Dune* and **Foundation** last week.</p>
+                <p>*Correction:* We updated the title.</p>
+                <p>**Update:** Another note.</p>
+            """.trimIndent(),
+            "manual_bullet_list" to """
+                <p>Here is a claim*. Look at these items:</p>
+                <p>* Bullet item one.</p>
+                <p>* Bullet item two.</p>
+            """.trimIndent(),
+            "math_and_censored_and_scene_break" to """
+                <p>Compute 2 * 3 and don't say f*ck or call foo*(bar) or use <code>ptr*</code>.</p>
+                <p>* * *</p>
+                <p>* Footnote text that has no valid body ref.</p>
+            """.trimIndent(),
+            "orphan_double_asterisk" to """
+                <p>Only a double star claim** without single star.</p>
+                <p>** Orphan double-asterisk note.</p>
+            """.trimIndent(),
+            "out_of_order_symbol_defs" to """
+                <p>First claim*. Second claim**.</p>
+                <p>** Appears before single star.</p>
+                <p>* Appears after double star.</p>
+            """.trimIndent(),
+            "definition_before_reference" to """
+                <p>* Definition appears before the body reference.</p>
+                <p>Claim comes later*.</p>
+            """.trimIndent(),
+            "pre_code_block_asterisk" to """
+                <pre>int* ptr = NULL;</pre>
+                <p>* Not a footnote for code block.</p>
+            """.trimIndent(),
+        )
+
+        for ((id, html) in negativeCases) {
+            val doc = HtmlBlockParser.parseDocument(
+                docId = id,
+                title = id,
+                author = null,
+                html = html,
+            )
+            if (id == "out_of_order_symbol_defs") {
+                // Single `*` is valid on its own, while out-of-order `**` before `*` must be dropped.
+                assertEquals("Expected only single * footnote for $id", setOf("plain-footnote-star"), doc.footnotes.keys)
+            } else {
+                assertTrue("Expected zero footnotes for $id, got ${doc.footnotes.keys}", doc.footnotes.isEmpty())
+                doc.blocks.filterIsInstance<DocBlock.Paragraph>().forEach { p ->
+                    assertTrue("Expected zero footnote spans for $id", p.text.footnotes.isEmpty())
+                }
+            }
+        }
+
+        // EPUB mode suppresses plain-text symbol footnote fallback (allowAnchorlessFallback = false)
+        val epubHtml = """
+            <p>An EPUB sentence with an asterisk*.</p>
+            <hr/>
+            <p><small>*Not converted in EPUB mode.</small></p>
+        """.trimIndent()
+        val epubParsed = HtmlBlockParser.parseBlocks(epubHtml)
+        val resolvedEpub = HtmlFootnoteExtractor.resolveEpubFootnotes(
+            blocks = epubParsed.blocks,
+            internalLinks = epubParsed.internalLinks,
+            anchors = epubParsed.anchors,
+            anchorScopes = epubParsed.anchorScopes,
+            outOfFlowTargets = emptyMap(),
+            footnoteContainerBlockIndices = epubParsed.footnoteContainerBlockIndices,
+        )
+        assertTrue(resolvedEpub.footnotes.isEmpty())
+    }
+
+    @Test
     fun htmlBlockParser_splitsDoubleBrIntoParagraphsAndOmitsContinuationListBullets() {
         // 1. Double <br> (including whitespace, &nbsp;, and 3+ <br>) splits paragraphs; single <br> stays soft newline
         val paraHtml = """

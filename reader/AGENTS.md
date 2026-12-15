@@ -16,7 +16,7 @@
   - Favicons(ARTICLE):src->s2(30d)->mono;IcoDecoder+Transcoder(<=512px/256KB,<=64px);Cache(1MB/1k,24h .fail,epoch,40).
 
 ## Engine
-- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),resolveExternalHttpUrl,HtmlFootnoteExtractor(art/aside/lin/xOrigin+[N]/backlink/512c/hdr),HtmlTableParser(<=200r/24c,span,sec,align,flat,cell fn),ImageBlock(link/title)+resolveImageAltDisplay(gif/WebP,.animfail2),ZipIndex(25k/1024c),Calibre/Range,SVG,>=720w,GIF0(16M),EmbedBlock,CSS(512K/8k,7o),EpubParseResult 2-LRU+cancel.
+- **Parse/Media**:XmlLite 256,HTML5 `<a>`(4096/32),resolveExternalHttpUrl,HtmlFootnoteExtractor(art/aside/lin/xOrigin+[N]|*/†/bklk/512c/hdr),HtmlTableParser(<=200r/24c,span,sec,align,flat,cell fn),ImageBlock(link/title)+resolveImageAltDisplay(gif/WebP,.animfail2),ZipIndex(25k/1024c),Calibre/Range,SVG,>=720w,GIF0(16M),EmbedBlock,CSS(512K/8k,7o),EpubParseResult 2-LRU+cancel.
 - **Layout**:Off-main,2/600k LRU(lazy contentStamp),paginateProgressive(PageBreak ch-first+parallel,ProvisionalBookPageEstimate,~cur/est,char !isComplete),fonts(kern/liga/tnum,HINTING_OFF,opsz15,MONO),Link/FootnotePillSpan,Text/Image(showAltBadge)/Embed/TableSlice(GRID/WIDE/STACKED,repHdr<=35%,split,expand),findPageTapHit/ImageAltAt,0.85em/CSS,DisplayConfigBucket,isolated fontScale.
 
 ## UI

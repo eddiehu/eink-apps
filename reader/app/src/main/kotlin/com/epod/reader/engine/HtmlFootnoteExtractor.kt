@@ -631,6 +631,13 @@ internal object HtmlFootnoteExtractor {
                 footnotesMap = footnotesMap,
                 additionsByBlock = additionsByBlock,
             )
+            resolvePlainTextSymbolFootnotes(
+                blocks = blocks,
+                linearLinksByBlock = linearLinksByBlock,
+                linearFootnoteBlockRangeByLinkBlock = linearFootnoteBlockRangeByLinkBlock,
+                footnotesMap = footnotesMap,
+                additionsByBlock = additionsByBlock,
+            )
         }
 
         if (additionsByBlock.isEmpty()) {
@@ -848,6 +855,354 @@ internal object HtmlFootnoteExtractor {
         num: Int,
     ): String {
         val base = "plain-footnote-$num"
+        if (!footnotesMap.containsKey(base)) return base
+        var suffix = 2
+        while (footnotesMap.containsKey("$base-$suffix")) {
+            suffix++
+        }
+        return "$base-$suffix"
+    }
+
+    private data class PlainTextSymbolRef(
+        val blockIndex: Int,
+        val matchStart: Int,
+        val matchEnd: Int,
+        val marker: String,
+    )
+
+    private fun resolvePlainTextSymbolFootnotes(
+        blocks: List<DocBlock>,
+        linearLinksByBlock: Map<Int, List<RawInternalLink>>,
+        linearFootnoteBlockRangeByLinkBlock: List<IntRange>,
+        footnotesMap: MutableMap<String, FootnoteDefinition>,
+        additionsByBlock: MutableMap<Int, HashMap<Pair<Int, Int>, CellSpanAdditions>>,
+    ) {
+        val existingLabels = footnotesMap.values.mapTo(HashSet()) { it.label }
+        val claimedDefBlocks = footnotesMap.values.mapNotNullTo(HashSet()) { it.targetBlockIndex }
+        val lastHrIndex = blocks.indexOfLast { it is DocBlock.HorizontalRule }
+
+        // Step A: Discover candidate leading symbol endnote definitions (*, **, ***, †, ‡)
+        val candidateDefsByMarker = LinkedHashMap<String, ArrayList<Int>>()
+        for (defIdx in blocks.indices) {
+            val plain = when (val block = blocks[defIdx]) {
+                is DocBlock.Paragraph -> block.text.plainText
+                is DocBlock.ListItem -> block.text.plainText
+                else -> continue
+            }
+            if (defIdx in claimedDefBlocks) continue
+            if (linearFootnoteBlockRangeByLinkBlock.any { defIdx in it }) continue
+            val marker = extractLeadingPlainSymbolMarker(plain) ?: continue
+            if (marker in existingLabels) continue
+            candidateDefsByMarker.getOrPut(marker) { ArrayList(2) }.add(defIdx)
+        }
+        if (candidateDefsByMarker.isEmpty()) return
+
+        // Disambiguate against plain-text bullet lists (* Item 1 / * Item 2): require a unique
+        // definition per marker in the document, or uniquely one definition after the last <hr>.
+        val defByMarker = LinkedHashMap<String, Int>()
+        for ((marker, indices) in candidateDefsByMarker) {
+            val chosen = when {
+                indices.size == 1 -> indices[0]
+                lastHrIndex >= 0 -> {
+                    val afterHr = indices.filter { it > lastHrIndex }
+                    if (afterHr.size == 1) afterHr[0] else null
+                }
+                else -> null
+            }
+            if (chosen != null) {
+                defByMarker[marker] = chosen
+            }
+        }
+        if (defByMarker.isEmpty()) return
+
+        val endnoteDefIndices = defByMarker.values.toSet()
+
+        // Step B: Scan body blocks for plain-text symbol references matching discovered definitions
+        val acceptedRefs = ArrayList<PlainTextSymbolRef>()
+        for (blockIndex in blocks.indices) {
+            val block = blocks[blockIndex]
+            if (block !is DocBlock.Paragraph &&
+                block !is DocBlock.ListItem &&
+                block !is DocBlock.Blockquote
+            ) {
+                continue
+            }
+            if (blockIndex in endnoteDefIndices) continue
+            if (linearFootnoteBlockRangeByLinkBlock.any { blockIndex in it }) continue
+
+            val blockText = extractBlockRichText(block) ?: continue
+            val plainText = blockText.plainText
+            val existingAdditions = additionsByBlock[blockIndex]?.get(-1 to -1)
+            val markdownClosedAsteriskStarts = collectMarkdownClosingAsteriskStarts(plainText)
+
+            var i = 0
+            while (i < plainText.length) {
+                val ch = plainText[i]
+                if (ch != '*' && ch != '†' && ch != '‡') {
+                    i++
+                    continue
+                }
+                val runStart = i
+                while (i < plainText.length && plainText[i] == ch) {
+                    i++
+                }
+                val runEnd = i
+                val runLen = runEnd - runStart
+                val marker = when (ch) {
+                    '*' -> if (runLen in 1..3) plainText.substring(runStart, runEnd) else continue
+                    '†', '‡' -> if (runLen == 1) ch.toString() else continue
+                    else -> continue
+                }
+
+                val defIdx = defByMarker[marker] ?: continue
+                if (blockIndex >= defIdx) continue
+                if (runStart <= 0) continue
+
+                if (overlapsExistingBlockSpans(blockText, existingAdditions, runStart, runEnd)) {
+                    continue
+                }
+
+                val isInSup = blockText.spans.any {
+                    it.style == InlineStyle.SUPERSCRIPT && it.start <= runStart && it.end >= runEnd
+                }
+                if (ch == '*' && !isInSup && runStart in markdownClosedAsteriskStarts) {
+                    continue
+                }
+
+                val prevChar = plainText[runStart - 1]
+                val validPrev = if (isInSup) {
+                    prevChar !in PLAIN_SYMBOL_SUP_FORBIDDEN_PREV_CHARS
+                } else {
+                    prevChar.isLetterOrDigit() ||
+                        prevChar == '%' ||
+                        prevChar == ']' ||
+                        prevChar in SINGLE_FOOTNOTE_PUNCT_CHARS
+                }
+                if (!validPrev) continue
+
+                val nextChar = plainText.getOrNull(runEnd)
+                if (nextChar != null &&
+                    (nextChar.isLetterOrDigit() || nextChar in PLAIN_SYMBOL_NEXT_FORBIDDEN_CHARS)
+                ) {
+                    continue
+                }
+
+                acceptedRefs.add(
+                    PlainTextSymbolRef(
+                        blockIndex = blockIndex,
+                        matchStart = runStart,
+                        matchEnd = runEnd,
+                        marker = marker,
+                    ),
+                )
+            }
+        }
+        if (acceptedRefs.isEmpty()) return
+
+        // Step C: Guard against orphan multi-asterisk markers (**/***) and out-of-order sequences
+        val matchedMarkers = acceptedRefs.mapTo(HashSet()) { it.marker }
+        val validMarkers = HashSet(matchedMarkers)
+        val hasSingleStar = "*" in validMarkers || "*" in existingLabels
+        if ("**" in validMarkers && !hasSingleStar) {
+            validMarkers.remove("**")
+        }
+        if ("***" in validMarkers && ("**" !in validMarkers && "**" !in existingLabels)) {
+            validMarkers.remove("***")
+        }
+        // Enforce strictly increasing definition order within asterisk (* < ** < ***) and dagger (* < † < ‡) chains
+        if ("*" in validMarkers && "**" in validMarkers &&
+            defByMarker.getValue("*") >= defByMarker.getValue("**")
+        ) {
+            validMarkers.remove("**")
+            validMarkers.remove("***")
+        }
+        if ("**" in validMarkers && "***" in validMarkers &&
+            defByMarker.getValue("**") >= defByMarker.getValue("***")
+        ) {
+            validMarkers.remove("***")
+        }
+        if ("*" in validMarkers && "†" in validMarkers &&
+            defByMarker.getValue("*") >= defByMarker.getValue("†")
+        ) {
+            validMarkers.remove("†")
+            validMarkers.remove("‡")
+        }
+        if ("†" in validMarkers && "‡" in validMarkers &&
+            defByMarker.getValue("†") >= defByMarker.getValue("‡")
+        ) {
+            validMarkers.remove("‡")
+        }
+        if (validMarkers.isEmpty()) return
+
+        // Step D: Emit FootnoteDefinition + InlineFootnoteSpan
+        val emittedKeyByMarker = HashMap<String, String>(validMarkers.size)
+        for (ref in acceptedRefs) {
+            if (ref.marker !in validMarkers) continue
+            val key = emittedKeyByMarker[ref.marker] ?: run {
+                if (footnotesMap.size >= MAX_FOOTNOTES_PER_DOC) {
+                    null
+                } else {
+                    val defIdx = defByMarker[ref.marker] ?: return@run null
+                    val extractedParagraphs = cleanExtractedParagraphs(
+                        slicedBlocks = listOf(blocks[defIdx]),
+                        startBlockIndex = defIdx,
+                        pillLabel = ref.marker,
+                        linksByBlock = linearLinksByBlock,
+                        sourceAnchorId = null,
+                    )
+                    if (extractedParagraphs.isEmpty()) {
+                        null
+                    } else {
+                        val candidateKey = allocatePlainSymbolFootnoteKey(footnotesMap, ref.marker)
+                        footnotesMap[candidateKey] = FootnoteDefinition(
+                            id = candidateKey,
+                            label = ref.marker,
+                            paragraphs = extractedParagraphs,
+                            targetBlockIndex = defIdx,
+                            targetCharOffset = 0,
+                        )
+                        emittedKeyByMarker[ref.marker] = candidateKey
+                        candidateKey
+                    }
+                }
+            } ?: continue
+
+            additionsByBlock
+                .getOrPut(ref.blockIndex) { HashMap() }
+                .getOrPut(-1 to -1) { CellSpanAdditions() }
+                .footnotes
+                .add(
+                    InlineFootnoteSpan(
+                        start = ref.matchStart,
+                        end = ref.matchEnd,
+                        footnoteId = key,
+                        label = ref.marker,
+                    ),
+                )
+        }
+    }
+
+    private fun extractLeadingPlainSymbolMarker(plainText: String): String? {
+        var i = 0
+        while (i < plainText.length && isHorizontalNoteWs(plainText[i])) {
+            i++
+        }
+        if (i >= plainText.length) return null
+        val ch = plainText[i]
+        if (ch != '*' && ch != '†' && ch != '‡') return null
+        val runStart = i
+        while (i < plainText.length && plainText[i] == ch) {
+            i++
+        }
+        val runLen = i - runStart
+        val marker = when (ch) {
+            '*' -> if (runLen in 1..3) plainText.substring(runStart, i) else return null
+            '†', '‡' -> if (runLen == 1) ch.toString() else return null
+            else -> return null
+        }
+        if (i >= plainText.length) return null
+        val afterChar = plainText[i]
+        if (afterChar in SYMBOL_LABEL_CHARS) return null
+
+        val hasSpaceAfter = isHorizontalNoteWs(afterChar)
+        if (ch == '*' && !hasSpaceAfter && containsClosingAsteriskRun(plainText, i, runLen)) {
+            return null
+        }
+
+        // Skip optional separator punctuation/whitespace and verify non-trivial alphanumeric body
+        var bodyStart = i
+        if (bodyStart < plainText.length && (plainText[bodyStart] == ':' || plainText[bodyStart] == '.')) {
+            bodyStart++
+        }
+        while (bodyStart < plainText.length && isHorizontalNoteWs(plainText[bodyStart])) {
+            bodyStart++
+        }
+        if (bodyStart >= plainText.length) return null
+        var hasAlnum = false
+        for (j in bodyStart until plainText.length) {
+            if (plainText[j].isLetterOrDigit()) {
+                hasAlnum = true
+                break
+            }
+        }
+        return if (hasAlnum) marker else null
+    }
+
+    private fun containsClosingAsteriskRun(
+        plainText: String,
+        fromIndex: Int,
+        runLen: Int,
+    ): Boolean {
+        var i = fromIndex
+        while (i < plainText.length) {
+            if (plainText[i] != '*') {
+                i++
+                continue
+            }
+            val start = i
+            while (i < plainText.length && plainText[i] == '*') {
+                i++
+            }
+            val end = i
+            if (end - start == runLen &&
+                start > fromIndex &&
+                !plainText[start - 1].isWhitespace() &&
+                (end == plainText.length || !plainText[end].isLetterOrDigit())
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun collectMarkdownClosingAsteriskStarts(plainText: String): Set<Int> {
+        if ('*' !in plainText) return emptySet()
+        val closedStarts = HashSet<Int>()
+        val openPending = BooleanArray(4) // indexed by runLen 1..3
+        var i = 0
+        while (i < plainText.length) {
+            if (plainText[i] != '*') {
+                i++
+                continue
+            }
+            val start = i
+            while (i < plainText.length && plainText[i] == '*') {
+                i++
+            }
+            val end = i
+            val len = end - start
+            if (len !in 1..3) continue
+
+            val prev = if (start > 0) plainText[start - 1] else null
+            val next = if (end < plainText.length) plainText[end] else null
+            val isOpener = (prev == null || prev.isWhitespace() || prev in PLAIN_SYMBOL_OPENING_PUNCT_CHARS) &&
+                (next != null && !next.isWhitespace())
+            val isCloser = (prev != null && !prev.isWhitespace()) &&
+                (next == null || next.isWhitespace() || !next.isLetterOrDigit())
+
+            if (openPending[len] && isCloser) {
+                closedStarts.add(start)
+                openPending[len] = false
+            } else if (isOpener) {
+                openPending[len] = true
+            }
+        }
+        return closedStarts
+    }
+
+    private fun allocatePlainSymbolFootnoteKey(
+        footnotesMap: Map<String, FootnoteDefinition>,
+        marker: String,
+    ): String {
+        val slug = when (marker) {
+            "*" -> "star"
+            "**" -> "star2"
+            "***" -> "star3"
+            "†" -> "dagger"
+            "‡" -> "ddagger"
+            else -> "sym"
+        }
+        val base = "plain-footnote-$slug"
         if (!footnotesMap.containsKey(base)) return base
         var suffix = 2
         while (footnotesMap.containsKey("$base-$suffix")) {
@@ -1245,6 +1600,7 @@ internal object HtmlFootnoteExtractor {
             i++
         }
         val rem = plainText.substring(i)
+        var allowDirectSymbolStrip = false
         val afterLabelStart: Int = when {
             rem.startsWith("[$pillLabel]") -> i + pillLabel.length + 2
             rem.startsWith("($pillLabel)") -> i + pillLabel.length + 2
@@ -1257,6 +1613,10 @@ internal object HtmlFootnoteExtractor {
                 when {
                     sep == '.' || sep == ')' || sep == ':' -> after + 1
                     isHorizontalNoteWs(sep) && isNumericOrSymbolLabel(pillLabel) -> after
+                    isSymbolOnlyLabel(pillLabel) && sep !in SYMBOL_LABEL_CHARS -> {
+                        allowDirectSymbolStrip = true
+                        after
+                    }
                     else -> return 0
                 }
             }
@@ -1272,11 +1632,14 @@ internal object HtmlFootnoteExtractor {
             consumedWs++
         }
         val hadBracketOrPunct = afterLabelStart > i + pillLabel.length
-        return if (hadBracketOrPunct || consumedWs > 0) end else 0
+        return if (hadBracketOrPunct || consumedWs > 0 || allowDirectSymbolStrip) end else 0
     }
 
     private fun isNumericOrSymbolLabel(label: String): Boolean =
         label.all { it.isDigit() || it in SYMBOL_LABEL_CHARS }
+
+    private fun isSymbolOnlyLabel(label: String): Boolean =
+        label.isNotEmpty() && label.all { it in SYMBOL_LABEL_CHARS }
 
     private fun stripTrailingBacklinks(
         rich: RichText,
@@ -1537,6 +1900,9 @@ internal object HtmlFootnoteExtractor {
         HtmlSocialAndMediaEmbedParser.splitClassTokens(raw)
 
     private val SYMBOL_LABEL_CHARS = setOf('*', '†', '‡', '§', '#')
+    private val PLAIN_SYMBOL_OPENING_PUNCT_CHARS = setOf('(', '[', '“', '"', '‘', '\'', '—', '–')
+    private val PLAIN_SYMBOL_SUP_FORBIDDEN_PREV_CHARS = setOf('[', ']', '\\', '*', '†', '‡')
+    private val PLAIN_SYMBOL_NEXT_FORBIDDEN_CHARS = setOf('_', '(', '[', '/', '\\', '=', '+', '*', '†', '‡')
     private val CONTAINER_CANDIDATE_TAGS = setOf("div", "section", "ol", "ul", "aside")
     private val INNER_NOTE_TAGS = setOf("li", "p", "aside", "dd", "div")
 }
