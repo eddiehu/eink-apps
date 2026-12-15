@@ -21,19 +21,18 @@ internal class PodcastFeedSyncHelper(
     private val isFeedSyncingFlow: MutableStateFlow<Boolean>,
     private val clockMs: () -> Long,
     private val cachedPodcastMetadataTitle: (podcastUuid: String) -> String?,
+    private val cachedSubscribedPodcastTitle: (podcastUuid: String) -> String?,
+    private val syncSubscribedPodcastsIfStaleLocked: suspend () -> Unit,
     private val playbackBridgeProvider: () -> PlaybackSyncBridge?,
     private val activeRecentlyCompleted: (uuid: String, referenceMs: Long) -> Pair<Long, Long>?,
     private val clearRecentlyCompleted: (uuid: String) -> Unit,
     private val isWithinReplayGrace: (uuid: String, referenceMs: Long) -> Boolean,
+    private val clearReplayGrace: (uuid: String) -> Unit,
 ) {
     private var lastFeedSyncEpochMs: Long = 0L
-    private var lastPodcastListFetchEpochMs: Long = 0L
-    private val subscribedPodcastTitlesCache = mutableMapOf<String, String>()
 
     fun resetCaches() {
         lastFeedSyncEpochMs = 0L
-        lastPodcastListFetchEpochMs = 0L
-        subscribedPodcastTitlesCache.clear()
     }
 
     fun isFeedStale(nowMs: Long): Boolean =
@@ -63,7 +62,7 @@ internal class PodcastFeedSyncHelper(
 
             fun resolveTitle(dto: NewReleaseEpisodeDto, podcastUuid: String): String {
                 return dto.podcastTitle?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: subscribedPodcastTitlesCache[podcastUuid]
+                    ?: cachedSubscribedPodcastTitle(podcastUuid)
                     ?: queueTitlesByPodcast[podcastUuid]
                     ?: cachedPodcastMetadataTitle(podcastUuid)
                     ?: ""
@@ -73,26 +72,8 @@ internal class PodcastFeedSyncHelper(
                 val podUuid = dto.resolvedPodcastUuid
                 podUuid.isNotBlank() && resolveTitle(dto, podUuid).isBlank()
             }
-            val listCheckMs = clockMs()
-            if (needsSubscribedPodcastList &&
-                (lastPodcastListFetchEpochMs <= 0L || (listCheckMs - lastPodcastListFetchEpochMs) >= SyncCoordinator.FEED_SYNC_TTL_MS)
-            ) {
-                val podcasts = runCatching { api.fetchSubscribedPodcasts() }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        if (!authStore.isLoggedIn) throw err
-                    }
-                    .getOrNull()
-                if (podcasts != null) {
-                    lastPodcastListFetchEpochMs = listCheckMs
-                    for (pod in podcasts) {
-                        val pUuid = pod.uuid.trim()
-                        val pTitle = pod.title?.trim().orEmpty()
-                        if (pUuid.isNotEmpty() && pTitle.isNotEmpty()) {
-                            subscribedPodcastTitlesCache[pUuid] = pTitle
-                        }
-                    }
-                }
+            if (needsSubscribedPodcastList) {
+                syncSubscribedPodcastsIfStaleLocked()
             }
 
             val playbackBridge = playbackBridgeProvider()
@@ -103,7 +84,10 @@ internal class PodcastFeedSyncHelper(
                     .filter { it.type == OutboxActionType.EPISODE_MARK_PLAYED }
                     .associateBy { it.episodeUuid }
                 val pendingProgressByUuid = outbox
-                    .filter { it.type == OutboxActionType.EPISODE_PROGRESS }
+                    .filter {
+                        it.type == OutboxActionType.EPISODE_PROGRESS ||
+                            it.type == OutboxActionType.EPISODE_MARK_UNPLAYED
+                    }
                     .associateBy { it.episodeUuid }
 
                 val entities = validReleases.map { dto ->
@@ -129,6 +113,8 @@ internal class PodcastFeedSyncHelper(
 
                     if (dtoPlayingStatus == EpisodePlayingStatus.COMPLETED.code) {
                         clearRecentlyCompleted(dto.uuid)
+                    } else {
+                        clearReplayGrace(dto.uuid)
                     }
 
                     val finalDurationSec = listOf(
@@ -172,6 +158,15 @@ internal class PodcastFeedSyncHelper(
                                     playbackBridge?.isActivelyPlaying(dto.uuid) == true
                                 ) -> {
                             liveQueued.playedUpToMs to liveQueued.playingStatus
+                        }
+                        dtoPlayingStatus == EpisodePlayingStatus.COMPLETED.code &&
+                            isWithinReplayGrace(dto.uuid, syncStartedMs) -> {
+                            val existingFeed = existingFeedByUuid[dto.uuid]
+                            if (existingFeed != null && existingFeed.playingStatus != EpisodePlayingStatus.COMPLETED.code) {
+                                existingFeed.playedUpToMs to existingFeed.playingStatus
+                            } else {
+                                0L to EpisodePlayingStatus.NOT_PLAYED.code
+                            }
                         }
                         else -> dtoPlayedUpToMs to dtoPlayingStatus
                     }

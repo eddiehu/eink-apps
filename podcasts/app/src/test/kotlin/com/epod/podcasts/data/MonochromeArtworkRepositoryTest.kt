@@ -423,4 +423,67 @@ class MonochromeArtworkRepositoryTest {
             assertFalse(repo.isInFailureCooldown("pod-404"))
             assertNotNull(repo.getArtworkPngBytes("pod-404"))
         }
+
+    @Test
+    fun `getThumbnailBitmap caches 200px sm files separately from full-res and pruneOrphanedArtwork preserves active thumb keys`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var colorMode = false
+            val requestedUrls = mutableListOf<String>()
+            val fullBmp = allocateTestBitmap()
+            val thumbMonoBmp = allocateTestBitmap()
+            val thumbColorBmp = allocateTestBitmap()
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    requestedUrls.add(url)
+                    byteArrayOf(4, 5, 6)
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                colorModeProvider = { colorMode },
+                imageTranscoder = { raw -> raw + byteArrayOf(10) },
+                colorImageTranscoder = { raw -> raw + byteArrayOf(11) },
+                bitmapDecoder = { fullBmp },
+                thumbnailImageTranscoder = { raw -> raw + byteArrayOf(20) },
+                thumbnailColorImageTranscoder = { raw -> raw + byteArrayOf(21) },
+                thumbnailBitmapDecoder = { bytes ->
+                    if (bytes.lastOrNull() == 21.toByte()) thumbColorBmp else thumbMonoBmp
+                },
+            )
+
+            // 1. Thumbnail fetch requests 200px URL first and writes .sm.v2.png without touching full-res cache
+            assertFalse(repo.hasCachedThumbnailForCurrentMode("pod-keep"))
+            assertSame(thumbMonoBmp, repo.getThumbnailBitmap("pod-keep"))
+            assertEquals(
+                listOf("https://static.pocketcasts.com/discover/images/webp/200/pod-keep.webp"),
+                requestedUrls,
+            )
+            assertTrue(repo.hasCachedThumbnailForCurrentMode("pod-keep"))
+            assertFalse(repo.hasCachedArtworkForCurrentMode("pod-keep"))
+            assertSame(thumbMonoBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            assertNull(repo.peekCachedBitmapOrNull("pod-keep"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = true).name.endsWith(".sm.v2.png"))
+
+            // 2. Also populate full-res for pod-keep and thumbnail for pod-orphan
+            assertSame(fullBmp, repo.getArtworkBitmap("pod-keep"))
+            assertSame(thumbMonoBmp, repo.getThumbnailBitmap("pod-orphan"))
+            colorMode = true
+            assertSame(thumbColorBmp, repo.getThumbnailBitmap("pod-keep"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = true, isPreview = true).exists())
+
+            // 3. pruneOrphanedArtwork retains active full + .sm.* disk files AND "thumb:" RAM keys, drops orphan
+            repo.pruneOrphanedArtwork(setOf("pod-keep"))
+            assertSame(thumbColorBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            colorMode = false
+            assertSame(thumbMonoBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            assertSame(fullBmp, repo.peekCachedBitmapOrNull("pod-keep"))
+            assertNull(repo.peekCachedThumbnailOrNull("pod-orphan"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = true).exists())
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = true, isPreview = true).exists())
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = false).exists())
+            assertFalse(repo.cachedFileFor("pod-orphan", colorMode = false, isPreview = true).exists())
+        }
 }

@@ -188,6 +188,40 @@ class AppPreferencesTest {
     }
 
     @Test
+    fun `podcasts library layout, sort order, and showTitles default cleanly, persist across reload, and survive resetSyncState`() {
+        val raw = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsAppPreferences(raw)
+
+        assertEquals(PodcastsLayoutMode.GRID_3, prefs.podcastsLayoutModeFlow.value)
+        assertEquals(PodcastsSortOrder.ALPHABETICAL, prefs.podcastsSortOrderFlow.value)
+        assertTrue(prefs.podcastsShowTitlesFlow.value)
+
+        prefs.setPodcastsLayoutMode(PodcastsLayoutMode.GRID_2)
+        prefs.setPodcastsSortOrder(PodcastsSortOrder.RECENTLY_UPDATED)
+        prefs.setPodcastsShowTitles(false)
+
+        val reloaded = SharedPrefsAppPreferences(raw)
+        assertEquals(PodcastsLayoutMode.GRID_2, reloaded.podcastsLayoutModeFlow.value)
+        assertEquals(PodcastsSortOrder.RECENTLY_UPDATED, reloaded.podcastsSortOrderFlow.value)
+        assertFalse(reloaded.podcastsShowTitlesFlow.value)
+
+        reloaded.setPodcastsLayoutMode(PodcastsLayoutMode.LIST)
+        reloaded.resetSyncState()
+        assertEquals(PodcastsLayoutMode.LIST, reloaded.podcastsLayoutModeFlow.value)
+        assertEquals(PodcastsSortOrder.RECENTLY_UPDATED, reloaded.podcastsSortOrderFlow.value)
+        assertFalse(reloaded.podcastsShowTitlesFlow.value)
+
+        // Unknown persisted values fall back safely to defaults
+        raw.edit()
+            .putString("podcasts_layout_mode", "bogus")
+            .putString("podcasts_sort_order", "bogus")
+            .apply()
+        val fallback = SharedPrefsAppPreferences(raw)
+        assertEquals(PodcastsLayoutMode.GRID_3, fallback.podcastsLayoutModeFlow.value)
+        assertEquals(PodcastsSortOrder.ALPHABETICAL, fallback.podcastsSortOrderFlow.value)
+    }
+
+    @Test
     fun `manifest aliases and 5-density mipmap fallbacks cover all LauncherIconStyle entries`() {
         val manifestFile = listOf(
             File("src/main/AndroidManifest.xml"),

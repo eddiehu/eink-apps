@@ -10,9 +10,35 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class PodcastsLayoutMode(val prefValue: String) {
+    GRID_3("grid_3"),
+    GRID_2("grid_2"),
+    LIST("list"),
+    ;
+
+    companion object {
+        fun fromPrefValue(raw: String?): PodcastsLayoutMode =
+            entries.firstOrNull { it.prefValue == raw } ?: GRID_3
+    }
+}
+
+enum class PodcastsSortOrder(val prefValue: String) {
+    ALPHABETICAL("alphabetical"),
+    RECENTLY_UPDATED("recently_updated"),
+    ;
+
+    companion object {
+        fun fromPrefValue(raw: String?): PodcastsSortOrder =
+            entries.firstOrNull { it.prefValue == raw } ?: ALPHABETICAL
+    }
+}
+
 interface AppPreferences : EInkAppearancePreferences {
     val playbackSpeedFlow: StateFlow<Float>
     val lastSyncEpochMsFlow: StateFlow<Long?>
+    val podcastsLayoutModeFlow: StateFlow<PodcastsLayoutMode>
+    val podcastsSortOrderFlow: StateFlow<PodcastsSortOrder>
+    val podcastsShowTitlesFlow: StateFlow<Boolean>
 
     var upNextServerModified: Long
     var lastLocalInteractionEpochMs: Long
@@ -21,6 +47,9 @@ interface AppPreferences : EInkAppearancePreferences {
     fun setSessionOwnerUserUuid(uuid: String?)
     fun setPlaybackSpeed(speed: Float)
     fun setLastSyncEpochMs(epochMs: Long?)
+    fun setPodcastsLayoutMode(mode: PodcastsLayoutMode)
+    fun setPodcastsSortOrder(order: PodcastsSortOrder)
+    fun setPodcastsShowTitles(show: Boolean)
     fun resetSyncState()
 
     companion object {
@@ -57,9 +86,21 @@ class SharedPrefsAppPreferences private constructor(
     private val _lastSyncEpochMsFlow = MutableStateFlow(
         prefs.getLong(KEY_LAST_SYNC_MS, -1L).takeIf { it > 0L },
     )
+    private val _podcastsLayoutModeFlow = MutableStateFlow(
+        PodcastsLayoutMode.fromPrefValue(prefs.getString(KEY_PODCASTS_LAYOUT_MODE, null)),
+    )
+    private val _podcastsSortOrderFlow = MutableStateFlow(
+        PodcastsSortOrder.fromPrefValue(prefs.getString(KEY_PODCASTS_SORT_ORDER, null)),
+    )
+    private val _podcastsShowTitlesFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_PODCASTS_SHOW_TITLES, true),
+    )
 
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
+    override val podcastsLayoutModeFlow: StateFlow<PodcastsLayoutMode> = _podcastsLayoutModeFlow.asStateFlow()
+    override val podcastsSortOrderFlow: StateFlow<PodcastsSortOrder> = _podcastsSortOrderFlow.asStateFlow()
+    override val podcastsShowTitlesFlow: StateFlow<Boolean> = _podcastsShowTitlesFlow.asStateFlow()
 
     override var upNextServerModified: Long
         get() = prefs.getLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
@@ -96,6 +137,21 @@ class SharedPrefsAppPreferences private constructor(
         _lastSyncEpochMsFlow.value = epochMs
     }
 
+    override fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) {
+        prefs.edit().putString(KEY_PODCASTS_LAYOUT_MODE, mode.prefValue).apply()
+        _podcastsLayoutModeFlow.value = mode
+    }
+
+    override fun setPodcastsSortOrder(order: PodcastsSortOrder) {
+        prefs.edit().putString(KEY_PODCASTS_SORT_ORDER, order.prefValue).apply()
+        _podcastsSortOrderFlow.value = order
+    }
+
+    override fun setPodcastsShowTitles(show: Boolean) {
+        prefs.edit().putBoolean(KEY_PODCASTS_SHOW_TITLES, show).apply()
+        _podcastsShowTitlesFlow.value = show
+    }
+
     override fun resetSyncState() {
         prefs.edit()
             .putLong(KEY_UP_NEXT_SERVER_MODIFIED, 0L)
@@ -112,5 +168,8 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_LAST_LOCAL_INTERACTION_MS = "last_local_interaction_epoch_ms"
         private const val KEY_LAST_SYNC_MS = "last_sync_epoch_ms"
         private const val KEY_SESSION_OWNER_USER_UUID = "session_owner_user_uuid"
+        private const val KEY_PODCASTS_LAYOUT_MODE = "podcasts_layout_mode"
+        private const val KEY_PODCASTS_SORT_ORDER = "podcasts_sort_order"
+        private const val KEY_PODCASTS_SHOW_TITLES = "podcasts_show_titles"
     }
 }

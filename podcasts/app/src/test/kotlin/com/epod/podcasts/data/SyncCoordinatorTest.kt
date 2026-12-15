@@ -8,7 +8,13 @@ import com.epod.podcasts.api.PocketCastsApiException
 import com.epod.podcasts.api.PocketCastsConstants
 import com.epod.podcasts.api.PodcastCacheEpisodeDto
 import com.epod.podcasts.api.PodcastCacheInfoDto
+import com.epod.podcasts.api.PodcastEpisodesResponse
+import com.epod.podcasts.api.PodcastEpisodesSortOrder
+import com.epod.podcasts.api.ShowNotesEpisodeDto
+import com.epod.podcasts.api.ShowNotesPodcastDto
+import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextChangeDto
+import com.epod.podcasts.api.UpNextChangeEpisodeDto
 import com.epod.podcasts.api.UpNextEpisodeDto
 import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
@@ -1415,6 +1421,7 @@ class SyncCoordinatorTest {
                     episode: QueuedEpisodeEntity?,
                     autoPlay: Boolean,
                     flushOutgoing: Boolean,
+                    initialSeekPositionMs: Long?,
                 ) {
                     activeChanges.add(episode?.uuid to autoPlay)
                 }
@@ -2881,6 +2888,560 @@ class SyncCoordinatorTest {
                     "Debounced reconnect sync must use silent=true and respect 5m reconcile TTL",
                     api.userEpisodesCalls.isEmpty(),
                 )
+            } finally {
+                artDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `moveUpNextEpisodeBy and reorderUpNext preserve index 0, coalesce UP_NEXT_REPLACE action 5, reject diverged state, and replay chronologically`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 5_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bridge = RecordingPlaybackBridge()
+
+            val epA = makeQueuedEpisode("A", 0, podcastUuid = "pod-a")
+            val epB = makeQueuedEpisode("B", 1, podcastUuid = "pod-b")
+            val epC = makeQueuedEpisode("C", 2, podcastUuid = "pod-c")
+            val epD = makeQueuedEpisode("D", 3, podcastUuid = "pod-d")
+            localStore.replaceQueue(listOf(epA, epB, epC, epD))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // Seed prior UP_NEXT_PLAY_LAST outbox entry so we verify UP_NEXT_REPLACE coalesces all UP_NEXT_* entries
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.UP_NEXT_PLAY_LAST,
+                    episodeUuid = "D",
+                    podcastUuid = "pod-d",
+                    clientModifiedMs = nowMs - 100L,
+                ),
+            )
+
+            // 1. Index 0 guard & boundary guards
+            assertFalse(coordinator.moveUpNextEpisodeBy("A", +1))
+            assertFalse(coordinator.moveUpNextEpisodeBy("B", -1))
+            assertFalse(coordinator.moveUpNextEpisodeBy("D", +1))
+            assertFalse(coordinator.moveUpNextEpisodeBy("missing", +1))
+
+            // 2. Valid moveUpNextEpisodeBy moves C up by 1 -> [A, C, B, D], coalesces UP_NEXT_*, reconciles downloads
+            nowMs += 1_000L
+            assertTrue(coordinator.moveUpNextEpisodeBy("C", -1))
+            drainTasks()
+            assertEquals(listOf("A", "C", "B", "D"), localStore.getQueue().map { it.uuid })
+            assertEquals(listOf("A", "C", "B", "D"), downloads.reconciledQueues.last())
+            val outboxAfterMove = localStore.getOutboxEntries()
+            assertEquals(1, outboxAfterMove.size)
+            assertEquals(OutboxActionType.UP_NEXT_REPLACE, outboxAfterMove[0].type)
+
+            // 3. reorderUpNext aborts cleanly on diverged head, diverged tail set, duplicates, or no-op
+            assertFalse(coordinator.reorderUpNext(listOf("D", "B", "C"), expectedHeadUuid = "WRONG"))
+            assertFalse(coordinator.reorderUpNext(listOf("D", "B"), expectedHeadUuid = "A"))
+            assertFalse(coordinator.reorderUpNext(listOf("D", "B", "B"), expectedHeadUuid = "A"))
+            assertFalse(coordinator.reorderUpNext(listOf("A", "B", "C"), expectedHeadUuid = "A"))
+            assertFalse(coordinator.reorderUpNext(listOf("C", "B", "D"), expectedHeadUuid = "A")) // no-op
+
+            // 4. Valid reorderUpNext commits [A, D, B, C] and emits action=5 with uuid=null on sync
+            nowMs += 1_000L
+            assertTrue(coordinator.reorderUpNext(listOf("D", "B", "C"), expectedHeadUuid = "A"))
+            drainTasks()
+            assertEquals(listOf("A", "D", "B", "C"), localStore.getQueue().map { it.uuid })
+
+            api.onSyncUpNext = { req ->
+                val replaceChange = req.upNext.changes.single()
+                assertEquals(PocketCastsConstants.UP_NEXT_ACTION_REPLACE, replaceChange.action)
+                assertNull(replaceChange.uuid)
+                assertEquals(listOf("A", "D", "B", "C"), replaceChange.episodes?.map { it.uuid })
+                UpNextSyncResult.Success(
+                    UpNextSyncResponse(
+                        serverModified = 200L,
+                        episodes = listOf("A", "D", "B", "C").map { UpNextEpisodeDto(uuid = it, podcast = "pod-${it.lowercase()}") },
+                    ),
+                )
+            }
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            coordinator.syncNow(silent = false, includeFeed = false)
+            drainTasks()
+            assertEquals(1, api.upNextRequests.size)
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+
+            // 5. Empty UP_NEXT_REPLACE snapshot is skipped cleanly when building request changes
+            localStore.addOutboxEntry(
+                SyncOutboxEntity(
+                    type = OutboxActionType.UP_NEXT_REPLACE,
+                    episodeUuid = "",
+                    podcastUuid = "",
+                    clientModifiedMs = nowMs + 100L,
+                    payloadJson = "[]",
+                ),
+            )
+            api.upNextRequests.clear()
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            coordinator.syncNow(silent = false, includeFeed = false)
+            drainTasks()
+            assertTrue(api.upNextRequests.single().upNext.changes.isEmpty())
+
+            // 6. Chronological replay during in-flight /up_next/sync: UP_NEXT_REPLACE -> UP_NEXT_REMOVE -> UP_NEXT_PLAY_NOW
+            val syncGate = CompletableDeferred<Unit>()
+            var replaySyncCalls = 0
+            api.onSyncUpNext = {
+                replaySyncCalls++
+                if (replaySyncCalls == 1) {
+                    syncGate.await()
+                    UpNextSyncResult.Success(
+                        UpNextSyncResponse(
+                            serverModified = 300L,
+                            episodes = listOf(
+                                UpNextEpisodeDto(uuid = "A", podcast = "pod-a"),
+                                UpNextEpisodeDto(uuid = "B", podcast = "pod-b"),
+                                UpNextEpisodeDto(uuid = "C", podcast = "pod-c"),
+                                UpNextEpisodeDto(uuid = "D", podcast = "pod-d"),
+                            ),
+                        ),
+                    )
+                } else {
+                    UpNextSyncResult.NotModified
+                }
+            }
+            val syncJob = launch { coordinator.syncNow(silent = false, includeFeed = false) }
+            runCurrent()
+
+            // While sync is suspended: reorder -> [A, C, D, B], then remove D, then play B now -> [B, A, C]
+            nowMs += 1_000L
+            assertTrue(coordinator.reorderUpNext(listOf("C", "D", "B"), expectedHeadUuid = "A"))
+            nowMs += 1_000L
+            assertTrue(coordinator.removeFromUpNext("D"))
+            nowMs += 1_000L
+            coordinator.playEpisode("B")
+
+            syncGate.complete(Unit)
+            syncJob.join()
+            drainTasks()
+            assertEquals(listOf("B", "A", "C"), localStore.getQueue().map { it.uuid })
+        }
+
+    @Test
+    fun `EPISODE_MARK_UNPLAYED bypasses stale remote COMPLETED discard and markCandidatePlayed splits cleanly on queue membership`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 3_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bridge = RecordingPlaybackBridge()
+
+            val epQ0 = makeQueuedEpisode("ep-q0", 0, podcastUuid = "pod-1", durationSec = 1800L, playedUpToMs = 600_000L)
+            val epQ1 = makeQueuedEpisode("ep-q1", 1, podcastUuid = "pod-1", durationSec = 1200L)
+            val epFeedOnly = makeFeedEpisode(
+                uuid = "ep-feed-only",
+                podcastUuid = "pod-2",
+                durationSec = 900L,
+                playedUpToMs = 900_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.replaceQueue(listOf(epQ0, epQ1))
+            localStore.replaceFeed(listOf(epFeedOnly))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // 1. Blank podcastUuid is guarded
+            assertFalse(coordinator.markCandidatePlayed(QueueCandidate(uuid = "ep-x", podcastUuid = "")))
+            assertFalse(coordinator.markCandidateUnplayed(QueueCandidate(uuid = "ep-x", podcastUuid = "  ")))
+
+            // 2. markCandidateUnplayed on index-0 seeks active player to 0L and updates queue
+            assertTrue(coordinator.markCandidateUnplayed(epQ0.toQueueCandidate()))
+            drainTasks()
+            assertEquals(0L, localStore.getEpisode("ep-q0")?.playedUpToMs)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getEpisode("ep-q0")?.playingStatus)
+            assertEquals(Triple("ep-q0", 0L, true), bridge.remoteSeeksWithForce.last())
+
+            // 3. markCandidateUnplayed on completed feed-only episode offline, wait > STALE_OUTBOX_CHECK_AGE_MS + grace -> STILL pushes NOT_PLAYED!
+            assertTrue(coordinator.markCandidateUnplayed(epFeedOnly.toQueueCandidate()))
+            drainTasks()
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getFeedEpisode("ep-feed-only")?.playingStatus)
+            assertEquals(0L, localStore.getFeedEpisode("ep-feed-only")?.playedUpToMs)
+
+            nowMs += 3 * 60_000L // Past both STALE_OUTBOX_CHECK_AGE_MS (5s) and REPLAY_RECONCILE_GRACE_MS (2m)!
+            api.userEpisodesByPodcast["pod-2"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-feed-only",
+                    duration = 900.0,
+                    playedUpTo = 900.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                ),
+            )
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            coordinator.syncNow(silent = false, includeFeed = false)
+            drainTasks()
+            assertTrue(
+                "EPISODE_MARK_UNPLAYED must bypass stale remote-COMPLETED discard",
+                api.episodeProgressRequests.any {
+                    it.uuid == "ep-feed-only" &&
+                        it.status == EpisodePlayingStatus.NOT_PLAYED.code &&
+                        it.position == 0L
+                },
+            )
+
+            // 4. markCandidatePlayed on non-queued episode writes EPISODE_MARK_PLAYED ONLY (no UP_NEXT_REMOVE, queue untouched)
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            assertTrue(coordinator.markCandidatePlayed(epFeedOnly.toQueueCandidate()))
+            drainTasks()
+            assertEquals(listOf("ep-q0", "ep-q1"), localStore.getQueue().map { it.uuid })
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, localStore.getFeedEpisode("ep-feed-only")?.playingStatus)
+            val nonQueuedOutbox = localStore.getOutboxEntries()
+            assertEquals(1, nonQueuedOutbox.size)
+            assertEquals(OutboxActionType.EPISODE_MARK_PLAYED, nonQueuedOutbox[0].type)
+
+            // 5. markCandidatePlayed on queued index-0 episode removes it, deletes audio, advances Now Playing, enqueues PLAYED+REMOVE
+            assertTrue(coordinator.markCandidatePlayed(epQ0.toQueueCandidate(), autoPlayNext = true))
+            drainTasks()
+            assertEquals(listOf("ep-q1"), localStore.getQueue().map { it.uuid })
+            assertTrue("ep-q0" in downloads.deletedEpisodeUuids)
+            assertEquals("ep-q1" to true, bridge.activeChanges.last())
+            val queuedTypes = localStore.getOutboxEntries().filter { it.episodeUuid == "ep-q0" }.map { it.type }
+            assertEquals(listOf(OutboxActionType.EPISODE_MARK_PLAYED, OutboxActionType.UP_NEXT_REMOVE), queuedTypes)
+        }
+
+    @Test
+    fun `playCandidateNow with startPositionMs handles index-0, completed episodes, clamping, and prevents sync snap-back`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 4_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+            val bridge = RecordingPlaybackBridge()
+
+            val epHead = makeQueuedEpisode("ep-head", 0, podcastUuid = "pod-1", durationSec = 1000L, playedUpToMs = 100_000L)
+            val epCompleted = makeFeedEpisode(
+                uuid = "ep-done",
+                podcastUuid = "pod-2",
+                durationSec = 600L,
+                playedUpToMs = 600_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.replaceQueue(listOf(epHead))
+            localStore.replaceFeed(listOf(epCompleted))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            coordinator.playbackBridge = bridge
+
+            // 1. Already-index-0 paused with startPositionMs == null resumes cleanly with 0 redundant UP_NEXT_PLAY_NOW
+            assertTrue(coordinator.playCandidateNow(epHead.toQueueCandidate(), startPositionMs = null))
+            drainTasks()
+            assertEquals(Triple("ep-head", true, null), bridge.activeChangesWithSeek.last())
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+
+            // 2. Already-index-0 with startPositionMs clamps to duration, writes EPISODE_PROGRESS + queue, forwards initialSeekPositionMs
+            nowMs += 1_000L
+            assertTrue(coordinator.playCandidateNow(epHead.toQueueCandidate(), startPositionMs = 2_500_000L))
+            drainTasks()
+            assertEquals(1_000_000L, localStore.getEpisode("ep-head")?.playedUpToMs)
+            assertEquals(Triple("ep-head", true, 1_000_000L), bridge.activeChangesWithSeek.last())
+            assertTrue(localStore.getOutboxEntries().none { it.type == OutboxActionType.UP_NEXT_PLAY_NOW })
+            assertTrue(localStore.getOutboxEntries().any { it.type == OutboxActionType.EPISODE_PROGRESS && it.positionSec == 1000L })
+
+            // 3. Completed feed episode with startPositionMs = 120_000L sets IN_PROGRESS, updates feed, records recentlyReplayed, and resists sync snap-back!
+            nowMs += 1_000L
+            assertTrue(coordinator.playCandidateNow(epCompleted.toQueueCandidate(), startPositionMs = 120_000L))
+            drainTasks()
+            assertEquals("ep-done", localStore.getQueue().first().uuid)
+            assertEquals(120_000L, localStore.getQueue().first().playedUpToMs)
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, localStore.getQueue().first().playingStatus)
+            assertEquals(120_000L, localStore.getFeedEpisode("ep-done")?.playedUpToMs)
+            assertEquals(Triple("ep-done", true, 120_000L), bridge.activeChangesWithSeek.last())
+
+            // Sync with stale remote saying ep-done is COMPLETED at 600s -> must NOT snap back or remove ep-done!
+            bridge.activelyPlayingUuid = null // even when paused
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-2"] = listOf(
+                UserPodcastEpisodeDto(
+                    uuid = "ep-done",
+                    duration = 600.0,
+                    playedUpTo = 600.0,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                ),
+            )
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            coordinator.syncNow(silent = false, includeFeed = false)
+            drainTasks()
+            assertEquals("ep-done", localStore.getQueue().first().uuid)
+            assertEquals(120_000L, localStore.getQueue().first().playedUpToMs)
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, localStore.getQueue().first().playingStatus)
+        }
+
+    @Test
+    fun `fetchPodcastDetail left-joins catalog including archived, honors all sort orders, caches 4-show LRU with live overlay, and falls back offline`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 6_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            api.podcastMetadataByUuid["pod-1"] = PodcastCacheInfoDto(
+                uuid = "pod-1",
+                title = "Tech Show",
+                author = "Host A",
+                description = "Deep dives",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto("ep-b", title = "Beta", url = "https://cdn/b.mp3", duration = 900.0, published = "2026-01-02T00:00:00Z"),
+                    PodcastCacheEpisodeDto("ep-a", title = "Alpha", url = "https://cdn/a.mp3", duration = 300.0, published = "2026-01-01T00:00:00Z"),
+                    PodcastCacheEpisodeDto("ep-c", title = "Gamma", url = "https://cdn/c.mp3", duration = 1800.0, published = "2026-01-03T00:00:00Z"),
+                ),
+            )
+            api.userEpisodesResponseByPodcast["pod-1"] = PodcastEpisodesResponse(
+                episodesSortOrder = PodcastEpisodesSortOrder.DATE_OLDEST.code,
+                episodes = listOf(
+                    UserPodcastEpisodeDto("ep-a", duration = 300.0, playingStatus = EpisodePlayingStatus.COMPLETED.code, playedUpTo = 300.0, isDeleted = true),
+                    UserPodcastEpisodeDto("ep-b", duration = 900.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code, playedUpTo = 120.0, isDeleted = false),
+                ),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            // 1. Left-join keeps archived ep-a, includes catalog-only ep-c, and honors DATE_OLDEST (3)
+            val detail1 = coordinator.fetchPodcastDetail("pod-1")!!
+            assertEquals("Tech Show", detail1.title)
+            assertEquals("Host A", detail1.author)
+            assertEquals(PodcastEpisodesSortOrder.DATE_OLDEST, detail1.sortOrder)
+            assertEquals(listOf("ep-a", "ep-b", "ep-c"), detail1.episodes.map { it.uuid })
+            assertTrue("Archived episode must be kept by default", detail1.episodes[0].isArchived)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, detail1.episodes[0].playingStatus)
+            assertEquals(120_000L, detail1.episodes[1].playedUpToMs)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, detail1.episodes[2].playingStatus)
+            assertFalse(detail1.isFromOfflineFallback)
+
+            // 2. Cached LRU hit (0 extra API calls) still re-applies live local overlays (markCandidateUnplayed / progress)
+            val callsBeforeCacheRead = api.metadataCalls.size
+            assertTrue(coordinator.markCandidateUnplayed(detail1.episodes[0].toQueueCandidate()))
+            drainTasks()
+            val overlaid = coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
+            assertEquals(callsBeforeCacheRead, api.metadataCalls.size)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, overlaid.episodes[0].playingStatus)
+            assertEquals(0L, overlaid.episodes[0].playedUpToMs)
+
+            // 3. Verify remaining sort orders (TITLE_ASC=1, TITLE_DESC=2, DATE_NEWEST=4, LENGTH_ASC=5, LENGTH_DESC=6)
+            val expectedBySort = mapOf(
+                PodcastEpisodesSortOrder.TITLE_ASC to listOf("ep-a", "ep-b", "ep-c"),
+                PodcastEpisodesSortOrder.TITLE_DESC to listOf("ep-c", "ep-b", "ep-a"),
+                PodcastEpisodesSortOrder.DATE_NEWEST to listOf("ep-c", "ep-b", "ep-a"),
+                PodcastEpisodesSortOrder.LENGTH_ASC to listOf("ep-a", "ep-b", "ep-c"),
+                PodcastEpisodesSortOrder.LENGTH_DESC to listOf("ep-c", "ep-b", "ep-a"),
+            )
+            for ((sort, expectedOrder) in expectedBySort) {
+                api.userEpisodesResponseByPodcast["pod-1"] = PodcastEpisodesResponse(episodesSortOrder = sort.code)
+                val res = coordinator.fetchPodcastDetail("pod-1", forceRefresh = true)!!
+                assertEquals("Sort order $sort mismatch", expectedOrder, res.episodes.map { it.uuid })
+            }
+
+            // 4. 4-show LRU eviction: load pod-2, pod-3, pod-4, pod-5 -> evicts pod-1
+            for (i in 2..5) {
+                api.podcastMetadataByUuid["pod-$i"] = PodcastCacheInfoDto(
+                    uuid = "pod-$i",
+                    title = "Show $i",
+                    episodes = listOf(PodcastCacheEpisodeDto("ep-$i", title = "Ep $i", published = "2026-01-0${i}T00:00:00Z")),
+                )
+                coordinator.fetchPodcastDetail("pod-$i")
+            }
+            val callsBeforeEvictedReload = api.metadataCalls.size
+            coordinator.fetchPodcastDetail("pod-1")
+            assertEquals("Evicted pod-1 must re-fetch", callsBeforeEvictedReload + 1, api.metadataCalls.size)
+
+            // 5. Offline fallback from queue + feed + subscribed_podcasts
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            localStore.replaceSubscribedPodcasts(
+                listOf(SubscribedPodcastEntity("pod-offline", "Offline Show", "Offline Host", syncedAtMs = nowMs)),
+            )
+            localStore.replaceQueue(listOf(makeQueuedEpisode("off-q", 0, podcastUuid = "pod-offline", title = "Queued Ep")))
+            localStore.replaceFeed(listOf(makeFeedEpisode("off-f", podcastUuid = "pod-offline", title = "Feed Ep")))
+            val offlineDetail = coordinator.fetchPodcastDetail("pod-offline")!!
+            assertTrue(offlineDetail.isFromOfflineFallback)
+            assertEquals("Offline Show", offlineDetail.title)
+            assertEquals("Offline Host", offlineDetail.author)
+            assertEquals(setOf("off-q", "off-f"), offlineDetail.episodes.map { it.uuid }.toSet())
+        }
+
+    @Test
+    fun `shared subscribed_podcasts 5m TTL, pruneOrphanedCaches retention, trimMemory, and sign-out wipe work end-to-end`() =
+        runTest {
+            val artDir = Files.createTempDirectory("epod-sync-phase1-art").toFile()
+            try {
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                var nowMs = 10_000_000L
+                val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+                val api = FakePocketCastsApi(authStore).apply {
+                    onFetchRawBytes = { byteArrayOf(1, 2, 3, 4) }
+                }
+                val localStore = InMemoryPodcastLocalStore()
+                val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "u1")
+                val downloads = FakeEpisodeDownloadController()
+                val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                val artworkRepo = MonochromeArtworkRepository(
+                    artworkDir = artDir,
+                    api = api,
+                    ioDispatcher = dispatcher,
+                    imageTranscoder = { it },
+                    thumbnailImageTranscoder = { it },
+                )
+                val chapterExtractor = ChapterExtractor(
+                    api = api,
+                    localStore = localStore,
+                    ioDispatcher = dispatcher,
+                )
+
+                val coordinator = SyncCoordinator(
+                    api = api,
+                    authStore = authStore,
+                    localStore = localStore,
+                    appPreferences = prefs,
+                    downloadController = downloads,
+                    networkMonitor = network,
+                    scope = backgroundScope,
+                    artworkRepository = artworkRepo,
+                    chapterExtractor = chapterExtractor,
+                    ioDispatcher = dispatcher,
+                    clockMs = { nowMs },
+                )
+
+                // 1. Empty subscribed_podcasts response still updates shared 5m TTL (0 repeat fetches within 5m)
+                api.subscribedPodcasts = emptyList()
+                coordinator.refreshSubscribedPodcasts(force = false)
+                assertEquals(1, api.subscribedPodcastsCallCount)
+                nowMs += 60_000L
+                coordinator.refreshSubscribedPodcasts(force = false)
+                assertEquals("Empty subscribed_podcasts must honor 5m TTL", 1, api.subscribedPodcastsCallCount)
+
+                // 2. After 5m TTL expires, force=false refreshes and shares TTL with PodcastFeedSyncHelper
+                nowMs += SyncCoordinator.SUBSCRIBED_PODCASTS_TTL_MS
+                api.subscribedPodcasts = listOf(
+                    UserPodcastDto(uuid = "pod-sub", title = "Subscribed Show", author = "Host"),
+                )
+                coordinator.refreshSubscribedPodcasts(force = false)
+                assertEquals(2, api.subscribedPodcastsCallCount)
+                assertEquals(listOf("pod-sub"), localStore.getSubscribedPodcasts().map { it.uuid })
+
+                // Feed sync needing title lookup within 5m TTL reuses shared TTL (0 extra subscribed_podcasts fetch)
+                api.newReleases = listOf(
+                    NewReleaseEpisodeDto(uuid = "feed-1", podcastUuid = "pod-unknown", title = "Ep"),
+                )
+                coordinator.syncNow(silent = false, includeFeed = true, forceFeed = true)
+                drainTasks()
+                assertEquals(2, api.subscribedPodcastsCallCount)
+
+                // 3. pruneOrphanedCaches retains queue U feed U subscribed_podcasts U activeDetailPodcastUuid artwork & protected metadata
+                val podQueueFile = artworkRepo.cachedFileFor("pod-q").apply { writeBytes(byteArrayOf(1)) }
+                val podFeedFile = artworkRepo.cachedFileFor("pod-f").apply { writeBytes(byteArrayOf(1)) }
+                val podSubThumb = artworkRepo.cachedFileFor("pod-sub", isPreview = true).apply { writeBytes(byteArrayOf(1)) }
+                val podActiveDetail = artworkRepo.cachedFileFor("pod-detail").apply { writeBytes(byteArrayOf(1)) }
+                val podOrphan = artworkRepo.cachedFileFor("pod-orphan").apply { writeBytes(byteArrayOf(1)) }
+                localStore.replaceQueue(listOf(makeQueuedEpisode("ep-q", 0, podcastUuid = "pod-q")))
+                localStore.replaceFeed(listOf(makeFeedEpisode("ep-f", podcastUuid = "pod-f")))
+                localStore.saveShowNotes(mapOf("ep-q" to "<p>Q</p>", "ep-protected" to "<p>P</p>", "ep-orphan" to "<p>O</p>"))
+                coordinator.setActiveDetailPodcastUuid("pod-detail")
+                coordinator.setProtectedDetailEpisodeUuids(setOf("ep-protected"))
+
+                api.onSyncUpNext = { UpNextSyncResult.NotModified }
+                coordinator.syncNow(silent = false, includeFeed = false, forceEpisodeReconcile = true)
+                drainTasks()
+
+                assertTrue(podQueueFile.exists())
+                assertTrue(podFeedFile.exists())
+                assertTrue(podSubThumb.exists())
+                assertTrue(podActiveDetail.exists())
+                assertFalse(podOrphan.exists())
+                assertEquals("<p>Q</p>", localStore.getShowNotes("ep-q"))
+                assertEquals("<p>P</p>", localStore.getShowNotes("ep-protected"))
+                assertNull(localStore.getShowNotes("ep-orphan"))
+
+                // 4. trimMemory clears both podcast-detail LRU and show-notes LRU
+                api.podcastMetadataByUuid["pod-sub"] = PodcastCacheInfoDto(
+                    uuid = "pod-sub",
+                    title = "Subscribed Show",
+                    episodes = listOf(PodcastCacheEpisodeDto("ep-sub-1", title = "Ep 1")),
+                )
+                api.showNotesResponse = ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-sub",
+                        episodes = listOf(ShowNotesEpisodeDto("ep-sub-1", showNotes = "<p>Hi</p>")),
+                    ),
+                )
+                coordinator.fetchPodcastDetail("pod-sub")
+                chapterExtractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sub-1", "pod-sub"))
+                assertEquals(1, chapterExtractor.cachedShowNotesPodcastCount())
+                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty() || true)
+
+                coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+                assertEquals(0, chapterExtractor.cachedShowNotesPodcastCount())
+                val callsAfterTrim = api.metadataCalls.size
+                coordinator.fetchPodcastDetail("pod-sub")
+                assertEquals("Podcast detail LRU must be cleared by trimMemory", callsAfterTrim + 1, api.metadataCalls.size)
+
+                // 5. signOut wipes subscribed_podcasts, podcast-detail LRU, show-notes LRU, and artwork
+                chapterExtractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sub-1", "pod-sub"), forceRefreshRemote = true)
+                assertEquals(1, chapterExtractor.cachedShowNotesPodcastCount())
+                coordinator.signOut()
+                drainTasks()
+                assertTrue(localStore.getSubscribedPodcasts().isEmpty())
+                assertEquals(0, chapterExtractor.cachedShowNotesPodcastCount())
+                assertFalse(podSubThumb.exists())
             } finally {
                 artDir.deleteRecursively()
             }

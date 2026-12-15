@@ -105,6 +105,9 @@ interface SyncOutboxDao {
     @Query("DELETE FROM sync_outbox WHERE episodeUuid = :episodeUuid AND type IN (:types)")
     suspend fun deleteByEpisodeAndTypes(episodeUuid: String, types: List<OutboxActionType>)
 
+    @Query("DELETE FROM sync_outbox WHERE type IN (:types)")
+    suspend fun deleteByTypes(types: List<OutboxActionType>)
+
     @Query("DELETE FROM sync_outbox")
     suspend fun clearAll()
 }
@@ -215,6 +218,44 @@ interface FeedEpisodeDao {
     }
 }
 
+@Dao
+interface SubscribedPodcastDao {
+    @Query("SELECT * FROM subscribed_podcasts ORDER BY title COLLATE NOCASE ASC, uuid ASC")
+    fun observeAll(): Flow<List<SubscribedPodcastEntity>>
+
+    @Query("SELECT * FROM subscribed_podcasts ORDER BY title COLLATE NOCASE ASC, uuid ASC")
+    suspend fun getAll(): List<SubscribedPodcastEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(podcasts: List<SubscribedPodcastEntity>)
+
+    @Query("DELETE FROM subscribed_podcasts WHERE uuid IN (:uuids)")
+    suspend fun deleteByUuids(uuids: List<String>)
+
+    @Query("DELETE FROM subscribed_podcasts")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAllAtomically(podcasts: List<SubscribedPodcastEntity>) {
+        val normalized = podcasts
+            .filter { it.uuid.isNotBlank() }
+            .distinctBy { it.uuid }
+            .sortedWith(compareBy<SubscribedPodcastEntity>({ it.title.lowercase() }, { it.uuid }))
+        val existing = getAll()
+        if (existing == normalized) return
+        if (normalized.isEmpty()) {
+            clearAll()
+        } else {
+            val keepSet = normalized.mapTo(HashSet(normalized.size)) { it.uuid }
+            val removed = existing.map { it.uuid }.filter { it !in keepSet }
+            for (chunk in removed.chunked(SQLITE_MAX_BIND_PARAMS)) {
+                deleteByUuids(chunk)
+            }
+            upsertAll(normalized)
+        }
+    }
+}
+
 internal const val SQLITE_MAX_BIND_PARAMS = 900
 
 @Database(
@@ -224,8 +265,9 @@ internal const val SQLITE_MAX_BIND_PARAMS = 900
         SyncOutboxEntity::class,
         ChapterEntity::class,
         FeedEpisodeEntity::class,
+        SubscribedPodcastEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(PodcastsTypeConverters::class)
@@ -235,6 +277,7 @@ abstract class PodcastsDatabase : RoomDatabase() {
     abstract fun chapterDao(): ChapterDao
     abstract fun episodeShowNotesDao(): EpisodeShowNotesDao
     abstract fun feedEpisodeDao(): FeedEpisodeDao
+    abstract fun subscribedPodcastDao(): SubscribedPodcastDao
 
     companion object {
         val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -264,13 +307,31 @@ abstract class PodcastsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `subscribed_podcasts` (
+                        `uuid` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `syncedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`uuid`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("ALTER TABLE `sync_outbox` ADD COLUMN `payloadJson` TEXT")
+            }
+        }
+
         fun build(context: Context): PodcastsDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PodcastsDatabase::class.java,
                 "epod_podcasts.db",
             )
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
         }

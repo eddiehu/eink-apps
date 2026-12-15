@@ -17,11 +17,31 @@ object PocketCastsConstants {
      * - ACTION_PLAY_NEXT (2): Moves/inserts episode at index 1 (immediately after Now Playing).
      * - ACTION_PLAY_LAST (3): Appends/moves episode to the end of Up Next.
      * - ACTION_REMOVE (4): Removes episode from Up Next.
+     * - ACTION_REPLACE (5): Replaces the entire Up Next list with `UpNextChangeDto.episodes`.
      */
     const val UP_NEXT_ACTION_PLAY_NOW = 1
     const val UP_NEXT_ACTION_PLAY_NEXT = 2
     const val UP_NEXT_ACTION_PLAY_LAST = 3
     const val UP_NEXT_ACTION_REMOVE = 4
+    const val UP_NEXT_ACTION_REPLACE = 5
+}
+
+/**
+ * Pocket Casts per-podcast `episodesSortOrder` codes returned by `/user/podcast/episodes`.
+ */
+enum class PodcastEpisodesSortOrder(val code: Int) {
+    TITLE_ASC(1),
+    TITLE_DESC(2),
+    DATE_OLDEST(3),
+    DATE_NEWEST(4),
+    LENGTH_ASC(5),
+    LENGTH_DESC(6),
+    ;
+
+    companion object {
+        fun fromCode(code: Int?): PodcastEpisodesSortOrder =
+            entries.firstOrNull { it.code == code } ?: DATE_NEWEST
+    }
 }
 
 enum class EpisodePlayingStatus(val code: Int) {

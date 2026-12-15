@@ -35,6 +35,7 @@ interface PodcastLocalStore {
     suspend fun addOutboxEntry(entry: SyncOutboxEntity): Long
     suspend fun deleteOutboxEntries(ids: List<Long>)
     suspend fun deleteOutboxForEpisode(episodeUuid: String, types: List<OutboxActionType>)
+    suspend fun deleteOutboxByTypes(types: List<OutboxActionType>)
 
     fun observeChapters(episodeUuid: String): Flow<List<ChapterEntity>>
     suspend fun getChapters(episodeUuid: String): List<ChapterEntity>
@@ -53,6 +54,10 @@ interface PodcastLocalStore {
         durationSec: Long,
         playingStatus: Int,
     )
+
+    fun observeSubscribedPodcasts(): Flow<List<SubscribedPodcastEntity>>
+    suspend fun getSubscribedPodcasts(): List<SubscribedPodcastEntity>
+    suspend fun replaceSubscribedPodcasts(podcasts: List<SubscribedPodcastEntity>)
 }
 
 class RoomPodcastLocalStore(
@@ -63,6 +68,7 @@ class RoomPodcastLocalStore(
     private val chapterDao = database.chapterDao()
     private val showNotesDao = database.episodeShowNotesDao()
     private val feedDao = database.feedEpisodeDao()
+    private val subscribedPodcastDao = database.subscribedPodcastDao()
 
     override suspend fun <T> withTransaction(block: suspend () -> T): T =
         database.withTransaction(block)
@@ -116,7 +122,10 @@ class RoomPodcastLocalStore(
                 durationSec = durationSec,
                 playingStatus = status,
             )
-            outboxDao.deleteByEpisodeAndTypes(uuid, listOf(OutboxActionType.EPISODE_PROGRESS))
+            outboxDao.deleteByEpisodeAndTypes(
+                uuid,
+                listOf(OutboxActionType.EPISODE_PROGRESS, OutboxActionType.EPISODE_MARK_UNPLAYED),
+            )
             outboxDao.insert(
                 SyncOutboxEntity(
                     type = OutboxActionType.EPISODE_PROGRESS,
@@ -183,6 +192,12 @@ class RoomPodcastLocalStore(
         }
     }
 
+    override suspend fun deleteOutboxByTypes(types: List<OutboxActionType>) {
+        if (types.isNotEmpty()) {
+            outboxDao.deleteByTypes(types)
+        }
+    }
+
     override fun observeChapters(episodeUuid: String): Flow<List<ChapterEntity>> =
         chapterDao.observeChapters(episodeUuid)
 
@@ -221,6 +236,7 @@ class RoomPodcastLocalStore(
             chapterDao.clearAll()
             showNotesDao.clearAll()
             feedDao.clearAll()
+            subscribedPodcastDao.clearAll()
         }
     }
 
@@ -246,5 +262,15 @@ class RoomPodcastLocalStore(
             durationSec = durationSec,
             playingStatus = playingStatus,
         )
+    }
+
+    override fun observeSubscribedPodcasts(): Flow<List<SubscribedPodcastEntity>> =
+        subscribedPodcastDao.observeAll()
+
+    override suspend fun getSubscribedPodcasts(): List<SubscribedPodcastEntity> =
+        subscribedPodcastDao.getAll()
+
+    override suspend fun replaceSubscribedPodcasts(podcasts: List<SubscribedPodcastEntity>) {
+        subscribedPodcastDao.replaceAllAtomically(podcasts)
     }
 }

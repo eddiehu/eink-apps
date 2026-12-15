@@ -18,6 +18,7 @@ import com.epod.podcasts.api.EpisodeSyncRequest
 import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastCacheInfoDto
+import com.epod.podcasts.api.PodcastEpisodesResponse
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextSyncRequest
@@ -36,9 +37,12 @@ import com.epod.eink.system.NetworkState
 import com.epod.podcasts.data.OutboxActionType
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastLocalStore
+import com.epod.podcasts.data.PodcastsLayoutMode
+import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesParser
 import com.epod.podcasts.data.StorageStats
+import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.data.SyncOutboxEntity
 import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.playback.MediaPlayerAdapter
@@ -89,7 +93,9 @@ open class FakePocketCastsApi(
     var onUpdateEpisodeProgress: suspend (EpisodeSyncRequest) -> Unit = {}
 
     var userEpisodesByPodcast: MutableMap<String, List<UserPodcastEpisodeDto>> = mutableMapOf()
+    var userEpisodesResponseByPodcast: MutableMap<String, PodcastEpisodesResponse> = mutableMapOf()
     var onFetchUserPodcastEpisodes: (suspend (String) -> List<UserPodcastEpisodeDto>)? = null
+    var onFetchUserPodcastEpisodesResponse: (suspend (String) -> PodcastEpisodesResponse?)? = null
 
     var newReleases: List<NewReleaseEpisodeDto> = emptyList()
     var onFetchNewReleases: (suspend () -> List<NewReleaseEpisodeDto>)? = null
@@ -125,7 +131,16 @@ open class FakePocketCastsApi(
     override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> {
         userEpisodesCalls.add(podcastUuid)
         onFetchUserPodcastEpisodes?.let { return it(podcastUuid) }
-        return userEpisodesByPodcast[podcastUuid].orEmpty()
+        return userEpisodesResponseByPodcast[podcastUuid]?.episodes
+            ?: userEpisodesByPodcast[podcastUuid].orEmpty()
+    }
+
+    override suspend fun fetchUserPodcastEpisodesResponse(podcastUuid: String): PodcastEpisodesResponse? {
+        userEpisodesCalls.add(podcastUuid)
+        onFetchUserPodcastEpisodesResponse?.let { return it(podcastUuid) }
+        userEpisodesResponseByPodcast[podcastUuid]?.let { return it }
+        onFetchUserPodcastEpisodes?.let { return PodcastEpisodesResponse(episodes = it(podcastUuid)) }
+        return PodcastEpisodesResponse(episodes = userEpisodesByPodcast[podcastUuid].orEmpty())
     }
 
     override suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto> {
@@ -213,6 +228,7 @@ class FakeEpisodeDownloadController(
 class RecordingPlaybackBridge : PlaybackSyncBridge {
     var activelyPlayingUuid: String? = null
     val activeChanges = mutableListOf<Pair<String?, Boolean>>()
+    val activeChangesWithSeek = mutableListOf<Triple<String?, Boolean, Long?>>()
     val remoteSeeks = mutableListOf<Pair<String, Long>>()
     val remoteSeeksWithForce = mutableListOf<Triple<String, Long, Boolean>>()
     val flushedForUuid = mutableListOf<String?>()
@@ -228,8 +244,10 @@ class RecordingPlaybackBridge : PlaybackSyncBridge {
         episode: QueuedEpisodeEntity?,
         autoPlay: Boolean,
         flushOutgoing: Boolean,
+        initialSeekPositionMs: Long?,
     ) {
         activeChanges.add(episode?.uuid to autoPlay)
+        activeChangesWithSeek.add(Triple(episode?.uuid, autoPlay, initialSeekPositionMs))
         activelyPlayingUuid = if (autoPlay) episode?.uuid else null
     }
 
@@ -526,6 +544,9 @@ class InMemoryAppPreferences(
     kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
     muditaKompaktMode: Boolean = false,
     muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+    podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+    podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
+    podcastsShowTitles: Boolean = true,
     sessionOwnerUserUuid: String? = null,
 ) : AppPreferences {
     @Volatile
@@ -545,6 +566,9 @@ class InMemoryAppPreferences(
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
     private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
+    private val _podcastsLayoutModeFlow = MutableStateFlow(podcastsLayoutMode)
+    private val _podcastsSortOrderFlow = MutableStateFlow(podcastsSortOrder)
+    private val _podcastsShowTitlesFlow = MutableStateFlow(podcastsShowTitles)
 
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
@@ -563,6 +587,12 @@ class InMemoryAppPreferences(
         _muditaKompaktModeFlow.asStateFlow()
     override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
         _muditaDisplayModeFlow.asStateFlow()
+    override val podcastsLayoutModeFlow: StateFlow<PodcastsLayoutMode> =
+        _podcastsLayoutModeFlow.asStateFlow()
+    override val podcastsSortOrderFlow: StateFlow<PodcastsSortOrder> =
+        _podcastsSortOrderFlow.asStateFlow()
+    override val podcastsShowTitlesFlow: StateFlow<Boolean> =
+        _podcastsShowTitlesFlow.asStateFlow()
 
     override fun getSessionOwnerUserUuid(): String? = sessionOwnerUuid
 
@@ -627,6 +657,18 @@ class InMemoryAppPreferences(
         _muditaDisplayModeFlow.value = mode
     }
 
+    override fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) {
+        _podcastsLayoutModeFlow.value = mode
+    }
+
+    override fun setPodcastsSortOrder(order: PodcastsSortOrder) {
+        _podcastsSortOrderFlow.value = order
+    }
+
+    override fun setPodcastsShowTitles(show: Boolean) {
+        _podcastsShowTitlesFlow.value = show
+    }
+
     override fun resetSyncState() {
         upNextServerModified = 0L
         lastLocalInteractionEpochMs = 0L
@@ -638,6 +680,7 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val mutex = Mutex()
     private val queueState = MutableStateFlow<List<QueuedEpisodeEntity>>(emptyList())
     private val feedState = MutableStateFlow<List<FeedEpisodeEntity>>(emptyList())
+    private val subscribedPodcastsState = MutableStateFlow<List<SubscribedPodcastEntity>>(emptyList())
     private val outboxState = MutableStateFlow<List<SyncOutboxEntity>>(emptyList())
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
     private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
@@ -732,7 +775,8 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         )
         outboxState.value = (
             outboxState.value.filterNot {
-                it.episodeUuid == uuid && it.type == OutboxActionType.EPISODE_PROGRESS
+                it.episodeUuid == uuid &&
+                    (it.type == OutboxActionType.EPISODE_PROGRESS || it.type == OutboxActionType.EPISODE_MARK_UNPLAYED)
             } + assigned
             ).sortedWith(compareBy<SyncOutboxEntity> { it.clientModifiedMs }.thenBy { it.id })
     }
@@ -795,6 +839,11 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
             }
         }
 
+    override suspend fun deleteOutboxByTypes(types: List<OutboxActionType>) = mutex.withLock {
+        val typeSet = types.toSet()
+        outboxState.value = outboxState.value.filterNot { it.type in typeSet }
+    }
+
     override fun observeChapters(episodeUuid: String): Flow<List<ChapterEntity>> =
         chaptersState.map { it[episodeUuid].orEmpty() }
 
@@ -821,6 +870,7 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     override suspend fun clearAllUserData() = mutex.withLock {
         queueState.value = emptyList()
         feedState.value = emptyList()
+        subscribedPodcastsState.value = emptyList()
         outboxState.value = emptyList()
         chaptersState.value = emptyMap()
         showNotesMap.clear()
@@ -861,6 +911,23 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
             } else {
                 ep
             }
+        }
+    }
+
+    override fun observeSubscribedPodcasts(): Flow<List<SubscribedPodcastEntity>> =
+        subscribedPodcastsState
+
+    override suspend fun getSubscribedPodcasts(): List<SubscribedPodcastEntity> = mutex.withLock {
+        subscribedPodcastsState.value
+    }
+
+    override suspend fun replaceSubscribedPodcasts(podcasts: List<SubscribedPodcastEntity>) = mutex.withLock {
+        val normalized = podcasts
+            .filter { it.uuid.isNotBlank() }
+            .distinctBy { it.uuid }
+            .sortedWith(compareBy<SubscribedPodcastEntity>({ it.title.lowercase() }, { it.uuid }))
+        if (subscribedPodcastsState.value != normalized) {
+            subscribedPodcastsState.value = normalized
         }
     }
 }

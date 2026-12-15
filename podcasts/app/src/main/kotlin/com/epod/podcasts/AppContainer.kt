@@ -132,6 +132,7 @@ class AppContainer(context: Context) {
             networkMonitor = networkMonitor,
             scope = appScope,
             artworkRepository = artworkRepository,
+            chapterExtractor = chapterExtractor,
         )
     }
 
@@ -160,6 +161,7 @@ class AppContainer(context: Context) {
     fun trimMemory(level: Int) {
         if (!isCoreReadyFlow.value) return
         artworkRepository.trimMemory(level)
+        syncCoordinator.trimMemory(level)
     }
 
     /**

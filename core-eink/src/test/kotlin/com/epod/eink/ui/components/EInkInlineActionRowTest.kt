@@ -641,4 +641,113 @@ class EInkInlineActionRowTest {
         assertEquals(1, removeClicks)
         assertEquals(1, playNowClicks)
     }
+
+    @Test
+    fun `leadingStrip adds frameOverheadDp keeping 2x1 at 140pct, tap keeps open, long-press dismisses, disabled ends ignored`() {
+        // 320dp with 41f right + 41f leading = 82f overhead keeps "Play Now" | "Remove" 2x1 at 140% scale
+        assertEquals(
+            InlineActionGridSpec(columns = 2, rows = 1),
+            computeInlineActionGridSpec(
+                actionCount = 2,
+                availableWidthDp = 320f,
+                fontScale = 1.4f,
+                longestWordChars = 6,
+                frameOverheadDp = 82f,
+            ),
+        )
+
+        var moveUpClicks = 0
+        var moveDownClicks = 0
+        var moveTopLongClicks = 0
+        var canMoveUp = false
+        var canMoveDown = true
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                val state = rememberEInkInlineActionState()
+                Box(modifier = Modifier.fillMaxWidth().height(77.dp)) {
+                    EInkInlineActionRow(
+                        itemKey = "ep-reorder",
+                        state = state,
+                        actions = listOf(
+                            EInkInlineAction("now", "Play Now") {},
+                            EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) {},
+                        ),
+                        onClick = {},
+                        leadingStripWidthDp = 40f,
+                        leadingStrip = {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .eInkCombinedClickable(
+                                            enabled = canMoveUp,
+                                            contentDescription = "Move up",
+                                            onClick = { moveUpClicks++ },
+                                            onLongClick = {
+                                                moveTopLongClicks++
+                                                state.dismiss()
+                                            },
+                                        ),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .eInkCombinedClickable(
+                                            enabled = canMoveDown,
+                                            contentDescription = "Move down",
+                                            onClick = { moveDownClicks++ },
+                                            onLongClick = {
+                                                moveTopLongClicks++
+                                                state.dismiss()
+                                            },
+                                        ),
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        BasicText("Reorderable Episode", modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+        }
+
+        // Open strip via long press
+        composeRule.onNodeWithText("Reorderable Episode").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+
+        // Verify Play Now and Remove sit side-by-side (2x1 single row) at 140% scale on 320dp
+        val playNowBounds = composeRule.onNodeWithText("Play Now").getUnclippedBoundsInRoot()
+        val removeBounds = composeRule.onNodeWithText("Remove").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Play Now left of Remove in 2x1 layout, got playNow=$playNowBounds remove=$removeBounds",
+            playNowBounds.right <= removeBounds.left + 16.dp,
+        )
+
+        // Disabled top end ("Move up") ignores tap and long-press while keeping strip open
+        composeRule.onNodeWithContentDescription("Move up").performClick()
+        composeRule.onNodeWithContentDescription("Move up").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(0, moveUpClicks)
+        assertEquals(0, moveTopLongClicks)
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+
+        // Enabled "Move down" tap invokes move callback and KEEPS strip open
+        composeRule.onNodeWithContentDescription("Move down").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, moveDownClicks)
+        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
+
+        // Enabled "Move down" long-press invokes callback and dismisses strip
+        composeRule.onNodeWithContentDescription("Move down").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(1, moveTopLongClicks)
+        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
+        composeRule.onNodeWithText("Reorderable Episode").assertIsDisplayed()
+    }
 }

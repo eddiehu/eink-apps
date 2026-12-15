@@ -30,6 +30,8 @@ interface PocketCastsApi {
     suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult
     suspend fun updateEpisodeProgress(request: EpisodeSyncRequest)
     suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto>
+    suspend fun fetchUserPodcastEpisodesResponse(podcastUuid: String): PodcastEpisodesResponse? =
+        PodcastEpisodesResponse(episodes = fetchUserPodcastEpisodes(podcastUuid))
     suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto>
     suspend fun fetchSubscribedPodcasts(): List<UserPodcastDto>
     suspend fun fetchPodcastMetadata(podcastUuid: String, episodeUuid: String? = null): PodcastCacheInfoDto?
@@ -177,6 +179,9 @@ class PocketCastsApiClient(
     }
 
     override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> =
+        fetchUserPodcastEpisodesResponse(podcastUuid)?.episodes.orEmpty()
+
+    override suspend fun fetchUserPodcastEpisodesResponse(podcastUuid: String): PodcastEpisodesResponse? =
         withContext(Dispatchers.IO) {
             val payload = json.encodeToString(PodcastEpisodesRequest(podcastUuid = podcastUuid))
             executeJsonPost(
@@ -187,7 +192,7 @@ class PocketCastsApiClient(
                 decodeBoundedJsonStreamOrNull<PodcastEpisodesResponse>(
                     body = body,
                     maxBytes = maxApiJsonBytes,
-                )?.episodes.orEmpty()
+                )
             }
         }
 

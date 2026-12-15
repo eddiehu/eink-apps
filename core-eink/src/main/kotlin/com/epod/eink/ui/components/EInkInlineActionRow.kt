@@ -187,6 +187,8 @@ fun EInkInlineActionRow(
     normalContentDescription: String? = null,
     longClickLabel: String? = "More actions",
     onMenuOpened: (() -> Unit)? = null,
+    leadingStrip: (@Composable BoxScope.() -> Unit)? = null,
+    leadingStripWidthDp: Float = 0f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val isOpen = state.isActive(itemKey)
@@ -264,13 +266,20 @@ fun EInkInlineActionRow(
                 }
                 ?.coerceAtLeast(1) ?: 1
 
+            val safeLeadingWidthDp = if (leadingStrip != null && leadingStripWidthDp.isFinite() && leadingStripWidthDp > 0f) {
+                leadingStripWidthDp
+            } else {
+                0f
+            }
+            val leadingOverheadDp = if (leadingStrip != null) safeLeadingWidthDp + 1f else 0f
+
             val gridSpec = computeInlineActionGridSpec(
                 actionCount = actions.size,
                 availableWidthDp = availableWidthDp,
                 fontScale = density.fontScale,
                 longestWordChars = longestWordChars,
                 stripHorizontalPaddingDp = horizPadSumDp,
-                frameOverheadDp = 41f,
+                frameOverheadDp = 41f + leadingOverheadDp,
             )
 
             val isMultiRow = gridSpec.rows > 1
@@ -351,6 +360,21 @@ fun EInkInlineActionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(modifier = bandModifier) {
+                    if (leadingStrip != null) {
+                        Box(
+                            modifier = Modifier
+                                .then(if (safeLeadingWidthDp > 0f) Modifier.width(safeLeadingWidthDp.dp) else Modifier)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center,
+                            content = leadingStrip,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.divider),
+                        )
+                    }
                     if (actions.isEmpty()) {
                         Spacer(modifier = Modifier.weight(1f).fillMaxHeight())
                     } else {

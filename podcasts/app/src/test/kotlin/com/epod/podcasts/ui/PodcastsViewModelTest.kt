@@ -172,6 +172,7 @@ class PodcastsViewModelTest {
             episode: QueuedEpisodeEntity?,
             autoPlay: Boolean,
             flushOutgoing: Boolean,
+            initialSeekPositionMs: Long?,
         ) {
             if (episode == null) {
                 _state.value = PlaybackState()
@@ -183,7 +184,7 @@ class PodcastsViewModelTest {
                         podcastTitle = episode.podcastTitle,
                         episodeTitle = episode.title,
                         isPlaying = autoPlay,
-                        positionMs = episode.playedUpToMs,
+                        positionMs = initialSeekPositionMs ?: episode.playedUpToMs,
                         durationMs = episode.durationSec * 1000L,
                     )
                 }

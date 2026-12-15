@@ -39,6 +39,27 @@ class MonochromeArtworkRepository(
             maxHeightPx = maxArtworkDimensionPx,
         )
     },
+    private val thumbnailImageTranscoder: (ByteArray) -> ByteArray? = { raw ->
+        MonochromeLuminanceConverter.transcodeToMonochromePng(
+            encodedImage = raw,
+            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+        )
+    },
+    private val thumbnailColorImageTranscoder: (ByteArray) -> ByteArray? = { raw ->
+        MonochromeLuminanceConverter.transcodeToColorPng(
+            encodedImage = raw,
+            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+        )
+    },
+    private val thumbnailBitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
+        MonochromeLuminanceConverter.decodeSampledRgb565(
+            bytes = bytes,
+            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+        )
+    },
     private val metadataCompressor: (ByteArray, Boolean) -> ByteArray? = { bytes, colorMode ->
         if (colorMode) {
             MonochromeLuminanceConverter.transcodeToCompressedColor(
@@ -71,8 +92,12 @@ class MonochromeArtworkRepository(
         bitmapDecoder = bitmapDecoder,
     )
 
-    private fun transcodeForMode(rawBytes: ByteArray, colorMode: Boolean): ByteArray? =
-        if (colorMode) colorImageTranscoder(rawBytes) else imageTranscoder(rawBytes)
+    private fun transcodeForMode(rawBytes: ByteArray, colorMode: Boolean, isPreview: Boolean = false): ByteArray? = when {
+        isPreview && colorMode -> thumbnailColorImageTranscoder(rawBytes)
+        isPreview -> thumbnailImageTranscoder(rawBytes)
+        colorMode -> colorImageTranscoder(rawBytes)
+        else -> imageTranscoder(rawBytes)
+    }
 
     private fun putMetadataPngIfSmall(memKey: String, bytes: ByteArray) {
         if (bytes.size <= METADATA_PNG_CACHE_MAX_BYTES) {
@@ -80,9 +105,13 @@ class MonochromeArtworkRepository(
         }
     }
 
-    fun isInFailureCooldown(podcastUuid: String, colorMode: Boolean = colorModeProvider()): Boolean {
+    fun isInFailureCooldown(
+        podcastUuid: String,
+        colorMode: Boolean = colorModeProvider(),
+        isPreview: Boolean = false,
+    ): Boolean {
         if (podcastUuid.isBlank()) return false
-        val key = cache.memoryKey(podcastUuid, colorMode)
+        val key = cache.memoryKey(podcastUuid, colorMode, isPreview)
         val now = clockMs()
         return synchronized(failureLock) {
             val until = failureCooldownUntilMs[key] ?: return@synchronized false
@@ -95,8 +124,13 @@ class MonochromeArtworkRepository(
         }
     }
 
-    private fun recordFailureCooldown(podcastUuid: String, colorMode: Boolean, permanentNotFound: Boolean) {
-        val key = cache.memoryKey(podcastUuid, colorMode)
+    private fun recordFailureCooldown(
+        podcastUuid: String,
+        colorMode: Boolean,
+        permanentNotFound: Boolean,
+        isPreview: Boolean = false,
+    ) {
+        val key = cache.memoryKey(podcastUuid, colorMode, isPreview)
         val durationMs = if (permanentNotFound) PERMANENT_FAILURE_COOLDOWN_MS else TRANSIENT_FAILURE_COOLDOWN_MS
         val until = clockMs() + durationMs
         synchronized(failureLock) {
@@ -108,8 +142,12 @@ class MonochromeArtworkRepository(
         }
     }
 
-    private fun clearFailureCooldownFor(podcastUuid: String, colorMode: Boolean) {
-        val key = cache.memoryKey(podcastUuid, colorMode)
+    private fun clearFailureCooldownFor(
+        podcastUuid: String,
+        colorMode: Boolean,
+        isPreview: Boolean = false,
+    ) {
+        val key = cache.memoryKey(podcastUuid, colorMode, isPreview)
         synchronized(failureLock) {
             failureCooldownUntilMs.remove(key)
         }
@@ -144,6 +182,12 @@ class MonochromeArtworkRepository(
         cache.peekCachedBitmapOrNull(podcastUuid)
 
     /**
+     * Pure RAM-only `O(1)` lookup for `200px` grid/list podcast thumbnails.
+     */
+    fun peekCachedThumbnailOrNull(podcastUuid: String): Bitmap? =
+        cache.peekCachedBitmapOrNull(podcastUuid, isPreview = true)
+
+    /**
      * Pre-loads an already disk-cached podcast cover into RAM during background startup warmup
      * (zero network calls) so frame 1 of NowPlayingScreen renders the cover art without a monogram flash.
      */
@@ -156,6 +200,11 @@ class MonochromeArtworkRepository(
     fun hasCachedArtworkForCurrentMode(podcastUuid: String): Boolean {
         if (podcastUuid.isBlank()) return false
         return cache.isValidDiskFile(cache.cachedFileFor(podcastUuid, colorModeProvider()))
+    }
+
+    fun hasCachedThumbnailForCurrentMode(podcastUuid: String): Boolean {
+        if (podcastUuid.isBlank()) return false
+        return cache.isValidDiskFile(cache.cachedFileFor(podcastUuid, colorModeProvider(), isPreview = true))
     }
 
     suspend fun getArtworkPngBytes(
@@ -278,10 +327,105 @@ class MonochromeArtworkRepository(
         }
     }
 
+    private suspend fun getThumbnailPngBytesWithExactMatch(
+        podcastUuid: String,
+        fallbackUrl: String?,
+        colorMode: Boolean,
+    ): Pair<ByteArray, Boolean>? = cache.getOrFetchBytesWithModeMatch(
+        cacheKey = podcastUuid,
+        colorMode = colorMode,
+        isPreview = true,
+    ) { mode, expectedGen ->
+        if (isInFailureCooldown(podcastUuid, mode, isPreview = true)) {
+            return@getOrFetchBytesWithModeMatch null
+        }
+
+        val urls = buildList {
+            add(api.podcastArtworkUrl(podcastUuid, size = THUMBNAIL_ARTWORK_DIMENSION_PX))
+            if (!fallbackUrl.isNullOrBlank()) add(fallbackUrl)
+            add(api.podcastArtworkJpegUrl(podcastUuid, size = THUMBNAIL_ARTWORK_DIMENSION_PX))
+            add(api.podcastArtworkUrl(podcastUuid, size = KOMPAKT_ARTWORK_DIMENSION_PX))
+        }.distinct()
+
+        var sawNetworkFailure = false
+        var allNotFound = true
+        for (url in urls) {
+            if (!cache.isGenerationCurrent(expectedGen)) return@getOrFetchBytesWithModeMatch null
+            val fetchResult = MonochromeArtworkCache.runCatchingCancellable {
+                api.fetchRawBytes(url)
+            }
+            val rawBytes = fetchResult.getOrNull()
+            if (rawBytes != null && rawBytes.isNotEmpty() && rawBytes.size <= MAX_IMAGE_DOWNLOAD_BYTES) {
+                val transcodedPng = transcodeForMode(rawBytes, mode, isPreview = true)
+                if (transcodedPng != null && transcodedPng.isNotEmpty()) {
+                    clearFailureCooldownFor(podcastUuid, mode, isPreview = true)
+                    return@getOrFetchBytesWithModeMatch transcodedPng
+                }
+                allNotFound = false
+            } else if (fetchResult.isFailure) {
+                sawNetworkFailure = true
+                val msg = fetchResult.exceptionOrNull()?.message.orEmpty()
+                if (!msg.contains("HTTP 404") && msg.trim() != "404") {
+                    allNotFound = false
+                }
+            } else {
+                allNotFound = false
+            }
+        }
+        if (sawNetworkFailure && cache.isGenerationCurrent(expectedGen)) {
+            recordFailureCooldown(podcastUuid, mode, permanentNotFound = allNotFound, isPreview = true)
+        }
+        null
+    }
+
+    suspend fun getThumbnailBitmap(
+        podcastUuid: String,
+        fallbackUrl: String? = null,
+    ): Bitmap? {
+        val expectedGen = cache.currentGeneration()
+        return withContext(ioDispatcher) {
+            if (podcastUuid.isBlank() || !cache.isGenerationCurrent(expectedGen)) return@withContext null
+            val colorMode = colorModeProvider()
+            val key = cache.memoryKey(podcastUuid, colorMode, isPreview = true)
+            cache.memoryBitmapCache.get(key)?.let { return@withContext it }
+            val (pngBytes, isExactModeMatch) = getThumbnailPngBytesWithExactMatch(
+                podcastUuid = podcastUuid,
+                fallbackUrl = fallbackUrl,
+                colorMode = colorMode,
+            ) ?: return@withContext null
+            cache.decodeAndCacheBitmap(
+                memKey = key,
+                expectedGeneration = expectedGen,
+                isExactModeMatch = isExactModeMatch,
+                bytes = pngBytes,
+                decoder = thumbnailBitmapDecoder,
+            )?.let { return@withContext it }
+
+            if (!isExactModeMatch || !cache.isGenerationCurrent(expectedGen)) {
+                return@withContext null
+            }
+
+            cache.removeModeEntry(podcastUuid, colorMode, isPreview = true)
+            if (!cache.isGenerationCurrent(expectedGen)) return@withContext null
+            val (retriedBytes, retriedExactMatch) = getThumbnailPngBytesWithExactMatch(
+                podcastUuid = podcastUuid,
+                fallbackUrl = fallbackUrl,
+                colorMode = colorMode,
+            ) ?: return@withContext null
+            cache.decodeAndCacheBitmap(
+                memKey = key,
+                expectedGeneration = expectedGen,
+                isExactModeMatch = retriedExactMatch,
+                bytes = retriedBytes,
+                decoder = thumbnailBitmapDecoder,
+            )
+        }
+    }
+
     suspend fun pruneOrphanedArtwork(activePodcastUuids: Set<String>) {
         val allowedStems = activePodcastUuids.mapTo(mutableSetOf()) { com.epod.eink.storage.SafeKey.toSafeFileStem(it) }
         val retainKeyPredicate: (String) -> Boolean = { key ->
-            key.removePrefix("mono:").removePrefix("color:") in activePodcastUuids
+            key.removePrefix("thumb:").removePrefix("mono:").removePrefix("color:") in activePodcastUuids
         }
         cache.pruneOrphanedFiles(
             retainMemoryKeyPredicate = retainKeyPredicate,
@@ -302,12 +446,16 @@ class MonochromeArtworkRepository(
         }
     }
 
-    fun cachedFileFor(podcastUuid: String, colorMode: Boolean = colorModeProvider()): File =
-        cache.cachedFileFor(podcastUuid, colorMode)
+    fun cachedFileFor(
+        podcastUuid: String,
+        colorMode: Boolean = colorModeProvider(),
+        isPreview: Boolean = false,
+    ): File = cache.cachedFileFor(podcastUuid, colorMode, isPreview)
 
     companion object {
         const val MAX_ARTWORK_DIMENSION_PX = 960
         const val KOMPAKT_ARTWORK_DIMENSION_PX = 480
+        const val THUMBNAIL_ARTWORK_DIMENSION_PX = 200
         const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
         const val TRANSIENT_FAILURE_COOLDOWN_MS = 5 * 60_000L
