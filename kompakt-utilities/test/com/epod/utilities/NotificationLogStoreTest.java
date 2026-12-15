@@ -4,10 +4,16 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Pure Java 11 zero-dependency unit test suite for NotificationLogStore.
@@ -22,6 +28,10 @@ public final class NotificationLogStoreTest {
         testSmartDedupAndAlertPreservation();
         testClassifyAlertEdgeCases();
         testFilteringClearTruncationAndFormatting();
+        testLoadMaxEntriesNonExistentAndStateReset();
+        testEscapeEdgeCasesAndExtraColumns();
+        testDedupFieldMismatchesAndExactBoundaries();
+        testConcurrentRecordClearSave();
         System.out.println("ALL " + passed + " NOTIFICATION LOG STORE TESTS PASSED");
     }
 
@@ -275,6 +285,7 @@ public final class NotificationLogStoreTest {
         assertTrue(pings.get(0).notifKey.length() <= 120, "notifKey capped");
         assertEquals("Quiet", all.get(0).title, "title whitespace trimmed");
 
+        assertEquals("HIGH", NotificationLogStore.formatImportance(5), "importance 5 (IMPORTANCE_MAX)");
         assertEquals("HIGH", NotificationLogStore.formatImportance(4), "importance 4");
         assertEquals("DEFAULT", NotificationLogStore.formatImportance(3), "importance 3");
         assertEquals("LOW", NotificationLogStore.formatImportance(2), "importance 2");
@@ -298,6 +309,181 @@ public final class NotificationLogStoreTest {
         store.clear();
         assertEquals(0, store.getTotalCount(), "clear empties store");
         assertEquals(0, store.getAlertingCount(), "clear resets alerting count");
+    }
+
+    private static void testLoadMaxEntriesNonExistentAndStateReset() throws Exception {
+        Path tempDir = Files.createTempDirectory("notif-log-load-edge-");
+        File missing = new File(tempDir.toFile(), "does_not_exist.tsv");
+        NotificationLogStore store = new NotificationLogStore(missing);
+        store.record(new NotificationLogStore.Entry(
+                1000L, "com.prior", "Prior", "Old", "Body", "ch", "Ch", "k_old",
+                3, true, false, false, 1));
+        assertEquals(1, store.getTotalCount(), "pre-load in-memory count");
+        store.load();
+        assertEquals(0, store.getTotalCount(), "load on non-existent file clears prior in-memory state");
+
+        File bigFile = new File(tempDir.toFile(), "big.tsv");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 130; i++) {
+            sb.append("1\t").append(2000L + i)
+                    .append("\tcom.pkg\tApp\tTitle ").append(i)
+                    .append("\tText ").append(i)
+                    .append("\tch\tChannel\tk_").append(i)
+                    .append("\t3\t1\t0\t0\t1\n");
+        }
+        Files.write(bigFile.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+
+        NotificationLogStore bigStore = new NotificationLogStore(bigFile);
+        bigStore.record(new NotificationLogStore.Entry(
+                999L, "com.stale", "Stale", "Stale", "Stale", "ch", "Ch", "k_stale",
+                2, false, false, false, 1));
+        bigStore.load();
+        assertEquals(NotificationLogStore.MAX_ENTRIES, bigStore.getTotalCount(),
+                "load enforces MAX_ENTRIES (100) from >100 valid lines");
+        assertEquals("Title 0", bigStore.getEntries(false).get(0).title, "first line retained");
+        assertEquals("Title 99", bigStore.getEntries(false).get(99).title, "100th line retained");
+    }
+
+    private static void testEscapeEdgeCasesAndExtraColumns() throws Exception {
+        Path tempDir = Files.createTempDirectory("notif-log-escape-edge-");
+        File logFile = new File(tempDir.toFile(), "edge.tsv");
+
+        String content = ""
+                + "1\t1700000001000\tcom.extra\tExtra\tT\tX\tc\tC\tk\t3\t1\t0\t0\t1\textraCol\n"
+                + "1\t1700000002000\tcom.trail\tTrail\tSlashAtEnd\\\tUnknown\\xEsc\tc\tC\tk2\t3\t1\t0\t0\t1\n";
+        Files.write(logFile.toPath(), content.getBytes(StandardCharsets.UTF_8));
+
+        NotificationLogStore store = new NotificationLogStore(logFile);
+        store.load();
+        assertEquals(1, store.getTotalCount(), ">14 columns skipped; trailing/unknown escape line loaded");
+        NotificationLogStore.Entry loaded = store.getEntries(false).get(0);
+        assertEquals("SlashAtEnd\\", loaded.title, "trailing backslash at EOL preserved");
+        assertEquals("Unknown\\xEsc", loaded.text, "unknown escape \\x preserved literally");
+
+        // Literal "\\n" and "\\t" (backslash followed by n / t) round-trip
+        File literalFile = new File(tempDir.toFile(), "literal.tsv");
+        NotificationLogStore litStore = new NotificationLogStore(literalFile);
+        litStore.record(new NotificationLogStore.Entry(
+                1700000003000L, "com.lit", "Lit", "Literal \\\\n \\\\t", "Mix \\n and \\\\n and \\t and \\\\t",
+                "c", "C", "k_lit", 3, false, false, false, 1));
+        litStore.save();
+
+        NotificationLogStore litReload = new NotificationLogStore(literalFile);
+        litReload.load();
+        assertEquals(1, litReload.getTotalCount(), "literal escape round-trip count");
+        NotificationLogStore.Entry litEntry = litReload.getEntries(false).get(0);
+        assertEquals("Literal \\\\n \\\\t", litEntry.title, "literal backslash-n/t preserved");
+        assertEquals("Mix \\n and \\\\n and \\t and \\\\t", litEntry.text, "mixed literal escapes preserved");
+    }
+
+    private static void testDedupFieldMismatchesAndExactBoundaries() {
+        NotificationLogStore store = new NotificationLogStore(null);
+        long base = 1_700_000_000_000L;
+
+        // Multi-merge 1 -> 2 -> 3 and firstTimestampMs preservation
+        store.record(new NotificationLogStore.Entry(
+                base, "com.app", "App", "Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        store.record(new NotificationLogStore.Entry(
+                base + 2_500L, "com.app", "App", "Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        store.record(new NotificationLogStore.Entry(
+                base + 7_500L, "com.app", "App", "Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        assertEquals(1, store.getTotalCount(), "multi-merge collapses 1 -> 2 -> 3");
+        NotificationLogStore.Entry merged = store.getEntries(false).get(0);
+        assertEquals(3, merged.repeatCount, "repeatCount incremented to 3");
+        assertEquals(base + 7_500L, merged.timestampMs, "timestampMs updated to latest");
+        assertEquals(base, merged.firstTimestampMs, "firstTimestampMs preserved across withRepeat");
+
+        // Exact 5_000ms inclusive boundary vs 5_001ms
+        store.record(new NotificationLogStore.Entry(
+                base + 12_500L, "com.app", "App", "Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        assertEquals(1, store.getTotalCount(), "exact 5000ms delta merges");
+        assertEquals(4, store.getEntries(false).get(0).repeatCount, "repeatCount incremented to 4 at 5000ms");
+
+        store.record(new NotificationLogStore.Entry(
+                base + 17_501L, "com.app", "App", "Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        assertEquals(2, store.getTotalCount(), "5001ms delta does not merge");
+        assertEquals(base + 17_501L, store.getEntries(false).get(0).firstTimestampMs, "new entry gets own firstTimestampMs");
+
+        // Same notifKey but differing title, text, or channelId must NOT merge
+        store.record(new NotificationLogStore.Entry(
+                base + 18_000L, "com.app", "App", "Other Title", "Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        assertEquals(3, store.getTotalCount(), "different title does not merge");
+
+        store.record(new NotificationLogStore.Entry(
+                base + 18_500L, "com.app", "App", "Other Title", "Other Body", "ch1", "Chat", "k1", 3, true, false, false, 1));
+        assertEquals(4, store.getTotalCount(), "different text does not merge");
+
+        store.record(new NotificationLogStore.Entry(
+                base + 19_000L, "com.app", "App", "Other Title", "Other Body", "ch2", "Chat2", "k1", 3, true, false, false, 1));
+        assertEquals(5, store.getTotalCount(), "different channelId does not merge");
+
+        // Exact 10_000ms audible window inclusive vs 10_001ms
+        NotificationLogStore.AlertResult at10k = NotificationLogStore.classifyAlert(
+                true, 1, false, true, true, false, false, base, base + 10_000L);
+        assertTrue(at10k.audibleConfirmed && at10k.alerted, "10_000ms audible delta confirms ping");
+
+        NotificationLogStore.AlertResult at10kPlus1 = NotificationLogStore.classifyAlert(
+                true, 1, false, true, true, false, false, base, base + 10_001L);
+        assertTrue(!at10kPlus1.audibleConfirmed && !at10kPlus1.alerted, "10_001ms audible delta does not confirm ping");
+    }
+
+    private static void testConcurrentRecordClearSave() throws Exception {
+        Path tempDir = Files.createTempDirectory("notif-log-concurrency-");
+        File logFile = new File(tempDir.toFile(), "concurrent.tsv");
+        NotificationLogStore store = new NotificationLogStore(logFile);
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch startGate = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+
+        for (int t = 0; t < 4; t++) {
+            final int workerId = t;
+            futures.add(pool.submit(() -> {
+                startGate.await();
+                for (int i = 0; i < 60; i++) {
+                    store.record(new NotificationLogStore.Entry(
+                            1_700_000_000_000L + workerId * 1000L + i,
+                            "com.worker." + workerId,
+                            "Worker " + workerId,
+                            "Title " + i,
+                            "Body " + i,
+                            "ch",
+                            "Ch",
+                            "k_" + workerId + "_" + (i % 5),
+                            3,
+                            i % 2 == 0,
+                            false,
+                            false,
+                            1));
+                    if (i % 10 == 0) {
+                        store.save();
+                    }
+                    if (i == 25 && workerId == 0) {
+                        store.clear();
+                    }
+                    if (i % 7 == 0) {
+                        store.getEntries(i % 2 == 0);
+                    }
+                }
+                return null;
+            }));
+        }
+
+        startGate.countDown();
+        for (Future<?> f : futures) {
+            f.get(10, TimeUnit.SECONDS);
+        }
+        pool.shutdown();
+        assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS), "pool terminated cleanly");
+
+        // Final save + reload must match current in-memory state cleanly
+        store.save();
+        List<NotificationLogStore.Entry> expected = store.getEntries(false);
+        NotificationLogStore reloaded = new NotificationLogStore(logFile);
+        reloaded.load();
+        assertEquals(expected.size(), reloaded.getTotalCount(), "concurrent final persisted count matches memory");
+        assertTrue(reloaded.getTotalCount() <= NotificationLogStore.MAX_ENTRIES, "concurrent cap respected");
+        assertTrue(!new File(logFile.getPath() + ".tmp").exists(), "no leftover .tmp file after concurrent saves");
     }
 
     private static String repeatChar(char c, int count) {

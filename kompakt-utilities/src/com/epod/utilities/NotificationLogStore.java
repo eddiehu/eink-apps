@@ -50,6 +50,7 @@ public final class NotificationLogStore {
 
     public static final class Entry {
         public final long timestampMs;
+        public final long firstTimestampMs;
         public final String packageName;
         public final String appLabel;
         public final String title;
@@ -77,7 +78,28 @@ public final class NotificationLogStore {
                 boolean audibleConfirmed,
                 boolean ongoing,
                 int repeatCount) {
+            this(timestampMs, timestampMs, packageName, appLabel, title, text,
+                    channelId, channelName, notifKey, importance, alerted,
+                    audibleConfirmed, ongoing, repeatCount);
+        }
+
+        private Entry(
+                long timestampMs,
+                long firstTimestampMs,
+                String packageName,
+                String appLabel,
+                String title,
+                String text,
+                String channelId,
+                String channelName,
+                String notifKey,
+                int importance,
+                boolean alerted,
+                boolean audibleConfirmed,
+                boolean ongoing,
+                int repeatCount) {
             this.timestampMs = timestampMs;
+            this.firstTimestampMs = firstTimestampMs;
             this.packageName = sanitize(packageName, MAX_PACKAGE_LEN);
             this.appLabel = sanitize(appLabel, MAX_LABEL_LEN);
             this.title = sanitize(title, MAX_TITLE_LEN);
@@ -95,6 +117,7 @@ public final class NotificationLogStore {
         private Entry withRepeat(long newTimestampMs, int newRepeatCount) {
             return new Entry(
                     newTimestampMs,
+                    firstTimestampMs,
                     packageName,
                     appLabel,
                     title,
@@ -137,8 +160,8 @@ public final class NotificationLogStore {
     }
 
     public void load() {
-        List<Entry> loaded = new ArrayList<>();
         synchronized (ioLock) {
+            List<Entry> loaded = new ArrayList<>();
             if (file != null && file.isFile()) {
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                         new FileInputStream(file), StandardCharsets.UTF_8))) {
@@ -159,10 +182,10 @@ public final class NotificationLogStore {
                     // Best-effort load; keep whatever valid lines were read before error.
                 }
             }
-        }
-        synchronized (this) {
-            entries.clear();
-            entries.addAll(loaded);
+            synchronized (this) {
+                entries.clear();
+                entries.addAll(loaded);
+            }
         }
     }
 
@@ -170,11 +193,11 @@ public final class NotificationLogStore {
         if (file == null) {
             return;
         }
-        List<Entry> snapshot;
-        synchronized (this) {
-            snapshot = new ArrayList<>(entries);
-        }
         synchronized (ioLock) {
+            List<Entry> snapshot;
+            synchronized (this) {
+                snapshot = new ArrayList<>(entries);
+            }
             File parent = file.getParentFile();
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
@@ -225,7 +248,7 @@ public final class NotificationLogStore {
                         && entry.alerted == newest.alerted
                         && entry.audibleConfirmed == newest.audibleConfirmed;
                 if (silentOngoingUpdate || rapidIdenticalAlertState) {
-                    entries.set(0, entry.withRepeat(entry.timestampMs, newest.repeatCount + 1));
+                    entries.set(0, newest.withRepeat(entry.timestampMs, newest.repeatCount + 1));
                     return;
                 }
             }

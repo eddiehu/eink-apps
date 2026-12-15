@@ -204,6 +204,7 @@ public class NotificationLogActivity extends Activity {
         TextView btn = UiKit.makeButton(this, 13, 7);
         btn.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 7), UiKit.dp(this, 4), UiKit.dp(this, 7));
         btn.setSingleLine(true);
+        btn.setEllipsize(TextUtils.TruncateAt.END);
         btn.setOnClickListener(v -> {
             if (currentTab != tabId) {
                 currentTab = tabId;
@@ -496,7 +497,12 @@ public class NotificationLogActivity extends Activity {
         return "Silent";
     }
 
-    private static String entryIdentity(NotificationLogStore.Entry entry) {
-        return entry.timestampMs + "|" + entry.packageName + "|" + entry.notifKey + "|" + entry.title;
+    private String entryIdentity(NotificationLogStore.Entry entry) {
+        if (currentTab == TAB_ACTIVE) {
+            return !entry.notifKey.isEmpty()
+                    ? ("active:" + entry.notifKey)
+                    : ("active:" + entry.packageName + "|" + entry.channelId + "|" + entry.title);
+        }
+        return entry.packageName + "|" + entry.notifKey + "|" + entry.firstTimestampMs;
     }
 }

@@ -2,6 +2,7 @@ package com.epod.utilities;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
@@ -13,6 +14,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.util.Log;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -29,6 +31,7 @@ import java.util.concurrent.Executors;
  * Captures posted notifications and exposes active notification snapshots for NotificationLogActivity.
  */
 public class UtilitiesNotificationListener extends NotificationListenerService {
+    private static final String TAG = "UtilitiesNotifListener";
     private static final String LOG_FILE_NAME = "notification_log.tsv";
     private static final int MAX_LABEL_CACHE = 200;
 
@@ -74,12 +77,24 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
     }
 
     static boolean isAccessGranted(Context ctx) {
+        if (connected) {
+            return true;
+        }
+        Context app = ctx.getApplicationContext();
+        try {
+            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                return nm.isNotificationListenerAccessGranted(
+                        new ComponentName(app, UtilitiesNotificationListener.class));
+            }
+        } catch (RuntimeException ignored) {
+        }
         String flat = Settings.Secure.getString(
-                ctx.getContentResolver(), "enabled_notification_listeners");
+                app.getContentResolver(), "enabled_notification_listeners");
         if (flat == null || flat.isEmpty()) {
             return false;
         }
-        String pkg = ctx.getPackageName();
+        String pkg = app.getPackageName();
         String full = pkg + "/" + UtilitiesNotificationListener.class.getName();
         String shortName = pkg + "/." + UtilitiesNotificationListener.class.getSimpleName();
         ComponentName target = new ComponentName(pkg, UtilitiesNotificationListener.class.getName());
@@ -134,9 +149,13 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
             long nowMs = System.currentTimeMillis();
             List<NotificationLogStore.Entry> result = new ArrayList<>(active.length);
             for (StatusBarNotification sbn : active) {
-                NotificationLogStore.Entry entry = buildEntry(svc, sbn, rankingMap, nowMs);
-                if (entry != null) {
-                    result.add(entry);
+                try {
+                    NotificationLogStore.Entry entry = buildEntry(svc, sbn, rankingMap, nowMs);
+                    if (entry != null) {
+                        result.add(entry);
+                    }
+                } catch (RuntimeException ex) {
+                    Log.w(TAG, "Skipping malformed active notification", ex);
                 }
             }
             Collections.sort(result, new Comparator<NotificationLogStore.Entry>() {
@@ -162,19 +181,20 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
 
     @Override
     public void onListenerDisconnected() {
-        connected = false;
         if (sInstance == this) {
+            connected = false;
             sInstance = null;
+            notifyListeners();
         }
-        notifyListeners();
         super.onListenerDisconnected();
     }
 
     @Override
     public void onDestroy() {
-        connected = false;
         if (sInstance == this) {
+            connected = false;
             sInstance = null;
+            notifyListeners();
         }
         super.onDestroy();
     }
@@ -212,7 +232,13 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
             return;
         }
         long nowMs = System.currentTimeMillis();
-        NotificationLogStore.Entry entry = buildEntry(this, sbn, rankingMap, nowMs);
+        NotificationLogStore.Entry entry;
+        try {
+            entry = buildEntry(this, sbn, rankingMap, nowMs);
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "Failed to parse posted notification", ex);
+            return;
+        }
         if (entry == null) {
             return;
         }
@@ -320,8 +346,12 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         if (extras == null) {
             return "";
         }
-        CharSequence cs = extras.getCharSequence(key);
-        return cs != null ? cs.toString() : "";
+        try {
+            CharSequence cs = extras.getCharSequence(key);
+            return cs != null ? cs.toString() : "";
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     private static String firstNonEmpty(String... candidates) {
