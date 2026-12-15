@@ -309,6 +309,15 @@ internal fun computeFootnotePagerBarHeightDp(fontScale: Float = 1f): Float {
     return 44f + 12f * extraScale
 }
 
+internal fun computeFootnoteMaxCardHeightDp(viewportHeightDp: Float): Float {
+    val safeViewport = viewportHeightDp.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+    if (safeViewport <= 0f) return 180f
+    val ratioCap = safeViewport * 0.82f
+    val scrimSafeCap = (safeViewport - 56f).coerceAtLeast(0f)
+    val minHeight = minOf(180f, safeViewport)
+    return minOf(ratioCap, scrimSafeCap).coerceIn(minHeight, safeViewport)
+}
+
 @Composable
 internal fun ReaderFootnoteBox(
     footnote: FootnoteDefinition,
@@ -438,7 +447,7 @@ internal fun ReaderFootnoteBox(
     ) {
         val maxViewportH = maxHeight
         val maxViewportW = maxWidth
-        val maxCardHeight = (maxViewportH * 0.52f).coerceIn(180.dp, 360.dp)
+        val maxCardHeight = computeFootnoteMaxCardHeightDp(maxViewportH.value).dp
         val cardWidthDp = minOf(maxViewportW, 680.dp)
         val hPadDp = 14.dp + horizontalCutoutInset
         val bodyWidthPx = with(density) { (cardWidthDp - hPadDp * 2).coerceAtLeast(80.dp).roundToPx() }
@@ -483,11 +492,18 @@ internal fun ReaderFootnoteBox(
         }
 
         val shadowTint = colors.shadowTint()
+        val pinMultiPageEInkHeight = !nonEInkMode && totalPages > 1
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .heightIn(max = maxCardHeight)
+                .then(
+                    if (pinMultiPageEInkHeight) {
+                        Modifier.height(maxCardHeight)
+                    } else {
+                        Modifier.heightIn(max = maxCardHeight)
+                    },
+                )
                 .then(
                     if (style.overlayShadowElevation > 0.dp) {
                         Modifier.shadow(
@@ -591,7 +607,7 @@ internal fun ReaderFootnoteBox(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
+                        .weight(1f, fill = pinMultiPageEInkHeight)
                         .eInkHorizontalSwipe(
                             threshold = 56.dp,
                             onSwipeLeft = if (totalPages > 1) {

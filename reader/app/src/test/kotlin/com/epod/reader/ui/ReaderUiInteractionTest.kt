@@ -102,6 +102,7 @@ import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.ReaderTableViewerSheet
 import com.epod.reader.ui.screens.ReaderTopOverlayBar
 import com.epod.reader.ui.screens.computeFootnoteChromeReserveDp
+import com.epod.reader.ui.screens.computeFootnoteMaxCardHeightDp
 import com.epod.reader.ui.screens.computeFootnotePagerBarHeightDp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1284,7 +1285,7 @@ class ReaderUiInteractionTest {
             id = "fn_200",
             label = "1",
             targetBlockIndex = 4,
-            paragraphs = (1..8).map { idx ->
+            paragraphs = (1..14).map { idx ->
                 RichText.plain("Footnote paragraph $idx explains why paginated E-Ink chrome reserves must scale when system font scale reaches 200 percent.")
             },
         )
@@ -1316,17 +1317,35 @@ class ReaderUiInteractionTest {
 
         composeRule.waitForIdle()
         assertTrue("Expected multi-page footnote at 200% scale, got $totalPages", totalPages > 1)
+        val headerPage1 = composeRule.onNodeWithText("Footnote 1").getUnclippedBoundsInRoot()
         val nextBtn = composeRule.onNodeWithContentDescription("Next footnote page")
         nextBtn.assertIsDisplayed().assertIsEnabled()
         val nextBounds = nextBtn.getUnclippedBoundsInRoot()
         assertTrue("Expected pager bar inside 533dp viewport bottom, got ${nextBounds.bottom}", nextBounds.bottom <= 533.5.dp)
         assertTrue(computeFootnoteChromeReserveDp(2.0f) > computeFootnoteChromeReserveDp(1.0f))
         assertTrue(computeFootnotePagerBarHeightDp(2.0f) > computeFootnotePagerBarHeightDp(1.0f))
+        assertEquals(697f, computeFootnoteMaxCardHeightDp(850f), 0.5f)
+        assertEquals(437.06f, computeFootnoteMaxCardHeightDp(533f), 0.5f)
+        assertEquals(224f, computeFootnoteMaxCardHeightDp(280f), 0.5f)
+        assertEquals(150f, computeFootnoteMaxCardHeightDp(150f), 0.5f)
+        assertEquals(180f, computeFootnoteMaxCardHeightDp(0f), 0.5f)
+        assertEquals(180f, computeFootnoteMaxCardHeightDp(Float.NaN), 0.5f)
 
         nextBtn.performClick()
         composeRule.waitForIdle()
         assertEquals(1, currentPage)
         composeRule.onNodeWithText("2 / $totalPages").assertIsDisplayed()
+
+        // Advance to the final (potentially shorter) page and verify E-Ink sheet height stays locked
+        while (currentPage < totalPages - 1) {
+            nextBtn.performClick()
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("$totalPages / $totalPages").assertIsDisplayed()
+        val headerLastPage = composeRule.onNodeWithText("Footnote 1").getUnclippedBoundsInRoot()
+        val nextBoundsLastPage = nextBtn.getUnclippedBoundsInRoot()
+        assertEquals(headerPage1.top.value, headerLastPage.top.value, 0.5f)
+        assertEquals(nextBounds.bottom.value, nextBoundsLastPage.bottom.value, 0.5f)
     }
 
     @Test
