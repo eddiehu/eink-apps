@@ -2,6 +2,7 @@ package com.epod.podcasts.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,10 @@ internal fun <T> PagedEpisodeSlotList(
     itemKey: (T) -> Any,
     actionsFor: @Composable (T) -> List<EInkInlineAction>,
     onClickItem: (T) -> Unit,
+    onRowsPerPageChanged: ((Int) -> Unit)? = null,
+    onUserPageFlip: ((Int) -> Unit)? = null,
+    leadingStripWidthDp: Float = 0f,
+    leadingStripFor: (@Composable BoxScope.(item: T, globalIdx: Int) -> Unit)? = null,
     rowContent: @Composable (
         item: T,
         globalIdx: Int,
@@ -57,6 +62,9 @@ internal fun <T> PagedEpisodeSlotList(
             rowsPerPage = rowsPerPage,
         )
 
+        LaunchedEffect(rowsPerPage) {
+            onRowsPerPageChanged?.invoke(rowsPerPage)
+        }
         LaunchedEffect(computedTotalPages) {
             onTotalPagesChanged(computedTotalPages)
         }
@@ -81,7 +89,10 @@ internal fun <T> PagedEpisodeSlotList(
         InstantPageFlipContainer(
             currentPage = clampedPage,
             totalPages = computedTotalPages,
-            onPageChange = onPageChange,
+            onPageChange = { nextPage ->
+                onUserPageFlip?.invoke(nextPage)
+                onPageChange(nextPage)
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             val startIdx = clampedPage * rowsPerPage
@@ -103,11 +114,18 @@ internal fun <T> PagedEpisodeSlotList(
                         val globalIdx = startIdx + slot
                         val actions = actionsFor(item)
                         val onClick = remember(item, onClickItem) { { onClickItem(item) } }
+                        val itemLeadingStrip: (@Composable BoxScope.() -> Unit)? = if (leadingStripFor != null) {
+                            { leadingStripFor(item, globalIdx) }
+                        } else {
+                            null
+                        }
                         EInkInlineActionRow(
                             itemKey = itemKey(item),
                             state = inlineActionState,
                             actions = actions,
                             onClick = onClick,
+                            leadingStrip = itemLeadingStrip,
+                            leadingStripWidthDp = if (itemLeadingStrip != null) leadingStripWidthDp else 0f,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),

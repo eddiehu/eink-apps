@@ -27,6 +27,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
+import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.components.EInkFormatters
 
@@ -53,6 +54,35 @@ internal fun FeedEpisodeEntity.withQueuedOverlay(
         this
     }
     return FeedDisplayState(
+        effectiveEpisode = effectiveEpisode,
+        isNowPlaying = isNowPlaying,
+        isQueued = isQueued,
+    )
+}
+
+internal data class PodcastDetailDisplayState(
+    val effectiveEpisode: PodcastDetailEpisode,
+    val isNowPlaying: Boolean,
+    val isQueued: Boolean,
+)
+
+internal fun PodcastDetailEpisode.withQueuedOverlay(
+    nowPlayingUuid: String?,
+    queuedByUuid: Map<String, QueuedEpisodeEntity>,
+): PodcastDetailDisplayState {
+    val isNowPlaying = nowPlayingUuid == uuid
+    val queuedMatch = queuedByUuid[uuid]?.takeIf { !isNowPlaying }
+    val isQueued = queuedMatch != null
+    val effectiveEpisode = if (queuedMatch != null) {
+        copy(
+            playedUpToMs = queuedMatch.playedUpToMs,
+            durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: durationSec,
+            playingStatus = queuedMatch.playingStatus,
+        )
+    } else {
+        this
+    }
+    return PodcastDetailDisplayState(
         effectiveEpisode = effectiveEpisode,
         isNowPlaying = isNowPlaying,
         isQueued = isQueued,
@@ -87,11 +117,108 @@ internal fun QueueEpisodeRow(
     rowGap: Dp,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
+    dragHandleContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
     val sourceLine = "$displayPosition. $podcastLabel"
 
+    Box(
+        modifier = modifier
+            .padding(
+                start = horizontalPadding,
+                end = if (dragHandleContent != null) (horizontalPadding - 4.dp).coerceAtLeast(4.dp) else horizontalPadding,
+                top = verticalPadding,
+                bottom = verticalPadding,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+            ) {
+                BasicText(
+                    text = episode.title.ifBlank { "Untitled Episode" },
+                    style = EInkTypography.rowTitle.copy(color = colors.ink),
+                    maxLines = titleMaxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BasicText(
+                        text = sourceLine,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicText(
+                            text = EInkFormatters.formatQueueEpisodeMeta(episode),
+                            style = EInkTypography.caption.copy(
+                                color = colors.inkSecondary,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                        )
+                        when (episode.downloadStatus) {
+                            DownloadStatus.DOWNLOADED -> CheckmarkGlyph(
+                                color = colors.accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            DownloadStatus.DOWNLOADING -> DownloadArrowGlyph(
+                                color = colors.inkSecondary,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            DownloadStatus.PENDING -> PendingCircleGlyph(
+                                color = colors.inkSecondary,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            DownloadStatus.FAILED -> Unit
+                        }
+                    }
+                }
+            }
+            dragHandleContent?.invoke()
+        }
+    }
+}
+
+@Composable
+internal fun PodcastDetailEpisodeRow(
+    episode: PodcastDetailEpisode,
+    nowEpochMs: Long,
+    isNowPlaying: Boolean,
+    isQueued: Boolean,
+    titleMaxLines: Int,
+    verticalPadding: Dp,
+    rowGap: Dp,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 12.dp,
+) {
+    val colors = EInkTheme.colors
+    val metaText = EInkFormatters.formatPodcastDetailEpisodeMeta(
+        episode = episode,
+        nowEpochMs = nowEpochMs,
+        isNowPlaying = isNowPlaying,
+        isQueued = isQueued,
+    )
     Box(
         modifier = modifier
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
@@ -109,50 +236,15 @@ internal fun QueueEpisodeRow(
                 maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BasicText(
-                    text = sourceLine,
-                    style = EInkTypography.caption.copy(
-                        color = colors.inkSecondary,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    BasicText(
-                        text = EInkFormatters.formatQueueEpisodeMeta(episode),
-                        style = EInkTypography.caption.copy(
-                            color = colors.inkSecondary,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                    )
-                    when (episode.downloadStatus) {
-                        DownloadStatus.DOWNLOADED -> CheckmarkGlyph(
-                            color = colors.accent,
-                            modifier = Modifier.size(11.dp),
-                        )
-                        DownloadStatus.DOWNLOADING -> DownloadArrowGlyph(
-                            color = colors.inkSecondary,
-                            modifier = Modifier.size(11.dp),
-                        )
-                        DownloadStatus.PENDING -> PendingCircleGlyph(
-                            color = colors.inkSecondary,
-                            modifier = Modifier.size(10.dp),
-                        )
-                        DownloadStatus.FAILED -> Unit
-                    }
-                }
-            }
+            BasicText(
+                text = metaText,
+                style = EInkTypography.caption.copy(
+                    color = colors.inkSecondary,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

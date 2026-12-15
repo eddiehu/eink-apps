@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.components.EInkPushNavigationHost
@@ -19,8 +20,10 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.PodcastsAnimatedShellRoute
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.QueuedEpisodeEntity
+import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.resolveAnimatedShellParent
 import com.epod.podcasts.toAnimatedShellRoute
+import com.epod.podcasts.ui.screens.PodcastPlayerSheetHost
 import com.epod.podcasts.ui.screens.QueueScreen
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.Assert.assertEquals
@@ -72,7 +75,35 @@ class PodcastsMotionNavigationTest {
             AppRoute.Settings(returnTo = AppRoute.Queue),
             resolvePodcastsPushParent(AppRoute.DevSettings(returnTo = AppRoute.Login)),
         )
+        assertEquals(
+            AppRoute.Queue,
+            resolvePodcastsPushParent(AppRoute.PodcastDetail("pod-1")),
+        )
+        assertEquals(
+            AppRoute.PodcastDetail("pod-1"),
+            resolvePodcastsPushParent(AppRoute.EpisodeDetail("ep-1", "pod-1")),
+        )
+        assertFalse(isPodcastsRootRoute(AppRoute.PodcastDetail("pod-1")))
+        assertFalse(isPodcastsRootRoute(AppRoute.EpisodeDetail("ep-1", "pod-1")))
+        assertEquals(
+            AppRoute.PodcastDetail("pod-1"),
+            sanitizePodcastsReturnRoute(AppRoute.PodcastDetail("pod-1")),
+        )
+        assertEquals(
+            AppRoute.EpisodeDetail("ep-1", "pod-1"),
+            sanitizePodcastsReturnRoute(AppRoute.EpisodeDetail("ep-1", "pod-1")),
+        )
+        assertEquals(
+            PodcastsAnimatedShellRoute.Main,
+            toAnimatedShellRoute(AppRoute.PodcastDetail("pod-1")),
+        )
+        assertEquals(
+            PodcastsAnimatedShellRoute.Main,
+            toAnimatedShellRoute(AppRoute.EpisodeDetail("ep-1", "pod-1")),
+        )
     }
+
+    private fun assertFalse(condition: Boolean) = org.junit.Assert.assertFalse(condition)
 
     @Test
     fun `signOut from Settings snaps directly to Login without mounting Queue behind Login`() {
@@ -176,5 +207,96 @@ class PodcastsMotionNavigationTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Moved to Play Next").assertDoesNotExist()
+    }
+
+    @Test
+    fun `PodcastPlayerSheetHost preserves multi-level browseStack across expand and collapse`() {
+        var browseStack by mutableStateOf<List<BrowseRoute>>(
+            listOf(
+                AppRoute.Queue,
+                AppRoute.PodcastDetail("pod-1"),
+                AppRoute.EpisodeDetail("ep-1", "pod-1"),
+            ),
+        )
+        var overlay by mutableStateOf<AppRoute?>(null)
+        val effectiveRoute = overlay ?: browseStack.last()
+
+        val ep = QueuedEpisodeEntity(
+            uuid = "ep-1",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            podcastTitle = "Show 1",
+            title = "Episode 1",
+            durationSec = 1200L,
+            downloadStatus = DownloadStatus.DOWNLOADED,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                PodcastPlayerSheetHost(
+                    route = overlay ?: browseStack.last(),
+                    playbackState = PlaybackState(
+                        episodeUuid = "ep-1",
+                        podcastUuid = "pod-1",
+                        podcastTitle = "Show 1",
+                        episodeTitle = "Episode 1",
+                        durationMs = 1_200_000L,
+                    ),
+                    nowPlayingEpisode = ep,
+                    notesState = NotesChaptersUiState(episodeUuid = "ep-1"),
+                    isLoggedIn = true,
+                    playbackSpeed = 1.0f,
+                    topBarMode = NowPlayingTopBarMode.Default,
+                    artworkBitmap = null,
+                    onExpandToNowPlaying = { overlay = AppRoute.NowPlaying },
+                    onCollapseToQueue = { overlay = null },
+                    onOpenChapters = {},
+                    onOpenDescription = {},
+                    onPreloadNotesAndChapters = {},
+                    onResetTopBarMode = {},
+                    onChapterOrTimestampClick = {},
+                    onTogglePlayPause = {},
+                    onSkipBack15s = {},
+                    onSkipForward30s = {},
+                    onPreviousChapter = {},
+                    onNextChapter = {},
+                    onSeekTo = {},
+                    onSpeedButtonClicked = {},
+                    onSpeedSelected = {},
+                    onMarkPlayedClicked = {},
+                    onConfirmMarkPlayed = {},
+                    onCancelMarkPlayed = {},
+                    nonEInkMode = true,
+                ) { _ ->
+                    EInkPushNavigationHost(
+                        currentKey = browseStack,
+                        parentKey = { s -> if (s.size > 1) s.dropLast(1) else null },
+                        isRootKey = { it.size <= 1 },
+                        onBack = { if (browseStack.size > 1) browseStack = browseStack.dropLast(1) },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { stack ->
+                        when (val top = stack.last()) {
+                            AppRoute.Queue -> BasicText("Browse Queue")
+                            is AppRoute.PodcastDetail -> BasicText("Browse Podcast ${top.podcastUuid}")
+                            is AppRoute.EpisodeDetail -> BasicText("Browse Episode ${top.episodeUuid}")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-1"), effectiveRoute)
+        composeRule.onNodeWithText("Browse Episode ep-1").assertIsDisplayed()
+
+        // Expand sheet to NowPlaying, then collapse -> lands back on EpisodeDetail
+        overlay = AppRoute.NowPlaying
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1.0×").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Now Playing").performClick()
+        composeRule.waitForIdle()
+        assertNull(overlay)
+        assertEquals(3, browseStack.size)
+        composeRule.onNodeWithText("Browse Episode ep-1").assertIsDisplayed()
     }
 }

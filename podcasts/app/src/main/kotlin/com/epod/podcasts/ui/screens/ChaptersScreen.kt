@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
@@ -175,22 +176,60 @@ private fun ChaptersContent(
             state = listState,
             modifier = modifier.fillMaxSize(),
         ) {
-            itemsIndexed(
-                items = chapters,
-                key = { idx, chapter -> "${chapter.startTimeMs}_$idx" },
-            ) { index, chapter ->
-                ChapterRow(
-                    chapter = chapter,
-                    isActive = index == activeChapterIndex,
-                    horizontalPadding = rowHorizPadDp,
-                    onClick = { onChapterClick(chapter.startTimeMs) },
-                )
-                EInkDivider(thickness = 1.dp)
-            }
+            emitChapterRows(
+                chapters = chapters,
+                activeChapterIndex = activeChapterIndex,
+                horizontalPadding = rowHorizPadDp,
+                onChapterClick = onChapterClick,
+            )
         }
         return
     }
 
+    ChaptersPagedBody(
+        chapters = chapters,
+        activeChapterIndex = activeChapterIndex,
+        currentPage = currentPage,
+        rowHorizPadDp = rowHorizPadDp,
+        onPageChange = onPageChange,
+        onSwipePastEnd = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
+        onChapterClick = onChapterClick,
+        modifier = modifier,
+    )
+}
+
+internal fun LazyListScope.emitChapterRows(
+    chapters: List<ChapterEntity>,
+    activeChapterIndex: Int,
+    horizontalPadding: Dp,
+    onChapterClick: (Long) -> Unit,
+    keyPrefix: String = "__chapter_",
+) {
+    itemsIndexed(
+        items = chapters,
+        key = { idx, chapter -> "$keyPrefix${chapter.startTimeMs}_$idx" },
+    ) { index, chapter ->
+        ChapterRow(
+            chapter = chapter,
+            isActive = index == activeChapterIndex,
+            horizontalPadding = horizontalPadding,
+            onClick = { onChapterClick(chapter.startTimeMs) },
+        )
+        EInkDivider(thickness = 1.dp)
+    }
+}
+
+@Composable
+internal fun ChaptersPagedBody(
+    chapters: List<ChapterEntity>,
+    activeChapterIndex: Int,
+    currentPage: Int,
+    rowHorizPadDp: Dp,
+    onPageChange: (Int) -> Unit,
+    onChapterClick: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    onSwipePastEnd: (() -> Unit)? = null,
+) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     val captionStyle = EInkTypography.caption
@@ -204,7 +243,7 @@ private fun ChaptersContent(
         onPageChange = onPageChange,
         contentKey = listOf(chapters, captionStyle, rowTitleStyle, rowHorizPadDp),
         swipeFlipsPages = false,
-        onSwipePastEnd = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
+        onSwipePastEnd = onSwipePastEnd,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val widthPx = with(density) { availableWidth.roundToPx() }
             val heightPx = with(density) { availableHeight.roundToPx() }
@@ -279,7 +318,7 @@ private fun ChaptersContent(
 }
 
 @Composable
-private fun ChapterRow(
+internal fun ChapterRow(
     chapter: ChapterEntity,
     isActive: Boolean,
     horizontalPadding: Dp = 16.dp,

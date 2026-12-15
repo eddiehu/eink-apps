@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
@@ -228,38 +229,97 @@ private fun DescriptionContent(
                     )
                 }
             }
-            itemsIndexed(
-                items = blocks,
-                key = { idx, _ -> idx },
-            ) { _, block ->
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = horizontalPadding)
-                        .widthIn(max = 680.dp)
-                        .fillMaxWidth(),
-                ) {
-                    ShowNotesBlockText(
-                        block = block,
-                        style = if (block.isHeading) headingStyle else bodyStyle,
-                        onTimestampClick = onTimestampClick,
-                    )
-                }
-            }
+            emitShowNotesBlocks(
+                blocks = blocks,
+                headingStyle = headingStyle,
+                bodyStyle = bodyStyle,
+                horizontalPadding = horizontalPadding,
+                onTimestampClick = onTimestampClick,
+            )
         }
         return
     }
 
+    ShowNotesPagedBody(
+        blocks = blocks,
+        podcastTitle = podcastTitle,
+        episodeTitle = episodeTitle,
+        showEpisodeHeader = hasEpisodeHeader,
+        currentPage = currentPage,
+        horizontalPadding = horizontalPadding,
+        headingStyle = headingStyle,
+        bodyStyle = bodyStyle,
+        onPageChange = onPageChange,
+        onSwipePastStart = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
+        onTimestampClick = onTimestampClick,
+        modifier = modifier,
+    )
+}
+
+internal fun LazyListScope.emitShowNotesBlocks(
+    blocks: List<ShowNotesBlock>,
+    headingStyle: TextStyle,
+    bodyStyle: TextStyle,
+    horizontalPadding: Dp,
+    onTimestampClick: (Long) -> Unit,
+    keyPrefix: String = "__show_notes_block_",
+) {
+    itemsIndexed(
+        items = blocks,
+        key = { idx, _ -> "$keyPrefix$idx" },
+    ) { _, block ->
+        Box(
+            modifier = Modifier
+                .padding(horizontal = horizontalPadding)
+                .widthIn(max = 680.dp)
+                .fillMaxWidth(),
+        ) {
+            ShowNotesBlockText(
+                block = block,
+                style = if (block.isHeading) headingStyle else bodyStyle,
+                onTimestampClick = onTimestampClick,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ShowNotesPagedBody(
+    blocks: List<ShowNotesBlock>,
+    currentPage: Int,
+    horizontalPadding: Dp,
+    onPageChange: (Int) -> Unit,
+    onTimestampClick: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    podcastTitle: String = "",
+    episodeTitle: String = "",
+    showEpisodeHeader: Boolean = false,
+    headingStyle: TextStyle = EInkTypography.heading.copy(color = EInkTheme.colors.ink),
+    bodyStyle: TextStyle = EInkTypography.body.copy(color = EInkTheme.colors.ink),
+    onSwipePastStart: (() -> Unit)? = null,
+) {
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
     val density = LocalDensity.current
     val sectionLabelStyle = EInkTypography.sectionLabel
     val episodeTitleStyle = EInkTypography.episodeTitle
+    val hasEpisodeHeader = showEpisodeHeader && (podcastTitle.isNotEmpty() || episodeTitle.isNotEmpty())
 
     EInkPagedContainer(
         currentPage = currentPage,
         onPageChange = onPageChange,
         swipeFlipsPages = false,
-        contentKey = listOf(blocks, podcastTitle, episodeTitle, sectionLabelStyle, episodeTitleStyle, headingStyle, bodyStyle, horizontalPadding),
-        onSwipePastStart = if (enableDiscreteSwipes) onSwipeToNowPlaying else null,
+        contentKey = listOf(
+            blocks,
+            podcastTitle,
+            episodeTitle,
+            hasEpisodeHeader,
+            sectionLabelStyle,
+            episodeTitleStyle,
+            headingStyle,
+            bodyStyle,
+            horizontalPadding,
+        ),
+        onSwipePastStart = onSwipePastStart,
         paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
             val innerWidthDp = (availableWidth - horizontalPadding * 2)
                 .coerceAtMost(680.dp)
@@ -405,7 +465,7 @@ internal fun buildShowNotesAnnotatedString(
     }
 
 @Composable
-private fun ShowNotesBlockText(
+internal fun ShowNotesBlockText(
     block: ShowNotesBlock,
     style: TextStyle,
     onTimestampClick: (Long) -> Unit,

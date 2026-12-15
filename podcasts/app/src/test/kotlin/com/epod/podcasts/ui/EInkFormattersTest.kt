@@ -4,8 +4,11 @@ import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
 import com.epod.podcasts.data.FeedEpisodeEntity
+import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.parsePublishedEpochMs
+import com.epod.podcasts.ui.screens.computePodcastDetailPaginationPlan
+import com.epod.podcasts.ui.screens.computePodcastsGridPageSpec
 import com.epod.podcasts.ui.screens.shouldUseExpandedMiniPlayerBar
 import java.time.Instant
 import java.time.ZoneOffset
@@ -271,5 +274,99 @@ class EInkFormattersTest {
 
         val unknownAll = FeedEpisodeEntity(uuid = "5", podcastUuid = "p")
         assertEquals("Unknown", EInkFormatters.formatFeedEpisodeMeta(unknownAll, nowMs, zoneId = zone))
+    }
+
+    @Test
+    fun `formatPodcastDetailEpisodeMeta and formatEpisodeMetaLine support active remaining time`() {
+        val nowMs = Instant.parse("2026-12-04T18:00:00Z").toEpochMilli()
+        val zone = ZoneOffset.UTC
+        val ep = PodcastDetailEpisode(
+            uuid = "pd-1",
+            podcastUuid = "pod-1",
+            podcastTitle = "Show",
+            title = "Ep",
+            enclosureUrl = "",
+            publishedIso = "2026-12-04T09:00:00Z",
+            publishedEpochMs = Instant.parse("2026-12-04T09:00:00Z").toEpochMilli(),
+            durationSec = 40 * 60L,
+            playedUpToMs = 15 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+        )
+        assertEquals("Today · 25m left", EInkFormatters.formatPodcastDetailEpisodeMeta(ep, nowMs, zoneId = zone))
+        assertEquals(
+            "Today · 25m left · Playing",
+            EInkFormatters.formatEpisodeMetaLine(
+                publishedEpochMs = ep.publishedEpochMs,
+                durationSec = ep.durationSec,
+                playedUpToMs = ep.playedUpToMs,
+                playingStatus = ep.playingStatus,
+                nowEpochMs = nowMs,
+                isNowPlaying = true,
+                isQueued = true,
+                showRemainingWhenNowPlaying = true,
+                zoneId = zone,
+            ),
+        )
+    }
+
+    @Test
+    fun `computePodcastsGridPageSpec adapts rows and cover size across 100pct and 140pct on Kompakt`() {
+        val grid3Normal = computePodcastsGridPageSpec(
+            availableWidthDp = 320f,
+            availableHeightDp = 392f,
+            columns = 3,
+            showTitles = true,
+            fontScale = 1.0f,
+        )
+        assertEquals(3, grid3Normal.columns)
+        assertEquals(3, grid3Normal.rows)
+        assertEquals(9, grid3Normal.itemsPerPage)
+        assertTrue(grid3Normal.coverSizeDp >= 70f)
+
+        val grid3Large = computePodcastsGridPageSpec(
+            availableWidthDp = 320f,
+            availableHeightDp = 392f,
+            columns = 3,
+            showTitles = true,
+            fontScale = 1.4f,
+        )
+        assertEquals(3, grid3Large.columns)
+        assertEquals(2, grid3Large.rows)
+        assertEquals(6, grid3Large.itemsPerPage)
+
+        val grid2Large = computePodcastsGridPageSpec(
+            availableWidthDp = 320f,
+            availableHeightDp = 392f,
+            columns = 2,
+            showTitles = true,
+            fontScale = 1.4f,
+        )
+        assertEquals(2, grid2Large.columns)
+        assertEquals(2, grid2Large.rows)
+        assertEquals(4, grid2Large.itemsPerPage)
+
+        val grid3NoTitles = computePodcastsGridPageSpec(
+            availableWidthDp = 320f,
+            availableHeightDp = 392f,
+            columns = 3,
+            showTitles = false,
+            fontScale = 1.4f,
+        )
+        assertEquals(3, grid3NoTitles.rows)
+        assertEquals(9, grid3NoTitles.itemsPerPage)
+    }
+
+    @Test
+    fun `computePodcastDetailPaginationPlan budgets Page 1 below header and full height on Page 2+`() {
+        val plan = computePodcastDetailPaginationPlan(
+            episodeCount = 10,
+            totalHeightPx = 600,
+            headerHeightPx = 180,
+            minCellHeightPx = 100,
+            dividerPx = 2,
+        )
+        assertEquals(4, plan.page1Rows)
+        assertEquals(5, plan.otherPageRows)
+        assertEquals(3, plan.totalPages)
     }
 }
