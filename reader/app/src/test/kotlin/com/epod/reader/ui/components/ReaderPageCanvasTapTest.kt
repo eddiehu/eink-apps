@@ -995,6 +995,24 @@ class ReaderPageCanvasTapTest {
     }
 
     @Test
+    fun footnotePillSpan_resolvesDedicatedVectorGlyphsForEditorialSymbolsOnly() {
+        assertEquals(FootnotePillSpan.SymbolGlyph.ASTERISK, FootnotePillSpan.resolveSymbolGlyph("*"))
+        assertEquals(FootnotePillSpan.SymbolGlyph.ASTERISK, FootnotePillSpan.resolveSymbolGlyph(" * "))
+        assertEquals(FootnotePillSpan.SymbolGlyph.DOUBLE_ASTERISK, FootnotePillSpan.resolveSymbolGlyph("**"))
+        assertEquals(FootnotePillSpan.SymbolGlyph.TRIPLE_ASTERISK, FootnotePillSpan.resolveSymbolGlyph("***"))
+        assertEquals(FootnotePillSpan.SymbolGlyph.DAGGER, FootnotePillSpan.resolveSymbolGlyph("†"))
+        assertEquals(FootnotePillSpan.SymbolGlyph.DOUBLE_DAGGER, FootnotePillSpan.resolveSymbolGlyph("‡"))
+        assertEquals(FootnotePillSpan.SymbolGlyph.HASH, FootnotePillSpan.resolveSymbolGlyph("#"))
+
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("1"))
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("12"))
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("a"))
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("iv"))
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("§"))
+        assertNull(FootnotePillSpan.resolveSymbolGlyph("****"))
+    }
+
+    @Test
     fun findPageImageAltAt_and_resolvePaginatedReaderLongPressImageAlt_handleSingleAndDualPaneAndModals() {
         val imageWithTitleAndAlt = PageSlice.ImageSlice(
             blockIndex = 0,
