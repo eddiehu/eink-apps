@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * Shared pure-monochrome E-Ink UI building blocks for kompakt-utilities.
@@ -130,5 +131,48 @@ final class UiKit {
     static void refreshPermissionButtons(Context ctx, TextView permWriteBtn, TextView permA11yBtn) {
         permWriteBtn.setVisibility(BrightnessHelper.canWrite(ctx) ? View.GONE : View.VISIBLE);
         permA11yBtn.setVisibility(UtilitiesAccessibilityService.isRunning() ? View.GONE : View.VISIBLE);
+    }
+
+    static TextView makeNotificationAccessButton(Context ctx) {
+        TextView btn = makeButton(ctx, 15, 9);
+        btn.setText("Grant Notification Access");
+        btn.setOnClickListener(v -> {
+            if (!startActivitySafe(ctx, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    && !startActivitySafe(ctx, new Intent(Settings.ACTION_SETTINGS))) {
+                Toast.makeText(ctx,
+                        "Open Settings -> Apps -> Notification access",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        return btn;
+    }
+
+    static void openAppNotificationSettings(Context ctx, String packageName) {
+        if (packageName == null || packageName.isEmpty()) {
+            return;
+        }
+        Intent notifIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName);
+        if (startActivitySafe(ctx, notifIntent)) {
+            return;
+        }
+        Intent detailsIntent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + packageName));
+        if (!startActivitySafe(ctx, detailsIntent)) {
+            Toast.makeText(ctx, "Could not open app settings", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static boolean startActivitySafe(Context ctx, Intent intent) {
+        try {
+            if (!(ctx instanceof Activity)) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            }
+            ctx.startActivity(intent);
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
     }
 }

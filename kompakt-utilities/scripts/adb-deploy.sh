@@ -31,5 +31,6 @@ echo "Granting WRITE_SETTINGS and enabling UtilitiesAccessibilityService..."
   fi
   settings put secure enabled_accessibility_services "$NEW"
   settings put secure accessibility_enabled 1
+  cmd notification allow_listener com.epod.utilities/com.epod.utilities.UtilitiesNotificationListener || true
   am start -n com.epod.utilities/.MainActivity
 '

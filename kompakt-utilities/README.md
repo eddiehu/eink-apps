@@ -1,11 +1,11 @@
 # Utilities (`com.epod.utilities`)
 
-Zero-dependency Mudita Kompakt companion utility providing **File Transfer** (local Wi-Fi / Direct Hotspot HTTP browser & text drop), **Quick Brightness** (long-press Back brightness bottom sheet), **Screen Sleep**, and **Wi-Fi Sleep** without root or Google Mobile Services.
+Zero-dependency Mudita Kompakt companion utility providing **File Transfer** (local Wi-Fi / Direct Hotspot HTTP browser & text drop), **Quick Brightness** (long-press Back brightness bottom sheet), **Screen Sleep**, **Wi-Fi Sleep**, and **Notification Log** without root or Google Mobile Services.
 
 ## Interface
 
 The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×533 dp`):
-- **Home Grid**: Non-scrolling 2×2 grid of square feature tiles with vector icons and `ON` / `OFF` status labels (`File Transfer`, `Quick Brightness`, `Screen Sleep`, `Wi-Fi Sleep`), plus conditional permission banners when missing.
+- **Home Screen**: Non-scrolling 2×2 grid of square feature tiles (`File Transfer`, `Quick Brightness`, `Screen Sleep`, `Wi-Fi Sleep`) plus a full-width **Notification Log** card and conditional permission banners when missing.
 - **Dedicated Config Pages**: Tapping any tile opens its focused configuration page with a `← Back` header.
 
 ## Features
@@ -17,6 +17,7 @@ The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×5
 - **Quick Brightness (Long-Press Back → Brightness Bottom Sheet)**: Can be toggled `ON` / `OFF` in **Quick Brightness** (when `OFF`, Back passes through natively without interception). When `ON`, hold the physical Back button (~350 ms) anywhere to open a 4-button **Off / Low / Medium / High** sheet (defaults `1 / 4 / 8 / 14`). Short-press Back passes through via `GLOBAL_ACTION_BACK`. Configure each preset's `1–255` hardware brightness value (`1` = frontlight completely off, `255` = max) using perceptual logarithmic sliders in **Quick Brightness** without live-applying while sliding.
 - **Screen Sleep**: Automatically activates after a configurable period of inactivity (`60s / 2m / 5m / 10m`) regardless of current brightness level (even when brightness is already at **Off**), drops the frontlight to **Off** if above **Off**, and overlays a full-screen touch shield with a centered **"Tap to dismiss"** lock popup. Tapping anywhere or pressing any key swallows that first input, dismisses Screen Sleep, and restores your prior brightness.
 - **Wi-Fi Sleep**: Automatically disables Wi-Fi after a configurable screen-off delay (`Immediate / 15s / 30s / 60s`) to prevent MediaTek `wlan0` idle wakeup storms on noisy networks, and restores Wi-Fi on screen wake while respecting manual Wi-Fi off and charging.
+- **Notification Log**: Captures posted notifications locally via `NotificationListenerService` (100-entry ring buffer persisted on-device) with a paged E-Ink viewer (`All` / `Pings` / `Active` tabs, 5 items per page), `[PING]`/`[ALERT]`/`[ONGOING]` badges, expandable channel/importance details, a shortcut to each app's notification settings, `Logging: ON/OFF` toggle, and 2-tap `Clear`.
 
 ## Build & Deploy
 
@@ -24,7 +25,7 @@ The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×5
 # Build signed APK (kompakt-utilities/build/utilities.apk)
 ./kompakt-utilities/scripts/build.sh [--version-code <N>] [--version-name <vN>]
 
-# Build, install, grant WRITE_SETTINGS, enable AccessibilityService, and launch
+# Build, install, grant WRITE_SETTINGS, enable AccessibilityService & NotificationListener, and launch
 ./kompakt-utilities/scripts/adb-deploy.sh [ip:port]
 
 # Trigger GitHub Actions Obtainium release

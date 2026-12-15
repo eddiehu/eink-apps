@@ -29,8 +29,10 @@ public class MainActivity extends Activity {
     private SquareTileLayout quickBrightnessTile;
     private SquareTileLayout screenSleepTile;
     private SquareTileLayout wifiSleepTile;
+    private TextView notifLogSubtitle;
 
     private final FileTransferService.Listener ftListener = this::refresh;
+    private final Runnable notifListener = this::refresh;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,12 +45,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         FileTransferService.addListener(ftListener);
+        UtilitiesNotificationListener.addListener(notifListener);
         refresh();
     }
 
     @Override
     protected void onPause() {
         FileTransferService.removeListener(ftListener);
+        UtilitiesNotificationListener.removeListener(notifListener);
         super.onPause();
     }
 
@@ -128,6 +132,49 @@ public class MainActivity extends Activity {
         root.addView(row2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // Row 3: Full-width Notification Log card
+        LinearLayout notifCard = new LinearLayout(this);
+        notifCard.setOrientation(LinearLayout.HORIZONTAL);
+        notifCard.setGravity(Gravity.CENTER_VERTICAL);
+        notifCard.setMinimumHeight(UiKit.dp(this, 68));
+        notifCard.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+        notifCard.setBackground(UiKit.makeBorderBox(this, 8));
+        notifCard.setOnClickListener(v ->
+                startActivity(new Intent(this, NotificationLogActivity.class)));
+
+        ImageView notifIcon = new ImageView(this);
+        notifIcon.setImageResource(R.drawable.ic_notifications);
+        notifIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int notifIconSize = UiKit.dp(this, 28);
+        LinearLayout.LayoutParams nIconLp = new LinearLayout.LayoutParams(notifIconSize, notifIconSize);
+        nIconLp.rightMargin = UiKit.dp(this, 12);
+        notifCard.addView(notifIcon, nIconLp);
+
+        LinearLayout notifTextCol = new LinearLayout(this);
+        notifTextCol.setOrientation(LinearLayout.VERTICAL);
+        TextView notifTitle = new TextView(this);
+        notifTitle.setText("Notification Log");
+        notifTitle.setTextColor(Color.BLACK);
+        notifTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        notifTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        notifTextCol.addView(notifTitle);
+
+        notifLogSubtitle = new TextView(this);
+        notifLogSubtitle.setTextColor(Color.BLACK);
+        notifLogSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams nSubLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nSubLp.topMargin = UiKit.dp(this, 2);
+        notifTextCol.addView(notifLogSubtitle, nSubLp);
+
+        notifCard.addView(notifTextCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout.LayoutParams notifLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        notifLp.topMargin = gap;
+        root.addView(notifCard, notifLp);
+
         scroll.addView(root);
         return scroll;
     }
@@ -158,6 +205,23 @@ public class MainActivity extends Activity {
         quickBrightnessTile.subtitle.setText(Prefs.isQuickBrightnessEnabled(this) ? "ON" : "OFF");
         screenSleepTile.subtitle.setText(Prefs.isBacklightTimeoutEnabled(this) ? "ON" : "OFF");
         wifiSleepTile.subtitle.setText(Prefs.isEnabled(this) ? "ON" : "OFF");
+
+        boolean logEnabled = Prefs.isNotificationLogEnabled(this);
+        if (!logEnabled) {
+            notifLogSubtitle.setText("OFF");
+        } else if (!UtilitiesNotificationListener.isAccessGranted(this)) {
+            notifLogSubtitle.setText("Grant Access");
+        } else {
+            NotificationLogStore store = UtilitiesNotificationListener.getStore(this);
+            int total = store.getTotalCount();
+            int pings = store.getAlertingCount();
+            if (pings > 0) {
+                notifLogSubtitle.setText("ON • " + total + " logged (" + pings
+                        + (pings == 1 ? " ping)" : " pings)"));
+            } else {
+                notifLogSubtitle.setText("ON • " + total + " logged");
+            }
+        }
     }
 
     private static final class SquareTileLayout extends LinearLayout {

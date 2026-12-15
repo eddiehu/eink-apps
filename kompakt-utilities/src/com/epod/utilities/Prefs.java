@@ -30,6 +30,7 @@ final class Prefs {
     private static final String KEY_FT_CUSTOM_PIN = "ft_custom_pin";
     private static final String KEY_FT_IDLE_TIMEOUT_MIN = "ft_idle_timeout_min";
     private static final String KEY_FT_LAST_TEXT_DROP = "ft_last_text_drop";
+    private static final String KEY_NOTIF_LOG_ENABLED = "notif_log_enabled";
 
     private static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
@@ -216,5 +217,13 @@ final class Prefs {
 
     static void setLastTextDrop(Context c, String text) {
         sp(c).edit().putString(KEY_FT_LAST_TEXT_DROP, text != null ? text : "").apply();
+    }
+
+    static boolean isNotificationLogEnabled(Context c) {
+        return sp(c).getBoolean(KEY_NOTIF_LOG_ENABLED, true);
+    }
+
+    static void setNotificationLogEnabled(Context c, boolean enabled) {
+        sp(c).edit().putBoolean(KEY_NOTIF_LOG_ENABLED, enabled).apply();
     }
 }

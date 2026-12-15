@@ -55,6 +55,11 @@
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
 
+        <activity
+            android:name=".NotificationLogActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+
         <service
             android:name=".WifiSleepService"
             android:exported="false" />
@@ -62,6 +67,16 @@
         <service
             android:name=".FileTransferService"
             android:exported="false" />
+
+        <service
+            android:name=".UtilitiesNotificationListener"
+            android:label="Utilities (Notification Log)"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".UtilitiesAccessibilityService"
