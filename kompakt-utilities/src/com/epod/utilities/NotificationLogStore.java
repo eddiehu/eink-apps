@@ -259,6 +259,51 @@ public final class NotificationLogStore {
         }
     }
 
+    public synchronized int mergeActive(List<Entry> activeEntries) {
+        if (activeEntries == null || activeEntries.isEmpty()) {
+            return 0;
+        }
+        int added = 0;
+        for (Entry a : activeEntries) {
+            if (a == null || containsEquivalent(a)) {
+                continue;
+            }
+            entries.add(a);
+            added++;
+        }
+        if (added > 0) {
+            entries.sort((e1, e2) -> Long.compare(e2.timestampMs, e1.timestampMs));
+            while (entries.size() > MAX_ENTRIES) {
+                entries.remove(entries.size() - 1);
+            }
+        }
+        return added;
+    }
+
+    private boolean containsEquivalent(Entry candidate) {
+        boolean hasKey = !candidate.notifKey.isEmpty();
+        for (Entry e : entries) {
+            if (hasKey) {
+                if (candidate.notifKey.equals(e.notifKey)
+                        && candidate.packageName.equals(e.packageName)
+                        && candidate.title.equals(e.title)
+                        && candidate.text.equals(e.text)
+                        && candidate.channelId.equals(e.channelId)) {
+                    return true;
+                }
+            } else {
+                if (candidate.packageName.equals(e.packageName)
+                        && candidate.title.equals(e.title)
+                        && candidate.text.equals(e.text)
+                        && candidate.channelId.equals(e.channelId)
+                        && candidate.timestampMs == e.timestampMs) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public synchronized List<Entry> getEntries(boolean alertingOnly) {
         if (!alertingOnly) {
             return new ArrayList<>(entries);

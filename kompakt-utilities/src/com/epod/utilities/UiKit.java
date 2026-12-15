@@ -20,6 +20,14 @@ import android.widget.Toast;
  * Shared pure-monochrome E-Ink UI building blocks for kompakt-utilities.
  */
 final class UiKit {
+    static final int FONT_DISPLAY = 24;
+    static final int FONT_TITLE = 22;
+    static final int FONT_HEADING = 18;
+    static final int FONT_BUTTON = 16;
+    static final int FONT_BODY = 16;
+    static final int FONT_CAPTION = 14;
+    static final int FONT_BADGE = 12;
+
     private UiKit() {}
 
     static int dp(Context ctx, int v) {
@@ -35,23 +43,36 @@ final class UiKit {
         return bg;
     }
 
-    static TextView makeButton(Context ctx, int textSp, int vPadDp) {
+    static TextView makeText(Context ctx, int fontSp, boolean bold) {
         TextView tv = new TextView(ctx);
         tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSp);
+        if (bold) {
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        return tv;
+    }
+
+    static TextView makeButton(Context ctx, int vPadDp) {
+        return makeButton(ctx, FONT_BUTTON, vPadDp);
+    }
+
+    static TextView makeButton(Context ctx, int textSp, int vPadDp) {
+        TextView tv = makeText(ctx, textSp, true);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(ctx, 10), dp(ctx, vPadDp), dp(ctx, 10), dp(ctx, vPadDp));
         tv.setBackground(makeBorderBox(ctx, 6));
         return tv;
     }
 
+    static void enableAutoSize(TextView tv, int minSp, int maxSp) {
+        tv.setMaxLines(1);
+        tv.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
+    }
+
     static TextView makeSectionHeader(Context ctx, String text) {
-        TextView tv = new TextView(ctx);
+        TextView tv = makeText(ctx, FONT_HEADING, true);
         tv.setText(text);
-        tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setPadding(0, dp(ctx, 10), 0, dp(ctx, 8));
         return tv;
     }
@@ -61,20 +82,16 @@ final class UiKit {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView backBtn = makeButton(activity, 15, 7);
+        TextView backBtn = makeButton(activity, FONT_BUTTON, 6);
         backBtn.setText("← Back");
-        backBtn.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
         backBtn.setOnClickListener(v -> activity.finish());
         LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         backLp.rightMargin = dp(activity, 12);
         topBar.addView(backBtn, backLp);
 
-        TextView title = new TextView(activity);
+        TextView title = makeText(activity, FONT_TITLE, true);
         title.setText(titleText);
-        title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
         topBar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -112,7 +129,7 @@ final class UiKit {
     }
 
     static TextView makeWriteSettingsButton(Context ctx) {
-        TextView btn = makeButton(ctx, 15, 10);
+        TextView btn = makeButton(ctx, FONT_BUTTON, 10);
         btn.setText("Grant Modify System Settings");
         btn.setOnClickListener(v -> ctx.startActivity(new Intent(
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
@@ -121,7 +138,7 @@ final class UiKit {
     }
 
     static TextView makeA11ySettingsButton(Context ctx) {
-        TextView btn = makeButton(ctx, 15, 10);
+        TextView btn = makeButton(ctx, FONT_BUTTON, 10);
         btn.setText("Enable Utilities Accessibility Service");
         btn.setOnClickListener(v -> ctx.startActivity(
                 new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -134,7 +151,7 @@ final class UiKit {
     }
 
     static TextView makeNotificationAccessButton(Context ctx) {
-        TextView btn = makeButton(ctx, 15, 9);
+        TextView btn = makeButton(ctx, FONT_BUTTON, 9);
         btn.setText("Grant Notification Access");
         btn.setOnClickListener(v -> {
             if (!startActivitySafe(ctx, new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))

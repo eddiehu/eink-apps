@@ -72,6 +72,18 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         notifyListeners();
     }
 
+    static void syncActiveIntoLog(Context ctx) {
+        if (ctx == null || !Prefs.isNotificationLogEnabled(ctx) || sInstance == null || !connected) {
+            return;
+        }
+        List<NotificationLogStore.Entry> active = getActiveSnapshot(ctx);
+        NotificationLogStore store = getStore(ctx);
+        if (store.mergeActive(active) > 0) {
+            IO_EXECUTOR.execute(store::save);
+            notifyListeners();
+        }
+    }
+
     static boolean isConnected() {
         return connected;
     }
@@ -176,6 +188,7 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         sInstance = this;
         connected = true;
         getStore(this);
+        syncActiveIntoLog(this);
         notifyListeners();
     }
 

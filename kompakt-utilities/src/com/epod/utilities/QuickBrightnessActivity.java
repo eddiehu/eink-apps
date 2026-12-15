@@ -5,9 +5,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Typeface;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -57,16 +55,12 @@ public class QuickBrightnessActivity extends Activity {
 
         root.addView(UiKit.makeTopBar(this, "Quick Brightness"));
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        statusView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
         root.addView(statusView);
 
-        TextView hintView = new TextView(this);
+        TextView hintView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Off / Low / Medium / High brightness sheet.");
-        hintView.setTextColor(Color.BLACK);
-        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         hintView.setPadding(0, 0, 0, UiKit.dp(this, 10));
         root.addView(hintView);
 
@@ -76,7 +70,7 @@ public class QuickBrightnessActivity extends Activity {
         permA11yBtn = UiKit.makeA11ySettingsButton(this);
         root.addView(permA11yBtn, UiKit.btnParams(this, 10));
 
-        quickBrightnessBtn = UiKit.makeButton(this, 16, 10);
+        quickBrightnessBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
         quickBrightnessBtn.setOnClickListener(v -> {
             Prefs.setQuickBrightnessEnabled(this, !Prefs.isQuickBrightnessEnabled(this));
             UtilitiesAccessibilityService.onSettingsChanged(this);
@@ -105,18 +99,12 @@ public class QuickBrightnessActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView label = new TextView(this);
+        TextView label = UiKit.makeText(this, UiKit.FONT_BODY, true);
         label.setText(labelText);
-        label.setTextColor(Color.BLACK);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        label.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(label, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView valueView = new TextView(this);
-        valueView.setTextColor(Color.BLACK);
-        valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        valueView.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView valueView = UiKit.makeText(this, UiKit.FONT_BODY, true);
         valueView.setGravity(Gravity.END);
         valueView.setFontFeatureSettings("tnum");
         header.addView(valueView, new LinearLayout.LayoutParams(

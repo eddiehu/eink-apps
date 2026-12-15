@@ -7,13 +7,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -258,11 +256,8 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         iconLp.rightMargin = dp(8);
         popup.addView(lockIcon, iconLp);
 
-        TextView label = new TextView(this);
+        TextView label = UiKit.makeText(this, UiKit.FONT_HEADING, true);
         label.setText("Tap to dismiss");
-        label.setTextColor(Color.BLACK);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        label.setTypeface(Typeface.DEFAULT_BOLD);
         popup.addView(label);
 
         FrameLayout.LayoutParams popupLp = new FrameLayout.LayoutParams(
@@ -414,11 +409,8 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         handleLp.bottomMargin = dp(10);
         sheet.addView(handle, handleLp);
 
-        TextView header = new TextView(this);
+        TextView header = UiKit.makeText(this, UiKit.FONT_HEADING, true);
         header.setText("Brightness");
-        header.setTextColor(Color.BLACK);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setGravity(Gravity.CENTER);
         header.setPadding(0, 0, 0, dp(14));
         sheet.addView(header);
@@ -455,12 +447,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     }
 
     private TextView makePresetButton(String label, int level, boolean selected) {
-        TextView tv = new TextView(this);
+        TextView tv = UiKit.makeText(this, UiKit.FONT_BUTTON, true);
         tv.setText(label);
-        tv.setMaxLines(1);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        tv.setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, TypedValue.COMPLEX_UNIT_SP);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        UiKit.enableAutoSize(tv, UiKit.FONT_BADGE, UiKit.FONT_BUTTON);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(4), dp(14), dp(4), dp(14));
 
@@ -502,7 +491,6 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     }
 
     private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+        return UiKit.dp(this, v);
     }
 }

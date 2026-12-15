@@ -32,6 +32,7 @@ public final class NotificationLogStoreTest {
         testEscapeEdgeCasesAndExtraColumns();
         testDedupFieldMismatchesAndExactBoundaries();
         testConcurrentRecordClearSave();
+        testMergeActiveSeedingAndDedup();
         System.out.println("ALL " + passed + " NOTIFICATION LOG STORE TESTS PASSED");
     }
 
@@ -484,6 +485,88 @@ public final class NotificationLogStoreTest {
         assertEquals(expected.size(), reloaded.getTotalCount(), "concurrent final persisted count matches memory");
         assertTrue(reloaded.getTotalCount() <= NotificationLogStore.MAX_ENTRIES, "concurrent cap respected");
         assertTrue(!new File(logFile.getPath() + ".tmp").exists(), "no leftover .tmp file after concurrent saves");
+    }
+
+    private static void testMergeActiveSeedingAndDedup() {
+        // 1. Null and empty inputs are safe no-ops
+        NotificationLogStore store = new NotificationLogStore(null);
+        assertEquals(0, store.mergeActive(null), "mergeActive(null) returns 0");
+        assertEquals(0, store.mergeActive(new ArrayList<>()), "mergeActive(empty) returns 0");
+        assertEquals(0, store.getTotalCount(), "store stays empty on null/empty merge");
+
+        // 2. Seeds active entries into empty store sorted newest-first, preserving flags
+        long base = 1_700_000_000_000L;
+        List<NotificationLogStore.Entry> seed = new ArrayList<>();
+        seed.add(null);
+        seed.add(new NotificationLogStore.Entry(
+                base + 1_000L, "com.older", "Older", "Old Title", "Old Body", "ch1", "Chan 1",
+                "k_older", 2, false, false, true, 1));
+        seed.add(new NotificationLogStore.Entry(
+                base + 5_000L, "com.newest", "Newest", "Ping!", "Msg", "ch2", "Chan 2",
+                "k_newest", 4, true, true, false, 1));
+        seed.add(new NotificationLogStore.Entry(
+                base + 3_000L, "com.mid", "Mid", "Alert", "Info", "ch3", "Chan 3",
+                "k_mid", 3, true, false, false, 1));
+
+        assertEquals(3, store.mergeActive(seed), "mergeActive inserts 3 non-null active entries");
+        assertEquals(3, store.getTotalCount(), "total count after seed");
+        List<NotificationLogStore.Entry> sorted = store.getEntries(false);
+        assertEquals("k_newest", sorted.get(0).notifKey, "newest timestamp sorted first");
+        assertTrue(sorted.get(0).alerted && sorted.get(0).audibleConfirmed && !sorted.get(0).ongoing,
+                "ping flags preserved");
+        assertEquals("k_mid", sorted.get(1).notifKey, "middle timestamp sorted second");
+        assertTrue(sorted.get(1).alerted && !sorted.get(1).audibleConfirmed, "alert flags preserved");
+        assertEquals("k_older", sorted.get(2).notifKey, "oldest timestamp sorted last");
+        assertTrue(!sorted.get(2).alerted && sorted.get(2).ongoing, "ongoing flag preserved");
+
+        // 3. Dedupes keyed entries even with newer timestamp, but adds when title or text changed
+        List<NotificationLogStore.Entry> secondPass = new ArrayList<>();
+        secondPass.add(new NotificationLogStore.Entry(
+                base + 9_000L, "com.newest", "Newest", "Ping!", "Msg", "ch2", "Chan 2",
+                "k_newest", 4, true, true, false, 1));
+        secondPass.add(new NotificationLogStore.Entry(
+                base + 10_000L, "com.newest", "Newest", "Ping! (edited)", "Msg", "ch2", "Chan 2",
+                "k_newest", 4, true, false, false, 1));
+        secondPass.add(new NotificationLogStore.Entry(
+                base + 11_000L, "com.mid", "Mid", "Alert", "Updated body", "ch3", "Chan 3",
+                "k_mid", 3, true, false, false, 1));
+        assertEquals(2, store.mergeActive(secondPass), "identical keyed entry deduped; changed title/text added");
+        assertEquals(5, store.getTotalCount(), "total count after second pass");
+
+        // 4. Empty notifKey dedupes by exact packageName/title/text/channelId/timestampMs
+        List<NotificationLogStore.Entry> noKeyList = new ArrayList<>();
+        noKeyList.add(new NotificationLogStore.Entry(
+                base + 20_000L, "com.nokey", "NoKey", "Static", "Body", "ch_nk", "NK",
+                "", 3, true, false, false, 1));
+        noKeyList.add(new NotificationLogStore.Entry(
+                base + 20_000L, "com.nokey", "NoKey", "Static", "Body", "ch_nk", "NK",
+                "", 3, true, false, false, 1));
+        noKeyList.add(new NotificationLogStore.Entry(
+                base + 21_000L, "com.nokey", "NoKey", "Static", "Body", "ch_nk", "NK",
+                "", 3, true, false, false, 1));
+        assertEquals(2, store.mergeActive(noKeyList), "empty notifKey dedupes exact match including timestampMs");
+        assertEquals(0, store.mergeActive(noKeyList), "re-merging same empty notifKey entries adds 0");
+        assertEquals(7, store.getTotalCount(), "total count after noKey merges");
+
+        // 5. Enforces MAX_ENTRIES (100) after merging, keeping newest entries
+        NotificationLogStore cappedStore = new NotificationLogStore(null);
+        for (int i = 0; i < 90; i++) {
+            cappedStore.record(new NotificationLogStore.Entry(
+                    base + i * 1_000L, "com.rec." + i, "Rec " + i, "T" + i, "B" + i,
+                    "c", "C", "kr_" + i, 3, false, false, false, 1));
+        }
+        List<NotificationLogStore.Entry> overflow = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            overflow.add(new NotificationLogStore.Entry(
+                    base + (90 + i) * 1_000L, "com.act." + i, "Act " + i, "AT" + i, "AB" + i,
+                    "c", "C", "ka_" + i, 3, true, false, false, 1));
+        }
+        assertEquals(25, cappedStore.mergeActive(overflow), "all 25 active entries added before cap trim");
+        assertEquals(NotificationLogStore.MAX_ENTRIES, cappedStore.getTotalCount(),
+                "mergeActive enforces MAX_ENTRIES (100)");
+        List<NotificationLogStore.Entry> cappedEntries = cappedStore.getEntries(false);
+        assertEquals("ka_24", cappedEntries.get(0).notifKey, "newest merged entry is first");
+        assertEquals("kr_15", cappedEntries.get(99).notifKey, "oldest retained entry is #15");
     }
 
     private static String repeatChar(char c, int count) {

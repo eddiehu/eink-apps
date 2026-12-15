@@ -4,11 +4,9 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -67,16 +65,11 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
         root.setPadding(pad, UiKit.dp(this, 16), pad, UiKit.dp(this, 16));
 
-        TextView title = new TextView(this);
+        TextView title = UiKit.makeText(this, UiKit.FONT_DISPLAY, true);
         title.setText("Utilities");
-        title.setTextColor(Color.BLACK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        statusView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         statusView.setPadding(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 12));
         root.addView(statusView);
 
@@ -152,16 +145,11 @@ public class MainActivity extends Activity {
 
         LinearLayout notifTextCol = new LinearLayout(this);
         notifTextCol.setOrientation(LinearLayout.VERTICAL);
-        TextView notifTitle = new TextView(this);
+        TextView notifTitle = UiKit.makeText(this, UiKit.FONT_HEADING, true);
         notifTitle.setText("Notification Log");
-        notifTitle.setTextColor(Color.BLACK);
-        notifTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        notifTitle.setTypeface(Typeface.DEFAULT_BOLD);
         notifTextCol.addView(notifTitle);
 
-        notifLogSubtitle = new TextView(this);
-        notifLogSubtitle.setTextColor(Color.BLACK);
-        notifLogSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        notifLogSubtitle = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         LinearLayout.LayoutParams nSubLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nSubLp.topMargin = UiKit.dp(this, 2);
@@ -233,29 +221,24 @@ public class MainActivity extends Activity {
             super(ctx);
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
-            int pad = UiKit.dp(ctx, 10);
+            int pad = UiKit.dp(ctx, 8);
             setPadding(pad, pad, pad, pad);
             setBackground(UiKit.makeBorderBox(ctx, 8));
 
             icon = new ImageView(ctx);
             icon.setImageResource(iconRes);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int iconSize = UiKit.dp(ctx, 36);
+            int iconSize = UiKit.dp(ctx, 34);
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSize, iconSize);
-            iconLp.bottomMargin = UiKit.dp(ctx, 8);
+            iconLp.bottomMargin = UiKit.dp(ctx, 6);
             addView(icon, iconLp);
 
-            title = new TextView(ctx);
+            title = UiKit.makeText(ctx, UiKit.FONT_HEADING, true);
             title.setText(titleText);
-            title.setTextColor(Color.BLACK);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
             title.setGravity(Gravity.CENTER);
             addView(title);
 
-            subtitle = new TextView(ctx);
-            subtitle.setTextColor(Color.BLACK);
-            subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            subtitle = UiKit.makeText(ctx, UiKit.FONT_CAPTION, false);
             subtitle.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -48,13 +47,11 @@ public class WifiSleepActivity extends Activity {
 
         root.addView(UiKit.makeTopBar(this, "Wi-Fi Sleep"));
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        statusView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 12));
         root.addView(statusView);
 
-        wifiToggleBtn = UiKit.makeButton(this, 16, 11);
+        wifiToggleBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 11);
         wifiToggleBtn.setOnClickListener(v -> {
             Prefs.setEnabled(this, !Prefs.isEnabled(this));
             WifiSleepService.syncState(this);
@@ -62,7 +59,7 @@ public class WifiSleepActivity extends Activity {
         });
         root.addView(wifiToggleBtn, UiKit.btnParams(this, 8));
 
-        delayBtn = UiKit.makeButton(this, 16, 11);
+        delayBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 11);
         delayBtn.setOnClickListener(v -> {
             int cur = Prefs.getDelaySec(this);
             int next = DELAYS[0];
@@ -77,16 +74,14 @@ public class WifiSleepActivity extends Activity {
         });
         root.addView(delayBtn, UiKit.btnParams(this, 8));
 
-        chargingBtn = UiKit.makeButton(this, 16, 11);
+        chargingBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 11);
         chargingBtn.setOnClickListener(v -> {
             Prefs.setKeepOnCharging(this, !Prefs.isKeepOnCharging(this));
             refresh();
         });
         root.addView(chargingBtn, UiKit.btnParams(this, 12));
 
-        lastEventView = new TextView(this);
-        lastEventView.setTextColor(Color.BLACK);
-        lastEventView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        lastEventView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         root.addView(lastEventView);
 
         scroll.addView(root);

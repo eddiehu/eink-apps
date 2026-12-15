@@ -155,38 +155,32 @@ public class FileTransferActivity extends Activity {
 
         root.addView(UiKit.makeTopBar(this, "File Transfer"));
 
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.BLACK);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        statusView.setTypeface(Typeface.DEFAULT_BOLD);
+        statusView = UiKit.makeText(this, UiKit.FONT_BODY, true);
         statusView.setPadding(0, dp(6), 0, dp(6));
         root.addView(statusView);
 
-        errorBanner = new TextView(this);
-        errorBanner.setTextColor(Color.BLACK);
-        errorBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        errorBanner.setTypeface(Typeface.DEFAULT_BOLD);
+        errorBanner = UiKit.makeText(this, UiKit.FONT_BODY, true);
         errorBanner.setPadding(dp(10), dp(8), dp(10), dp(8));
-        errorBanner.setBackground(makeBorderBox());
+        errorBanner.setBackground(UiKit.makeBorderBox(this, 6));
         errorBanner.setVisibility(View.GONE);
-        root.addView(errorBanner, btnParams(dp(10)));
+        root.addView(errorBanner, UiKit.btnParams(this, 10));
 
         // Inline permission prompts (visible only when needed)
-        permStorageBtn = makeButton(15, 9);
+        permStorageBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 9);
         permStorageBtn.setText("Grant Storage Permission");
         permStorageBtn.setOnClickListener(v -> requestStoragePermissions());
-        root.addView(permStorageBtn, btnParams(dp(8)));
+        root.addView(permStorageBtn, UiKit.btnParams(this, 8));
 
-        permLocationBtn = makeButton(15, 9);
+        permLocationBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 9);
         permLocationBtn.setText("Grant Location Permission (for Hotspot)");
         permLocationBtn.setOnClickListener(v -> requestLocationPermission());
-        root.addView(permLocationBtn, btnParams(dp(8)));
+        root.addView(permLocationBtn, UiKit.btnParams(this, 8));
 
-        permLocServicesBtn = makeButton(15, 9);
+        permLocServicesBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 9);
         permLocServicesBtn.setText("Enable Location Services (for Hotspot)");
         permLocServicesBtn.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
-        root.addView(permLocServicesBtn, btnParams(dp(10)));
+        root.addView(permLocServicesBtn, UiKit.btnParams(this, 10));
 
         // Stopped panel
         stoppedPanel = buildStoppedPanel();
@@ -206,43 +200,40 @@ public class FileTransferActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
 
-        startWifiBtn = makeButton(17, 12);
+        startWifiBtn = UiKit.makeButton(this, UiKit.FONT_HEADING, 12);
         startWifiBtn.setText("Start Local Wi-Fi");
         startWifiBtn.setOnClickListener(v -> tryStartWifi());
-        panel.addView(startWifiBtn, btnParams(dp(8)));
+        panel.addView(startWifiBtn, UiKit.btnParams(this, 8));
 
-        startHotspotBtn = makeButton(17, 12);
+        startHotspotBtn = UiKit.makeButton(this, UiKit.FONT_HEADING, 12);
         startHotspotBtn.setText("Start Direct Hotspot");
         startHotspotBtn.setOnClickListener(v -> tryStartHotspot());
-        panel.addView(startHotspotBtn, btnParams(dp(12)));
+        panel.addView(startHotspotBtn, UiKit.btnParams(this, 12));
 
-        panel.addView(makeSectionHeader("Security (PIN)"));
+        panel.addView(UiKit.makeSectionHeader(this, "Security (PIN)"));
 
-        wifiPinBtn = makeButton(16, 10);
+        wifiPinBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
         wifiPinBtn.setOnClickListener(v -> {
             String next = nextPinMode(Prefs.getWifiPinMode(this));
             Prefs.setWifiPinMode(this, next);
             refresh();
         });
-        panel.addView(wifiPinBtn, btnParams(dp(8)));
+        panel.addView(wifiPinBtn, UiKit.btnParams(this, 8));
 
-        hotspotPinBtn = makeButton(16, 10);
+        hotspotPinBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
         hotspotPinBtn.setOnClickListener(v -> {
             String next = nextPinMode(Prefs.getHotspotPinMode(this));
             Prefs.setHotspotPinMode(this, next);
             refresh();
         });
-        panel.addView(hotspotPinBtn, btnParams(dp(8)));
+        panel.addView(hotspotPinBtn, UiKit.btnParams(this, 8));
 
         customPinContainer = new LinearLayout(this);
         customPinContainer.setOrientation(LinearLayout.HORIZONTAL);
         customPinContainer.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView pinLbl = new TextView(this);
+        TextView pinLbl = UiKit.makeText(this, UiKit.FONT_BODY, true);
         pinLbl.setText("Custom PIN (4 digits):");
-        pinLbl.setTextColor(Color.BLACK);
-        pinLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        pinLbl.setTypeface(Typeface.DEFAULT_BOLD);
         LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         lblLp.rightMargin = dp(8);
@@ -253,11 +244,11 @@ public class FileTransferActivity extends Activity {
         customPinInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
         customPinInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
         customPinInput.setTextColor(Color.BLACK);
-        customPinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        customPinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, UiKit.FONT_HEADING);
         customPinInput.setTypeface(Typeface.DEFAULT_BOLD);
         customPinInput.setGravity(Gravity.CENTER);
         customPinInput.setPadding(dp(10), dp(8), dp(10), dp(8));
-        customPinInput.setBackground(makeBorderBox());
+        customPinInput.setBackground(UiKit.makeBorderBox(this, 6));
         customPinInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -268,11 +259,11 @@ public class FileTransferActivity extends Activity {
         });
         customPinContainer.addView(customPinInput, new LinearLayout.LayoutParams(
                 dp(88), ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.addView(customPinContainer, btnParams(dp(10)));
+        panel.addView(customPinContainer, UiKit.btnParams(this, 10));
 
-        panel.addView(makeSectionHeader("Auto-Stop"));
+        panel.addView(UiKit.makeSectionHeader(this, "Auto-Stop"));
 
-        idleTimeoutBtn = makeButton(16, 10);
+        idleTimeoutBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
         idleTimeoutBtn.setOnClickListener(v -> {
             int cur = Prefs.getIdleTimeoutMin(this);
             int next = IDLE_TIMEOUTS_MIN[0];
@@ -285,7 +276,7 @@ public class FileTransferActivity extends Activity {
             Prefs.setIdleTimeoutMin(this, next);
             refresh();
         });
-        panel.addView(idleTimeoutBtn, btnParams(dp(8)));
+        panel.addView(idleTimeoutBtn, UiKit.btnParams(this, 8));
 
         return panel;
     }
@@ -294,43 +285,33 @@ public class FileTransferActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
 
-        stopServerBtn = makeButton(17, 9);
-        styleToggle(stopServerBtn, true, "Stop Server", "Stop Server");
+        stopServerBtn = UiKit.makeButton(this, UiKit.FONT_HEADING, 9);
+        UiKit.styleToggle(stopServerBtn, true, "Stop Server", "Stop Server");
         stopServerBtn.setOnClickListener(v -> FileTransferService.stop(this));
-        panel.addView(stopServerBtn, btnParams(dp(8)));
+        panel.addView(stopServerBtn, UiKit.btnParams(this, 8));
 
         // Info card
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(10), dp(8), dp(10), dp(8));
-        card.setBackground(makeBorderBox());
+        card.setBackground(UiKit.makeBorderBox(this, 6));
 
-        primaryUrlView = new TextView(this);
-        primaryUrlView.setTextColor(Color.BLACK);
-        primaryUrlView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        primaryUrlView.setTypeface(Typeface.DEFAULT_BOLD);
+        primaryUrlView = UiKit.makeText(this, UiKit.FONT_HEADING, true);
         card.addView(primaryUrlView);
 
-        secondaryUrlsView = new TextView(this);
-        secondaryUrlsView.setTextColor(Color.BLACK);
-        secondaryUrlsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        secondaryUrlsView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         secondaryUrlsView.setPadding(0, dp(2), 0, 0);
         card.addView(secondaryUrlsView);
 
-        activePinView = new TextView(this);
-        activePinView.setTextColor(Color.BLACK);
-        activePinView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        activePinView.setTypeface(Typeface.DEFAULT_BOLD);
+        activePinView = UiKit.makeText(this, UiKit.FONT_BODY, true);
         activePinView.setPadding(0, dp(3), 0, 0);
         card.addView(activePinView);
 
-        hotspotCredsView = new TextView(this);
-        hotspotCredsView.setTextColor(Color.BLACK);
-        hotspotCredsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        hotspotCredsView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         hotspotCredsView.setPadding(0, dp(3), 0, 0);
         card.addView(hotspotCredsView);
 
-        panel.addView(card, btnParams(dp(8)));
+        panel.addView(card, UiKit.btnParams(this, 8));
 
         // Tab row: [1. Wi-Fi | 2. URL | Text] in Hotspot mode, [QR Code | Text Drop] in Local Wi-Fi
         tabRow = new LinearLayout(this);
@@ -363,7 +344,7 @@ public class FileTransferActivity extends Activity {
         });
         tabRow.addView(tabTextBtn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        panel.addView(tabRow, btnParams(dp(8)));
+        panel.addView(tabRow, UiKit.btnParams(this, 8));
 
         // QR Code tab content
         qrContainer = new LinearLayout(this);
@@ -376,9 +357,7 @@ public class FileTransferActivity extends Activity {
         qrLp.bottomMargin = dp(4);
         qrContainer.addView(qrCodeView, qrLp);
 
-        qrCaptionView = new TextView(this);
-        qrCaptionView.setTextColor(Color.BLACK);
-        qrCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        qrCaptionView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         qrCaptionView.setGravity(Gravity.CENTER);
         qrContainer.addView(qrCaptionView);
 
@@ -389,18 +368,16 @@ public class FileTransferActivity extends Activity {
         textDropContainer = new LinearLayout(this);
         textDropContainer.setOrientation(LinearLayout.VERTICAL);
 
-        textDropPreview = new TextView(this);
-        textDropPreview.setTextColor(Color.BLACK);
-        textDropPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        textDropPreview = UiKit.makeText(this, UiKit.FONT_BODY, false);
         textDropPreview.setMaxLines(5);
         textDropPreview.setPadding(dp(10), dp(8), dp(10), dp(8));
-        textDropPreview.setBackground(makeBorderBox());
-        textDropContainer.addView(textDropPreview, btnParams(dp(8)));
+        textDropPreview.setBackground(UiKit.makeBorderBox(this, 6));
+        textDropContainer.addView(textDropPreview, UiKit.btnParams(this, 8));
 
         LinearLayout textBtnRow = new LinearLayout(this);
         textBtnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        copyTextBtn = makeButton(15, 9);
+        copyTextBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 9);
         copyTextBtn.setText("Copy");
         copyTextBtn.setOnClickListener(v -> copyLatestTextDrop());
         LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
@@ -408,16 +385,14 @@ public class FileTransferActivity extends Activity {
         copyLp.rightMargin = dp(8);
         textBtnRow.addView(copyTextBtn, copyLp);
 
-        shareClipBtn = makeButton(15, 9);
+        shareClipBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 9);
         shareClipBtn.setText("Share Clipboard");
         shareClipBtn.setOnClickListener(v -> shareClipboardToServer());
         textBtnRow.addView(shareClipBtn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        textDropContainer.addView(textBtnRow, btnParams(dp(4)));
+        textDropContainer.addView(textBtnRow, UiKit.btnParams(this, 4));
 
-        textFeedbackView = new TextView(this);
-        textFeedbackView.setTextColor(Color.BLACK);
-        textFeedbackView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        textFeedbackView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         textFeedbackView.setVisibility(View.GONE);
         textDropContainer.addView(textFeedbackView);
 
@@ -685,9 +660,9 @@ public class FileTransferActivity extends Activity {
             hotspotCredsView.setVisibility(View.VISIBLE);
 
             tabWifiBtn.setVisibility(View.VISIBLE);
-            styleToggle(tabWifiBtn, activeTab == TAB_WIFI, "1. Wi-Fi", "1. Wi-Fi");
-            styleToggle(tabUrlBtn, activeTab == TAB_URL, "2. URL", "2. URL");
-            styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text", "Text");
+            UiKit.styleToggle(tabWifiBtn, activeTab == TAB_WIFI, "1. Wi-Fi", "1. Wi-Fi");
+            UiKit.styleToggle(tabUrlBtn, activeTab == TAB_URL, "2. URL", "2. URL");
+            UiKit.styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text", "Text");
 
             if (activeTab == TAB_WIFI) {
                 qrCodeView.setPayload(buildWifiQrPayload(ssid, pass));
@@ -699,8 +674,8 @@ public class FileTransferActivity extends Activity {
         } else {
             hotspotCredsView.setVisibility(View.GONE);
             tabWifiBtn.setVisibility(View.GONE);
-            styleToggle(tabUrlBtn, activeTab == TAB_URL, "QR Code", "QR Code");
-            styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text Drop", "Text Drop");
+            UiKit.styleToggle(tabUrlBtn, activeTab == TAB_URL, "QR Code", "QR Code");
+            UiKit.styleToggle(tabTextBtn, activeTab == TAB_TEXT, "Text Drop", "Text Drop");
 
             if (activeTab == TAB_URL) {
                 qrCodeView.setPayload(primaryUrl);
@@ -766,66 +741,14 @@ public class FileTransferActivity extends Activity {
     // ==================== Monochrome UI Helpers ====================
 
     private TextView makeTabButton() {
-        TextView tv = makeButton(14, 7);
+        TextView tv = UiKit.makeButton(this, UiKit.FONT_CAPTION, 7);
         tv.setSingleLine(true);
         tv.setPadding(dp(4), dp(7), dp(4), dp(7));
         return tv;
     }
 
-    private TextView makeSectionHeader(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(0, dp(6), 0, dp(6));
-        return tv;
-    }
-
-    private TextView makeButton(int textSp, int vPadDp) {
-        TextView tv = new TextView(this);
-        tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(10), dp(vPadDp), dp(10), dp(vPadDp));
-        tv.setBackground(makeBorderBox());
-        return tv;
-    }
-
-    private GradientDrawable makeBorderBox() {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setStroke(dp(2), Color.BLACK);
-        bg.setCornerRadius(dp(6));
-        return bg;
-    }
-
-    private LinearLayout.LayoutParams btnParams(int bottomMargin) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        lp.bottomMargin = bottomMargin;
-        return lp;
-    }
-
-    private void styleToggle(TextView tv, boolean active, String activeText, String inactiveText) {
-        GradientDrawable bg = (GradientDrawable) tv.getBackground();
-        if (active) {
-            bg.setColor(Color.BLACK);
-            tv.setTextColor(Color.WHITE);
-            tv.setText(activeText);
-        } else {
-            bg.setColor(Color.WHITE);
-            tv.setTextColor(Color.BLACK);
-            tv.setText(inactiveText);
-        }
-    }
-
     private int dp(int v) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+        return UiKit.dp(this, v);
     }
 
     /**

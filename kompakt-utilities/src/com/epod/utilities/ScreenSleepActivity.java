@@ -3,7 +3,6 @@ package com.epod.utilities;
 import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.util.TypedValue;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -45,10 +44,8 @@ public class ScreenSleepActivity extends Activity {
 
         root.addView(UiKit.makeTopBar(this, "Screen Sleep"));
 
-        TextView descView = new TextView(this);
+        TextView descView = UiKit.makeText(this, UiKit.FONT_BODY, false);
         descView.setText("Dims frontlight to Off after inactivity and shows a tap-to-dismiss touch shield.");
-        descView.setTextColor(Color.BLACK);
-        descView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         descView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 12));
         root.addView(descView);
 
@@ -58,7 +55,7 @@ public class ScreenSleepActivity extends Activity {
         permA11yBtn = UiKit.makeA11ySettingsButton(this);
         root.addView(permA11yBtn, UiKit.btnParams(this, 12));
 
-        screenSleepBtn = UiKit.makeButton(this, 16, 11);
+        screenSleepBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 11);
         screenSleepBtn.setOnClickListener(v -> {
             Prefs.setBacklightTimeoutEnabled(this, !Prefs.isBacklightTimeoutEnabled(this));
             UtilitiesAccessibilityService.onSettingsChanged(this);
@@ -66,7 +63,7 @@ public class ScreenSleepActivity extends Activity {
         });
         root.addView(screenSleepBtn, UiKit.btnParams(this, 8));
 
-        screenSleepDelayBtn = UiKit.makeButton(this, 16, 11);
+        screenSleepDelayBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 11);
         screenSleepDelayBtn.setOnClickListener(v -> {
             int cur = Prefs.getScreenSleepDelaySec(this);
             int next = SLEEP_DELAYS[0];

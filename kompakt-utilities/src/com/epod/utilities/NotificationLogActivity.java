@@ -2,11 +2,9 @@ package com.epod.utilities;
 
 import android.app.Activity;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,7 +22,7 @@ public class NotificationLogActivity extends Activity {
     private static final int TAB_ALL = 0;
     private static final int TAB_PINGS = 1;
     private static final int TAB_ACTIVE = 2;
-    private static final int PAGE_SIZE = 5;
+    private static final int PAGE_SIZE = 4;
 
     private TextView permAccessBtn;
     private TextView adbHintView;
@@ -92,10 +90,8 @@ public class NotificationLogActivity extends Activity {
         permAccessBtn = UiKit.makeNotificationAccessButton(this);
         root.addView(permAccessBtn, UiKit.btnParams(this, 6));
 
-        adbHintView = new TextView(this);
+        adbHintView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         adbHintView.setText("ADB: adb shell cmd notification allow_listener com.epod.utilities/.UtilitiesNotificationListener");
-        adbHintView.setTextColor(Color.BLACK);
-        adbHintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         adbHintView.setPadding(0, 0, 0, UiKit.dp(this, 8));
         root.addView(adbHintView);
 
@@ -106,18 +102,30 @@ public class NotificationLogActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ctrlLp.bottomMargin = UiKit.dp(this, 8);
 
-        loggingToggleBtn = UiKit.makeButton(this, 14, 7);
+        int ctrlPadX = UiKit.dp(this, 6);
+        int ctrlPadY = UiKit.dp(this, 7);
+        loggingToggleBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 7);
+        loggingToggleBtn.setPadding(ctrlPadX, ctrlPadY, ctrlPadX, ctrlPadY);
+        loggingToggleBtn.setSingleLine(true);
+        loggingToggleBtn.setEllipsize(TextUtils.TruncateAt.END);
         loggingToggleBtn.setOnClickListener(v -> {
-            Prefs.setNotificationLogEnabled(this, !Prefs.isNotificationLogEnabled(this));
+            boolean next = !Prefs.isNotificationLogEnabled(this);
+            Prefs.setNotificationLogEnabled(this, next);
+            if (next) {
+                UtilitiesNotificationListener.syncActiveIntoLog(this);
+            }
             clearArmed = false;
             render();
         });
         LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
         toggleLp.rightMargin = UiKit.dp(this, 8);
         controlRow.addView(loggingToggleBtn, toggleLp);
 
-        clearBtn = UiKit.makeButton(this, 14, 7);
+        clearBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 7);
+        clearBtn.setPadding(ctrlPadX, ctrlPadY, ctrlPadX, ctrlPadY);
+        clearBtn.setSingleLine(true);
+        clearBtn.setEllipsize(TextUtils.TruncateAt.END);
         clearBtn.setOnClickListener(v -> {
             if (!clearArmed) {
                 clearArmed = true;
@@ -131,7 +139,7 @@ public class NotificationLogActivity extends Activity {
             }
         });
         controlRow.addView(clearBtn, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f));
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(controlRow, ctrlLp);
 
         // 3-tab filter bar: All (N) | Pings (M) | Active (K)
@@ -163,8 +171,9 @@ public class NotificationLogActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         footerLp.topMargin = UiKit.dp(this, 4);
 
-        prevPageBtn = UiKit.makeButton(this, 13, 6);
+        prevPageBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 6);
         prevPageBtn.setText("< Prev");
+        prevPageBtn.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 6));
         prevPageBtn.setOnClickListener(v -> {
             if (currentPage > 0) {
                 currentPage--;
@@ -175,17 +184,15 @@ public class NotificationLogActivity extends Activity {
         pagingFooter.addView(prevPageBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        pageInfoView = new TextView(this);
-        pageInfoView.setTextColor(Color.BLACK);
-        pageInfoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        pageInfoView.setTypeface(Typeface.DEFAULT_BOLD);
+        pageInfoView = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
         pageInfoView.setGravity(Gravity.CENTER);
         pageInfoView.setFontFeatureSettings("tnum");
         pagingFooter.addView(pageInfoView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        nextPageBtn = UiKit.makeButton(this, 13, 6);
+        nextPageBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 6);
         nextPageBtn.setText("Next >");
+        nextPageBtn.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 6));
         nextPageBtn.setOnClickListener(v -> {
             currentPage++;
             clearArmed = false;
@@ -201,7 +208,7 @@ public class NotificationLogActivity extends Activity {
     }
 
     private TextView makeTabButton(int tabId, int rightMarginDp) {
-        TextView btn = UiKit.makeButton(this, 13, 7);
+        TextView btn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 7);
         btn.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 7), UiKit.dp(this, 4), UiKit.dp(this, 7));
         btn.setSingleLine(true);
         btn.setEllipsize(TextUtils.TruncateAt.END);
@@ -288,9 +295,7 @@ public class NotificationLogActivity extends Activity {
     }
 
     private View buildEmptyCard(boolean granted) {
-        TextView empty = new TextView(this);
-        empty.setTextColor(Color.BLACK);
-        empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        TextView empty = UiKit.makeText(this, UiKit.FONT_BODY, false);
         empty.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14));
         empty.setBackground(UiKit.makeBorderBox(this, 6));
         if (!granted) {
@@ -331,11 +336,8 @@ public class NotificationLogActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView appView = new TextView(this);
+        TextView appView = UiKit.makeText(this, UiKit.FONT_BODY, true);
         appView.setText(!entry.appLabel.isEmpty() ? entry.appLabel : entry.packageName);
-        appView.setTextColor(Color.BLACK);
-        appView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        appView.setTypeface(Typeface.DEFAULT_BOLD);
         appView.setSingleLine(true);
         appView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
@@ -352,21 +354,16 @@ public class NotificationLogActivity extends Activity {
             header.addView(tagView, tagLp);
         }
 
-        TextView timeView = new TextView(this);
+        TextView timeView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         timeView.setText(NotificationLogStore.formatTimestamp(entry.timestampMs, nowMs, tz));
-        timeView.setTextColor(Color.BLACK);
-        timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         timeView.setFontFeatureSettings("tnum");
         header.addView(timeView);
 
         card.addView(header);
 
         if (!entry.title.isEmpty()) {
-            TextView titleView = new TextView(this);
+            TextView titleView = UiKit.makeText(this, UiKit.FONT_BODY, true);
             titleView.setText(entry.title);
-            titleView.setTextColor(Color.BLACK);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            titleView.setTypeface(Typeface.DEFAULT_BOLD);
             if (!expanded) {
                 titleView.setSingleLine(true);
                 titleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -378,10 +375,8 @@ public class NotificationLogActivity extends Activity {
         }
 
         if (!entry.text.isEmpty()) {
-            TextView textView = new TextView(this);
+            TextView textView = UiKit.makeText(this, UiKit.FONT_BODY, false);
             textView.setText(entry.text);
-            textView.setTextColor(Color.BLACK);
-            textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             if (!expanded) {
                 textView.setMaxLines(2);
                 textView.setEllipsize(TextUtils.TruncateAt.END);
@@ -408,7 +403,7 @@ public class NotificationLogActivity extends Activity {
                     + " • " + formatAlertStatus(entry));
 
             if (!entry.packageName.isEmpty()) {
-                TextView appSettingsBtn = UiKit.makeButton(this, 13, 6);
+                TextView appSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 6);
                 appSettingsBtn.setText("App Notification Settings");
                 appSettingsBtn.setOnClickListener(v ->
                         UiKit.openAppNotificationSettings(this, entry.packageName));
@@ -423,10 +418,8 @@ public class NotificationLogActivity extends Activity {
     }
 
     private void addMetaLine(LinearLayout parent, String text) {
-        TextView tv = new TextView(this);
+        TextView tv = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
         tv.setText(text);
-        tv.setTextColor(Color.BLACK);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = UiKit.dp(this, 2);
@@ -434,10 +427,8 @@ public class NotificationLogActivity extends Activity {
     }
 
     private TextView makeTagPill(String label, boolean inverted) {
-        TextView tv = new TextView(this);
+        TextView tv = UiKit.makeText(this, UiKit.FONT_BADGE, true);
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setFontFeatureSettings("tnum");
         tv.setPadding(UiKit.dp(this, 5), UiKit.dp(this, 1), UiKit.dp(this, 5), UiKit.dp(this, 1));
 
