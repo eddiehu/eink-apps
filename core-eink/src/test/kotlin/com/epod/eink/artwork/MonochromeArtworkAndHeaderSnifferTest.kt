@@ -359,4 +359,74 @@ class MonochromeArtworkAndHeaderSnifferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `MonochromeArtworkCache custom previewSuffixTag isolates sm480 files and prunes stale legacy sm files`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = Files.createTempDirectory("artwork_cache_custom_preview_tag_test").toFile()
+        try {
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { null },
+                previewSuffixTag = "sm480",
+            )
+            assertEquals(".sm480.v2.png", cache.previewSuffixFor(colorMode = false))
+            assertEquals(".sm480.color.png", cache.previewSuffixFor(colorMode = true))
+
+            val invalidBlankCache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { null },
+                previewSuffixTag = "  ",
+            )
+            assertEquals(".sm.v2.png", invalidBlankCache.previewSuffixFor(colorMode = false))
+            val invalidSlashCache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { null },
+                previewSuffixTag = "sm/480",
+            )
+            assertEquals(".sm.color.png", invalidSlashCache.previewSuffixFor(colorMode = true))
+
+            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.v2.png"))
+            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.color.png"))
+            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.color.png"))
+            assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.color.png"))
+            assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.v2.png"))
+
+            val activeHiResColorThumb = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = true)
+            val activeHiResMonoThumb = cache.cachedFileFor("pod-keep", colorMode = false, isPreview = true)
+            val activeFullColor = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = false)
+            val legacySmColor = java.io.File(dir, "pod-keep.sm.color.png")
+            val legacySmMono = java.io.File(dir, "pod-keep.sm.v2.png")
+            val orphanHiResThumb = cache.cachedFileFor("pod-drop", colorMode = true, isPreview = true)
+
+            listOf(
+                activeHiResColorThumb,
+                activeHiResMonoThumb,
+                activeFullColor,
+                legacySmColor,
+                legacySmMono,
+                orphanHiResThumb,
+            ).forEach { file ->
+                file.parentFile?.mkdirs()
+                file.writeBytes(byteArrayOf(1, 2, 3))
+            }
+
+            cache.pruneOrphanedFiles(
+                retainMemoryKeyPredicate = { true },
+                retainStemPredicate = { stem -> stem == "pod-keep" },
+            )
+
+            assertTrue(activeHiResColorThumb.exists())
+            assertTrue(activeHiResMonoThumb.exists())
+            assertTrue(activeFullColor.exists())
+            assertFalse(legacySmColor.exists())
+            assertFalse(legacySmMono.exists())
+            assertFalse(orphanHiResThumb.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

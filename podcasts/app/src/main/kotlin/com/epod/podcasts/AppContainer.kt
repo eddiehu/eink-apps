@@ -1,6 +1,7 @@
 package com.epod.podcasts
 
 import android.content.Context
+import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.storage.EInkBootstrapAppearance
 import com.epod.eink.system.AndroidNetworkMonitor
 import com.epod.eink.system.LauncherIconManager
@@ -114,16 +115,29 @@ class AppContainer(context: Context) {
     val artworkRepository: MonochromeArtworkRepository by lazy {
         val displayMetrics = appContext.resources.displayMetrics
         val minDisplayDimPx = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels)
-        val maxArtworkDimensionPx = if (minDisplayDimPx in 1..MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX) {
+        val isKompaktDisplay = minDisplayDimPx in 1..MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX
+        val maxArtworkDimensionPx = if (isKompaktDisplay) {
             MonochromeArtworkRepository.KOMPAKT_ARTWORK_DIMENSION_PX
         } else {
             MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX
+        }
+        val thumbnailArtworkDimensionPx = if (isKompaktDisplay) {
+            MonochromeArtworkRepository.THUMBNAIL_ARTWORK_DIMENSION_PX
+        } else {
+            MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX
+        }
+        val maxMemoryBitmapBytes = if (isKompaktDisplay) {
+            MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES
+        } else {
+            MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES
         }
         MonochromeArtworkRepository(
             artworkDir = File(appContext.filesDir, "artwork"),
             api = api,
             colorModeProvider = { appPreferences.nonEInkModeFlow.value },
             maxArtworkDimensionPx = maxArtworkDimensionPx,
+            thumbnailArtworkDimensionPx = thumbnailArtworkDimensionPx,
+            maxMemoryBitmapBytes = maxMemoryBitmapBytes,
             isLoggedInProvider = { authStore.isLoggedIn },
         )
     }

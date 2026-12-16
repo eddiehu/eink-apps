@@ -21,6 +21,9 @@ class MonochromeArtworkRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val colorModeProvider: () -> Boolean = { false },
     private val maxArtworkDimensionPx: Int = MAX_ARTWORK_DIMENSION_PX,
+    private val thumbnailArtworkDimensionPx: Int = THUMBNAIL_ARTWORK_DIMENSION_PX,
+    maxMemoryBitmapBytes: Int = MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES,
+    previewSuffixTag: String = defaultPreviewSuffixTag(thumbnailArtworkDimensionPx),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val isLoggedInProvider: () -> Boolean = { true },
     private val imageTranscoder: (ByteArray) -> ByteArray? = { raw ->
@@ -47,22 +50,22 @@ class MonochromeArtworkRepository(
     private val thumbnailImageTranscoder: (ByteArray) -> ByteArray? = { raw ->
         MonochromeLuminanceConverter.transcodeToMonochromePng(
             encodedImage = raw,
-            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
-            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxWidthPx = thumbnailArtworkDimensionPx,
+            maxHeightPx = thumbnailArtworkDimensionPx,
         )
     },
     private val thumbnailColorImageTranscoder: (ByteArray) -> ByteArray? = { raw ->
         MonochromeLuminanceConverter.transcodeToColorPng(
             encodedImage = raw,
-            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
-            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxWidthPx = thumbnailArtworkDimensionPx,
+            maxHeightPx = thumbnailArtworkDimensionPx,
         )
     },
     private val thumbnailBitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
         MonochromeLuminanceConverter.decodeSampledRgb565(
             bytes = bytes,
-            maxWidthPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
-            maxHeightPx = THUMBNAIL_ARTWORK_DIMENSION_PX,
+            maxWidthPx = thumbnailArtworkDimensionPx,
+            maxHeightPx = thumbnailArtworkDimensionPx,
         )
     },
     private val metadataCompressor: (ByteArray, Boolean) -> ByteArray? = { bytes, colorMode ->
@@ -82,7 +85,7 @@ class MonochromeArtworkRepository(
     },
 ) {
     // Metadata-only encoded PNG LRU (256 KiB cap) for synchronous MediaMetadata lookup;
-    // disk files and the 4 MiB decoded RGB_565 bitmap LRU already back UI rendering.
+    // disk files and the decoded RGB_565 bitmap LRU (4 MiB Kompakt / 16 MiB hi-DPI) already back UI rendering.
     private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(
         maxBytes = METADATA_PNG_CACHE_MAX_BYTES,
     ) { bytes ->
@@ -96,6 +99,8 @@ class MonochromeArtworkRepository(
         ioDispatcher = ioDispatcher,
         colorModeProvider = colorModeProvider,
         bitmapDecoder = bitmapDecoder,
+        maxMemoryBitmapBytes = maxMemoryBitmapBytes,
+        previewSuffixTag = previewSuffixTag,
     )
 
     private fun transcodeForMode(rawBytes: ByteArray, colorMode: Boolean, isPreview: Boolean = false): ByteArray? = when {
@@ -188,7 +193,7 @@ class MonochromeArtworkRepository(
         cache.peekCachedBitmapOrNull(podcastUuid)
 
     /**
-     * Pure RAM-only `O(1)` lookup for `200px` grid/list podcast thumbnails.
+     * Pure RAM-only `O(1)` lookup for grid/list podcast thumbnails.
      */
     fun peekCachedThumbnailOrNull(podcastUuid: String): Bitmap? =
         cache.peekCachedBitmapOrNull(podcastUuid, isPreview = true)
@@ -263,10 +268,11 @@ class MonochromeArtworkRepository(
 
             val urls = buildList {
                 if (isPreview) {
-                    add(api.podcastArtworkUrl(podcastUuid, size = THUMBNAIL_ARTWORK_DIMENSION_PX))
+                    add(api.podcastArtworkUrl(podcastUuid, size = thumbnailArtworkDimensionPx))
                     if (!fallbackUrl.isNullOrBlank()) add(fallbackUrl)
-                    add(api.podcastArtworkJpegUrl(podcastUuid, size = THUMBNAIL_ARTWORK_DIMENSION_PX))
+                    add(api.podcastArtworkJpegUrl(podcastUuid, size = thumbnailArtworkDimensionPx))
                     add(api.podcastArtworkUrl(podcastUuid, size = KOMPAKT_ARTWORK_DIMENSION_PX))
+                    add(api.podcastArtworkUrl(podcastUuid, size = THUMBNAIL_ARTWORK_DIMENSION_PX))
                 } else {
                     if (maxArtworkDimensionPx > KOMPAKT_ARTWORK_DIMENSION_PX) {
                         add(api.podcastArtworkUrl(podcastUuid, size = 960))
@@ -458,6 +464,8 @@ class MonochromeArtworkRepository(
         const val MAX_ARTWORK_DIMENSION_PX = 960
         const val KOMPAKT_ARTWORK_DIMENSION_PX = 480
         const val THUMBNAIL_ARTWORK_DIMENSION_PX = 200
+        const val HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX = 480
+        const val HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 16 * 1024 * 1024
         const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
         const val MAX_CONCURRENT_THUMBNAIL_LOADS = 4
@@ -467,5 +475,12 @@ class MonochromeArtworkRepository(
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+
+        fun defaultPreviewSuffixTag(thumbnailDimensionPx: Int): String =
+            if (thumbnailDimensionPx <= THUMBNAIL_ARTWORK_DIMENSION_PX) {
+                MonochromeArtworkCache.DEFAULT_PREVIEW_SUFFIX_TAG
+            } else {
+                "${MonochromeArtworkCache.DEFAULT_PREVIEW_SUFFIX_TAG}$thumbnailDimensionPx"
+            }
     }
 }

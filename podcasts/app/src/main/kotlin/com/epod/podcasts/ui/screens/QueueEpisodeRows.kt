@@ -1,5 +1,6 @@
 package com.epod.podcasts.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -253,6 +255,9 @@ internal fun FeedEpisodeRow(
     rowGap: Dp,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 12.dp,
+    nonEInkMode: Boolean = false,
+    cachedThumbnailLookup: (String) -> Bitmap? = { null },
+    thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
 ) {
     val colors = EInkTheme.colors
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
@@ -272,25 +277,79 @@ internal fun FeedEpisodeRow(
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
-        ) {
-            BasicText(
-                text = episode.title.ifBlank { "Untitled Episode" },
-                style = EInkTypography.rowTitle.copy(color = colors.ink),
-                maxLines = titleMaxLines,
-                overflow = TextOverflow.Ellipsis,
-            )
-            SourceAndMetaRow(
-                source = podcastLabel,
-                meta = metaText,
-                style = metaStyle,
-                modifier = Modifier.fillMaxWidth(),
+        if (nonEInkMode) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PodcastCoverThumbnail(
+                    podcastUuid = episode.podcastUuid,
+                    podcastTitle = podcastLabel,
+                    fallbackUrl = episode.artworkUrl,
+                    nonEInkMode = true,
+                    cachedThumbnailLookup = cachedThumbnailLookup,
+                    thumbnailLoader = thumbnailLoader,
+                    cornerRadius = 6.dp,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("feed_episode_artwork_${episode.uuid}"),
+                )
+                FeedEpisodeTextColumn(
+                    episodeTitle = episode.title,
+                    titleMaxLines = titleMaxLines,
+                    rowGap = rowGap,
+                    podcastLabel = podcastLabel,
+                    metaText = metaText,
+                    metaStyle = metaStyle,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            FeedEpisodeTextColumn(
+                episodeTitle = episode.title,
+                titleMaxLines = titleMaxLines,
+                rowGap = rowGap,
+                podcastLabel = podcastLabel,
+                metaText = metaText,
+                metaStyle = metaStyle,
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth(),
             )
         }
+    }
+}
+
+@Composable
+private fun FeedEpisodeTextColumn(
+    episodeTitle: String,
+    titleMaxLines: Int,
+    rowGap: Dp,
+    podcastLabel: String,
+    metaText: String,
+    metaStyle: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+    ) {
+        BasicText(
+            text = episodeTitle.ifBlank { "Untitled Episode" },
+            style = EInkTypography.rowTitle.copy(color = colors.ink),
+            maxLines = titleMaxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+        SourceAndMetaRow(
+            source = podcastLabel,
+            meta = metaText,
+            style = metaStyle,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

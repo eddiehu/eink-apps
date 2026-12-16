@@ -1091,6 +1091,7 @@ class PodcastsKompaktScreenshotTest {
     fun feedScreen_nonEInkTonal() {
         val queue = sampleQueue()
         val feed = sampleFeedEpisodes()
+        val thumbs = sampleThumbnailMap()
         composeRule.setContent {
             EInkTheme(
                 nightMode = false,
@@ -1105,6 +1106,7 @@ class PodcastsKompaktScreenshotTest {
                     feedEpisodes = feed,
                     nonEInkMode = true,
                     isSyncing = false,
+                    cachedThumbnailLookup = { thumbs[it] },
                     nowPlayingPodcastTitle = queue.first().podcastTitle,
                     playbackPositionMs = 18 * 60_000L,
                     playbackDurationMs = 47 * 60_000L,

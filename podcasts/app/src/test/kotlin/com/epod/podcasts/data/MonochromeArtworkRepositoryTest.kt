@@ -570,4 +570,100 @@ class MonochromeArtworkRepositoryTest {
             assertNull(repo.peekCachedThumbnailOrNull("pod-race-clear"))
             assertFalse(repo.cachedFileFor("pod-race-clear", colorMode = false, isPreview = true).exists())
         }
+
+    @Test
+    fun `hi-DPI 480px config fetches webp 480 first, writes sm480 files, falls back to 200px, and prunes legacy sm files`() =
+        runTest {
+            assertEquals(480, MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX)
+            assertEquals(16 * 1024 * 1024, MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES)
+            assertEquals("sm", MonochromeArtworkRepository.defaultPreviewSuffixTag(200))
+            assertEquals("sm480", MonochromeArtworkRepository.defaultPreviewSuffixTag(480))
+
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var colorMode = true
+            val requestedUrls = mutableListOf<String>()
+            val hiResThumbBmp = allocateTestBitmap()
+            val fallbackThumbBmp = allocateTestBitmap()
+
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    requestedUrls.add(url)
+                    when {
+                        "pod-fallback" in url && !url.endsWith("/200/pod-fallback.webp") ->
+                            throw IOException("HTTP 404")
+                        "pod-fallback" in url -> byteArrayOf(7, 8, 9)
+                        else -> byteArrayOf(1, 2, 3)
+                    }
+                }
+            }
+
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                colorModeProvider = { colorMode },
+                maxArtworkDimensionPx = MonochromeArtworkRepository.MAX_ARTWORK_DIMENSION_PX,
+                thumbnailArtworkDimensionPx = MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX,
+                maxMemoryBitmapBytes = MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES,
+                imageTranscoder = { raw -> raw + byteArrayOf(10) },
+                colorImageTranscoder = { raw -> raw + byteArrayOf(11) },
+                bitmapDecoder = { hiResThumbBmp },
+                thumbnailImageTranscoder = { raw -> raw + byteArrayOf(20) },
+                thumbnailColorImageTranscoder = { raw -> raw + byteArrayOf(21) },
+                thumbnailBitmapDecoder = { bytes ->
+                    if (bytes.startsWith(byteArrayOf(7, 8, 9))) fallbackThumbBmp else hiResThumbBmp
+                },
+            )
+
+            // 1. Hi-DPI config requests webp/480 first, writes .sm480.color.png, and caches in RAM
+            assertSame(hiResThumbBmp, repo.getThumbnailBitmap("pod-keep"))
+            assertEquals(
+                listOf("https://static.pocketcasts.com/discover/images/webp/480/pod-keep.webp"),
+                requestedUrls,
+            )
+            assertSame(hiResThumbBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            val colorThumbFile = repo.cachedFileFor("pod-keep", colorMode = true, isPreview = true)
+            assertTrue(colorThumbFile.name.endsWith(".sm480.color.png"))
+            assertTrue(colorThumbFile.exists())
+
+            // Mono mode writes .sm480.v2.png
+            colorMode = false
+            assertSame(hiResThumbBmp, repo.getThumbnailBitmap("pod-keep"))
+            val monoThumbFile = repo.cachedFileFor("pod-keep", colorMode = false, isPreview = true)
+            assertTrue(monoThumbFile.name.endsWith(".sm480.v2.png"))
+            assertTrue(monoThumbFile.exists())
+
+            // Full-res color file is preserved alongside .sm480.*
+            colorMode = true
+            assertSame(hiResThumbBmp, repo.getArtworkBitmap("pod-keep"))
+            val fullColorFile = repo.cachedFileFor("pod-keep", colorMode = true, isPreview = false)
+            assertTrue(fullColorFile.name.endsWith(".color.png"))
+            assertTrue(fullColorFile.exists())
+
+            // 2. Fallback order when 480px URLs fail -> falls back to 200px webp
+            requestedUrls.clear()
+            assertSame(fallbackThumbBmp, repo.getThumbnailBitmap("pod-fallback"))
+            assertEquals(
+                listOf(
+                    "https://static.pocketcasts.com/discover/images/webp/480/pod-fallback.webp",
+                    "https://static.pocketcasts.com/discover/images/400/pod-fallback.jpg",
+                    "https://static.pocketcasts.com/discover/images/webp/200/pod-fallback.webp",
+                ),
+                requestedUrls,
+            )
+
+            // 3. pruneOrphanedArtwork(setOf("pod-keep")) deletes legacy .sm.* files while preserving .sm480.color.png & .color.png
+            val legacySmColor = File(tempDir, "pod-keep.sm.color.png").apply { writeBytes(byteArrayOf(5, 5)) }
+            val legacySmMono = File(tempDir, "pod-keep.sm.v2.png").apply { writeBytes(byteArrayOf(6, 6)) }
+            repo.pruneOrphanedArtwork(setOf("pod-keep"))
+
+            assertFalse(legacySmColor.exists())
+            assertFalse(legacySmMono.exists())
+            assertTrue(colorThumbFile.exists())
+            assertTrue(fullColorFile.exists())
+            assertFalse(repo.cachedFileFor("pod-fallback", colorMode = true, isPreview = true).exists())
+        }
+
+    private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
+        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 }

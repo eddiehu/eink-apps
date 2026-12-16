@@ -20,8 +20,10 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -1108,5 +1110,60 @@ class QueueScreenTest {
         composeRule.onNodeWithText("Show 1").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("pod-1", "pod-1"), clickedPodcasts)
+    }
+
+    @Test
+    fun `Feed shows podcast artwork in Non-E-Ink mode and omits cover slot in Strict E-Ink mode`() {
+        var nonEInkMode by mutableStateOf(true)
+        val feed = sampleFeed(count = 2)
+        val thumbBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.RGB_565).apply {
+            eraseColor(AndroidColor.rgb(24, 120, 130))
+        }
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = nonEInkMode,
+                    cachedThumbnailLookup = { uuid -> if (uuid == "pod-f-1") thumbBmp else null },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Non-E-Ink mode renders artwork slot for cached bitmap (pod-f-1) and monogram fallback for pod-f-2 ("FP")
+        composeRule.onNodeWithTag("feed_episode_artwork_feed-1", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("feed_episode_artwork_feed-2", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("FP", useUnmergedTree = true).assertIsDisplayed()
+        val artworkBounds = composeRule.onNodeWithTag("feed_episode_artwork_feed-1", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val nonEInkTitleBounds = composeRule.onNodeWithText("Feed Episode 1", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Feed Episode 1 title indented beside 44dp artwork (art.right=${artworkBounds.right}, title.left=${nonEInkTitleBounds.left})",
+            nonEInkTitleBounds.left >= artworkBounds.right + 8.dp && nonEInkTitleBounds.left >= 54.dp,
+        )
+
+        // Strict E-Ink mode omits artwork / monogram cover slot completely
+        nonEInkMode = false
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("feed_episode_artwork_feed-1", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("feed_episode_artwork_feed-2", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("FP", useUnmergedTree = true).fetchSemanticsNodes().size)
+        val einkTitleBounds = composeRule.onNodeWithText("Feed Episode 1", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Strict E-Ink Feed Episode 1 title flush with row padding (left=${einkTitleBounds.left})",
+            einkTitleBounds.left < nonEInkTitleBounds.left - 30.dp,
+        )
     }
 }

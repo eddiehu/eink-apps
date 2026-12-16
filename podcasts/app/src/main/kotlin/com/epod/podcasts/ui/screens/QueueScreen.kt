@@ -635,6 +635,9 @@ fun QueueScreen(
                                             verticalPadding = verticalPadding,
                                             rowGap = rowGap,
                                             horizontalPadding = rowHorizPadDp,
+                                            nonEInkMode = nonEInkMode,
+                                            cachedThumbnailLookup = cachedThumbnailLookup,
+                                            thumbnailLoader = thumbnailLoader,
                                             modifier = rowModifier,
                                         )
                                     }

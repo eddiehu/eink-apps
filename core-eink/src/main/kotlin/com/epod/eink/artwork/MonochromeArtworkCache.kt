@@ -32,9 +32,14 @@ class MonochromeArtworkCache(
     private val bitmapDecoder: (ByteArray) -> Bitmap?,
     maxMemoryBitmapBytes: Int = DEFAULT_MEMORY_BITMAP_CACHE_BYTES,
     private val maxDiskFileBytes: Int = MAX_IMAGE_DOWNLOAD_BYTES,
+    previewSuffixTag: String = DEFAULT_PREVIEW_SUFFIX_TAG,
 ) {
     private class KeyLockEntry(val mutex: Mutex = Mutex(), var refCount: Int = 0)
 
+    private val safePreviewTag: String = previewSuffixTag
+        .trim()
+        .takeIf { it.isNotEmpty() && it.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' } }
+        ?: DEFAULT_PREVIEW_SUFFIX_TAG
     private val keyLocksGuard = Any()
     private val keyLocks = HashMap<String, KeyLockEntry>()
     private val maintenanceMutex = Mutex()
@@ -77,7 +82,19 @@ class MonochromeArtworkCache(
         if (colorMode) COLOR_PNG_SUFFIX else PNG_SUFFIX
 
     fun previewSuffixFor(colorMode: Boolean = isColorMode): String =
-        if (colorMode) COLOR_PREVIEW_PNG_SUFFIX else PREVIEW_PNG_SUFFIX
+        ".$safePreviewTag${suffixFor(colorMode)}"
+
+    fun stripActiveTranscodedPngSuffix(name: String): String? {
+        val colorPreviewSuffix = previewSuffixFor(colorMode = true)
+        val monoPreviewSuffix = previewSuffixFor(colorMode = false)
+        return when {
+            name.endsWith(colorPreviewSuffix) -> name.removeSuffix(colorPreviewSuffix)
+            name.endsWith(monoPreviewSuffix) -> name.removeSuffix(monoPreviewSuffix)
+            name.endsWith(COLOR_PNG_SUFFIX) -> name.removeSuffix(COLOR_PNG_SUFFIX)
+            name.endsWith(PNG_SUFFIX) -> name.removeSuffix(PNG_SUFFIX)
+            else -> null
+        }
+    }
 
     private fun keyLockFor(cacheKey: String, isPreview: Boolean): String {
         val stem = SafeKey.toSafeFileStem(cacheKey)
@@ -308,7 +325,7 @@ class MonochromeArtworkCache(
             }
             val files = cacheDir.listFiles() ?: return@withLock
             for (file in files) {
-                val stem = stripTranscodedPngSuffix(file.name)
+                val stem = stripActiveTranscodedPngSuffix(file.name)
                 if (stem == null || !retainStemPredicate(stem)) {
                     file.delete()
                 }
@@ -349,6 +366,7 @@ class MonochromeArtworkCache(
     companion object {
         const val DEFAULT_MEMORY_BITMAP_CACHE_BYTES = 4 * 1024 * 1024
         const val MAX_IMAGE_DOWNLOAD_BYTES = 16 * 1024 * 1024
+        const val DEFAULT_PREVIEW_SUFFIX_TAG = "sm"
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
         const val PREVIEW_PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PREVIEW_SUFFIX
