@@ -57,6 +57,7 @@ import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import com.epod.podcasts.testutil.allocateTestBitmap
+import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeFeedEpisode
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -80,6 +81,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -2555,5 +2557,153 @@ class PodcastsViewModelTest {
             assertEquals("Offline Show", detailState.detail?.title)
             assertTrue(detailState.detail?.episodes?.isEmpty() == true)
             assertEquals("Unable to load podcast episodes.\nPull down to refresh.", detailState.errorMessage)
+        }
+
+    @Test
+    fun `feed backfill merges into uiState, propagates loading and error, and opens EpisodeDetail cleanly`() =
+        runTest(testDispatcher) {
+            val roomFeedEp = makeFeedEpisode(
+                uuid = "ep-room-1",
+                podcastUuid = "pod-1",
+                podcastTitle = "Show One",
+                title = "Room Episode 1",
+                publishedIso = "2026-12-04T12:00:00Z",
+                publishedEpochMs = 1_796_385_600_000L,
+                durationSec = 1800L,
+            )
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-1", "Show One", "Host One")),
+                )
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                newReleases = listOf(
+                    NewReleaseEpisodeDto(
+                        uuid = "ep-room-1",
+                        podcastUuid = "pod-1",
+                        podcastTitle = "Show One",
+                        title = "Room Episode 1",
+                        published = "2026-12-04T12:00:00Z",
+                        duration = 1800.0,
+                    ),
+                )
+            }
+            val gate = CompletableDeferred<Unit>()
+            var shouldFailFetch = true
+            api.onFetchPodcastMetadata = { podUuid, _ ->
+                gate.await()
+                if (shouldFailFetch) {
+                    throw IOException("CDN unavailable")
+                }
+                if (podUuid == "pod-1") {
+                    PodcastCacheInfoDto(
+                        uuid = "pod-1",
+                        title = "Show One",
+                        episodes = listOf(
+                            PodcastCacheEpisodeDto(
+                                uuid = "ep-cdn-1",
+                                title = "CDN Backfill Episode 1",
+                                url = "https://cdn.example.com/cdn-1.mp3",
+                                published = "2026-12-03T12:00:00Z",
+                                duration = 2100.0,
+                            ),
+                            PodcastCacheEpisodeDto(
+                                uuid = "ep-cdn-2",
+                                title = "CDN Backfill Episode 2",
+                                url = "https://cdn.example.com/cdn-2.mp3",
+                                published = "2026-12-02T12:00:00Z",
+                                duration = 1500.0,
+                            ),
+                        ),
+                    )
+                } else {
+                    null
+                }
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+                feedBackfillPageSize = 1,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            drainTasks()
+
+            // Empty feed cannot load more even though backfill hasMore == true initially
+            assertTrue(vm.uiState.value.feedEpisodes.isEmpty())
+            assertFalse(vm.uiState.value.canLoadMoreFeed)
+            assertFalse(vm.uiState.value.isFeedLoadingMore)
+            assertNull(vm.uiState.value.feedBackfillError)
+
+            // Populate Room feed -> canLoadMoreFeed becomes true
+            localStore.replaceFeed(listOf(roomFeedEp))
+            drainTasks()
+            assertEquals(listOf("ep-room-1"), vm.uiState.value.feedEpisodes.map { it.uuid })
+            assertTrue(vm.uiState.value.canLoadMoreFeed)
+
+            // Trigger loadMoreFeedEpisodes while CDN gate is suspended -> isFeedLoadingMore == true
+            vm.loadMoreFeedEpisodes()
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.isFeedLoadingMore)
+
+            // Release gate with failure -> errorMessage propagates, isFeedLoadingMore resets
+            gate.complete(Unit)
+            drainTasks()
+            assertFalse(vm.uiState.value.isFeedLoadingMore)
+            assertNotNull(vm.uiState.value.feedBackfillError)
+            assertEquals(listOf("ep-room-1"), vm.uiState.value.feedEpisodes.map { it.uuid })
+
+            // Non-retry loadMore while errored is ignored; retry = true recovers and reveals page 1
+            vm.loadMoreFeedEpisodes(retry = false)
+            drainTasks()
+            assertNotNull(vm.uiState.value.feedBackfillError)
+
+            shouldFailFetch = false
+            vm.loadMoreFeedEpisodes(retry = true)
+            drainTasks()
+            assertNull(vm.uiState.value.feedBackfillError)
+            assertFalse(vm.uiState.value.isFeedLoadingMore)
+            assertTrue(vm.uiState.value.canLoadMoreFeed)
+            assertEquals(listOf("ep-room-1", "ep-cdn-1"), vm.uiState.value.feedEpisodes.map { it.uuid })
+
+            // Tapping the CDN-backfilled episode opens EpisodeDetailUiState cleanly
+            val backfilledEp = vm.uiState.value.feedEpisodes.first { it.uuid == "ep-cdn-1" }
+            vm.onFeedEpisodeClicked(backfilledEp)
+            drainTasks()
+            val detail = vm.uiState.value.episodeDetailState
+            assertEquals("ep-cdn-1", detail.episodeUuid)
+            assertEquals("pod-1", detail.podcastUuid)
+            assertEquals("CDN Backfill Episode 1", detail.episodeTitle)
+            assertEquals("Show One", detail.podcastTitle)
+            assertEquals(2100L, detail.durationSec)
+
+            // Marking backfilled episode played updates EpisodeDetailUiState from merged feed/backfill state
+            vm.onMarkCandidatePlayed(detail.toQueueCandidate())
+            drainTasks()
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, vm.uiState.value.episodeDetailState.playingStatus)
+
+            // Load final backfill page -> canLoadMoreFeed becomes false once pool is exhausted
+            vm.loadMoreFeedEpisodes(retry = false)
+            drainTasks()
+            assertFalse(vm.uiState.value.canLoadMoreFeed)
+            assertEquals(listOf("ep-room-1", "ep-cdn-1", "ep-cdn-2"), vm.uiState.value.feedEpisodes.map { it.uuid })
         }
 }

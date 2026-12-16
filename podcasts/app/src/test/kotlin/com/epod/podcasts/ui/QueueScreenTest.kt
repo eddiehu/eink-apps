@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -719,14 +720,15 @@ class QueueScreenTest {
 
         assertEquals(0, composeRule.onAllNodesWithContentDescription("Expand Now Playing").fetchSemanticsNodes().size)
 
-        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
+        val feedTabMatcher = isTabRole and hasText("Feed")
+        val feedBounds = composeRule.onNode(feedTabMatcher).getUnclippedBoundsInRoot()
         val upNextBounds = composeRule.onNodeWithText("Up Next").getUnclippedBoundsInRoot()
         assertTrue(
             "Expected centered floating pill at 640dp without Now Playing, feed.left=${feedBounds.left}, upNext.right=${upNextBounds.right}",
             feedBounds.left > 140.dp && upNextBounds.right < 500.dp,
         )
 
-        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
+        composeRule.onNode(feedTabMatcher).assertIsSelected()
         composeRule.onNodeWithText("Up Next").assert(isTabRole).performClick()
         composeRule.waitForIdle()
         assertEquals(PodcastsHomeTab.UP_NEXT, selectedTab)
@@ -1165,5 +1167,250 @@ class QueueScreenTest {
             "Expected Strict E-Ink Feed Episode 1 title flush with row padding (left=${einkTitleBounds.left})",
             einkTitleBounds.left < nonEInkTitleBounds.left - 30.dp,
         )
+    }
+
+    @Test
+    fun `feed header renders Feed without count in both Strict E-Ink and Non-E-Ink modes`() {
+        var nonEInkMode by mutableStateOf(false)
+        val feed = sampleFeed(count = 4)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = nonEInkMode,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // In Strict E-Ink mode: header says "Feed" (tab label is also "Feed", so 2 nodes) and never "Feed (4)"
+        assertEquals(0, composeRule.onAllNodesWithText("Feed (4)").fetchSemanticsNodes().size)
+        assertEquals(2, composeRule.onAllNodesWithText("Feed").fetchSemanticsNodes().size)
+
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithText("Feed (4)").fetchSemanticsNodes().size)
+        assertEquals(2, composeRule.onAllNodesWithText("Feed").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `strict E-Ink multi-page Feed shows Page N pill, flips pages, and tapping Page 2 jumps to Page 1`() {
+        val feed = sampleFeed(count = 8)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    nonEInkMode = false,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Page 1").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("1 / 2").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithText("Feed Episode 2").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Page 2").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Page 2, tap to return to page 1").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Page 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Feed Episode 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun `strict E-Ink Feed does not load more on mount and triggers onLoadMoreFeed when flipping near end`() {
+        val feed = sampleFeed(count = 16)
+        var loadMoreCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    canLoadMoreFeed = true,
+                    nonEInkMode = false,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onLoadMoreFeed = { loadMoreCalls++ },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Must not auto-load on initial mount at Page 1
+        assertEquals(0, loadMoreCalls)
+        composeRule.onNodeWithText("Page 1").assertIsDisplayed()
+
+        // Flip forward toward the last 2 pages -> triggers onLoadMoreFeed
+        composeRule.onNodeWithText("Feed Episode 2").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Page 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Feed Episode 7").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Page 3").assertIsDisplayed()
+
+        assertTrue("Expected onLoadMoreFeed to fire when flipping forward near end", loadMoreCalls >= 1)
+    }
+
+    @Test
+    fun `nonEInk Feed displays loading footer and error Retry button calling onRetryLoadMoreFeed`() {
+        val feed = sampleFeed(count = 2)
+        var isLoadingMore by mutableStateOf(true)
+        var errorMessage by mutableStateOf<String?>(null)
+        var retryCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    isFeedLoadingMore = isLoadingMore,
+                    canLoadMoreFeed = true,
+                    feedBackfillError = errorMessage,
+                    nonEInkMode = true,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onRetryLoadMoreFeed = { retryCalls++ },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Loading older episodes…").assertIsDisplayed()
+
+        isLoadingMore = false
+        errorMessage = "Couldn't load older episodes."
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Loading older episodes…").assertDoesNotExist()
+        composeRule.onNodeWithText("Couldn't load older episodes.").assertIsDisplayed()
+        composeRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, retryCalls)
+    }
+
+    @Test
+    fun `strict E-Ink 1-page Feed triggers onLoadMoreFeed when swiping past end`() {
+        val feed = sampleFeed(count = 2)
+        var loadMoreCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    canLoadMoreFeed = true,
+                    nonEInkMode = false,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onLoadMoreFeed = { loadMoreCalls++ },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, loadMoreCalls)
+        // 1-page feed has no "Page N" pill
+        assertEquals(0, composeRule.onAllNodesWithText("Page 1").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithText("Feed Episode 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        assertEquals(1, loadMoreCalls)
+    }
+
+    @Test
+    fun `strict E-Ink Feed with feedBackfillError shows toast and swiping past end triggers onRetryLoadMoreFeed`() {
+        val feed = sampleFeed(count = 2)
+        var isLoadingMore by mutableStateOf(false)
+        var errorMessage by mutableStateOf<String?>(null)
+        var loadMoreCalls = 0
+        var retryCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.FEED,
+                    feedEpisodes = feed,
+                    isFeedLoadingMore = isLoadingMore,
+                    canLoadMoreFeed = true,
+                    feedBackfillError = errorMessage,
+                    nonEInkMode = false,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onLoadMoreFeed = { loadMoreCalls++ },
+                    onRetryLoadMoreFeed = { retryCalls++ },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        errorMessage = "Couldn't load older episodes."
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Couldn't load older episodes.").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Feed Episode 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        assertEquals(1, retryCalls)
+        assertEquals(0, loadMoreCalls)
+
+        // While loading, swiping past end is ignored
+        isLoadingMore = true
+        errorMessage = null
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Feed Episode 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        assertEquals(1, retryCalls)
+        assertEquals(0, loadMoreCalls)
     }
 }

@@ -68,6 +68,8 @@ class SyncCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val localMutationMutex: Mutex = Mutex(),
+    private val feedBackfillMaxPoolEpisodes: Int = FEED_BACKFILL_MAX_POOL_EPISODES,
+    private val feedBackfillPageSize: Int = FEED_BACKFILL_PAGE_SIZE,
 ) {
     private val syncMutex = Mutex()
 
@@ -199,6 +201,25 @@ class SyncCoordinator(
         clearReplayGrace = { uuid -> recentlyReplayedAtMs.remove(uuid) },
         currentSessionEpoch = { sessionEpoch.get() },
     )
+
+    private val feedBackfillHelper = FeedBackfillHelper(
+        api = api,
+        authStore = authStore,
+        localStore = localStore,
+        networkMonitor = networkMonitor,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        currentSubscribedPodcasts = { subscribedPodcastsFlow.value },
+        syncSubscribedPodcastsIfEmpty = { refreshSubscribedPodcasts(force = false) },
+        currentSessionEpoch = { sessionEpoch.get() },
+        isSessionValid = ::isSessionValidForMutation,
+        activeRecentlyCompleted = ::activeRecentlyCompleted,
+        clockMs = clockMs,
+        maxPoolEpisodes = feedBackfillMaxPoolEpisodes,
+        pageSize = feedBackfillPageSize,
+    )
+
+    val feedBackfillStateFlow: StateFlow<FeedBackfillState> = feedBackfillHelper.stateFlow
 
     val queueFlow: StateFlow<List<QueuedEpisodeEntity>> = localStore.observeQueue()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -348,6 +369,7 @@ class SyncCoordinator(
         return hadActiveSession ||
             lastActiveUserUuid != null ||
             appPreferences.getSessionOwnerUserUuid() != null ||
+            feedBackfillHelper.stateFlow.value != FeedBackfillState() ||
             hasPersistedUserDataLocked()
     }
 
@@ -437,6 +459,7 @@ class SyncCoordinator(
         }
         upNextReconciler.resetCaches()
         feedSyncHelper.resetCaches()
+        feedBackfillHelper.reset()
         recentlyReplayedAtMs.clear()
         recentlyCompletedAtMs.clear()
         lastPrefetchedArtworkPodcastUuids.clear()
@@ -685,6 +708,14 @@ class SyncCoordinator(
             activeTriggerJob = job
             return job
         }
+    }
+
+    fun loadMoreFeedEpisodes(retry: Boolean = false) {
+        feedBackfillHelper.loadMore(retry = retry)
+    }
+
+    fun resetFeedBackfill() {
+        feedBackfillHelper.reset()
     }
 
     fun refreshFeedIfStaleAsync(): Job {
@@ -978,11 +1009,23 @@ class SyncCoordinator(
                 }
             }
             if (clampedStartPosMs != null || isCompleted) {
+                val patchedPosMs = if (clampedStartPosMs != null) clampedStartPosMs else 0L
+                val patchedStatus = if (clampedStartPosMs != null) {
+                    target.playingStatus
+                } else {
+                    EpisodePlayingStatus.NOT_PLAYED.code
+                }
                 patchCachedPodcastDetailEpisode(
                     podcastUuid = target.podcastUuid,
                     episodeUuid = target.uuid,
-                    playedUpToMs = if (clampedStartPosMs != null) clampedStartPosMs else 0L,
-                    playingStatus = if (clampedStartPosMs != null) target.playingStatus else EpisodePlayingStatus.NOT_PLAYED.code,
+                    playedUpToMs = patchedPosMs,
+                    playingStatus = patchedStatus,
+                    durationSec = target.durationSec,
+                )
+                feedBackfillHelper.patchEpisodePlaybackState(
+                    episodeUuid = target.uuid,
+                    playedUpToMs = patchedPosMs,
+                    playingStatus = patchedStatus,
                     durationSec = target.durationSec,
                 )
                 _detailMutationVersionFlow.value += 1L
@@ -1286,6 +1329,12 @@ class SyncCoordinator(
             playingStatus = EpisodePlayingStatus.COMPLETED.code,
             durationSec = effectiveDurationSec,
         )
+        feedBackfillHelper.patchEpisodePlaybackState(
+            episodeUuid = queuedMatch.uuid,
+            playedUpToMs = effectiveDurationSec * 1000L,
+            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            durationSec = effectiveDurationSec,
+        )
         _detailMutationVersionFlow.value += 1L
         localMutationVersion++
         return QueuedMarkPlayedOutcome(
@@ -1382,6 +1431,12 @@ class SyncCoordinator(
                     playingStatus = EpisodePlayingStatus.COMPLETED.code,
                     durationSec = effectiveDurationSec,
                 )
+                feedBackfillHelper.patchEpisodePlaybackState(
+                    episodeUuid = candidate.uuid,
+                    playedUpToMs = effectiveDurationSec * 1000L,
+                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                    durationSec = effectiveDurationSec,
+                )
                 _detailMutationVersionFlow.value += 1L
                 localMutationVersion++
                 QueuedMarkPlayedOutcome(
@@ -1464,6 +1519,12 @@ class SyncCoordinator(
             }
             patchCachedPodcastDetailEpisode(
                 podcastUuid = candidate.podcastUuid,
+                episodeUuid = candidate.uuid,
+                playedUpToMs = 0L,
+                playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                durationSec = durationSec,
+            )
+            feedBackfillHelper.patchEpisodePlaybackState(
                 episodeUuid = candidate.uuid,
                 playedUpToMs = 0L,
                 playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
@@ -1970,6 +2031,14 @@ class SyncCoordinator(
                 durationMs = durationMs,
                 modifiedAtMs = now,
             )
+            if (clampedPosMs > 0L) {
+                feedBackfillHelper.patchEpisodePlaybackState(
+                    episodeUuid = uuid,
+                    playedUpToMs = clampedPosMs,
+                    playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    durationSec = if (durationMs > 0L) durationMs / 1000L else 0L,
+                )
+            }
         }
 
         if (flushRemote) {
@@ -2046,6 +2115,9 @@ class SyncCoordinator(
                     if (canSkipEpisodeReconcile) {
                         clearAwaitingResumeReconcileIfMatches(resumeReconcileUuidAtStart)
                         if (includeFeed) {
+                            if (forceFeed) {
+                                feedBackfillHelper.reset()
+                            }
                             feedSyncHelper.syncFeedIfNeeded(
                                 syncStartedMs = syncStartedMs,
                                 force = forceFeed,
@@ -2092,6 +2164,9 @@ class SyncCoordinator(
                     }
 
                     if (includeFeed) {
+                        if (forceFeed) {
+                            feedBackfillHelper.reset()
+                        }
                         feedSyncHelper.syncFeedIfNeeded(
                             syncStartedMs = syncStartedMs,
                             force = forceFeed,
@@ -2314,5 +2389,14 @@ class SyncCoordinator(
         internal const val SUBSCRIBED_PODCASTS_TTL_MS = 5 * 60_000L
         internal const val MAX_PODCAST_DETAIL_LRU_ENTRIES = 4
         internal const val MAX_FEED_EPISODES = 500
+        const val FEED_BACKFILL_MAX_POOL_EPISODES = 5_000
+        const val FEED_BACKFILL_PAGE_SIZE = 50
+        const val FEED_BACKFILL_CONCURRENCY = 6
+
+        fun mergeFeedWithBackfill(
+            roomFeed: List<FeedEpisodeEntity>,
+            backfillEpisodes: List<FeedEpisodeEntity>,
+        ): List<FeedEpisodeEntity> =
+            com.epod.podcasts.data.mergeFeedWithBackfill(roomFeed, backfillEpisodes)
     }
 }

@@ -20,7 +20,7 @@ Podcasts | Feed | Up Next (QueueScreen)
 Chapters (left) ↔ Now Playing (center) ↔ Description (right)
 ```
 
-- **Podcasts | Feed | Up Next (`EInkBottomTabBar`)**: Switch between followed shows (`Podcasts`, with top-bar sliders opening `PodcastsSortAndViewSheet` for `SORT BY`, `LAYOUT`, and `SHOW TITLES`), recent releases (`Feed`), and `Up Next` (`queue.drop(1)`). Strict E-Ink mode uses uniform fixed-height paged grids/lists with horizontal page flips and a `[x / y]` jump-to-page-1 pill; **Non E-Ink Mode** uses continuous scrollable grids/lists with pull-to-refresh and scroll-collapsing top bars. A pinned `PinnedNowPlayingBar` sits above the tab bar on `QueueScreen` and at the bottom of `PodcastDetail` (and drags 1:1 into `PodcastPlayerSheet` in **Non E-Ink Mode** across `Queue`, `PodcastDetail`, and `EpisodeDetail`).
+- **Podcasts | Feed | Up Next (`EInkBottomTabBar`)**: Switch between followed shows (`Podcasts`, with top-bar sliders opening `PodcastsSortAndViewSheet` for `SORT BY`, `LAYOUT`, and `SHOW TITLES`), recent releases (`Feed`, backed by `/user/new_releases` plus infinite in-memory CDN backfill as you scroll or page past the end), and `Up Next` (`queue.drop(1)`). Strict E-Ink mode uses uniform fixed-height paged grids/lists with horizontal page flips and a jump-to-page-1 pill (`[x / y]` on `Podcasts`/`Up Next`, `[Page N]` on `Feed`); **Non E-Ink Mode** uses continuous scrollable grids/lists with pull-to-refresh, scroll-collapsing top bars, and a `Feed` loading/retry footer. A pinned `PinnedNowPlayingBar` sits above the tab bar on `QueueScreen` and at the bottom of `PodcastDetail` (and drags 1:1 into `PodcastPlayerSheet` in **Non E-Ink Mode** across `Queue`, `PodcastDetail`, and `EpisodeDetail`).
 - **Tap, Long-Press & Reorder Gestures**:
   - **Tap** on any episode in `Up Next`, `Feed`, or `PodcastDetail` opens `EpisodeDetailScreen`.
   - **Strict E-Ink Long-Press**: Opens `EInkInlineActionRow`. `Feed` & `PodcastDetail` show a `3×1` strip (`Play Now` | `Play Next` | `Play Last`). `Up Next` shows `[▲/▼]` (`40.dp` left gutter: tap moves ±1 and follows across pages while keeping the strip open; long-press `▲`/`▼` moves to `Play Next`/`Play Last` and dismisses with a toast) | `Play Now` | `Remove` | `[✕]`.
@@ -38,9 +38,9 @@ podcasts/
 │       ├── api/               # PocketCastsApiClient, AuthStore, AuthInterceptorAndAuthenticator,
 │       │                      # PocketCastsModels, PodcastsTransportGuardInterceptor
 │       ├── data/              # PodcastsDatabase, PodcastsEntities, PodcastLocalStore, SyncCoordinator,
-│       │                      # UpNextReconciler, PodcastFeedSyncHelper, EpisodeDownloadManager,
-│       │                      # ChapterExtractor, BinaryMediaChapterParser, ChapterTextDecoding,
-│       │                      # ShowNotesParser, MonochromeArtworkRepository, AppPreferences
+│       │                      # UpNextReconciler, PodcastFeedSyncHelper, FeedBackfillHelper,
+│       │                      # EpisodeDownloadManager, ChapterExtractor, BinaryMediaChapterParser,
+│       │                      # ChapterTextDecoding, ShowNotesParser, MonochromeArtworkRepository, AppPreferences
 │       ├── playback/          # PlaybackService, PlayerController (AudioPlayerController),
 │       │                      # PodcastAudioFocusManager, OkHttpStreamDataSource, BatteryOptimizationHelper
 │       └── ui/                # PodcastsViewModel,

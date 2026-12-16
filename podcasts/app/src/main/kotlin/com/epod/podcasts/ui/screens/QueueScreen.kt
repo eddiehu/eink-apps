@@ -33,6 +33,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -111,6 +112,9 @@ fun QueueScreen(
     selectedTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
     feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
     isFeedLoading: Boolean = false,
+    isFeedLoadingMore: Boolean = false,
+    canLoadMoreFeed: Boolean = false,
+    feedBackfillError: String? = null,
     subscribedPodcasts: List<SubscribedPodcastEntity> = emptyList(),
     isPodcastsSyncing: Boolean = false,
     podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
@@ -135,6 +139,8 @@ fun QueueScreen(
     onSetPodcastsShowTitles: (Boolean) -> Unit = {},
     onEpisodeClicked: (QueuedEpisodeEntity) -> Unit,
     onFeedEpisodeClicked: (FeedEpisodeEntity) -> Unit = {},
+    onLoadMoreFeed: () -> Unit = {},
+    onRetryLoadMoreFeed: () -> Unit = {},
     onPlayQueueEpisodeNow: (QueuedEpisodeEntity) -> Unit = {},
     onPlayFeedEpisodeNow: (FeedEpisodeEntity) -> Unit = {},
     onPlayFeedNext: (FeedEpisodeEntity) -> Unit = {},
@@ -217,6 +223,11 @@ fun QueueScreen(
         if (feedEpisodes.isEmpty()) {
             feedTotalPages = 1
             feedPage = 0
+        }
+    }
+    LaunchedEffect(nonEInkMode, selectedTab, feedBackfillError) {
+        if (!nonEInkMode && selectedTab == PodcastsHomeTab.FEED && !feedBackfillError.isNullOrBlank()) {
+            toastState.show(feedBackfillError)
         }
     }
 
@@ -462,7 +473,7 @@ fun QueueScreen(
                     topBar = {
                         val headerText = when (selectedTab) {
                             PodcastsHomeTab.PODCASTS -> "Podcasts (${subscribedPodcasts.size})"
-                            PodcastsHomeTab.FEED -> "Feed (${feedEpisodes.size})"
+                            PodcastsHomeTab.FEED -> "Feed"
                             PodcastsHomeTab.UP_NEXT -> "Up Next (${upNextEpisodes.size})"
                         }
                         EInkTopBar(
@@ -494,8 +505,27 @@ fun QueueScreen(
                                     }
                                 }
                                 if (!nonEInkMode && activeListNotEmpty && activeTotalPages > 1) {
+                                    val isFeedTab = selectedTab == PodcastsHomeTab.FEED
+                                    val pageText = if (isFeedTab) {
+                                        "Page ${activeSafePage + 1}"
+                                    } else {
+                                        "${activeSafePage + 1} / $activeTotalPages"
+                                    }
+                                    val pageContentDesc = if (isFeedTab) {
+                                        if (activeSafePage > 0) {
+                                            "Page ${activeSafePage + 1}, tap to return to page 1"
+                                        } else {
+                                            "Page 1"
+                                        }
+                                    } else {
+                                        if (activeSafePage > 0) {
+                                            "Page ${activeSafePage + 1} of $activeTotalPages, tap to return to page 1"
+                                        } else {
+                                            "Page 1 of $activeTotalPages"
+                                        }
+                                    }
                                     EInkButton(
-                                        text = "${activeSafePage + 1} / $activeTotalPages",
+                                        text = pageText,
                                         onClick = {
                                             inlineActionState.dismiss()
                                             when (selectedTab) {
@@ -506,11 +536,7 @@ fun QueueScreen(
                                         },
                                         minHeight = 32.dp,
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        contentDescription = if (activeSafePage > 0) {
-                                            "Page ${activeSafePage + 1} of $activeTotalPages, tap to return to page 1"
-                                        } else {
-                                            "Page 1 of $activeTotalPages"
-                                        },
+                                        contentDescription = pageContentDesc,
                                         textStyle = EInkTypography.caption.copy(
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum",
@@ -585,6 +611,71 @@ fun QueueScreen(
                                     }
                                     CenteredBodyMessage(emptyText)
                                 } else {
+                                    val feedFooterContent: (@Composable () -> Unit)? = when {
+                                        isFeedLoadingMore -> {
+                                            {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    BasicText(
+                                                        text = "Loading older episodes…",
+                                                        style = EInkTypography.caption.copy(
+                                                            color = colors.inkSecondary,
+                                                            textAlign = TextAlign.Center,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        feedBackfillError != null -> {
+                                            {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = rowHorizPadDp, vertical = 12.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    BasicText(
+                                                        text = feedBackfillError,
+                                                        style = EInkTypography.caption.copy(
+                                                            color = colors.inkSecondary,
+                                                            textAlign = TextAlign.Center,
+                                                        ),
+                                                    )
+                                                    EInkButton(
+                                                        text = "Retry",
+                                                        onClick = onRetryLoadMoreFeed,
+                                                        minHeight = 32.dp,
+                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> null
+                                    }
+                                    val feedOnSwipePastEnd: (() -> Unit)? = if (!nonEInkMode && !isFeedLoadingMore) {
+                                        when {
+                                            feedBackfillError != null -> {
+                                                {
+                                                    inlineActionState.dismiss()
+                                                    onRetryLoadMoreFeed()
+                                                }
+                                            }
+                                            canLoadMoreFeed -> {
+                                                {
+                                                    inlineActionState.dismiss()
+                                                    onLoadMoreFeed()
+                                                }
+                                            }
+                                            else -> null
+                                        }
+                                    } else {
+                                        null
+                                    }
                                     HomeEpisodeTabList(
                                         items = feedEpisodes,
                                         nonEInkMode = nonEInkMode,
@@ -594,10 +685,29 @@ fun QueueScreen(
                                         visibleTopBarBottomPx = visibleTopBarBottomPx,
                                         currentPage = feedPage,
                                         onPageChange = { feedPage = it },
-                                        onUserPageFlip = { inlineActionState.dismiss() },
+                                        onUserPageFlip = { nextPage ->
+                                            inlineActionState.dismiss()
+                                            if (canLoadMoreFeed &&
+                                                !isFeedLoadingMore &&
+                                                feedBackfillError == null &&
+                                                nextPage > feedPage &&
+                                                nextPage >= (feedTotalPages - 2).coerceAtLeast(1)
+                                            ) {
+                                                onLoadMoreFeed()
+                                            }
+                                        },
+                                        onSwipePastEnd = feedOnSwipePastEnd,
                                         onTotalPagesChanged = { feedTotalPages = it },
                                         inlineActionState = inlineActionState,
                                         onSyncNow = onSyncNow,
+                                        onNearEnd = if (canLoadMoreFeed && !isFeedLoadingMore && feedBackfillError == null) {
+                                            onLoadMoreFeed
+                                        } else {
+                                            null
+                                        },
+                                        nearEndThreshold = 5,
+                                        isLoadingMore = isFeedLoadingMore,
+                                        footerContent = feedFooterContent,
                                         itemKey = { it.uuid },
                                         actionsFor = { episode ->
                                             remember(episode, onPlayFeedEpisodeNow, onPlayFeedNext, onPlayFeedLast) {
@@ -932,10 +1042,15 @@ private fun <T> HomeEpisodeTabList(
     onLongClickItem: (T) -> Unit,
     onClickItem: (T) -> Unit,
     onRowsPerPageChanged: ((Int) -> Unit)? = null,
+    onSwipePastEnd: (() -> Unit)? = null,
     itemModifier: ((index: Int, item: T) -> Modifier)? = null,
     suppressItemAnimationForKey: ((Any) -> Boolean)? = null,
     leadingStripWidthDp: Float = 0f,
     leadingStripFor: (@Composable BoxScope.(item: T, globalIdx: Int) -> Unit)? = null,
+    onNearEnd: (() -> Unit)? = null,
+    nearEndThreshold: Int = 5,
+    isLoadingMore: Boolean = false,
+    footerContent: (@Composable () -> Unit)? = null,
     rowContent: @Composable (
         item: T,
         index: Int,
@@ -957,6 +1072,10 @@ private fun <T> HomeEpisodeTabList(
             onPullToRefresh = onSyncNow,
             isRefreshing = isRefreshing,
             refreshBarTopOffsetPx = visibleTopBarBottomPx,
+            onNearEnd = onNearEnd,
+            nearEndThreshold = nearEndThreshold,
+            isLoadingMore = isLoadingMore,
+            footerContent = footerContent,
             modifier = Modifier.fillMaxSize(),
         ) { index, item ->
             val swipeActions = swipeActionsFor(item)
@@ -980,6 +1099,7 @@ private fun <T> HomeEpisodeTabList(
             onUserPageFlip = onUserPageFlip,
             onTotalPagesChanged = onTotalPagesChanged,
             onRowsPerPageChanged = onRowsPerPageChanged,
+            onSwipePastEnd = onSwipePastEnd,
             inlineActionState = inlineActionState,
             itemKey = itemKey,
             actionsFor = actionsFor,

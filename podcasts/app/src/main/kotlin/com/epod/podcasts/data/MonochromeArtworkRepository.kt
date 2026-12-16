@@ -85,7 +85,7 @@ class MonochromeArtworkRepository(
     },
 ) {
     // Metadata-only encoded PNG LRU (256 KiB cap) for synchronous MediaMetadata lookup;
-    // disk files and the decoded RGB_565 bitmap LRU (4 MiB Kompakt / 16 MiB hi-DPI) already back UI rendering.
+    // disk files and the decoded RGB_565 bitmap LRU (4 MiB Kompakt / 128 MiB hi-DPI) already back UI rendering.
     private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(
         maxBytes = METADATA_PNG_CACHE_MAX_BYTES,
     ) { bytes ->
@@ -465,7 +465,7 @@ class MonochromeArtworkRepository(
         const val KOMPAKT_ARTWORK_DIMENSION_PX = 480
         const val THUMBNAIL_ARTWORK_DIMENSION_PX = 200
         const val HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX = 480
-        const val HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 16 * 1024 * 1024
+        const val HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 128 * 1024 * 1024
         const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
         const val MAX_CONCURRENT_THUMBNAIL_LOADS = 4

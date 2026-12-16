@@ -83,6 +83,7 @@ internal fun <T> PagedEpisodeSlotList(
     onClickItem: (T) -> Unit,
     onRowsPerPageChanged: ((Int) -> Unit)? = null,
     onUserPageFlip: ((Int) -> Unit)? = null,
+    onSwipePastEnd: (() -> Unit)? = null,
     leadingStripWidthDp: Float = 0f,
     leadingStripFor: (@Composable BoxScope.(item: T, globalIdx: Int) -> Unit)? = null,
     rowContent: @Composable (
@@ -132,6 +133,7 @@ internal fun <T> PagedEpisodeSlotList(
                 onUserPageFlip?.invoke(nextPage)
                 onPageChange(nextPage)
             },
+            onSwipePastEnd = onSwipePastEnd,
             modifier = Modifier.fillMaxSize(),
         ) {
             val startIdx = clampedPage * rowsPerPage

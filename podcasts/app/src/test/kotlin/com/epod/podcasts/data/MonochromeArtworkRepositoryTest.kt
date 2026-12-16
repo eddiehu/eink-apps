@@ -575,7 +575,9 @@ class MonochromeArtworkRepositoryTest {
     fun `hi-DPI 480px config fetches webp 480 first, writes sm480 files, falls back to 200px, and prunes legacy sm files`() =
         runTest {
             assertEquals(480, MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX)
-            assertEquals(16 * 1024 * 1024, MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES)
+            assertEquals(128 * 1024 * 1024, MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES)
+            assertEquals(4 * 1024 * 1024, com.epod.eink.artwork.MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES)
+            assertEquals(200, MonochromeArtworkRepository.THUMBNAIL_ARTWORK_DIMENSION_PX)
             assertEquals("sm", MonochromeArtworkRepository.defaultPreviewSuffixTag(200))
             assertEquals("sm480", MonochromeArtworkRepository.defaultPreviewSuffixTag(480))
 

@@ -304,6 +304,9 @@ data class PodcastsUiState(
     val podcastsShowTitles: Boolean = true,
     val selectedHomeTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
     val isFeedLoading: Boolean = false,
+    val isFeedLoadingMore: Boolean = false,
+    val canLoadMoreFeed: Boolean = false,
+    val feedBackfillError: String? = null,
     val nowPlayingEpisode: QueuedEpisodeEntity? = null,
     val playbackState: PlaybackState = PlaybackState(),
     val topBarMode: NowPlayingTopBarMode = NowPlayingTopBarMode.Default,
@@ -497,10 +500,17 @@ class PodcastsViewModel(
         )
     }.distinctUntilChanged()
 
+    private val mergedFeedFlow = combine(
+        syncCoordinator.feedFlow,
+        syncCoordinator.feedBackfillStateFlow,
+    ) { roomFeed, backfill ->
+        SyncCoordinator.mergeFeedWithBackfill(roomFeed, backfill.revealedEpisodes)
+    }.distinctUntilChanged().flowOn(defaultDispatcher)
+
     private val mediaFlow = combine(
         syncCoordinator.queueFlow,
         syncCoordinator.nowPlayingFlow,
-        syncCoordinator.feedFlow,
+        mergedFeedFlow,
         playerController.playbackStateFlow,
         downloadController.storageStatsFlow,
     ) { queue, nowPlaying, feedEpisodes, playbackState, storageStats ->
@@ -515,7 +525,7 @@ class PodcastsViewModel(
         )
     }.distinctUntilChanged().flowOn(defaultDispatcher)
 
-    private val feedLatestEpochByPodcastFlow = syncCoordinator.feedFlow
+    private val feedLatestEpochByPodcastFlow = mergedFeedFlow
         .map { feed ->
             val map = HashMap<String, Long>(feed.size.coerceAtLeast(8))
             for (ep in feed) {
@@ -603,7 +613,7 @@ class PodcastsViewModel(
     private val episodeDetailMediaFlow = combine(
         syncCoordinator.queueFlow,
         syncCoordinator.nowPlayingFlow,
-        syncCoordinator.feedFlow,
+        mergedFeedFlow,
         playerController.playbackStateFlow,
         _podcastDetailState,
     ) { queue, nowPlaying, feed, playbackState, podcastDetail ->
@@ -638,10 +648,29 @@ class PodcastsViewModel(
     private val customFontStateFlow: StateFlow<CustomFontState> =
         customFontStore?.state ?: MutableStateFlow(CustomFontState())
 
+    private data class SyncingFlags(
+        val isSyncing: Boolean,
+        val isFeedSyncing: Boolean,
+        val isFeedLoadingMore: Boolean,
+        val hasMoreFeedBackfill: Boolean,
+        val feedBackfillError: String?,
+    )
+
     private val syncingFlagsFlow = combine(
         syncCoordinator.syncStatusFlow.map { it is SyncStatus.Syncing }.distinctUntilChanged(),
         syncCoordinator.isFeedSyncingFlow,
-    ) { isSyncing, isFeedSyncing -> isSyncing to isFeedSyncing }.distinctUntilChanged()
+        syncCoordinator.feedBackfillStateFlow.map {
+            Triple(it.isLoading, it.hasMore, it.errorMessage)
+        }.distinctUntilChanged(),
+    ) { isSyncing, isFeedSyncing, (isLoadingMore, hasMore, errorMessage) ->
+        SyncingFlags(
+            isSyncing = isSyncing,
+            isFeedSyncing = isFeedSyncing,
+            isFeedLoadingMore = isLoadingMore,
+            hasMoreFeedBackfill = hasMore,
+            feedBackfillError = errorMessage,
+        )
+    }.distinctUntilChanged()
 
     private val displayPrefsFlow = combine(
         appPreferences.kompaktPreviewModeFlow,
@@ -651,11 +680,16 @@ class PodcastsViewModel(
         Triple(kompaktPreviewMode, muditaDisplayMode, muditaKompaktMode)
     }.distinctUntilChanged()
 
+    private val initialBackfillState = syncCoordinator.feedBackfillStateFlow.value
+    private val initialMergedFeed = SyncCoordinator.mergeFeedWithBackfill(
+        syncCoordinator.feedFlow.value,
+        initialBackfillState.revealedEpisodes,
+    )
     private val initialNowPlaying = normalizeNowPlayingForUi(syncCoordinator.nowPlayingFlow.value)
     private val initialSubscribedPodcasts = sortSubscribedPodcasts(
         podcasts = syncCoordinator.subscribedPodcastsFlow.value,
         sortOrder = appPreferences.podcastsSortOrderFlow.value,
-        feedEpisodes = syncCoordinator.feedFlow.value,
+        feedEpisodes = initialMergedFeed,
         queue = syncCoordinator.queueFlow.value,
         cachedDetailLatestEpochByPodcast = syncCoordinator.latestCachedEpisodeEpochMsByPodcast(),
     )
@@ -712,8 +746,7 @@ class PodcastsViewModel(
         val uiFontSelection = args[1] as EInkFontSelection
         val uiFontScalePercent = args[2] as Int
         val customFontState = args[3] as CustomFontState
-        @Suppress("UNCHECKED_CAST")
-        val syncingFlags = args[4] as Pair<Boolean, Boolean>
+        val syncingFlags = args[4] as SyncingFlags
         val detail = args[5] as DetailSnapshot
         base.copy(
             uiFontSelection = uiFontSelection,
@@ -722,8 +755,11 @@ class PodcastsViewModel(
             customFontGeneration = customFontState.generation,
             customFontFolderName = customFontState.folderName,
             isScanningCustomFonts = customFontState.isScanning,
-            isSyncing = syncingFlags.first,
-            isFeedLoading = syncingFlags.second,
+            isSyncing = syncingFlags.isSyncing,
+            isFeedLoading = syncingFlags.isFeedSyncing,
+            isFeedLoadingMore = syncingFlags.isFeedLoadingMore,
+            canLoadMoreFeed = syncingFlags.hasMoreFeedBackfill && base.feedEpisodes.isNotEmpty(),
+            feedBackfillError = syncingFlags.feedBackfillError,
             podcastDetailState = detail.podcastDetail,
             episodeDetailState = detail.episodeDetail,
         )
@@ -753,7 +789,7 @@ class PodcastsViewModel(
             muditaKompaktMode = appPreferences.muditaKompaktModeFlow.value,
             muditaDisplayMode = appPreferences.muditaDisplayModeFlow.value,
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
-            feedEpisodes = normalizeFeedForUi(syncCoordinator.feedFlow.value, initialNowPlaying?.uuid),
+            feedEpisodes = normalizeFeedForUi(initialMergedFeed, initialNowPlaying?.uuid),
             subscribedPodcasts = initialSubscribedPodcasts,
             isSubscribedPodcastsSyncing = syncCoordinator.isSubscribedPodcastsSyncingFlow.value,
             podcastsLayoutMode = appPreferences.podcastsLayoutModeFlow.value,
@@ -761,6 +797,9 @@ class PodcastsViewModel(
             podcastsShowTitles = appPreferences.podcastsShowTitlesFlow.value,
             selectedHomeTab = _selectedHomeTab.value,
             isFeedLoading = syncCoordinator.isFeedSyncingFlow.value,
+            isFeedLoadingMore = initialBackfillState.isLoading,
+            canLoadMoreFeed = initialBackfillState.hasMore && initialMergedFeed.isNotEmpty(),
+            feedBackfillError = initialBackfillState.errorMessage,
             nowPlayingEpisode = initialNowPlaying,
             playbackState = playerController.playbackStateFlow.value,
             isSyncing = syncCoordinator.syncStatusFlow.value is SyncStatus.Syncing,
@@ -1609,6 +1648,11 @@ class PodcastsViewModel(
         }
     }
 
+    fun loadMoreFeedEpisodes(retry: Boolean = false) {
+        if (!authStore.isLoggedIn) return
+        syncCoordinator.loadMoreFeedEpisodes(retry = retry)
+    }
+
     fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) {
         appPreferences.setPodcastsLayoutMode(mode)
     }
@@ -2041,6 +2085,9 @@ class PodcastsViewModel(
             return it.toQueueCandidate()
         }
         syncCoordinator.feedFlow.value.firstOrNull { it.uuid == episodeUuid }?.let {
+            return it.toQueueCandidate()
+        }
+        syncCoordinator.feedBackfillStateFlow.value.revealedEpisodes.firstOrNull { it.uuid == episodeUuid }?.let {
             return it.toQueueCandidate()
         }
         _podcastDetailState.value.detail
