@@ -455,7 +455,7 @@ private fun PodcastsAppShell(
                             playbackSpeed = state.playbackSpeed,
                             topBarMode = state.topBarMode,
                             artworkBitmap = artworkBitmap,
-                            onOpenQueue = viewModel::openQueue,
+                            onOpenQueue = viewModel::collapsePlayerSheet,
                             onOpenNowPlaying = viewModel::openNowPlaying,
                             onOpenChapters = viewModel::openChapters,
                             onOpenDescription = viewModel::openDescription,

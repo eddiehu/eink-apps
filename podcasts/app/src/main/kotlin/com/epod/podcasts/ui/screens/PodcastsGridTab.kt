@@ -42,7 +42,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkScrollableList
@@ -355,14 +354,11 @@ private fun PagedPodcastsList(
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
-        val safeCellScale = density.fontScale.coerceAtLeast(1.0f)
-        val minCellHeightDp = (57f * safeCellScale + 10.5f).dp
-        val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
-        val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
+        val cellConfig = computePagedRowCellConfig(density)
         val rowsPerPage = EInkFormatters.computeQueueRowsPerPage(
             availableHeightPx = constraints.maxHeight,
-            minCellHeightPx = minCellHeightPx,
-            dividerPx = dividerPx,
+            minCellHeightPx = cellConfig.minCellHeightPx,
+            dividerPx = cellConfig.dividerPx,
         )
         val totalPages = EInkFormatters.computeUniformPageCount(
             itemCount = podcasts.size,
@@ -378,14 +374,12 @@ private fun PagedPodcastsList(
             }
         }
 
-        val slotHeight = (maxHeight - (rowsPerPage - 1).dp) / rowsPerPage
-        val textBlockHeight = with(density) { 58.sp.toDp() }
-        val spareHeight = slotHeight - textBlockHeight
-        val verticalPadding = when {
-            spareHeight >= 15.dp -> 6.dp
-            spareHeight >= 12.dp -> 5.dp
-            else -> 4.dp
-        }
+        val slotMetrics = computePagedRowSlotMetrics(
+            maxHeight = maxHeight,
+            rowsPerPage = rowsPerPage,
+            density = density,
+        )
+        val verticalPadding = slotMetrics.verticalPadding
 
         InstantPageFlipContainer(
             currentPage = clampedPage,

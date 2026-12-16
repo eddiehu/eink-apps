@@ -2,7 +2,6 @@ package com.epod.podcasts.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -33,30 +31,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
-import com.epod.eink.ui.components.EInkInlineAction
 import com.epod.eink.ui.components.EInkInlineActionRow
 import com.epod.eink.ui.components.EInkInlineActionState
-import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkSwipeActionRow
 import com.epod.eink.ui.components.EInkSwipeActionSpec
 import com.epod.eink.ui.components.EInkToastHost
@@ -64,9 +55,6 @@ import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.components.PlayPauseGlyph
-import com.epod.eink.ui.components.QueueLastGlyph
-import com.epod.eink.ui.components.QueueNextGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkPullToRefresh
@@ -81,7 +69,6 @@ import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.PodcastDetailUiState
 import com.epod.podcasts.ui.components.EInkFormatters
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
@@ -165,27 +152,11 @@ fun PodcastDetailScreen(
     var currentPage by remember(podcastUuid) { mutableIntStateOf(0) }
     var totalPages by remember(podcastUuid) { mutableIntStateOf(1) }
     var showDescriptionSheet by remember(podcastUuid) { mutableStateOf(false) }
-    var toastNonce by remember { mutableIntStateOf(0) }
-    var toastMessage by remember { mutableStateOf<String?>(null) }
+    val toastState = rememberActionToastMessage(actionToastEvents)
 
     LaunchedEffect(podcastUuid) {
         inlineActionState.dismiss()
         currentPage = 0
-    }
-
-    LaunchedEffect(actionToastEvents) {
-        actionToastEvents.collect { msg ->
-            if (msg.isNotBlank()) {
-                toastMessage = msg
-                toastNonce++
-            }
-        }
-    }
-
-    LaunchedEffect(toastNonce) {
-        if (toastNonce == 0) return@LaunchedEffect
-        delay(1_400L)
-        toastMessage = null
     }
 
     val episodeUuids = remember(episodes) { episodes.mapTo(HashSet(episodes.size)) { it.uuid } }
@@ -198,7 +169,7 @@ fun PodcastDetailScreen(
 
     val showTitle = detail?.title?.takeIf { it.isNotBlank() } ?: "Podcast"
     val safePage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
-    val nowEpochMs = nowEpochMsOverride ?: System.currentTimeMillis()
+    val nowEpochMs = currentMinuteBucketEpochMs(nowEpochMsOverride)
 
     BoxWithConstraints(
         modifier = modifier
@@ -275,8 +246,7 @@ fun PodcastDetailScreen(
                             Modifier.eInkVerticalSwipe(
                                 onSwipeUp = if (nowPlaying != null && !animationsEnabled) onOpenNowPlaying else null,
                                 onSwipeDown = {
-                                    toastMessage = "Refreshing…"
-                                    toastNonce++
+                                    toastState.show("Refreshing…")
                                     onRefresh()
                                 },
                             )
@@ -333,7 +303,10 @@ fun PodcastDetailScreen(
                                         }
                                         BasicText(
                                             text = msg,
-                                            style = EInkTypography.body.copy(color = colors.inkSecondary),
+                                            style = EInkTypography.body.copy(
+                                                color = colors.inkSecondary,
+                                                textAlign = TextAlign.Center,
+                                            ),
                                         )
                                     }
                                 }
@@ -346,14 +319,13 @@ fun PodcastDetailScreen(
                                         EInkDivider(thickness = 1.dp)
                                     }
                                     val swipeActions = remember(episode, onPlayEpisodeNext, onPlayEpisodeLast) {
-                                        val actions = buildPodcastDetailEpisodeActions(
-                                            onPlayNow = { onPlayEpisodeNow(episode) },
+                                        val actions = buildEpisodePlayActions(
                                             onPlayNext = { onPlayEpisodeNext(episode) },
                                             onPlayLast = { onPlayEpisodeLast(episode) },
                                         )
                                         EInkSwipeActionSpec(
-                                            startPrimary = actions[1],
-                                            startSecondary = actions[2],
+                                            startPrimary = actions[0],
+                                            startSecondary = actions[1],
                                         )
                                     }
                                     val displayState = remember(episode, nowPlaying?.uuid, queuedByUuid) {
@@ -439,7 +411,7 @@ fun PodcastDetailScreen(
                     12.dp
                 }
                 EInkToastHost(
-                    message = toastMessage,
+                    message = toastState.message,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = toastBottomPadding),
@@ -477,34 +449,6 @@ fun PodcastDetailScreen(
     }
 }
 
-private fun buildPodcastDetailEpisodeActions(
-    onPlayNow: () -> Unit,
-    onPlayNext: () -> Unit,
-    onPlayLast: () -> Unit,
-): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = "play_now",
-        label = "Play Now",
-        tone = EInkButtonTone.PRIMARY,
-        icon = { color, mod -> PlayPauseGlyph(isPlaying = false, color = color, modifier = mod) },
-        onClick = onPlayNow,
-    ),
-    EInkInlineAction(
-        id = "play_next",
-        label = "Play Next",
-        tone = EInkButtonTone.NEUTRAL,
-        icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
-        onClick = onPlayNext,
-    ),
-    EInkInlineAction(
-        id = "play_last",
-        label = "Play Last",
-        tone = EInkButtonTone.NEUTRAL,
-        icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
-        onClick = onPlayLast,
-    ),
-)
-
 @Composable
 private fun PagedPodcastDetailBody(
     podcastUuid: String,
@@ -535,10 +479,7 @@ private fun PagedPodcastDetailBody(
     val captionStyle = EInkTypography.caption
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val safeCellScale = density.fontScale.coerceAtLeast(1.0f)
-        val minCellHeightDp = (57f * safeCellScale + 10.5f).dp
-        val minCellHeightPx = with(density) { minCellHeightDp.roundToPx() }.coerceAtLeast(1)
-        val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
+        val cellConfig = computePagedRowCellConfig(density)
 
         val innerWidthPx = with(density) {
             (maxWidth - rowHorizPadDp * 2).coerceAtMost(680.dp).coerceAtLeast(1.dp).roundToPx()
@@ -580,14 +521,14 @@ private fun PagedPodcastDetailBody(
         } else {
             0
         }
-        val headerHeightPx = topRowH + descH + with(density) { 20.dp.roundToPx() } + dividerPx
+        val headerHeightPx = topRowH + descH + with(density) { 20.dp.roundToPx() } + cellConfig.dividerPx
 
         val plan = computePodcastDetailPaginationPlan(
             episodeCount = episodes.size,
             totalHeightPx = constraints.maxHeight,
             headerHeightPx = headerHeightPx,
-            minCellHeightPx = minCellHeightPx,
-            dividerPx = dividerPx,
+            minCellHeightPx = cellConfig.minCellHeightPx,
+            dividerPx = cellConfig.dividerPx,
         )
 
         LaunchedEffect(plan.totalPages) {
@@ -609,20 +550,15 @@ private fun PagedPodcastDetailBody(
         }
 
         val listAvailHeightDp = if (clampedPage == 0) {
-            (maxHeight - with(density) { headerHeightPx.toDp() }).coerceAtLeast(minCellHeightDp)
+            (maxHeight - with(density) { headerHeightPx.toDp() }).coerceAtLeast(cellConfig.minCellHeightDp)
         } else {
             maxHeight
         }
-        val slotHeight = (listAvailHeightDp - (pageRows - 1).dp) / pageRows
-        val textBlockHeight = with(density) { 58.sp.toDp() }
-        val spareHeight = slotHeight - textBlockHeight
-        val titleMaxLines = if (pageRows == 1 && spareHeight < 10.dp) 1 else 2
-        val verticalPadding = when {
-            spareHeight >= 15.dp -> 6.dp
-            spareHeight >= 12.dp -> 5.dp
-            else -> 4.dp
-        }
-        val rowGap = if (spareHeight >= 15.dp) 3.dp else 2.dp
+        val slotMetrics = computePagedRowSlotMetrics(
+            maxHeight = listAvailHeightDp,
+            rowsPerPage = pageRows,
+            density = density,
+        )
 
         InstantPageFlipContainer(
             currentPage = clampedPage,
@@ -659,7 +595,10 @@ private fun PagedPodcastDetailBody(
                     ) {
                         BasicText(
                             text = emptyMsg,
-                            style = EInkTypography.body.copy(color = colors.inkSecondary),
+                            style = EInkTypography.body.copy(
+                                color = colors.inkSecondary,
+                                textAlign = TextAlign.Center,
+                            ),
                         )
                     }
                 } else {
@@ -679,7 +618,7 @@ private fun PagedPodcastDetailBody(
                             val item = pageItems.getOrNull(slot)
                             if (item != null) {
                                 val actions = remember(item, onPlayEpisodeNow, onPlayEpisodeNext, onPlayEpisodeLast) {
-                                    buildPodcastDetailEpisodeActions(
+                                    buildEpisodePlayActions(
                                         onPlayNow = { onPlayEpisodeNow(item) },
                                         onPlayNext = { onPlayEpisodeNext(item) },
                                         onPlayLast = { onPlayEpisodeLast(item) },
@@ -703,9 +642,9 @@ private fun PagedPodcastDetailBody(
                                         nowEpochMs = nowEpochMs,
                                         isNowPlaying = displayState.isNowPlaying,
                                         isQueued = displayState.isQueued,
-                                        titleMaxLines = titleMaxLines,
-                                        verticalPadding = verticalPadding,
-                                        rowGap = rowGap,
+                                        titleMaxLines = slotMetrics.titleMaxLines,
+                                        verticalPadding = slotMetrics.verticalPadding,
+                                        rowGap = slotMetrics.rowGap,
                                         horizontalPadding = rowHorizPadDp,
                                         modifier = Modifier.fillMaxSize(),
                                     )
@@ -814,44 +753,10 @@ private fun PodcastDescriptionSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val sheetShape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
-    val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
-    val shadowTint = colors.shadowTint()
-    val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
-        Modifier.shadow(
-            elevation = style.overlayShadowElevation,
-            shape = sheetShape,
-            clip = false,
-            ambientColor = shadowTint,
-            spotColor = shadowTint,
-        )
-    } else {
-        Modifier
-    }
-
-    Column(
-        modifier = Modifier
-            .widthIn(max = 680.dp)
-            .fillMaxWidth()
-            .then(sheetShadowModifier)
-            .background(sheetBg, sheetShape)
-            .pointerInput(Unit) {
-                detectTapGestures { /* Consume taps inside sheet */ }
-            },
-    ) {
-        if (style.isTonal) {
-            EInkSheetHandle()
-        } else {
-            EInkDivider(thickness = style.barDividerWidth)
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    PodcastsBottomSheetFrame(
+        closeContentDescription = "Close Description",
+        onDismiss = onDismiss,
+        headerContent = {
             Column(modifier = Modifier.weight(1f)) {
                 BasicText(
                     text = title,
@@ -868,19 +773,8 @@ private fun PodcastDescriptionSheet(
                     )
                 }
             }
-            EInkIconButton(
-                contentDescription = "Close Description",
-                onClick = onDismiss,
-                buttonSize = 32.dp,
-                modifier = Modifier.size(32.dp),
-            ) { fgColor ->
-                CloseCrossGlyph(
-                    color = fgColor,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-        EInkDivider(thickness = 1.dp)
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

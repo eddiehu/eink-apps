@@ -2532,4 +2532,28 @@ class PodcastsViewModelTest {
             )
             collectJob.cancel()
         }
+
+    @Test
+    fun `openPodcastDetail sets pull-to-refresh errorMessage when offline subscribed show has 0 cached episodes`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-offline", "Offline Show", "Host"),
+                    ),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onFetchPodcastMetadata = { _, _ -> throw java.io.IOException("offline") }
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-offline")
+            advanceUntilIdle()
+
+            val detailState = vm.uiState.value.podcastDetailState
+            assertFalse(detailState.isLoading)
+            assertEquals("Offline Show", detailState.detail?.title)
+            assertTrue(detailState.detail?.episodes?.isEmpty() == true)
+            assertEquals("Unable to load podcast episodes.\nPull down to refresh.", detailState.errorMessage)
+        }
 }

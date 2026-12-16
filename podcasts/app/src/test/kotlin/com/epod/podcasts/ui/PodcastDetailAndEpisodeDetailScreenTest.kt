@@ -375,4 +375,56 @@ class PodcastDetailAndEpisodeDetailScreenTest {
         composeRule.waitForIdle()
         assertEquals(0L, seekMs)
     }
+
+    @Test
+    fun `PodcastDetailScreen shows offline pull-to-refresh empty state when errorMessage is set in E-Ink and Tonal modes`() {
+        var nonEInkMode by mutableStateOf(false)
+        val offlineDetail = PodcastDetailData(
+            podcastUuid = "pod-1",
+            title = "The E-Ink Dispatch",
+            author = "Waveform Labs",
+            description = "",
+            artworkUrl = null,
+            sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
+            episodes = emptyList(),
+            isFromOfflineFallback = true,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                PodcastDetailScreen(
+                    podcastUuid = "pod-1",
+                    detailState = PodcastDetailUiState(
+                        podcastUuid = "pod-1",
+                        detail = offlineDetail,
+                        isLoading = false,
+                        errorMessage = "Unable to load podcast episodes.\nPull down to refresh.",
+                    ),
+                    queue = sampleQueue(),
+                    nowPlayingTitle = "Active Head Episode",
+                    nowPlayingPodcastTitle = "Active Show",
+                    isPlaying = false,
+                    nonEInkMode = nonEInkMode,
+                    artworkBitmap = null,
+                    playbackPositionMs = 0L,
+                    playbackDurationMs = 1_800_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onRefresh = {},
+                    onEpisodeClicked = {},
+                    onPlayEpisodeNow = {},
+                    onPlayEpisodeNext = {},
+                    onPlayEpisodeLast = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unable to load podcast episodes.\nPull down to refresh.").assertIsDisplayed()
+
+        nonEInkMode = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Unable to load podcast episodes.\nPull down to refresh.").assertIsDisplayed()
+    }
 }

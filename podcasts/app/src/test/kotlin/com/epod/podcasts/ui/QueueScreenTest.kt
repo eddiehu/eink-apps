@@ -13,11 +13,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -845,5 +848,265 @@ class QueueScreenTest {
         composeRule.onNodeWithContentDescription("Close View & Sort").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("View & Sort").assertDoesNotExist()
+    }
+
+    @Test
+    fun `PodcastsSortAndViewSheet stacks SORT BY and LAYOUT vertically at 125pct font scale on 320dp`() {
+        val podcasts = listOf(SubscribedPodcastEntity(uuid = "pod-1", title = "Podcast 1", author = "Host 1"))
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 125) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = podcasts,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Podcasts View & Sort").performClick()
+        composeRule.waitForIdle()
+
+        val sortLabelBounds = composeRule.onNodeWithText("SORT BY").getUnclippedBoundsInRoot()
+        val sortButtonBounds = composeRule.onNodeWithContentDescription("SORT BY: A–Z").getUnclippedBoundsInRoot()
+        val layoutLabelBounds = composeRule.onNodeWithText("LAYOUT").getUnclippedBoundsInRoot()
+        val layoutToggleBounds = composeRule.onNodeWithText("3 Cols").getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Expected SORT BY label stacked above select button (label.bottom=${sortLabelBounds.bottom}, btn.top=${sortButtonBounds.top})",
+            sortLabelBounds.bottom <= sortButtonBounds.top + 2.dp,
+        )
+        assertTrue(
+            "Expected LAYOUT label stacked above segmented toggle (label.bottom=${layoutLabelBounds.bottom}, toggle.top=${layoutToggleBounds.top})",
+            layoutLabelBounds.bottom <= layoutToggleBounds.top + 2.dp,
+        )
+    }
+
+    @Test
+    fun `nonEInk Up Next mid-drag queue mutation aborts without committing onReorderUpNext`() {
+        var queueState by mutableStateOf(sampleQueue(upNextCount = 3))
+        var reorderCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queueState,
+                    nowPlayingTitle = queueState.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onReorderUpNext = { _, _ -> reorderCalls++ },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val row1Bounds = composeRule.onNodeWithText("Queue Episode 1").getUnclippedBoundsInRoot()
+        val row3Bounds = composeRule.onNodeWithText("Queue Episode 3").getUnclippedBoundsInRoot()
+        val dy = with(composeRule.density) { (row3Bounds.top - row1Bounds.top).toPx() }
+
+        composeRule.onNodeWithContentDescription("Reorder Queue Episode 1").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, dy * 0.55f))
+        }
+        composeRule.waitForIdle()
+
+        // Mutate queue mid-drag before finger lifts -> abort must block commit on release
+        queueState = queueState.filterNot { it.uuid == "ep-3" }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Reorder Queue Episode 1").performTouchInput {
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, reorderCalls)
+    }
+
+    @Test
+    fun `nonEInk Up Next clears optimistic order immediately on Room same-set reorder and skips commit on cancellation`() {
+        var queueState by mutableStateOf(sampleQueue(upNextCount = 3))
+        var nonEInkMode by mutableStateOf(true)
+        val committedOrders = mutableListOf<List<String>>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                QueueScreen(
+                    queue = queueState,
+                    nowPlayingTitle = queueState.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = nonEInkMode,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onReorderUpNext = { order, _ -> committedOrders += order },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val row1Bounds = composeRule.onNodeWithText("Queue Episode 1").getUnclippedBoundsInRoot()
+        val row3Bounds = composeRule.onNodeWithText("Queue Episode 3").getUnclippedBoundsInRoot()
+        val dy = with(composeRule.density) { (row3Bounds.top - row1Bounds.top).toPx() }
+
+        // Complete a drag ep-1 -> end ([ep-2, ep-3, ep-1])
+        composeRule.onNodeWithContentDescription("Reorder Queue Episode 1").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, dy * 0.55f))
+            moveBy(Offset(0f, dy * 0.55f))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf(listOf("ep-2", "ep-3", "ep-1")), committedOrders)
+
+        // Room confirms the same-set reorder, then immediately reorders back -> must not be shadowed by stale optimistic order
+        val head = queueState.first()
+        val byId = queueState.drop(1).associateBy { it.uuid }
+        queueState = listOf(head) + listOf("ep-2", "ep-3", "ep-1").mapIndexed { idx, id ->
+            byId.getValue(id).copy(queuePosition = idx + 1)
+        }
+        composeRule.waitForIdle()
+        queueState = listOf(head) + listOf("ep-1", "ep-2", "ep-3").mapIndexed { idx, id ->
+            byId.getValue(id).copy(queuePosition = idx + 1)
+        }
+        composeRule.waitForIdle()
+
+        val ep1AfterReset = composeRule.onNodeWithText("Queue Episode 1").getUnclippedBoundsInRoot()
+        val ep2AfterReset = composeRule.onNodeWithText("Queue Episode 2").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected ep-1 back above ep-2 after optimistic order cleared (ep1.top=${ep1AfterReset.top}, ep2.top=${ep2AfterReset.top})",
+            ep1AfterReset.top < ep2AfterReset.top,
+        )
+
+        // Start another drag and dispose/cancel mid-drag by toggling nonEInkMode = false -> must NOT commit
+        composeRule.onNodeWithContentDescription("Reorder Queue Episode 1").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, dy * 0.55f))
+        }
+        composeRule.waitForIdle()
+        nonEInkMode = false
+        composeRule.waitForIdle()
+        assertEquals(1, committedOrders.size)
+    }
+
+    @Test
+    fun `UpNextReorderLeadingStrip disables boundary actions while keeping middle item fully enabled`() {
+        val queue = sampleQueue(upNextCount = 3)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Item #1: Move Up disabled, Move Down enabled
+        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Move Up").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Move Down").assertIsEnabled()
+
+        // Item #2 (middle): both enabled
+        composeRule.onNodeWithText("Queue Episode 2").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Move Up").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Move Down").assertIsEnabled()
+
+        // Item #3 (last): Move Up enabled, Move Down disabled
+        composeRule.onNodeWithText("Queue Episode 3").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Move Up").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Move Down").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `PodcastsGridTab handles loading, empty, grid and list clicks, tab selection, and E-Ink grid paging`() {
+        var selectedTab by mutableStateOf(PodcastsHomeTab.UP_NEXT)
+        var podcasts by mutableStateOf<List<SubscribedPodcastEntity>>(emptyList())
+        var isPodcastsSyncing by mutableStateOf(true)
+        var layoutMode by mutableStateOf(PodcastsLayoutMode.GRID_3)
+        val clickedPodcasts = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = selectedTab,
+                    subscribedPodcasts = podcasts,
+                    isPodcastsSyncing = isPodcastsSyncing,
+                    podcastsLayoutMode = layoutMode,
+                    onSelectTab = { selectedTab = it },
+                    onPodcastClicked = { clickedPodcasts += it.uuid },
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Tap Podcasts tab -> shows loading state
+        composeRule.onNodeWithText("Podcasts").performClick()
+        composeRule.waitForIdle()
+        assertEquals(PodcastsHomeTab.PODCASTS, selectedTab)
+        composeRule.onNodeWithText("Loading podcasts…").assertIsDisplayed()
+
+        // Sync finishes empty -> shows pull-to-refresh empty state
+        isPodcastsSyncing = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No subscribed podcasts.\nPull down to refresh.").assertIsDisplayed()
+
+        // Populate 12 podcasts -> E-Ink 3-col grid paginates (1 / 2) and supports grid & list clicks
+        podcasts = (1..12).map { idx ->
+            SubscribedPodcastEntity(uuid = "pod-$idx", title = "Show $idx", author = "Author $idx")
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Show 1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("pod-1"), clickedPodcasts)
+
+        // Swipe left to page 2 -> Show 10 appears
+        composeRule.onNodeWithText("Show 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Show 10").fetchSemanticsNodes().isNotEmpty())
+
+        // Switch to LIST layout -> clicking Show 1 invokes onPodcastClicked
+        layoutMode = PodcastsLayoutMode.LIST
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show 1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("pod-1", "pod-1"), clickedPodcasts)
     }
 }

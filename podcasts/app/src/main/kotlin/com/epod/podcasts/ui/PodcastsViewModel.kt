@@ -1184,19 +1184,29 @@ class PodcastsViewModel(
             if (_podcastDetailState.value.podcastUuid == podcastUuid) {
                 if (loaded != null) {
                     val normalized = normalizePodcastDetailForUi(loaded, syncCoordinator.nowPlayingFlow.value?.uuid)
+                    val errorMsg = if (normalized.episodes.isEmpty() && loaded.isFromOfflineFallback) {
+                        "Unable to load podcast episodes.\nPull down to refresh."
+                    } else {
+                        null
+                    }
                     _podcastDetailState.value = PodcastDetailUiState(
                         podcastUuid = podcastUuid,
                         detail = normalized,
                         isLoading = false,
-                        errorMessage = null,
+                        errorMessage = errorMsg,
                     )
                     _detailCacheNonce.update { it + 1L }
                 } else {
                     _podcastDetailState.update { st ->
                         if (st.podcastUuid == podcastUuid) {
+                            val hasEpisodes = st.detail?.episodes?.isNotEmpty() == true
                             st.copy(
                                 isLoading = false,
-                                errorMessage = if (st.detail == null) "Unable to load podcast episodes." else null,
+                                errorMessage = if (!hasEpisodes) {
+                                    "Unable to load podcast episodes.\nPull down to refresh."
+                                } else {
+                                    null
+                                },
                             )
                         } else {
                             st

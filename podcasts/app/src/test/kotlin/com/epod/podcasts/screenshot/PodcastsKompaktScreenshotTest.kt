@@ -2063,6 +2063,38 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
+    fun podcastsSortAndViewSheet_125Scale_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 125) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsSortOrder = PodcastsSortOrder.RECENTLY_UPDATED,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Podcasts View & Sort").performClick()
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun podcastDetailScreen_einkDay() {
         val queue = sampleQueue()
         val detail = samplePodcastDetailData()

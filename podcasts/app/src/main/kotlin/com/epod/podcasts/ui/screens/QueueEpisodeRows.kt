@@ -31,61 +31,54 @@ import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.components.EInkFormatters
 
-internal data class FeedDisplayState(
-    val effectiveEpisode: FeedEpisodeEntity,
+internal data class EpisodeQueuedDisplayState<T>(
+    val effectiveEpisode: T,
     val isNowPlaying: Boolean,
     val isQueued: Boolean,
 )
+
+internal inline fun <T> T.applyQueuedOverlay(
+    uuid: String,
+    nowPlayingUuid: String?,
+    queuedByUuid: Map<String, QueuedEpisodeEntity>,
+    overlay: T.(QueuedEpisodeEntity) -> T,
+): EpisodeQueuedDisplayState<T> {
+    val isNowPlaying = nowPlayingUuid == uuid
+    val queuedMatch = queuedByUuid[uuid]?.takeIf { !isNowPlaying }
+    return EpisodeQueuedDisplayState(
+        effectiveEpisode = if (queuedMatch != null) overlay(queuedMatch) else this,
+        isNowPlaying = isNowPlaying,
+        isQueued = queuedMatch != null,
+    )
+}
 
 internal fun FeedEpisodeEntity.withQueuedOverlay(
     nowPlayingUuid: String?,
     queuedByUuid: Map<String, QueuedEpisodeEntity>,
-): FeedDisplayState {
-    val isNowPlaying = nowPlayingUuid == uuid
-    val queuedMatch = queuedByUuid[uuid]?.takeIf { !isNowPlaying }
-    val isQueued = queuedMatch != null
-    val effectiveEpisode = if (queuedMatch != null) {
-        copy(
-            playedUpToMs = queuedMatch.playedUpToMs,
-            durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: durationSec,
-            playingStatus = queuedMatch.playingStatus,
-        )
-    } else {
-        this
-    }
-    return FeedDisplayState(
-        effectiveEpisode = effectiveEpisode,
-        isNowPlaying = isNowPlaying,
-        isQueued = isQueued,
+): EpisodeQueuedDisplayState<FeedEpisodeEntity> = applyQueuedOverlay(
+    uuid = uuid,
+    nowPlayingUuid = nowPlayingUuid,
+    queuedByUuid = queuedByUuid,
+) { queuedMatch ->
+    copy(
+        playedUpToMs = queuedMatch.playedUpToMs,
+        durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: durationSec,
+        playingStatus = queuedMatch.playingStatus,
     )
 }
-
-internal data class PodcastDetailDisplayState(
-    val effectiveEpisode: PodcastDetailEpisode,
-    val isNowPlaying: Boolean,
-    val isQueued: Boolean,
-)
 
 internal fun PodcastDetailEpisode.withQueuedOverlay(
     nowPlayingUuid: String?,
     queuedByUuid: Map<String, QueuedEpisodeEntity>,
-): PodcastDetailDisplayState {
-    val isNowPlaying = nowPlayingUuid == uuid
-    val queuedMatch = queuedByUuid[uuid]?.takeIf { !isNowPlaying }
-    val isQueued = queuedMatch != null
-    val effectiveEpisode = if (queuedMatch != null) {
-        copy(
-            playedUpToMs = queuedMatch.playedUpToMs,
-            durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: durationSec,
-            playingStatus = queuedMatch.playingStatus,
-        )
-    } else {
-        this
-    }
-    return PodcastDetailDisplayState(
-        effectiveEpisode = effectiveEpisode,
-        isNowPlaying = isNowPlaying,
-        isQueued = isQueued,
+): EpisodeQueuedDisplayState<PodcastDetailEpisode> = applyQueuedOverlay(
+    uuid = uuid,
+    nowPlayingUuid = nowPlayingUuid,
+    queuedByUuid = queuedByUuid,
+) { queuedMatch ->
+    copy(
+        playedUpToMs = queuedMatch.playedUpToMs,
+        durationSec = queuedMatch.durationSec.takeIf { it > 0L } ?: durationSec,
+        playingStatus = queuedMatch.playingStatus,
     )
 }
 

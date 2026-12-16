@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -54,7 +56,6 @@ import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.ui.EpisodeDetailUiState
 import com.epod.podcasts.ui.components.EInkFormatters
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
@@ -98,28 +99,12 @@ fun EpisodeDetailScreen(
     val density = LocalDensity.current
     val episodeUuid = episodeState.episodeUuid.orEmpty()
     val nowPlaying = queue.firstOrNull()
-    val nowEpochMs = nowEpochMsOverride ?: System.currentTimeMillis()
+    val nowEpochMs = currentMinuteBucketEpochMs(nowEpochMsOverride)
 
     var selectedSubTab by remember(episodeUuid) { mutableStateOf(EpisodeDetailSubTab.SHOW_NOTES) }
     var notesPage by remember(episodeUuid) { mutableIntStateOf(0) }
     var chaptersPage by remember(episodeUuid) { mutableIntStateOf(0) }
-    var toastNonce by remember { mutableIntStateOf(0) }
-    var toastMessage by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(actionToastEvents) {
-        actionToastEvents.collect { msg ->
-            if (msg.isNotBlank()) {
-                toastMessage = msg
-                toastNonce++
-            }
-        }
-    }
-
-    LaunchedEffect(toastNonce) {
-        if (toastNonce == 0) return@LaunchedEffect
-        delay(1_400L)
-        toastMessage = null
-    }
+    val toastState = rememberActionToastMessage(actionToastEvents)
 
     val activeChapterIndex = if (episodeState.isActiveEpisode) {
         ChapterExtractor.activeChapterIndexAt(episodeState.chapters, playbackPositionMs)
@@ -418,7 +403,7 @@ fun EpisodeDetailScreen(
                     12.dp
                 }
                 EInkToastHost(
-                    message = toastMessage,
+                    message = toastState.message,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = toastBottomPadding),
@@ -565,25 +550,12 @@ private fun EpisodeDetailActionStrip(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EInkButton(
-                    text = "Play Next",
-                    onClick = onPlayNext,
-                    enabled = !episodeState.isActiveEpisode,
-                    tone = EInkButtonTone.NEUTRAL,
-                    minHeight = 34.dp,
-                    contentPadding = btnPadding,
-                    textStyle = buttonStyle,
-                    modifier = Modifier.weight(1f),
-                )
-                EInkButton(
-                    text = "Play Last",
-                    onClick = onPlayLast,
-                    enabled = !episodeState.isActiveEpisode,
-                    tone = EInkButtonTone.NEUTRAL,
-                    minHeight = 34.dp,
-                    contentPadding = btnPadding,
-                    textStyle = buttonStyle,
-                    modifier = Modifier.weight(1f),
+                EpisodeDetailQueuePositionButtons(
+                    isActiveEpisode = episodeState.isActiveEpisode,
+                    onPlayNext = onPlayNext,
+                    onPlayLast = onPlayLast,
+                    btnPadding = btnPadding,
+                    buttonStyle = buttonStyle,
                 )
             }
             EInkButton(
@@ -600,25 +572,12 @@ private fun EpisodeDetailActionStrip(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EInkButton(
-                    text = "Play Next",
-                    onClick = onPlayNext,
-                    enabled = !episodeState.isActiveEpisode,
-                    tone = EInkButtonTone.NEUTRAL,
-                    minHeight = 34.dp,
-                    contentPadding = btnPadding,
-                    textStyle = buttonStyle,
-                    modifier = Modifier.weight(1f),
-                )
-                EInkButton(
-                    text = "Play Last",
-                    onClick = onPlayLast,
-                    enabled = !episodeState.isActiveEpisode,
-                    tone = EInkButtonTone.NEUTRAL,
-                    minHeight = 34.dp,
-                    contentPadding = btnPadding,
-                    textStyle = buttonStyle,
-                    modifier = Modifier.weight(1f),
+                EpisodeDetailQueuePositionButtons(
+                    isActiveEpisode = episodeState.isActiveEpisode,
+                    onPlayNext = onPlayNext,
+                    onPlayLast = onPlayLast,
+                    btnPadding = btnPadding,
+                    buttonStyle = buttonStyle,
                 )
                 if (episodeState.isQueued) {
                     EInkButton(
@@ -634,6 +593,36 @@ private fun EpisodeDetailActionStrip(
             }
         }
     }
+}
+
+@Composable
+private fun RowScope.EpisodeDetailQueuePositionButtons(
+    isActiveEpisode: Boolean,
+    onPlayNext: () -> Unit,
+    onPlayLast: () -> Unit,
+    btnPadding: PaddingValues,
+    buttonStyle: TextStyle,
+) {
+    EInkButton(
+        text = "Play Next",
+        onClick = onPlayNext,
+        enabled = !isActiveEpisode,
+        tone = EInkButtonTone.NEUTRAL,
+        minHeight = 34.dp,
+        contentPadding = btnPadding,
+        textStyle = buttonStyle,
+        modifier = Modifier.weight(1f),
+    )
+    EInkButton(
+        text = "Play Last",
+        onClick = onPlayLast,
+        enabled = !isActiveEpisode,
+        tone = EInkButtonTone.NEUTRAL,
+        minHeight = 34.dp,
+        contentPadding = btnPadding,
+        textStyle = buttonStyle,
+        modifier = Modifier.weight(1f),
+    )
 }
 
 @Composable

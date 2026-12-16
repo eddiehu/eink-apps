@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -23,6 +24,7 @@ import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.resolveAnimatedShellParent
 import com.epod.podcasts.toAnimatedShellRoute
+import com.epod.podcasts.ui.screens.EInkPlayerHost
 import com.epod.podcasts.ui.screens.PodcastPlayerSheetHost
 import com.epod.podcasts.ui.screens.QueueScreen
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -297,6 +299,117 @@ class PodcastsMotionNavigationTest {
         composeRule.waitForIdle()
         assertNull(overlay)
         assertEquals(3, browseStack.size)
+        composeRule.onNodeWithText("Browse Episode ep-1").assertIsDisplayed()
+    }
+
+    @Test
+    fun `Strict E-Ink EInkPlayerHost collapse returns to EpisodeDetail without wiping browseStack`() {
+        var browseStack by mutableStateOf<List<BrowseRoute>>(listOf(AppRoute.Queue))
+        var overlay by mutableStateOf<AppRoute?>(null)
+        val ep = QueuedEpisodeEntity(
+            uuid = "ep-1",
+            queuePosition = 0,
+            podcastUuid = "pod-1",
+            podcastTitle = "Show 1",
+            title = "Episode 1",
+            durationSec = 1200L,
+            downloadStatus = DownloadStatus.DOWNLOADED,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                val route = overlay ?: browseStack.last()
+                EInkPushNavigationHost(
+                    currentKey = route,
+                    parentKey = ::resolvePodcastsPushParent,
+                    isRootKey = ::isPodcastsRootRoute,
+                    onBack = {
+                        if (overlay != null) {
+                            overlay = null
+                        } else if (browseStack.size > 1) {
+                            browseStack = browseStack.dropLast(1)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) { activeRoute ->
+                    when (activeRoute) {
+                        is AppRoute.Chapters,
+                        AppRoute.NowPlaying,
+                        is AppRoute.Description -> {
+                            EInkPlayerHost(
+                                route = activeRoute,
+                                playbackState = PlaybackState(
+                                    episodeUuid = "ep-1",
+                                    podcastUuid = "pod-1",
+                                    podcastTitle = "Show 1",
+                                    episodeTitle = "Episode 1",
+                                    durationMs = 1_200_000L,
+                                ),
+                                nowPlayingEpisode = ep,
+                                notesState = NotesChaptersUiState(episodeUuid = "ep-1"),
+                                isLoggedIn = true,
+                                playbackSpeed = 1.0f,
+                                topBarMode = NowPlayingTopBarMode.Default,
+                                artworkBitmap = null,
+                                onOpenQueue = { overlay = null },
+                                onOpenNowPlaying = { overlay = AppRoute.NowPlaying },
+                                onOpenChapters = { overlay = AppRoute.Chapters("ep-1") },
+                                onOpenDescription = { overlay = AppRoute.Description("ep-1") },
+                                onChapterOrTimestampClick = {},
+                                onTogglePlayPause = {},
+                                onSkipBack15s = {},
+                                onSkipForward30s = {},
+                                onPreviousChapter = {},
+                                onNextChapter = {},
+                                onSeekTo = {},
+                                onSpeedButtonClicked = {},
+                                onSpeedSelected = {},
+                                onMarkPlayedClicked = {},
+                                onConfirmMarkPlayed = {},
+                                onCancelMarkPlayed = {},
+                                nonEInkMode = false,
+                            )
+                        }
+                        AppRoute.Queue -> BasicText("Browse Queue")
+                        is AppRoute.PodcastDetail -> BasicText("Browse Podcast ${activeRoute.podcastUuid}")
+                        is AppRoute.EpisodeDetail -> BasicText("Browse Episode ${activeRoute.episodeUuid}")
+                        AppRoute.Login,
+                        is AppRoute.Settings,
+                        is AppRoute.UiFontPicker,
+                        is AppRoute.DevSettings -> Box(Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Browse Queue").assertIsDisplayed()
+
+        // Navigate Queue -> PodcastDetail -> EpisodeDetail -> NowPlaying
+        browseStack = browseStack + AppRoute.PodcastDetail("pod-1")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Browse Podcast pod-1").assertIsDisplayed()
+
+        browseStack = browseStack + AppRoute.EpisodeDetail("ep-1", "pod-1")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Browse Episode ep-1").assertIsDisplayed()
+
+        overlay = AppRoute.NowPlaying
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1.0×").assertIsDisplayed()
+
+        // Collapse via EInkPlayerHost -> returns to EpisodeDetail (not Queue)
+        composeRule.onNodeWithContentDescription("Collapse Now Playing to Up Next").performClick()
+        composeRule.waitForIdle()
+
+        assertNull(overlay)
+        assertEquals(
+            listOf(
+                AppRoute.Queue,
+                AppRoute.PodcastDetail("pod-1"),
+                AppRoute.EpisodeDetail("ep-1", "pod-1"),
+            ),
+            browseStack,
+        )
         composeRule.onNodeWithText("Browse Episode ep-1").assertIsDisplayed()
     }
 }

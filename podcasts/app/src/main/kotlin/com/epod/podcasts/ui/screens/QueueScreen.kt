@@ -2,9 +2,6 @@ package com.epod.podcasts.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -12,7 +9,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,41 +20,26 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import com.epod.eink.ui.components.DragHandleGlyph
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkBottomTabBar
 import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkFloatingNavPill
@@ -74,13 +55,9 @@ import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.FeedGlyph
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.components.PlayPauseGlyph
 import com.epod.eink.ui.components.PodcastsGlyph
-import com.epod.eink.ui.components.QueueLastGlyph
-import com.epod.eink.ui.components.QueueNextGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.SlidersGlyph
-import com.epod.eink.ui.components.TrashGlyph
 import com.epod.eink.ui.components.UpNextQueueGlyph
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkCombinedClickable
@@ -100,12 +77,9 @@ import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.ui.PodcastsHomeTab
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.isActive
 
 internal fun shouldUseExpandedMiniPlayerBar(
     maxWidthDp: Float,
@@ -128,44 +102,6 @@ internal fun shouldUseSideBySideBottomPills(
     isTonal = isTonal,
     isKompaktPreview = isKompaktPreview,
 )
-
-@Stable
-private class UpNextDragReorderState {
-    var draggingUuid by mutableStateOf<String?>(null)
-    var dragVisualCenterY by mutableFloatStateOf(0f)
-    var workingOrderUuids by mutableStateOf<List<String>?>(null)
-    var optimisticOrderUuids by mutableStateOf<List<String>?>(null)
-    var dragStartHeadUuid by mutableStateOf<String?>(null)
-    var dragStartTailSet by mutableStateOf<Set<String>>(emptySet())
-
-    fun start(uuid: String, initialOrder: List<String>, headUuid: String?, initialCenterY: Float) {
-        draggingUuid = uuid
-        dragVisualCenterY = initialCenterY
-        workingOrderUuids = initialOrder
-        optimisticOrderUuids = null
-        dragStartHeadUuid = headUuid
-        dragStartTailSet = initialOrder.toHashSet()
-    }
-
-    fun abort() {
-        draggingUuid = null
-        dragVisualCenterY = 0f
-        workingOrderUuids = null
-        optimisticOrderUuids = null
-    }
-
-    fun finish(cancelled: Boolean, originalOrder: List<String>): List<String>? {
-        val committed = if (!cancelled) workingOrderUuids else null
-        draggingUuid = null
-        dragVisualCenterY = 0f
-        workingOrderUuids = null
-        if (committed != null && committed != originalOrder) {
-            optimisticOrderUuids = committed
-            return committed
-        }
-        return null
-    }
-}
 
 @Composable
 fun QueueScreen(
@@ -226,8 +162,7 @@ fun QueueScreen(
     var feedTotalPages by remember { mutableIntStateOf(1) }
     var queueTotalPages by remember { mutableIntStateOf(1) }
     var queueRowsPerPage by remember { mutableIntStateOf(5) }
-    var toastNonce by remember { mutableIntStateOf(0) }
-    var toastMessage by remember { mutableStateOf<String?>(null) }
+    val toastState = rememberActionToastMessage(actionToastEvents)
 
     val nowPlaying = queue.firstOrNull()
     val upNextEpisodes = remember(queue) { if (queue.size > 1) queue.drop(1) else emptyList() }
@@ -283,21 +218,6 @@ fun QueueScreen(
             feedTotalPages = 1
             feedPage = 0
         }
-    }
-
-    LaunchedEffect(actionToastEvents) {
-        actionToastEvents.collect { msg ->
-            if (msg.isNotBlank()) {
-                toastMessage = msg
-                toastNonce++
-            }
-        }
-    }
-
-    LaunchedEffect(toastNonce) {
-        if (toastNonce == 0) return@LaunchedEffect
-        delay(1_400L)
-        toastMessage = null
     }
 
     val podcastsListState = rememberLazyListState()
@@ -394,32 +314,13 @@ fun QueueScreen(
         }
     }
 
-    val dragState = remember { UpNextDragReorderState() }
-    LaunchedEffect(nowPlaying?.uuid, upNextUuids, nonEInkMode, selectedTab) {
-        if (!nonEInkMode || selectedTab != PodcastsHomeTab.UP_NEXT) {
-            dragState.abort()
-            return@LaunchedEffect
-        }
-        if (dragState.draggingUuid != null) {
-            if (nowPlaying?.uuid != dragState.dragStartHeadUuid || upNextUuids != dragState.dragStartTailSet) {
-                dragState.abort()
-            }
-        } else if (dragState.optimisticOrderUuids != null) {
-            val liveUuids = upNextEpisodes.map { it.uuid }
-            if (liveUuids == dragState.optimisticOrderUuids ||
-                nowPlaying?.uuid != dragState.dragStartHeadUuid ||
-                upNextUuids != dragState.dragStartTailSet
-            ) {
-                dragState.optimisticOrderUuids = null
-            }
-        }
-    }
-    LaunchedEffect(dragState.optimisticOrderUuids) {
-        if (dragState.optimisticOrderUuids != null) {
-            delay(700L)
-            dragState.optimisticOrderUuids = null
-        }
-    }
+    val dragState = rememberUpNextDragReorderState(
+        nowPlayingUuid = nowPlaying?.uuid,
+        upNextEpisodes = upNextEpisodes,
+        nonEInkMode = nonEInkMode,
+        selectedTab = selectedTab,
+        queueListState = queueListState,
+    )
 
     val effectiveUpNextOrder = dragState.workingOrderUuids ?: dragState.optimisticOrderUuids
     val displayedUpNextEpisodes = remember(upNextEpisodes, effectiveUpNextOrder) {
@@ -430,80 +331,6 @@ fun QueueScreen(
             val reordered = effectiveUpNextOrder.mapNotNull { byUuid[it] }
             if (reordered.size == upNextEpisodes.size) reordered else upNextEpisodes
         }
-    }
-
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val evaluateDragSwap: () -> Unit = {
-        val draggingId = dragState.draggingUuid
-        val order = dragState.workingOrderUuids
-        if (draggingId != null && order != null) {
-            val currentIdx = order.indexOf(draggingId)
-            val visibleItems = queueListState.layoutInfo.visibleItemsInfo
-            val currentInfo = visibleItems.firstOrNull { it.key == draggingId }
-            if (currentIdx >= 0 && currentInfo != null) {
-                val visualCenter = dragState.dragVisualCenterY
-                val nextUuid = order.getOrNull(currentIdx + 1)
-                val nextInfo = nextUuid?.let { id -> visibleItems.firstOrNull { it.key == id } }
-                val prevUuid = order.getOrNull(currentIdx - 1)
-                val prevInfo = prevUuid?.let { id -> visibleItems.firstOrNull { it.key == id } }
-                if (nextInfo != null &&
-                    nextInfo.offset > currentInfo.offset &&
-                    visualCenter > nextInfo.offset + nextInfo.size * 0.5f
-                ) {
-                    val mutable = order.toMutableList()
-                    mutable[currentIdx] = nextUuid
-                    mutable[currentIdx + 1] = draggingId
-                    dragState.workingOrderUuids = mutable
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                } else if (prevInfo != null &&
-                    prevInfo.offset < currentInfo.offset &&
-                    visualCenter < prevInfo.offset + prevInfo.size * 0.5f
-                ) {
-                    val mutable = order.toMutableList()
-                    mutable[currentIdx] = prevUuid
-                    mutable[currentIdx - 1] = draggingId
-                    dragState.workingOrderUuids = mutable
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(dragState.draggingUuid) {
-        val activeDragUuid = dragState.draggingUuid ?: return@LaunchedEffect
-        val edgeZonePx = with(density) { 48.dp.toPx() }
-        val maxStepPx = with(density) { 10.dp.toPx() }
-        snapshotFlow {
-            val layoutInfo = queueListState.layoutInfo
-            val currentInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeDragUuid }
-            if (currentInfo == null) {
-                0f
-            } else {
-                val visualTop = dragState.dragVisualCenterY - currentInfo.size * 0.5f
-                val visualBottom = dragState.dragVisualCenterY + currentInfo.size * 0.5f
-                val vpStart = layoutInfo.viewportStartOffset + layoutInfo.beforeContentPadding
-                val vpEnd = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
-                when {
-                    visualTop < vpStart + edgeZonePx && queueListState.canScrollBackward -> -maxStepPx
-                    visualBottom > vpEnd - edgeZonePx && queueListState.canScrollForward -> maxStepPx
-                    else -> 0f
-                }
-            }
-        }
-            .distinctUntilChanged()
-            .collectLatest { delta ->
-                if (delta == 0f) return@collectLatest
-                while (isActive && dragState.draggingUuid == activeDragUuid) {
-                    withFrameNanos { }
-                    val consumed = queueListState.scrollBy(delta)
-                    if (consumed != 0f) {
-                        evaluateDragSwap()
-                    } else {
-                        break
-                    }
-                }
-            }
     }
 
     EInkPickerHost(
@@ -717,8 +544,7 @@ fun QueueScreen(
                                         onSwipeUp = if (nowPlaying != null && !animationsEnabled) onOpenNowPlaying else null,
                                         onSwipeDown = {
                                             if (!nonEInkMode) {
-                                                toastMessage = "Refreshing…"
-                                                toastNonce++
+                                                toastState.show("Refreshing…")
                                             }
                                             onSyncNow()
                                         },
@@ -726,7 +552,7 @@ fun QueueScreen(
                                 },
                             ),
                     ) {
-                        val nowEpochMs = nowEpochMsOverride ?: System.currentTimeMillis()
+                        val nowEpochMs = currentMinuteBucketEpochMs(nowEpochMsOverride)
                         when (selectedTab) {
                             PodcastsHomeTab.PODCASTS -> {
                                 PodcastsGridTab(
@@ -775,7 +601,7 @@ fun QueueScreen(
                                         itemKey = { it.uuid },
                                         actionsFor = { episode ->
                                             remember(episode, onPlayFeedEpisodeNow, onPlayFeedNext, onPlayFeedLast) {
-                                                buildFeedEpisodeActions(
+                                                buildEpisodePlayActions(
                                                     onPlayNow = { onPlayFeedEpisodeNow(episode) },
                                                     onPlayNext = { onPlayFeedNext(episode) },
                                                     onPlayLast = { onPlayFeedLast(episode) },
@@ -784,7 +610,7 @@ fun QueueScreen(
                                         },
                                         swipeActionsFor = { episode ->
                                             remember(episode, onPlayFeedNext, onPlayFeedLast) {
-                                                val actions = buildFeedSwipeActions(
+                                                val actions = buildEpisodePlayActions(
                                                     onPlayNext = { onPlayFeedNext(episode) },
                                                     onPlayLast = { onPlayFeedLast(episode) },
                                                 )
@@ -821,8 +647,6 @@ fun QueueScreen(
                                 } else if (upNextEpisodes.isEmpty()) {
                                     CenteredBodyMessage("No more episodes up next.")
                                 } else {
-                                    val latestDisplayedUpNext by rememberUpdatedState(displayedUpNextEpisodes)
-                                    val latestNowPlayingUuid by rememberUpdatedState(nowPlaying.uuid)
                                     val showDragHandles = nonEInkMode && displayedUpNextEpisodes.size >= 2
 
                                     HomeEpisodeTabList(
@@ -842,21 +666,11 @@ fun QueueScreen(
                                         itemKey = { it.uuid },
                                         itemModifier = if (nonEInkMode) {
                                             { _, episode ->
-                                                if (dragState.draggingUuid == episode.uuid) {
-                                                    Modifier
-                                                        .zIndex(1f)
-                                                        .graphicsLayer {
-                                                            val info = queueListState.layoutInfo.visibleItemsInfo
-                                                                .firstOrNull { it.key == episode.uuid }
-                                                            translationY = if (info != null) {
-                                                                dragState.dragVisualCenterY - (info.offset + info.size * 0.5f)
-                                                            } else {
-                                                                0f
-                                                            }
-                                                        }
-                                                } else {
-                                                    Modifier
-                                                }
+                                                upNextDraggingItemModifier(
+                                                    episodeUuid = episode.uuid,
+                                                    dragState = dragState,
+                                                    queueListState = queueListState,
+                                                )
                                             }
                                         } else {
                                             null
@@ -889,7 +703,7 @@ fun QueueScreen(
                                                 onPlayQueueEpisodeNow,
                                                 onRemoveFromUpNext,
                                             ) {
-                                                buildUpNextInlineActions(
+                                                buildEpisodePlayActions(
                                                     onPlayNow = { onPlayQueueEpisodeNow(episode) },
                                                     onRemove = { onRemoveFromUpNext(episode) },
                                                 )
@@ -902,7 +716,7 @@ fun QueueScreen(
                                                 onPlayUpNextLast,
                                                 onRemoveFromUpNext,
                                             ) {
-                                                val actions = buildUpNextSwipeActions(
+                                                val actions = buildEpisodePlayActions(
                                                     onPlayNext = { onPlayUpNextNext(episode) },
                                                     onPlayLast = { onPlayUpNextLast(episode) },
                                                     onRemove = { onRemoveFromUpNext(episode) },
@@ -926,87 +740,14 @@ fun QueueScreen(
                                         }
                                         val dragHandle: (@Composable () -> Unit)? = if (showDragHandles) {
                                             {
-                                                var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .defaultMinSize(minWidth = 36.dp, minHeight = 40.dp)
-                                                        .onGloballyPositioned { handleCoords = it }
-                                                        .semantics(mergeDescendants = true) {
-                                                            contentDescription = "Reorder ${episode.title}"
-                                                        }
-                                                        .pointerInput(episode.uuid) {
-                                                            awaitEachGesture {
-                                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                                down.consume()
-                                                                val startOrder = latestDisplayedUpNext.map { it.uuid }
-                                                                val headAtStart = latestNowPlayingUuid
-                                                                val startCenterY = queueListState.layoutInfo.visibleItemsInfo
-                                                                    .firstOrNull { it.key == episode.uuid }
-                                                                    ?.let { it.offset + it.size * 0.5f }
-                                                                    ?: 0f
-                                                                dragState.start(
-                                                                    uuid = episode.uuid,
-                                                                    initialOrder = startOrder,
-                                                                    headUuid = headAtStart,
-                                                                    initialCenterY = startCenterY,
-                                                                )
-                                                                var lastRootY = handleCoords
-                                                                    ?.takeIf { it.isAttached }
-                                                                    ?.localToRoot(down.position)
-                                                                    ?.y
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                var cancelled = false
-                                                                try {
-                                                                    while (true) {
-                                                                        val event = awaitPointerEvent()
-                                                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                                                        if (change == null) {
-                                                                            cancelled = true
-                                                                            break
-                                                                        }
-                                                                        change.consume()
-                                                                        if (!change.pressed) break
-                                                                        if (dragState.draggingUuid != episode.uuid) {
-                                                                            cancelled = true
-                                                                            break
-                                                                        }
-                                                                        val currentRootY = handleCoords
-                                                                            ?.takeIf { it.isAttached }
-                                                                            ?.localToRoot(change.position)
-                                                                            ?.y
-                                                                        val dy = if (currentRootY != null && lastRootY != null) {
-                                                                            currentRootY - lastRootY
-                                                                        } else {
-                                                                            change.positionChange().y
-                                                                        }
-                                                                        if (currentRootY != null) {
-                                                                            lastRootY = currentRootY
-                                                                        }
-                                                                        if (dy != 0f) {
-                                                                            dragState.dragVisualCenterY += dy
-                                                                            evaluateDragSwap()
-                                                                        }
-                                                                    }
-                                                                } finally {
-                                                                    if (dragState.draggingUuid == episode.uuid) {
-                                                                        val finalOrder = dragState.finish(
-                                                                            cancelled = cancelled,
-                                                                            originalOrder = startOrder,
-                                                                        )
-                                                                        if (finalOrder != null && finalOrder != startOrder) {
-                                                                            onReorderUpNext(finalOrder, headAtStart)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    DragHandleGlyph(
-                                                        color = colors.inkSecondary,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
+                                                UpNextDragHandle(
+                                                    episode = episode,
+                                                    displayedUpNextEpisodes = displayedUpNextEpisodes,
+                                                    nowPlayingUuid = nowPlaying.uuid,
+                                                    dragState = dragState,
+                                                    queueListState = queueListState,
+                                                    onReorderUpNext = onReorderUpNext,
+                                                )
                                             }
                                         } else {
                                             null
@@ -1040,7 +781,7 @@ fun QueueScreen(
                         }
 
                         EInkToastHost(
-                            message = toastMessage,
+                            message = toastState.message,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(bottom = chromePadding.calculateBottomPadding() + 12.dp),
@@ -1128,11 +869,13 @@ private fun UpNextReorderLeadingStrip(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            VerticalChevronGlyph(
-                color = if (canMoveUp) colors.ink else colors.inkDisabled,
-                directionDown = false,
-                modifier = Modifier.size(14.dp),
-            )
+            if (canMoveUp) {
+                VerticalChevronGlyph(
+                    color = colors.ink,
+                    directionDown = false,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
         EInkDivider(thickness = 1.dp)
         Box(
@@ -1155,86 +898,16 @@ private fun UpNextReorderLeadingStrip(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            VerticalChevronGlyph(
-                color = if (canMoveDown) colors.ink else colors.inkDisabled,
-                directionDown = true,
-                modifier = Modifier.size(14.dp),
-            )
+            if (canMoveDown) {
+                VerticalChevronGlyph(
+                    color = colors.ink,
+                    directionDown = true,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
-
-private fun buildFeedSwipeActions(
-    onPlayNext: () -> Unit,
-    onPlayLast: () -> Unit,
-): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = "play_next",
-        label = "Play Next",
-        tone = EInkButtonTone.NEUTRAL,
-        icon = { color, mod -> QueueNextGlyph(color = color, modifier = mod) },
-        onClick = onPlayNext,
-    ),
-    EInkInlineAction(
-        id = "play_last",
-        label = "Play Last",
-        tone = EInkButtonTone.NEUTRAL,
-        icon = { color, mod -> QueueLastGlyph(color = color, modifier = mod) },
-        onClick = onPlayLast,
-    ),
-)
-
-private fun buildFeedEpisodeActions(
-    onPlayNow: () -> Unit,
-    onPlayNext: () -> Unit,
-    onPlayLast: () -> Unit,
-): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = "play_now",
-        label = "Play Now",
-        tone = EInkButtonTone.PRIMARY,
-        icon = { color, mod -> PlayPauseGlyph(isPlaying = false, color = color, modifier = mod) },
-        onClick = onPlayNow,
-    ),
-) + buildFeedSwipeActions(
-    onPlayNext = onPlayNext,
-    onPlayLast = onPlayLast,
-)
-
-private fun buildUpNextInlineActions(
-    onPlayNow: () -> Unit,
-    onRemove: () -> Unit,
-): List<EInkInlineAction> = listOf(
-    EInkInlineAction(
-        id = "play_now",
-        label = "Play Now",
-        tone = EInkButtonTone.PRIMARY,
-        icon = { color, mod -> PlayPauseGlyph(isPlaying = false, color = color, modifier = mod) },
-        onClick = onPlayNow,
-    ),
-    EInkInlineAction(
-        id = "remove",
-        label = "Remove",
-        tone = EInkButtonTone.DESTRUCTIVE,
-        icon = { color, mod -> TrashGlyph(color = color, modifier = mod) },
-        onClick = onRemove,
-    ),
-)
-
-private fun buildUpNextSwipeActions(
-    onPlayNext: () -> Unit,
-    onPlayLast: () -> Unit,
-    onRemove: () -> Unit,
-): List<EInkInlineAction> = buildFeedSwipeActions(
-    onPlayNext = onPlayNext,
-    onPlayLast = onPlayLast,
-) + EInkInlineAction(
-    id = "remove",
-    label = "Remove",
-    tone = EInkButtonTone.DESTRUCTIVE,
-    icon = { color, mod -> TrashGlyph(color = color, modifier = mod) },
-    onClick = onRemove,
-)
 
 @Composable
 private fun <T> HomeEpisodeTabList(
