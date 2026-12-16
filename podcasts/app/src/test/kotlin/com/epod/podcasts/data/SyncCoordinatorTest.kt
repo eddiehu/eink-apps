@@ -3215,7 +3215,7 @@ class SyncCoordinatorTest {
         }
 
     @Test
-    fun `fetchPodcastDetail left-joins catalog including archived, honors all sort orders, caches 4-show LRU with live overlay, and falls back offline`() =
+    fun `fetchPodcastDetail left-joins catalog including archived, defaults to DATE_NEWEST, caches 100-show LRU with TTL and live overlay, and falls back offline`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             var nowMs = 6_000_000L
@@ -3257,50 +3257,56 @@ class SyncCoordinatorTest {
                 clockMs = { nowMs },
             )
 
-            // 1. Left-join keeps archived ep-a, includes catalog-only ep-c, and honors DATE_OLDEST (3)
+            // 1. Left-join keeps archived ep-a, includes catalog-only ep-c, and defaults to DATE_NEWEST regardless of server sort order
             val detail1 = coordinator.fetchPodcastDetail("pod-1")!!
             assertEquals("Tech Show", detail1.title)
             assertEquals("Host A", detail1.author)
-            assertEquals(PodcastEpisodesSortOrder.DATE_OLDEST, detail1.sortOrder)
-            assertEquals(listOf("ep-a", "ep-b", "ep-c"), detail1.episodes.map { it.uuid })
-            assertTrue("Archived episode must be kept by default", detail1.episodes[0].isArchived)
-            assertEquals(EpisodePlayingStatus.COMPLETED.code, detail1.episodes[0].playingStatus)
-            assertEquals(120_000L, detail1.episodes[1].playedUpToMs)
-            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, detail1.episodes[2].playingStatus)
+            assertEquals(PodcastEpisodesSortOrder.DATE_NEWEST, detail1.sortOrder)
+            assertEquals(listOf("ep-c", "ep-b", "ep-a"), detail1.episodes.map { it.uuid })
+            val epA = detail1.episodes.first { it.uuid == "ep-a" }
+            val epB = detail1.episodes.first { it.uuid == "ep-b" }
+            val epC = detail1.episodes.first { it.uuid == "ep-c" }
+            assertTrue("Archived episode must be kept by default", epA.isArchived)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, epA.playingStatus)
+            assertEquals(120_000L, epB.playedUpToMs)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, epC.playingStatus)
             assertFalse(detail1.isFromOfflineFallback)
 
             // 2. Cached LRU hit (0 extra API calls) still re-applies live local overlays (markCandidateUnplayed / progress)
             val callsBeforeCacheRead = api.metadataCalls.size
-            assertTrue(coordinator.markCandidateUnplayed(detail1.episodes[0].toQueueCandidate()))
+            val userCallsBeforeCacheRead = api.userEpisodesCalls.size
+            assertTrue(coordinator.markCandidateUnplayed(epA.toQueueCandidate()))
             drainTasks()
             val overlaid = coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
             assertEquals(callsBeforeCacheRead, api.metadataCalls.size)
-            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, overlaid.episodes[0].playingStatus)
-            assertEquals(0L, overlaid.episodes[0].playedUpToMs)
+            assertEquals(userCallsBeforeCacheRead, api.userEpisodesCalls.size)
+            val epAAfter = overlaid.episodes.first { it.uuid == "ep-a" }
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, epAAfter.playingStatus)
+            assertEquals(0L, epAAfter.playedUpToMs)
 
-            // 3. Verify remaining sort orders (TITLE_ASC=1, TITLE_DESC=2, DATE_NEWEST=4, LENGTH_ASC=5, LENGTH_DESC=6)
-            val expectedBySort = mapOf(
-                PodcastEpisodesSortOrder.TITLE_ASC to listOf("ep-a", "ep-b", "ep-c"),
-                PodcastEpisodesSortOrder.TITLE_DESC to listOf("ep-c", "ep-b", "ep-a"),
-                PodcastEpisodesSortOrder.DATE_NEWEST to listOf("ep-c", "ep-b", "ep-a"),
-                PodcastEpisodesSortOrder.LENGTH_ASC to listOf("ep-a", "ep-b", "ep-c"),
-                PodcastEpisodesSortOrder.LENGTH_DESC to listOf("ep-c", "ep-b", "ep-a"),
-            )
-            for ((sort, expectedOrder) in expectedBySort) {
-                api.userEpisodesResponseByPodcast["pod-1"] = PodcastEpisodesResponse(episodesSortOrder = sort.code)
-                val res = coordinator.fetchPodcastDetail("pod-1", forceRefresh = true)!!
-                assertEquals("Sort order $sort mismatch", expectedOrder, res.episodes.map { it.uuid })
-            }
+            // 3. TTL expiry: after 10m user-state refreshes with 0 CDN calls; after 15m CDN catalog refreshes too
+            nowMs += SyncCoordinator.USER_EPISODE_STATE_TTL_MS
+            val callsBeforeUserTtl = api.metadataCalls.size
+            val userCallsBeforeUserTtl = api.userEpisodesCalls.size
+            coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
+            assertEquals("Catalog still fresh at 10m", callsBeforeUserTtl, api.metadataCalls.size)
+            assertEquals("User state expired at 10m", userCallsBeforeUserTtl + 1, api.userEpisodesCalls.size)
 
-            // 4. 4-show LRU eviction: load pod-2, pod-3, pod-4, pod-5 -> evicts pod-1
-            for (i in 2..5) {
+            nowMs += (SyncCoordinator.PODCAST_CATALOG_TTL_MS - SyncCoordinator.USER_EPISODE_STATE_TTL_MS)
+            val callsBeforeCatalogTtl = api.metadataCalls.size
+            coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
+            assertEquals("Catalog expired at 15m", callsBeforeCatalogTtl + 1, api.metadataCalls.size)
+
+            // 4. 100-show LRU eviction: load pod-2..pod-101 -> evicts pod-1
+            for (i in 2..(SyncCoordinator.MAX_PODCAST_CATALOG_CACHE_ENTRIES + 1)) {
                 api.podcastMetadataByUuid["pod-$i"] = PodcastCacheInfoDto(
                     uuid = "pod-$i",
                     title = "Show $i",
-                    episodes = listOf(PodcastCacheEpisodeDto("ep-$i", title = "Ep $i", published = "2026-01-0${i}T00:00:00Z")),
+                    episodes = listOf(PodcastCacheEpisodeDto("ep-$i", title = "Ep $i", published = "2026-01-01T00:00:00Z")),
                 )
                 coordinator.fetchPodcastDetail("pod-$i")
             }
+            assertEquals(SyncCoordinator.MAX_PODCAST_CATALOG_CACHE_ENTRIES, coordinator.latestCachedEpisodeEpochMsByPodcast().size)
             val callsBeforeEvictedReload = api.metadataCalls.size
             coordinator.fetchPodcastDetail("pod-1")
             assertEquals("Evicted pod-1 must re-fetch", callsBeforeEvictedReload + 1, api.metadataCalls.size)
@@ -3610,71 +3616,84 @@ class SyncCoordinatorTest {
         }
 
     @Test
-    fun `fetchPodcastDetail does not poison LRU when user episodes endpoint fails`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
-        val localStore = InMemoryPodcastLocalStore()
-        var failUserResp = true
-        val api = FakePocketCastsApi(authStore).apply {
-            podcastMetadataByUuid["pod-partial"] = PodcastCacheInfoDto(
-                uuid = "pod-partial",
-                title = "Partial Show",
-                episodes = listOf(
-                    PodcastCacheEpisodeDto(
-                        uuid = "ep-p1",
-                        title = "Ep 1",
-                        published = "2026-12-04T10:00:00Z",
-                        duration = 900.0,
-                    ),
-                ),
-            )
-            onFetchUserPodcastEpisodesResponse = {
-                if (failUserResp) {
-                    throw java.io.IOException("Transient 503")
-                } else {
-                    PodcastEpisodesResponse(
-                        episodes = listOf(
-                            UserPodcastEpisodeDto(
-                                uuid = "ep-p1",
-                                duration = 900.0,
-                                playedUpTo = 900.0,
-                                playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                                isDeleted = true,
+    fun `fetchPodcastDetail caches full CDN catalog even when user episodes endpoint fails and recovers user state without re-fetching CDN`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var failUserResp = true
+            val api = FakePocketCastsApi(authStore).apply {
+                podcastMetadataByUuid["pod-partial"] = PodcastCacheInfoDto(
+                    uuid = "pod-partial",
+                    title = "Partial Show",
+                    episodes = (1..10).map { idx ->
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-p$idx",
+                            title = "Ep $idx",
+                            published = "2026-12-${idx.toString().padStart(2, '0')}T10:00:00Z",
+                            duration = 900.0,
+                        )
+                    },
+                )
+                onFetchUserPodcastEpisodesResponse = {
+                    if (failUserResp) {
+                        throw java.io.IOException("Transient 503")
+                    } else {
+                        PodcastEpisodesResponse(
+                            episodes = listOf(
+                                UserPodcastEpisodeDto(
+                                    uuid = "ep-p10",
+                                    duration = 900.0,
+                                    playedUpTo = 900.0,
+                                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                                    isDeleted = true,
+                                ),
                             ),
-                        ),
-                    )
+                        )
+                    }
                 }
             }
+            // Seed only 1 feed episode (ep-p1) so offline fallback would drop to 1 episode if catalog wasn't cached
+            localStore.replaceFeed(listOf(makeFeedEpisode("ep-p1", podcastUuid = "pod-partial")))
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = InMemoryAppPreferences(),
+                downloadController = FakeEpisodeDownloadController(),
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+
+            // Call 1: user endpoint fails -> STILL caches full 10-episode CDN catalog in podcastCatalogCache (not userEpisodeStateCache)
+            val first = coordinator.fetchPodcastDetail("pod-partial")!!
+            assertFalse(first.isFromOfflineFallback)
+            assertEquals(10, first.episodes.size)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, first.episodes.first { it.uuid == "ep-p10" }.playingStatus)
+
+            // Offline read immediately after userResp == null MUST return full 10-episode catalog (never 1-episode fallback!)
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            val offlineRead = coordinator.fetchPodcastDetail("pod-partial")!!
+            assertFalse("Cached full catalog must prevent offline fallback", offlineRead.isFromOfflineFallback)
+            assertEquals(10, offlineRead.episodes.size)
+            assertEquals(10, coordinator.reapplyCachedPodcastDetailOverlays("pod-partial")!!.episodes.size)
+
+            // Call 2 (back online): user endpoint succeeds -> 0 repeat CDN metadata calls, fetches ONLY user state!
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            failUserResp = false
+            val second = coordinator.fetchPodcastDetail("pod-partial")!!
+            assertEquals("CDN catalog must be reused without redundant fetch", 1, api.metadataCalls.size)
+            assertEquals("User state was uncached so it must fetch on recovery", 2, api.userEpisodesCalls.size)
+            val ep10 = second.episodes.first { it.uuid == "ep-p10" }
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, ep10.playingStatus)
+            assertTrue(ep10.isArchived)
+            assertEquals(
+                EpisodePlayingStatus.COMPLETED.code,
+                coordinator.reapplyCachedPodcastDetailOverlays("pod-partial")!!.episodes.first { it.uuid == "ep-p10" }.playingStatus,
+            )
         }
-        val coordinator = SyncCoordinator(
-            api = api,
-            authStore = authStore,
-            localStore = localStore,
-            appPreferences = InMemoryAppPreferences(),
-            downloadController = FakeEpisodeDownloadController(),
-            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
-        )
-
-        // Call 1: user endpoint fails -> still returns degraded display, does NOT cache in LRU
-        val first = coordinator.fetchPodcastDetail("pod-partial")!!
-        assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, first.episodes.single().playingStatus)
-        assertFalse(first.episodes.single().isArchived)
-        assertNull("LRU must not be poisoned when userResp == null", coordinator.reapplyCachedPodcastDetailOverlays("pod-partial"))
-
-        // Call 2: user endpoint succeeds -> re-fetches and reflects played + archived state, and caches in LRU
-        failUserResp = false
-        val second = coordinator.fetchPodcastDetail("pod-partial")!!
-        assertEquals(2, api.metadataCalls.size)
-        assertEquals(2, api.userEpisodesCalls.size)
-        assertEquals(EpisodePlayingStatus.COMPLETED.code, second.episodes.single().playingStatus)
-        assertTrue(second.episodes.single().isArchived)
-        assertEquals(
-            EpisodePlayingStatus.COMPLETED.code,
-            coordinator.reapplyCachedPodcastDetailOverlays("pod-partial")!!.episodes.single().playingStatus,
-        )
-    }
 
     @Test
     fun `sessionEpoch races on refreshSubscribedPodcasts and fetchPodcastDetail plus orphan subscribed_podcasts wipe on signIn`() =

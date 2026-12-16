@@ -21,6 +21,7 @@ import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.api.EpisodePlayingStatus
+import com.epod.podcasts.api.PodcastEpisodesSortOrder
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
@@ -237,6 +238,7 @@ data class PodcastDetailUiState(
     val detail: PodcastDetailData? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val newestFirst: Boolean = true,
 )
 
 data class EpisodeDetailUiState(
@@ -359,6 +361,7 @@ class PodcastsViewModel(
     private val _notesState = MutableStateFlow(NotesChaptersUiState())
     private val _podcastDetailState = MutableStateFlow(PodcastDetailUiState())
     private val _detailCacheNonce = MutableStateFlow(0L)
+    private val podcastSortNewestFirstByUuid = mutableMapOf<String, Boolean>()
 
     private data class EpisodeDetailTarget(
         val candidate: QueueCandidate,
@@ -862,12 +865,22 @@ class PodcastsViewModel(
                     return@collectLatest
                 }
                 val updated = runCatching {
-                    syncCoordinator.reapplyCachedPodcastDetailOverlays(trigger.activePodcastUuid)
+                    syncCoordinator.reapplyCachedPodcastDetailOverlays(
+                        podcastUuid = trigger.activePodcastUuid,
+                        fallbackDetail = currentState.detail,
+                    )
                 }.getOrNull() ?: return@collectLatest
-                val normalized = normalizePodcastDetailForUi(updated, syncCoordinator.nowPlayingFlow.value?.uuid)
+                val newestFirst = isPodcastNewestFirst(trigger.activePodcastUuid)
+                val normalized = normalizePodcastDetailForUi(
+                    detail = updated,
+                    activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
+                    newestFirst = newestFirst,
+                )
                 _podcastDetailState.update { st ->
-                    if (st.podcastUuid == trigger.activePodcastUuid && st.detail != normalized) {
-                        st.copy(detail = normalized)
+                    if (st.podcastUuid == trigger.activePodcastUuid &&
+                        (st.detail != normalized || st.newestFirst != newestFirst)
+                    ) {
+                        st.copy(detail = normalized, newestFirst = newestFirst)
                     } else {
                         st
                     }
@@ -1022,12 +1035,17 @@ class PodcastsViewModel(
     fun peekCachedThumbnailOrNull(podcastUuid: String): Bitmap? =
         if (authStore.isLoggedIn) cachedThumbnailLookup(podcastUuid) else null
 
-    fun peekCachedArtworkOrThumbnailOrNull(podcastUuid: String): Bitmap? =
+    fun peekCachedArtwork(podcastUuid: String): Bitmap? =
         if (authStore.isLoggedIn) cachedArtworkLookup(podcastUuid) ?: cachedThumbnailLookup(podcastUuid) else null
 
     suspend fun loadThumbnailBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? {
         if (!authStore.isLoggedIn) return null
         return thumbnailLoader(podcastUuid, fallbackUrl)
+    }
+
+    suspend fun loadArtworkBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? {
+        if (!authStore.isLoggedIn) return null
+        return artworkLoader(podcastUuid, fallbackUrl)
     }
 
     private fun computeEffectiveRoute(
@@ -1094,6 +1112,7 @@ class PodcastsViewModel(
         episodeDetailChaptersJob = null
         episodeDetailNotesJob?.cancel()
         episodeDetailNotesJob = null
+        podcastSortNewestFirstByUuid.clear()
         _podcastDetailState.value = PodcastDetailUiState()
         _episodeDetailTarget.value = null
         _episodeDetailNotes.value = EpisodeDetailNotesState()
@@ -1162,6 +1181,11 @@ class PodcastsViewModel(
         _overlayRoute.value = null
 
         val currentStack = _browseStack.value
+        val isReturningToExistingDetail =
+            (currentStack.size >= 2 &&
+                currentStack.last() is AppRoute.EpisodeDetail &&
+                currentStack[currentStack.lastIndex - 1] == AppRoute.PodcastDetail(cleanUuid)) ||
+            currentStack.lastOrNull() == AppRoute.PodcastDetail(cleanUuid)
         val nextStack = when {
             currentStack.size >= 2 &&
                 currentStack.last() is AppRoute.EpisodeDetail &&
@@ -1175,18 +1199,103 @@ class PodcastsViewModel(
         _browseStack.value = nextStack
         updateProtectedDetailTargetsFromStack(nextStack)
         syncDetailStateWithBrowseStack(nextStack)
-        loadPodcastDetail(
-            podcastUuid = cleanUuid,
-            forceRefresh = false,
-            fallbackTitle = fallbackTitle,
-            fallbackAuthor = fallbackAuthor,
-        )
+        if (isReturningToExistingDetail && hasLoadedFullPodcastDetail(cleanUuid)) {
+            refreshPodcastDetailOverlaysOnly(cleanUuid)
+        } else {
+            loadPodcastDetail(
+                podcastUuid = cleanUuid,
+                forceRefresh = false,
+                fallbackTitle = fallbackTitle,
+                fallbackAuthor = fallbackAuthor,
+            )
+        }
     }
 
     fun refreshPodcastDetail(podcastUuid: String) {
         val cleanUuid = podcastUuid.trim()
         if (cleanUuid.isEmpty()) return
         loadPodcastDetail(podcastUuid = cleanUuid, forceRefresh = true)
+    }
+
+    fun togglePodcastDetailSortOrder() {
+        val current = _podcastDetailState.value
+        val podUuid = current.podcastUuid?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextNewestFirst = !isPodcastNewestFirst(podUuid)
+        podcastSortNewestFirstByUuid[podUuid] = nextNewestFirst
+        val nowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid
+        _podcastDetailState.update { st ->
+            if (st.podcastUuid == podUuid) {
+                val updatedDetail = st.detail?.let { detail ->
+                    normalizePodcastDetailForUi(
+                        detail = detail,
+                        activeNowPlayingUuid = nowPlayingUuid,
+                        newestFirst = nextNewestFirst,
+                    )
+                }
+                st.copy(
+                    detail = updatedDetail,
+                    newestFirst = nextNewestFirst,
+                )
+            } else {
+                st
+            }
+        }
+    }
+
+    private fun isPodcastNewestFirst(podcastUuid: String): Boolean =
+        podcastSortNewestFirstByUuid[podcastUuid] ?: true
+
+    private fun hasLoadedFullPodcastDetail(podcastUuid: String): Boolean {
+        val current = _podcastDetailState.value
+        val detail = current.detail
+        return current.podcastUuid == podcastUuid &&
+            detail != null &&
+            !detail.isFromOfflineFallback &&
+            detail.episodes.isNotEmpty()
+    }
+
+    private fun refreshPodcastDetailOverlaysOnly(podcastUuid: String) {
+        podcastDetailLoadJob?.cancel()
+        val fallbackDetail = _podcastDetailState.value
+            .takeIf { it.podcastUuid == podcastUuid }
+            ?.detail
+        podcastDetailLoadJob = viewModelScope.launch {
+            val updated = runCatching {
+                syncCoordinator.reapplyCachedPodcastDetailOverlays(
+                    podcastUuid = podcastUuid,
+                    fallbackDetail = fallbackDetail,
+                )
+            }.getOrNull()
+            if (updated == null) {
+                _podcastDetailState.update { st ->
+                    if (st.podcastUuid == podcastUuid && st.isLoading) {
+                        st.copy(isLoading = false)
+                    } else {
+                        st
+                    }
+                }
+                return@launch
+            }
+            val newestFirst = isPodcastNewestFirst(podcastUuid)
+            val normalized = normalizePodcastDetailForUi(
+                detail = updated,
+                activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
+                newestFirst = newestFirst,
+            )
+            _podcastDetailState.update { st ->
+                if (st.podcastUuid == podcastUuid &&
+                    (st.detail != normalized || st.newestFirst != newestFirst || st.isLoading)
+                ) {
+                    st.copy(
+                        detail = normalized,
+                        isLoading = false,
+                        newestFirst = newestFirst,
+                    )
+                } else {
+                    st
+                }
+            }
+        }
     }
 
     private fun loadPodcastDetail(
@@ -1198,13 +1307,18 @@ class PodcastsViewModel(
         podcastDetailLoadJob?.cancel()
         val existing = _podcastDetailState.value.takeIf { it.podcastUuid == podcastUuid }?.detail
         val subscribed = syncCoordinator.subscribedPodcastsFlow.value.firstOrNull { it.uuid == podcastUuid }
+        val initialNewestFirst = isPodcastNewestFirst(podcastUuid)
         val seededDetail = existing ?: PodcastDetailData(
             podcastUuid = podcastUuid,
             title = subscribed?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
             author = subscribed?.author?.takeIf { it.isNotBlank() } ?: fallbackAuthor,
             description = "",
             artworkUrl = subscribed?.thumbnailUrl,
-            sortOrder = com.epod.podcasts.api.PodcastEpisodesSortOrder.DATE_NEWEST,
+            sortOrder = if (initialNewestFirst) {
+                PodcastEpisodesSortOrder.DATE_NEWEST
+            } else {
+                PodcastEpisodesSortOrder.DATE_OLDEST
+            },
             episodes = emptyList(),
             isFromOfflineFallback = false,
         ).takeIf { it.title.isNotBlank() || it.author.isNotBlank() }
@@ -1214,6 +1328,7 @@ class PodcastsViewModel(
             detail = seededDetail,
             isLoading = true,
             errorMessage = null,
+            newestFirst = initialNewestFirst,
         )
 
         podcastDetailLoadJob = viewModelScope.launch {
@@ -1221,20 +1336,47 @@ class PodcastsViewModel(
                 syncCoordinator.fetchPodcastDetail(podcastUuid, forceRefresh = forceRefresh)
             }.getOrNull()
             if (_podcastDetailState.value.podcastUuid == podcastUuid) {
+                val currentDetail = _podcastDetailState.value.detail
+                val hasExistingFullCatalog = currentDetail != null &&
+                    !currentDetail.isFromOfflineFallback &&
+                    currentDetail.episodes.isNotEmpty()
+                val newestFirst = isPodcastNewestFirst(podcastUuid)
                 if (loaded != null) {
-                    val normalized = normalizePodcastDetailForUi(loaded, syncCoordinator.nowPlayingFlow.value?.uuid)
-                    val errorMsg = if (normalized.episodes.isEmpty() && loaded.isFromOfflineFallback) {
-                        "Unable to load podcast episodes.\nPull down to refresh."
+                    if (loaded.isFromOfflineFallback && hasExistingFullCatalog) {
+                        _podcastDetailState.update { st ->
+                            if (st.podcastUuid == podcastUuid) {
+                                st.copy(
+                                    isLoading = false,
+                                    errorMessage = null,
+                                    newestFirst = newestFirst,
+                                )
+                            } else {
+                                st
+                            }
+                        }
+                        if (forceRefresh) {
+                            _actionToastEvents.tryEmit("Couldn't refresh episodes.")
+                        }
                     } else {
-                        null
+                        val normalized = normalizePodcastDetailForUi(
+                            detail = loaded,
+                            activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
+                            newestFirst = newestFirst,
+                        )
+                        val errorMsg = if (normalized.episodes.isEmpty() && loaded.isFromOfflineFallback) {
+                            "Unable to load podcast episodes.\nPull down to refresh."
+                        } else {
+                            null
+                        }
+                        _podcastDetailState.value = PodcastDetailUiState(
+                            podcastUuid = podcastUuid,
+                            detail = normalized,
+                            isLoading = false,
+                            errorMessage = errorMsg,
+                            newestFirst = newestFirst,
+                        )
+                        _detailCacheNonce.update { it + 1L }
                     }
-                    _podcastDetailState.value = PodcastDetailUiState(
-                        podcastUuid = podcastUuid,
-                        detail = normalized,
-                        isLoading = false,
-                        errorMessage = errorMsg,
-                    )
-                    _detailCacheNonce.update { it + 1L }
                 } else {
                     _podcastDetailState.update { st ->
                         if (st.podcastUuid == podcastUuid) {
@@ -1246,10 +1388,14 @@ class PodcastsViewModel(
                                 } else {
                                     null
                                 },
+                                newestFirst = newestFirst,
                             )
                         } else {
                             st
                         }
+                    }
+                    if (forceRefresh && hasExistingFullCatalog) {
+                        _actionToastEvents.tryEmit("Couldn't refresh episodes.")
                     }
                 }
             }
@@ -1482,10 +1628,14 @@ class PodcastsViewModel(
                     val newTop = popped.lastOrNull()
                     when (newTop) {
                         is AppRoute.PodcastDetail -> {
-                            loadPodcastDetail(
-                                podcastUuid = newTop.podcastUuid,
-                                forceRefresh = false,
-                            )
+                            if (hasLoadedFullPodcastDetail(newTop.podcastUuid)) {
+                                refreshPodcastDetailOverlaysOnly(newTop.podcastUuid)
+                            } else {
+                                loadPodcastDetail(
+                                    podcastUuid = newTop.podcastUuid,
+                                    forceRefresh = false,
+                                )
+                            }
                         }
                         is AppRoute.EpisodeDetail -> {
                             if (_episodeDetailTarget.value?.candidate?.uuid != newTop.episodeUuid) {
@@ -2163,18 +2313,52 @@ class PodcastsViewModel(
     private fun normalizePodcastDetailForUi(
         detail: PodcastDetailData,
         activeNowPlayingUuid: String?,
+        newestFirst: Boolean = isPodcastNewestFirst(detail.podcastUuid),
     ): PodcastDetailData {
-        if (activeNowPlayingUuid == null || detail.episodes.isEmpty()) return detail
-        var changed = false
-        val mapped = detail.episodes.map { ep ->
-            if (ep.uuid == activeNowPlayingUuid && (ep.playedUpToMs != 0L || ep.playingStatus != 0)) {
-                changed = true
-                ep.copy(playedUpToMs = 0L, playingStatus = 0)
-            } else {
-                ep
-            }
+        val targetSortOrder = if (newestFirst) {
+            PodcastEpisodesSortOrder.DATE_NEWEST
+        } else {
+            PodcastEpisodesSortOrder.DATE_OLDEST
         }
-        return if (changed) detail.copy(episodes = mapped) else detail
+        val normalizedEpisodes = if (activeNowPlayingUuid != null && detail.episodes.isNotEmpty()) {
+            var changed = false
+            val mapped = detail.episodes.map { ep ->
+                if (ep.uuid == activeNowPlayingUuid && (ep.playedUpToMs != 0L || ep.playingStatus != 0)) {
+                    changed = true
+                    ep.copy(playedUpToMs = 0L, playingStatus = 0)
+                } else {
+                    ep
+                }
+            }
+            if (changed) mapped else detail.episodes
+        } else {
+            detail.episodes
+        }
+        val sortedEpisodes = if (normalizedEpisodes.size > 1) {
+            val comparator = if (newestFirst) {
+                PODCAST_DETAIL_NEWEST_FIRST_COMPARATOR
+            } else {
+                PODCAST_DETAIL_OLDEST_FIRST_COMPARATOR
+            }
+            normalizedEpisodes.sortedWith(comparator)
+        } else {
+            normalizedEpisodes
+        }
+        return if (sortedEpisodes != detail.episodes || detail.sortOrder != targetSortOrder) {
+            detail.copy(
+                sortOrder = targetSortOrder,
+                episodes = sortedEpisodes,
+            )
+        } else {
+            detail
+        }
+    }
+
+    companion object {
+        private val PODCAST_DETAIL_NEWEST_FIRST_COMPARATOR: Comparator<PodcastDetailEpisode> =
+            compareByDescending<PodcastDetailEpisode> { it.publishedEpochMs }.thenBy { it.uuid }
+        private val PODCAST_DETAIL_OLDEST_FIRST_COMPARATOR: Comparator<PodcastDetailEpisode> =
+            compareBy<PodcastDetailEpisode> { it.publishedEpochMs }.thenBy { it.uuid }
     }
 
     class Factory(

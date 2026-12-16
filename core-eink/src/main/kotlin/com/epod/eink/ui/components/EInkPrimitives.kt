@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -73,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
@@ -798,7 +800,8 @@ fun EInkBackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     textStyle: TextStyle = EInkTypography.headerTitle,
-    contentDescription: String = DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION,
+    contentDescription: String? = null,
+    labelAlpha: Float = 1f,
     leadingIcon: @Composable (Color) -> Unit = { fg ->
         BackArrowGlyph(
             color = fg,
@@ -807,24 +810,49 @@ fun EInkBackButton(
     },
 ) {
     val colors = EInkTheme.colors
+    val hasLabel = label.isNotBlank()
+    val clampedAlpha = labelAlpha.coerceIn(0f, 1f)
+    val resolvedContentDescription = contentDescription?.takeIf { it.isNotBlank() }
+        ?: DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 32.dp)
+            .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
             .eInkClickable(
-                contentDescription = contentDescription,
+                contentDescription = resolvedContentDescription,
                 onClick = onClick,
             )
-            .padding(start = 2.dp, end = 10.dp),
+            .padding(
+                start = if (hasLabel) 2.dp else 4.dp,
+                end = if (hasLabel) 10.dp else 4.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = if (hasLabel) Arrangement.spacedBy(8.dp) else Arrangement.Center,
     ) {
         leadingIcon(colors.ink)
-        BasicText(
-            text = label,
-            style = textStyle.copy(color = colors.ink),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (hasLabel) {
+            val labelModifier = Modifier
+                .then(
+                    if (clampedAlpha < 1f) {
+                        Modifier.graphicsLayer { alpha = clampedAlpha }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (clampedAlpha < 0.5f) {
+                        Modifier.clearAndSetSemantics {}
+                    } else {
+                        Modifier
+                    },
+                )
+            BasicText(
+                text = label,
+                style = textStyle.copy(color = colors.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = labelModifier,
+            )
+        }
     }
 }
 

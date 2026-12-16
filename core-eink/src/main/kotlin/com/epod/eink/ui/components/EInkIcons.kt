@@ -726,3 +726,61 @@ fun DragHandleGlyph(
         }
     }
 }
+
+@Composable
+fun SortDirectionGlyph(
+    newestFirst: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
+        val stroke = (size.minDimension * 0.105f).coerceAtLeast(1.5.dp.toPx())
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val w = size.width
+        val h = size.height
+        val arrowCx = w * 0.24f
+        val topY = h * 0.20f
+        val bottomY = h * 0.80f
+        val wingX = w * 0.13f
+        val wingY = h * 0.18f
+
+        val arrowPath = Path().apply {
+            if (newestFirst) {
+                moveTo(arrowCx, topY)
+                lineTo(arrowCx, bottomY)
+                moveTo(arrowCx - wingX, bottomY - wingY)
+                lineTo(arrowCx, bottomY)
+                lineTo(arrowCx + wingX, bottomY - wingY)
+            } else {
+                moveTo(arrowCx, bottomY)
+                lineTo(arrowCx, topY)
+                moveTo(arrowCx - wingX, topY + wingY)
+                lineTo(arrowCx, topY)
+                lineTo(arrowCx + wingX, topY + wingY)
+            }
+        }
+        drawPath(path = arrowPath, color = color, style = strokeStyle)
+
+        val lineStartX = w * 0.48f
+        val lineEndFracs = if (newestFirst) {
+            floatArrayOf(0.88f, 0.74f, 0.60f)
+        } else {
+            floatArrayOf(0.60f, 0.74f, 0.88f)
+        }
+        val yFracs = floatArrayOf(0.24f, 0.50f, 0.76f)
+        for (i in 0..2) {
+            val y = h * yFracs[i]
+            drawLine(
+                color = color,
+                start = Offset(lineStartX, y),
+                end = Offset(w * lineEndFracs[i], y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}

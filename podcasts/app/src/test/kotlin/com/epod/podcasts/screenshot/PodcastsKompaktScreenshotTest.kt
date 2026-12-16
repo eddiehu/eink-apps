@@ -2124,6 +2124,81 @@ class PodcastsKompaktScreenshotTest {
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
                     cachedThumbnailLookup = { thumbs[it] },
+                    cachedArtworkLookup = { thumbs[it] },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastDetailScreen_einkNight() {
+        val queue = sampleQueue()
+        val detail = samplePodcastDetailData()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                PodcastDetailScreen(
+                    podcastUuid = detail.podcastUuid,
+                    detailState = PodcastDetailUiState(podcastUuid = detail.podcastUuid, detail = detail, newestFirst = false),
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    artworkBitmap = thumbs[detail.podcastUuid],
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onRefresh = {},
+                    onEpisodeClicked = {},
+                    onPlayEpisodeNow = {},
+                    onPlayEpisodeNext = {},
+                    onPlayEpisodeLast = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedThumbnailLookup = { thumbs[it] },
+                    cachedArtworkLookup = { thumbs[it] },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastDetailScreen_140Scale_einkDay() {
+        val queue = sampleQueue()
+        val detail = samplePodcastDetailData()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                PodcastDetailScreen(
+                    podcastUuid = detail.podcastUuid,
+                    detailState = PodcastDetailUiState(podcastUuid = detail.podcastUuid, detail = detail),
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = true,
+                    nonEInkMode = false,
+                    artworkBitmap = thumbs[detail.podcastUuid],
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onRefresh = {},
+                    onEpisodeClicked = {},
+                    onPlayEpisodeNow = {},
+                    onPlayEpisodeNext = {},
+                    onPlayEpisodeLast = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedThumbnailLookup = { thumbs[it] },
+                    cachedArtworkLookup = { thumbs[it] },
                     nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
                 )
             }
@@ -2160,6 +2235,7 @@ class PodcastsKompaktScreenshotTest {
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
                     cachedThumbnailLookup = { headArt },
+                    cachedArtworkLookup = { headArt },
                     nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
                 )
             }
@@ -2172,6 +2248,7 @@ class PodcastsKompaktScreenshotTest {
     fun episodeDetailScreen_showNotes_einkDay() {
         val queue = sampleQueue()
         val epState = sampleEpisodeDetailState()
+        val thumbs = sampleThumbnailMap()
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 EpisodeDetailScreen(
@@ -2181,7 +2258,7 @@ class PodcastsKompaktScreenshotTest {
                     nowPlayingPodcastTitle = queue.first().podcastTitle,
                     isPlaying = false,
                     nonEInkMode = false,
-                    artworkBitmap = null,
+                    artworkBitmap = thumbs[epState.podcastUuid],
                     playbackPositionMs = 18 * 60_000L,
                     playbackDurationMs = 47 * 60_000L,
                     onBack = {},
@@ -2197,6 +2274,7 @@ class PodcastsKompaktScreenshotTest {
                     onChapterOrTimestampClick = {},
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
+                    cachedArtworkLookup = { thumbs[it] },
                     nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
                 )
             }
@@ -2209,9 +2287,52 @@ class PodcastsKompaktScreenshotTest {
     }
 
     @Test
-    fun episodeDetailScreen_chapters_140Scale_einkDay() {
+    fun episodeDetailScreen_einkNight() {
+        val queue = sampleQueue()
+        val epState = sampleEpisodeDetailState().copy(isQueued = false)
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                EpisodeDetailScreen(
+                    episodeState = epState,
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    artworkBitmap = thumbs[epState.podcastUuid],
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenPodcast = {},
+                    onPlay = {},
+                    onPause = {},
+                    onPlayNext = {},
+                    onPlayLast = {},
+                    onRemoveFromUpNext = {},
+                    onMarkPlayed = {},
+                    onMarkUnplayed = {},
+                    onChapterOrTimestampClick = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedArtworkLookup = { thumbs[it] },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun episodeDetailScreen_page1_140Scale_einkDay() {
         val queue = sampleQueue()
         val epState = sampleEpisodeDetailState()
+        val thumbs = sampleThumbnailMap()
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 EpisodeDetailScreen(
@@ -2221,7 +2342,49 @@ class PodcastsKompaktScreenshotTest {
                     nowPlayingPodcastTitle = queue.first().podcastTitle,
                     isPlaying = false,
                     nonEInkMode = false,
-                    artworkBitmap = null,
+                    artworkBitmap = thumbs[epState.podcastUuid],
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenPodcast = {},
+                    onPlay = {},
+                    onPause = {},
+                    onPlayNext = {},
+                    onPlayLast = {},
+                    onRemoveFromUpNext = {},
+                    onMarkPlayed = {},
+                    onMarkUnplayed = {},
+                    onChapterOrTimestampClick = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedArtworkLookup = { thumbs[it] },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Designing Calm Pocket Software").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun episodeDetailScreen_chapters_140Scale_einkDay() {
+        val queue = sampleQueue()
+        val epState = sampleEpisodeDetailState()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                EpisodeDetailScreen(
+                    episodeState = epState,
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    artworkBitmap = thumbs[epState.podcastUuid],
                     playbackPositionMs = 300_000L,
                     playbackDurationMs = 47 * 60_000L,
                     onBack = {},
@@ -2237,11 +2400,12 @@ class PodcastsKompaktScreenshotTest {
                     onChapterOrTimestampClick = {},
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
+                    cachedArtworkLookup = { thumbs[it] },
                     nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
                 )
             }
         }
-        composeRule.onNodeWithText("Chapters (5)").performClick()
+        composeRule.onNodeWithText("Chapters (5) \u2192").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
         }
@@ -2279,6 +2443,7 @@ class PodcastsKompaktScreenshotTest {
                     onChapterOrTimestampClick = {},
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
+                    cachedArtworkLookup = { headArt },
                     nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
                 )
             }

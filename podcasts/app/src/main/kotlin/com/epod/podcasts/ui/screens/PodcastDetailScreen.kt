@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +22,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +56,7 @@ import com.epod.eink.ui.components.EInkTopRefreshBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.SettingsGearGlyph
+import com.epod.eink.ui.components.SortDirectionGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.eInkPullToRefresh
 import com.epod.eink.ui.components.eInkVerticalSwipe
@@ -113,6 +114,19 @@ internal fun computePodcastDetailPaginationPlan(
     )
 }
 
+internal fun computePodcastDetailTopBarTitleAlpha(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    headerItemHeightPx: Int,
+): Float {
+    if (firstVisibleItemIndex > 0) return 1f
+    if (headerItemHeightPx <= 0 || firstVisibleItemScrollOffset <= 0) return 0f
+    val fadeStartPx = headerItemHeightPx * 0.55f
+    val fadeEndPx = headerItemHeightPx * 0.90f
+    if (fadeEndPx <= fadeStartPx) return if (firstVisibleItemScrollOffset > 0) 1f else 0f
+    return ((firstVisibleItemScrollOffset - fadeStartPx) / (fadeEndPx - fadeStartPx)).coerceIn(0f, 1f)
+}
+
 @Composable
 fun PodcastDetailScreen(
     podcastUuid: String,
@@ -134,8 +148,11 @@ fun PodcastDetailScreen(
     onPlayEpisodeLast: (PodcastDetailEpisode) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onToggleSortOrder: () -> Unit = {},
     cachedThumbnailLookup: (String) -> Bitmap? = { null },
     thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+    cachedArtworkLookup: (String) -> Bitmap? = cachedThumbnailLookup,
+    artworkLoader: suspend (String, String?) -> Bitmap? = thumbnailLoader,
     actionToastEvents: Flow<String> = emptyFlow(),
     nowEpochMsOverride: Long? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
@@ -153,10 +170,25 @@ fun PodcastDetailScreen(
     var totalPages by remember(podcastUuid) { mutableIntStateOf(1) }
     var showDescriptionSheet by remember(podcastUuid) { mutableStateOf(false) }
     val toastState = rememberActionToastMessage(actionToastEvents)
+    val listState = rememberLazyListState()
 
+    var previousNewestFirst by remember(podcastUuid) { mutableStateOf(detailState.newestFirst) }
     LaunchedEffect(podcastUuid) {
         inlineActionState.dismiss()
         currentPage = 0
+        if (nonEInkMode) {
+            listState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(podcastUuid, detailState.newestFirst, nonEInkMode) {
+        if (previousNewestFirst != detailState.newestFirst) {
+            previousNewestFirst = detailState.newestFirst
+            inlineActionState.dismiss()
+            currentPage = 0
+            if (nonEInkMode) {
+                listState.scrollToItem(0)
+            }
+        }
     }
 
     val episodeUuids = remember(episodes) { episodes.mapTo(HashSet(episodes.size)) { it.uuid } }
@@ -170,6 +202,20 @@ fun PodcastDetailScreen(
     val showTitle = detail?.title?.takeIf { it.isNotBlank() } ?: "Podcast"
     val safePage = currentPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
     val nowEpochMs = currentMinuteBucketEpochMs(nowEpochMsOverride)
+
+    val headerTitleAlpha by remember(listState) {
+        derivedStateOf {
+            val headerItemHeightPx = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == 0 }
+                ?.size
+                ?: 0
+            computePodcastDetailTopBarTitleAlpha(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                headerItemHeightPx = headerItemHeightPx,
+            )
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -197,10 +243,26 @@ fun PodcastDetailScreen(
             EInkTopBar(
                 horizontalPadding = topBarHorizPadDp,
                 leftContent = {
-                    EInkBackButton(
-                        label = showTitle,
-                        onClick = onBack,
-                    )
+                    if (nonEInkMode) {
+                        EInkBackButton(
+                            label = showTitle,
+                            labelAlpha = headerTitleAlpha,
+                            contentDescription = if (headerTitleAlpha < 0.5f) "Back" else "Back from $showTitle",
+                            onClick = onBack,
+                        )
+                    } else if (safePage == 0) {
+                        EInkBackButton(
+                            label = "",
+                            contentDescription = "Back",
+                            onClick = onBack,
+                        )
+                    } else {
+                        EInkBackButton(
+                            label = showTitle,
+                            contentDescription = "Back from $showTitle",
+                            onClick = onBack,
+                        )
+                    }
                 },
                 rightContent = {
                     if (!nonEInkMode && episodes.isNotEmpty() && totalPages > 1) {
@@ -221,6 +283,22 @@ fun PodcastDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
                             ),
+                        )
+                    }
+                    EInkIconButton(
+                        contentDescription = if (detailState.newestFirst) {
+                            "Sorted newest first, tap for oldest first"
+                        } else {
+                            "Sorted oldest first, tap for newest first"
+                        },
+                        onClick = onToggleSortOrder,
+                        buttonSize = 32.dp,
+                        modifier = Modifier.size(32.dp),
+                    ) { fgColor ->
+                        SortDirectionGlyph(
+                            newestFirst = detailState.newestFirst,
+                            color = fgColor,
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     EInkIconButton(
@@ -256,7 +334,6 @@ fun PodcastDetailScreen(
                     ),
             ) {
                 if (nonEInkMode) {
-                    val listState = rememberLazyListState()
                     var pullProgress by remember { mutableFloatStateOf(0f) }
                     val bottomSpacerDp = if (floatingPinnedBar) {
                         if (expandedMiniPlayerBar) 88.dp else 72.dp
@@ -282,8 +359,8 @@ fun PodcastDetailScreen(
                                     detail = detail,
                                     nonEInkMode = true,
                                     horizontalPadding = rowHorizPadDp,
-                                    cachedThumbnailLookup = cachedThumbnailLookup,
-                                    thumbnailLoader = thumbnailLoader,
+                                    cachedArtworkLookup = cachedArtworkLookup,
+                                    artworkLoader = artworkLoader,
                                     onClickDescription = { showDescriptionSheet = true },
                                 )
                                 EInkDivider(thickness = 1.dp)
@@ -377,8 +454,8 @@ fun PodcastDetailScreen(
                         },
                         onTotalPagesChanged = { totalPages = it },
                         inlineActionState = inlineActionState,
-                        cachedThumbnailLookup = cachedThumbnailLookup,
-                        thumbnailLoader = thumbnailLoader,
+                        cachedArtworkLookup = cachedArtworkLookup,
+                        artworkLoader = artworkLoader,
                         onClickDescription = { showDescriptionSheet = true },
                         onEpisodeClicked = onEpisodeClicked,
                         onPlayEpisodeNow = onPlayEpisodeNow,
@@ -464,8 +541,8 @@ private fun PagedPodcastDetailBody(
     onPageChange: (Int) -> Unit,
     onTotalPagesChanged: (Int) -> Unit,
     inlineActionState: EInkInlineActionState,
-    cachedThumbnailLookup: (String) -> Bitmap?,
-    thumbnailLoader: suspend (String, String?) -> Bitmap?,
+    cachedArtworkLookup: (String) -> Bitmap?,
+    artworkLoader: suspend (String, String?) -> Bitmap?,
     onClickDescription: () -> Unit,
     onEpisodeClicked: (PodcastDetailEpisode) -> Unit,
     onPlayEpisodeNow: (PodcastDetailEpisode) -> Unit,
@@ -484,9 +561,9 @@ private fun PagedPodcastDetailBody(
         val innerWidthPx = with(density) {
             (maxWidth - rowHorizPadDp * 2).coerceAtMost(680.dp).coerceAtLeast(1.dp).roundToPx()
         }
-        val coverPx = with(density) { 56.dp.roundToPx() }
-        val gapPx = with(density) { 10.dp.roundToPx() }
-        val textColWidthPx = (innerWidthPx - coverPx - gapPx).coerceAtLeast(40)
+        val verticalPadPx = with(density) { 16.dp.roundToPx() }
+        val coverPx = with(density) { 88.dp.roundToPx() }
+        val gapPx = with(density) { 4.dp.roundToPx() }
         val showTitle = detail?.title?.takeIf { it.isNotBlank() } ?: "Podcast"
         val showAuthor = detail?.author.orEmpty()
         val showDesc = detail?.description.orEmpty()
@@ -496,32 +573,28 @@ private fun PagedPodcastDetailBody(
             style = rowTitleStyle,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            constraints = Constraints(maxWidth = textColWidthPx),
+            constraints = Constraints(maxWidth = innerWidthPx),
         ).size.height
-        val authorH = if (showAuthor.isNotBlank()) {
-            with(density) { 2.dp.roundToPx() } + textMeasurer.measure(
+        var textBlockH = titleH
+        if (showAuthor.isNotBlank()) {
+            textBlockH += gapPx + textMeasurer.measure(
                 text = AnnotatedString(showAuthor),
                 style = captionStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                constraints = Constraints(maxWidth = textColWidthPx),
+                constraints = Constraints(maxWidth = innerWidthPx),
             ).size.height
-        } else {
-            0
         }
-        val topRowH = maxOf(coverPx, titleH + authorH)
-        val descH = if (showDesc.isNotBlank()) {
-            with(density) { 6.dp.roundToPx() } + textMeasurer.measure(
+        if (showDesc.isNotBlank()) {
+            textBlockH += gapPx + textMeasurer.measure(
                 text = AnnotatedString(showDesc),
                 style = captionStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 constraints = Constraints(maxWidth = innerWidthPx),
             ).size.height
-        } else {
-            0
         }
-        val headerHeightPx = topRowH + descH + with(density) { 20.dp.roundToPx() } + cellConfig.dividerPx
+        val headerHeightPx = verticalPadPx + coverPx + gapPx + textBlockH + cellConfig.dividerPx
 
         val plan = computePodcastDetailPaginationPlan(
             episodeCount = episodes.size,
@@ -531,7 +604,7 @@ private fun PagedPodcastDetailBody(
             dividerPx = cellConfig.dividerPx,
         )
 
-        LaunchedEffect(plan.totalPages) {
+        LaunchedEffect(podcastUuid, plan.totalPages) {
             onTotalPagesChanged(plan.totalPages)
         }
         val clampedPage = currentPage.coerceIn(0, plan.totalPages - 1)
@@ -573,8 +646,8 @@ private fun PagedPodcastDetailBody(
                         detail = detail,
                         nonEInkMode = false,
                         horizontalPadding = rowHorizPadDp,
-                        cachedThumbnailLookup = cachedThumbnailLookup,
-                        thumbnailLoader = thumbnailLoader,
+                        cachedArtworkLookup = cachedArtworkLookup,
+                        artworkLoader = artworkLoader,
                         onClickDescription = onClickDescription,
                     )
                     EInkDivider(thickness = 1.dp)
@@ -670,66 +743,76 @@ private fun PodcastDetailShowHeader(
     detail: PodcastDetailData?,
     nonEInkMode: Boolean,
     horizontalPadding: Dp,
-    cachedThumbnailLookup: (String) -> Bitmap?,
-    thumbnailLoader: suspend (String, String?) -> Bitmap?,
+    cachedArtworkLookup: (String) -> Bitmap?,
+    artworkLoader: suspend (String, String?) -> Bitmap?,
     onClickDescription: () -> Unit,
 ) {
     val colors = EInkTheme.colors
     val title = detail?.title?.takeIf { it.isNotBlank() } ?: "Podcast"
     val author = detail?.author.orEmpty()
     val description = detail?.description.orEmpty()
+    val coverSize = if (nonEInkMode) 168.dp else 88.dp
+    val cornerRadius = if (nonEInkMode) 12.dp else 6.dp
+    val verticalPadding = if (nonEInkMode) 14.dp else 8.dp
+    val itemSpacing = if (nonEInkMode) 6.dp else 4.dp
+    val titleStyle = if (nonEInkMode) EInkTypography.episodeTitle else EInkTypography.rowTitle
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(itemSpacing),
         ) {
-            Row(
+            PodcastCoverThumbnail(
+                podcastUuid = podcastUuid,
+                podcastTitle = title,
+                fallbackUrl = detail?.artworkUrl,
+                nonEInkMode = nonEInkMode,
+                cachedThumbnailLookup = cachedArtworkLookup,
+                thumbnailLoader = artworkLoader,
+                cornerRadius = cornerRadius,
+                preferLoaderUpgrade = true,
+                modifier = Modifier.size(coverSize),
+            )
+            if (nonEInkMode) {
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+            BasicText(
+                text = title,
+                style = titleStyle.copy(
+                    color = colors.ink,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PodcastCoverThumbnail(
-                    podcastUuid = podcastUuid,
-                    podcastTitle = title,
-                    fallbackUrl = detail?.artworkUrl,
-                    nonEInkMode = nonEInkMode,
-                    cachedThumbnailLookup = cachedThumbnailLookup,
-                    thumbnailLoader = thumbnailLoader,
-                    cornerRadius = if (EInkTheme.style.isTonal) 8.dp else 4.dp,
-                    modifier = Modifier.size(56.dp),
+            )
+            if (author.isNotBlank()) {
+                BasicText(
+                    text = author,
+                    style = EInkTypography.caption.copy(
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    BasicText(
-                        text = title,
-                        style = EInkTypography.rowTitle.copy(color = colors.ink),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (author.isNotBlank()) {
-                        BasicText(
-                            text = author,
-                            style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
             }
             if (description.isNotBlank()) {
                 BasicText(
                     text = description,
-                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                    style = EInkTypography.caption.copy(
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center,
+                    ),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier

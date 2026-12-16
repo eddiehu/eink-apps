@@ -2706,4 +2706,367 @@ class PodcastsViewModelTest {
             assertFalse(vm.uiState.value.canLoadMoreFeed)
             assertEquals(listOf("ep-room-1", "ep-cdn-1", "ep-cdn-2"), vm.uiState.value.feedEpisodes.map { it.uuid })
         }
+
+    @Test
+    fun `PodcastDetail to EpisodeDetail to Back offline or after metadata failure preserves full catalog with zero redundant network calls`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-full", "Full Catalog Show", "Host")),
+                )
+                // Only 3 local episodes exist in Room feed (the classic 3-episode fallback trap)
+                replaceFeed(
+                    listOf(
+                        makeFeedEpisode("ep-10", podcastUuid = "pod-full", publishedIso = "2026-12-10T10:00:00Z"),
+                        makeFeedEpisode("ep-9", podcastUuid = "pod-full", publishedIso = "2026-12-09T10:00:00Z"),
+                        makeFeedEpisode("ep-8", podcastUuid = "pod-full", publishedIso = "2026-12-08T10:00:00Z"),
+                    ),
+                )
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var failMetadata = false
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchPodcastMetadata = { podUuid, _ ->
+                    if (failMetadata) {
+                        throw IOException("CDN 503")
+                    }
+                    PodcastCacheInfoDto(
+                        uuid = podUuid,
+                        title = "Full Catalog Show",
+                        author = "Host",
+                        episodes = (1..12).map { idx ->
+                            PodcastCacheEpisodeDto(
+                                uuid = "ep-$idx",
+                                title = "Episode $idx",
+                                url = "https://cdn.example.com/ep-$idx.mp3",
+                                published = "2026-12-${idx.toString().padStart(2, '0')}T10:00:00Z",
+                                duration = 1800.0,
+                            )
+                        },
+                    )
+                }
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+            )
+            advanceUntilIdle()
+
+            // Load full 12-episode catalog
+            vm.openPodcastDetail("pod-full")
+            advanceUntilIdle()
+            assertEquals(12, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+            assertFalse(vm.uiState.value.podcastDetailState.detail!!.isFromOfflineFallback)
+            val metaCallsAfterInitial = api.metadataCalls.size
+            val userCallsAfterInitial = api.userEpisodesCalls.size
+
+            // Open EpisodeDetail -> go offline + clear LRU + fail metadata -> navigateBack()
+            val ep10 = vm.uiState.value.podcastDetailState.detail!!.episodes.first { it.uuid == "ep-10" }
+            vm.openEpisodeDetail(ep10)
+            advanceUntilIdle()
+            network.setState(isConnected = false, isUnmeteredWifi = false)
+            failMetadata = true
+            syncCoordinator.clearPodcastDetailCache()
+
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-full"), vm.uiState.value.route)
+            assertEquals(
+                "Back navigation must preserve full 12-episode catalog",
+                12,
+                vm.uiState.value.podcastDetailState.detail?.episodes?.size,
+            )
+            assertFalse(vm.uiState.value.podcastDetailState.detail!!.isFromOfflineFallback)
+            assertEquals("Back navigation must avoid redundant CDN call", metaCallsAfterInitial, api.metadataCalls.size)
+            assertEquals("Back navigation must avoid redundant user-state call", userCallsAfterInitial, api.userEpisodesCalls.size)
+
+            // Same check when tapping podcast title from EpisodeDetail (openPodcastDetail pops directly to PodcastDetail)
+            vm.openEpisodeDetail(ep10)
+            advanceUntilIdle()
+            vm.openPodcastDetail("pod-full")
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-full"), vm.uiState.value.route)
+            assertEquals(12, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+            assertEquals(metaCallsAfterInitial, api.metadataCalls.size)
+
+            // Explicit pull-to-refresh while CDN fails/offline must NOT overwrite full 12-episode catalog with 3-episode fallback & must emit toast
+            val toasts = mutableListOf<String>()
+            val toastJob = launch(testDispatcher) { vm.actionToastEvents.collect { toasts += it } }
+            vm.refreshPodcastDetail("pod-full")
+            advanceUntilIdle()
+            assertEquals(12, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+            assertFalse(vm.uiState.value.podcastDetailState.isLoading)
+            assertNull(vm.uiState.value.podcastDetailState.errorMessage)
+            assertTrue("Expected failure toast on failed forceRefresh", "Couldn't refresh episodes." in toasts)
+            toastJob.cancel()
+        }
+
+    @Test
+    fun `togglePodcastDetailSortOrder defaults to newest-first, flips to oldest-first and back, preserves across overlays, and resets on signOut`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-sort", "Sort Show", "Host")),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.podcastMetadataByUuid["pod-sort"] = PodcastCacheInfoDto(
+                uuid = "pod-sort",
+                title = "Sort Show",
+                author = "Host",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto("ep-mid", title = "Mid", url = "https://cdn/mid.mp3", published = "2026-12-02T10:00:00Z", duration = 1200.0),
+                    PodcastCacheEpisodeDto("ep-old", title = "Old", url = "https://cdn/old.mp3", published = "2026-12-01T10:00:00Z", duration = 1200.0),
+                    PodcastCacheEpisodeDto("ep-new-b", title = "New B", url = "https://cdn/newb.mp3", published = "2026-12-03T10:00:00Z", duration = 1200.0),
+                    PodcastCacheEpisodeDto("ep-new-a", title = "New A", url = "https://cdn/newa.mp3", published = "2026-12-03T10:00:00Z", duration = 1200.0),
+                ),
+            )
+            // Even if server claims DATE_OLDEST, default must be newest-first!
+            api.userEpisodesResponseByPodcast["pod-sort"] = com.epod.podcasts.api.PodcastEpisodesResponse(
+                episodesSortOrder = com.epod.podcasts.api.PodcastEpisodesSortOrder.DATE_OLDEST.code,
+            )
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-sort")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.podcastDetailState.newestFirst)
+            assertEquals(
+                listOf("ep-new-a", "ep-new-b", "ep-mid", "ep-old"),
+                vm.uiState.value.podcastDetailState.detail!!.episodes.map { it.uuid },
+            )
+
+            // Flip to oldest-first (deterministic uuid tie-breaker on same timestamp)
+            vm.togglePodcastDetailSortOrder()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.podcastDetailState.newestFirst)
+            assertEquals(
+                listOf("ep-old", "ep-mid", "ep-new-a", "ep-new-b"),
+                vm.uiState.value.podcastDetailState.detail!!.episodes.map { it.uuid },
+            )
+
+            // Overlay refresh (marking episode played) MUST preserve oldest-first sort order!
+            val oldestEp = vm.uiState.value.podcastDetailState.detail!!.episodes.first()
+            vm.onMarkCandidatePlayed(oldestEp.toQueueCandidate())
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.podcastDetailState.newestFirst)
+            assertEquals(
+                listOf("ep-old", "ep-mid", "ep-new-a", "ep-new-b"),
+                vm.uiState.value.podcastDetailState.detail!!.episodes.map { it.uuid },
+            )
+            assertEquals(
+                EpisodePlayingStatus.COMPLETED.code,
+                vm.uiState.value.podcastDetailState.detail!!.episodes.first().playingStatus,
+            )
+
+            // Navigating EpisodeDetail -> Back preserves oldest-first sort order
+            vm.openEpisodeDetail(oldestEp)
+            advanceUntilIdle()
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.podcastDetailState.newestFirst)
+            assertEquals(
+                listOf("ep-old", "ep-mid", "ep-new-a", "ep-new-b"),
+                vm.uiState.value.podcastDetailState.detail!!.episodes.map { it.uuid },
+            )
+
+            // Flip back to newest-first
+            vm.togglePodcastDetailSortOrder()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.podcastDetailState.newestFirst)
+            assertEquals(
+                listOf("ep-new-a", "ep-new-b", "ep-mid", "ep-old"),
+                vm.uiState.value.podcastDetailState.detail!!.episodes.map { it.uuid },
+            )
+
+            // Toggle to oldest-first then signOut -> clears per-podcast sort override
+            vm.togglePodcastDetailSortOrder()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.podcastDetailState.newestFirst)
+            vm.signOut()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.podcastDetailState.newestFirst)
+        }
+
+    @Test
+    fun `PodcastDetail reflects markPlayed from EpisodeDetail after clearPodcastDetailCache while keeping full episode catalog`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-cache-clear", "Cache Clear Show", "Host")),
+                )
+                // Only 2 episodes in Room feed so offline fallback would drop the rest
+                replaceFeed(
+                    listOf(
+                        makeFeedEpisode("ep-8", podcastUuid = "pod-cache-clear", publishedIso = "2026-12-08T10:00:00Z"),
+                        makeFeedEpisode("ep-7", podcastUuid = "pod-cache-clear", publishedIso = "2026-12-07T10:00:00Z"),
+                    ),
+                )
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                podcastMetadataByUuid["pod-cache-clear"] = PodcastCacheInfoDto(
+                    uuid = "pod-cache-clear",
+                    title = "Cache Clear Show",
+                    author = "Host",
+                    episodes = (1..8).map { idx ->
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-$idx",
+                            title = "Episode $idx",
+                            url = "https://cdn.example.com/ep-$idx.mp3",
+                            published = "2026-12-${idx.toString().padStart(2, '0')}T10:00:00Z",
+                            duration = 1800.0,
+                        )
+                    },
+                )
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+            )
+            advanceUntilIdle()
+
+            // 1. Open PodcastDetail with full 8-episode catalog
+            vm.openPodcastDetail("pod-cache-clear")
+            advanceUntilIdle()
+            assertEquals(8, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+            val ep3 = vm.uiState.value.podcastDetailState.detail!!.episodes.first { it.uuid == "ep-3" }
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, ep3.playingStatus)
+            val metaCallsAfterOpen = api.metadataCalls.size
+            val userCallsAfterOpen = api.userEpisodesCalls.size
+
+            // 2. Open EpisodeDetail -> clearPodcastDetailCache() -> mark episode Played -> navigateBack()
+            vm.openEpisodeDetail(ep3)
+            advanceUntilIdle()
+            syncCoordinator.clearPodcastDetailCache()
+            vm.onMarkCandidatePlayed(ep3.toQueueCandidate())
+            advanceUntilIdle()
+
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+
+            val detailAfterBack = vm.uiState.value.podcastDetailState.detail!!
+            assertEquals(AppRoute.PodcastDetail("pod-cache-clear"), vm.uiState.value.route)
+            assertEquals("Must preserve all 8 catalog episodes after cache clear", 8, detailAfterBack.episodes.size)
+            assertFalse(detailAfterBack.isFromOfflineFallback)
+            val updatedEp3 = detailAfterBack.episodes.first { it.uuid == "ep-3" }
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, updatedEp3.playingStatus)
+            assertEquals(1_800_000L, updatedEp3.playedUpToMs)
+            assertEquals("Overlay fallback must not hit metadata API", metaCallsAfterOpen, api.metadataCalls.size)
+            assertEquals("Overlay fallback must not hit user-episodes API", userCallsAfterOpen, api.userEpisodesCalls.size)
+
+            // 3. Live overlay collector directly on PodcastDetail also still updates after cache clear
+            val ep2 = detailAfterBack.episodes.first { it.uuid == "ep-2" }
+            vm.onMarkCandidatePlayed(ep2.toQueueCandidate())
+            advanceUntilIdle()
+            val updatedEp2 = vm.uiState.value.podcastDetailState.detail!!.episodes.first { it.uuid == "ep-2" }
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, updatedEp2.playingStatus)
+            assertEquals(metaCallsAfterOpen, api.metadataCalls.size)
+        }
+
+    @Test
+    fun `navigateBack from EpisodeDetail during in-flight refreshPodcastDetail clears isLoading to false`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-refresh-back", "Refresh Show", "Host")),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            val catalog = PodcastCacheInfoDto(
+                uuid = "pod-refresh-back",
+                title = "Refresh Show",
+                author = "Host",
+                episodes = (1..4).map { idx ->
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-r-$idx",
+                        title = "Refresh Ep $idx",
+                        url = "https://cdn.example.com/r-$idx.mp3",
+                        published = "2026-12-${idx.toString().padStart(2, '0')}T10:00:00Z",
+                        duration = 1200.0,
+                    )
+                },
+            )
+            var gateNextMetadata: kotlinx.coroutines.CompletableDeferred<PodcastCacheInfoDto?>? = null
+            api.onFetchPodcastMetadata = { _, _ ->
+                gateNextMetadata?.await() ?: catalog
+            }
+            advanceUntilIdle()
+
+            // Initial load completes cleanly
+            vm.openPodcastDetail("pod-refresh-back")
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.podcastDetailState.isLoading)
+            assertEquals(4, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+
+            // Start refreshPodcastDetail while network is suspended (isLoading = true)
+            val refreshGate = kotlinx.coroutines.CompletableDeferred<PodcastCacheInfoDto?>()
+            gateNextMetadata = refreshGate
+            vm.refreshPodcastDetail("pod-refresh-back")
+            testScheduler.runCurrent()
+            assertTrue(
+                "Expected isLoading = true while forceRefresh is suspended",
+                vm.uiState.value.podcastDetailState.isLoading,
+            )
+
+            // Open EpisodeDetail before refresh completes, then immediately navigateBack()
+            val ep1 = vm.uiState.value.podcastDetailState.detail!!.episodes.first()
+            vm.openEpisodeDetail(ep1)
+            testScheduler.runCurrent()
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+
+            // isLoading must be cleared to false (never stuck true!) and catalog preserved
+            assertEquals(AppRoute.PodcastDetail("pod-refresh-back"), vm.uiState.value.route)
+            assertFalse(
+                "isLoading must clear to false after returning from EpisodeDetail",
+                vm.uiState.value.podcastDetailState.isLoading,
+            )
+            assertEquals(4, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+        }
 }

@@ -767,4 +767,51 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
     }
+
+    @Test
+    fun `EInkBackButton omits blank label, applies labelAlpha, and SortDirectionGlyph composes both states`() {
+        var label by mutableStateOf("")
+        var labelAlpha by mutableStateOf(0f)
+        var newestFirst by mutableStateOf(true)
+        var backClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                Column {
+                    EInkBackButton(
+                        label = label,
+                        labelAlpha = labelAlpha,
+                        contentDescription = null,
+                        onClick = { backClicks++ },
+                    )
+                    SortDirectionGlyph(
+                        newestFirst = newestFirst,
+                        color = EInkTheme.colors.ink,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Blank label omits text node and falls back to default "Back" content description
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
+        assertEquals(1, backClicks)
+        assertTrue(composeRule.onAllNodesWithText("Podcast").fetchSemanticsNodes().isEmpty())
+
+        // Non-blank label renders for layout width at alpha < 0.5f but is excluded from semantics, then updates to 1f cleanly
+        label = "Podcast"
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Podcast").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Podcast", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
+
+        labelAlpha = 0.49f
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Podcast", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+
+        labelAlpha = 1f
+        newestFirst = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Podcast").assertIsDisplayed()
+    }
 }

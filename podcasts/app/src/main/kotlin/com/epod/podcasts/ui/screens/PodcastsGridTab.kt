@@ -558,6 +558,8 @@ internal fun PodcastCoverThumbnail(
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 6.dp,
+    preferLoaderUpgrade: Boolean = false,
+    afterClipModifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -568,12 +570,16 @@ internal fun PodcastCoverThumbnail(
     var bitmap by remember(podcastUuid, nonEInkMode) {
         mutableStateOf(cachedThumbnailLookup(podcastUuid))
     }
-    LaunchedEffect(podcastUuid, fallbackUrl, nonEInkMode) {
+    LaunchedEffect(podcastUuid, fallbackUrl, nonEInkMode, preferLoaderUpgrade) {
         val cached = cachedThumbnailLookup(podcastUuid)
         if (cached != null) {
             bitmap = cached
-        } else if (podcastUuid.isNotBlank()) {
-            bitmap = runCatching { thumbnailLoader(podcastUuid, fallbackUrl) }.getOrNull()
+        }
+        if ((cached == null || preferLoaderUpgrade) && podcastUuid.isNotBlank()) {
+            val loaded = runCatching { thumbnailLoader(podcastUuid, fallbackUrl) }.getOrNull()
+            if (loaded != null) {
+                bitmap = loaded
+            }
         }
     }
 
@@ -585,12 +591,14 @@ internal fun PodcastCoverThumbnail(
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .clip(shape)
+                .then(afterClipModifier)
                 .border(borderWidth, borderColor, shape),
         )
     } else {
         Box(
             modifier = modifier
                 .clip(shape)
+                .then(afterClipModifier)
                 .background(colors.surfaceSubtle, shape)
                 .border(borderWidth, borderColor, shape),
             contentAlignment = Alignment.Center,
