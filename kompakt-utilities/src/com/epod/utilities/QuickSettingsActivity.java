@@ -31,7 +31,6 @@ public class QuickSettingsActivity extends Activity {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private TextView statusView;
     private TextView permWriteBtn;
     private TextView permA11yBtn;
     private TextView permSecureBtn;
@@ -101,17 +100,11 @@ public class QuickSettingsActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
         root.setPadding(pad, UiKit.dp(this, 14), pad, UiKit.dp(this, 16));
 
-        root.addView(UiKit.makeTopBar(this, "Quick Settings"));
-
-        statusView = UiKit.makeText(this, UiKit.FONT_BODY, false);
-        statusView.setFontFeatureSettings("tnum");
-        statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
-        root.addView(statusView);
-
-        TextView hintView = UiKit.makeText(this, UiKit.FONT_BODY, false);
-        hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Quick Settings sheet (brightness, Tailscale, Wireless ADB).");
-        hintView.setPadding(0, 0, 0, UiKit.dp(this, 10));
-        root.addView(hintView);
+        LinearLayout topBar = UiKit.makeTopBar(this, "Quick Settings");
+        LinearLayout.LayoutParams topBarLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        topBarLp.bottomMargin = UiKit.dp(this, 12);
+        root.addView(topBar, topBarLp);
 
         permWriteBtn = UiKit.makeWriteSettingsButton(this);
         root.addView(permWriteBtn, UiKit.btnParams(this, 8));
@@ -275,11 +268,6 @@ public class QuickSettingsActivity extends Activity {
     }
 
     private void updateStatusAndToggles(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
-        int curBright = BrightnessHelper.get(this);
-        statusView.setText("Brightness: " + curBright + "/255"
-                + " • Tailscale: " + (state.tailscaleActive ? "ON" : "OFF")
-                + " • ADB: " + (state.adbEnabled ? "ON" : "OFF"));
-
         permSecureBtn.setVisibility(state.hasSecurePerm ? View.GONE : View.VISIBLE);
 
         if (!state.tailscaleInstalled) {
