@@ -4,7 +4,7 @@ import android.app.job.JobInfo
 import com.epod.eink.system.NetworkState
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.testutil.FakeBooksBackend
-import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao

@@ -30,6 +30,7 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     timeout.set(Duration.ofMinutes(2))
+    maxParallelForks = 2
 }
 
 tasks.register("testDebugUnitTest") {

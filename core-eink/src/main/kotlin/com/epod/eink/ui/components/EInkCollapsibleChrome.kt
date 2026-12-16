@@ -33,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -545,6 +546,7 @@ fun rememberEInkScrollBarCollapseState(
 
     val isTonal = EInkTheme.style.isTonal
     val isScreenInteractive = rememberIsScreenInteractive()
+    val animationsEnabled = LocalEInkAnimationsEnabled.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val targetCollapsed = state.targetCollapsed
     val animationGeneration = state.animationGeneration
@@ -555,10 +557,11 @@ fun rememberEInkScrollBarCollapseState(
         animationGeneration,
         isTonal,
         isScreenInteractive,
+        animationsEnabled,
         lifecycleOwner,
     ) {
         val targetFraction = if (targetCollapsed) 1f else 0f
-        if (!isTonal || !isScreenInteractive) {
+        if (!isTonal || !isScreenInteractive || !animationsEnabled) {
             state.snapToTarget()
             return@LaunchedEffect
         }

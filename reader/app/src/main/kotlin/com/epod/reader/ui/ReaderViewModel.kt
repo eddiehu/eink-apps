@@ -831,8 +831,6 @@ class ReaderViewModel(
         )
     }
 
-    fun clearConnectSourceError() = accountController.clearConnectSourceError()
-
     fun updateConnectSourceToken(token: String) = accountController.updateConnectSourceToken(token)
 
     fun updateConnectSourceEmail(email: String) = accountController.updateConnectSourceEmail(email)
@@ -1531,6 +1529,12 @@ class ReaderViewModel(
 
     fun prevReaderPage() =
         documentOpenHelper.prevReaderPage()
+
+    fun nextChapter() =
+        documentOpenHelper.nextChapter()
+
+    fun prevChapter() =
+        documentOpenHelper.prevChapter()
 
     fun toggleReaderOverlay() =
         documentOpenHelper.toggleReaderOverlay()

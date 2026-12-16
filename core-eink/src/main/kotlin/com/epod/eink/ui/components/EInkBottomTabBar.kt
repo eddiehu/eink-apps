@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.epod.eink.ui.theme.EInkColors
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 
@@ -57,6 +58,18 @@ fun shouldUseFloatingBottomNavPill(
     !isKompaktPreview &&
     viewportWidthDp.isFinite() &&
     viewportWidthDp >= EINK_EXPANDED_MIN_SMALLEST_WIDTH_DP
+
+internal fun resolveTonalTabLabelColor(
+    colors: EInkColors,
+    isSelected: Boolean,
+    insideTintedPill: Boolean,
+): Color = if (!isSelected) {
+    colors.inkSecondary
+} else if (insideTintedPill) {
+    colors.ink
+} else {
+    colors.accent
+}
 
 /**
  * Adaptive bottom tab bar supporting strict E-Ink 46.dp bars, docked 64.dp Non-E-Ink mobile bars,
@@ -253,6 +266,11 @@ private fun <T> TonalBottomTabBarContent(
                 tabs.forEach { tab ->
                     val isSelected = selectedKey == tab.key
                     val fgColor = if (isSelected) colors.accent else colors.inkSecondary
+                    val labelColor = resolveTonalTabLabelColor(
+                        colors = colors,
+                        isSelected = isSelected,
+                        insideTintedPill = tab.icon == null,
+                    )
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -297,7 +315,7 @@ private fun <T> TonalBottomTabBarContent(
                                 BasicText(
                                     text = tab.label,
                                     style = EInkTypography.caption.copy(
-                                        color = fgColor,
+                                        color = labelColor,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     ),
                                     maxLines = 1,
@@ -356,6 +374,11 @@ fun <T> EInkFloatingNavPill(
         tabs.forEach { tab ->
             val isSelected = selectedKey == tab.key
             val fgColor = if (isSelected) colors.accent else colors.inkSecondary
+            val labelColor = resolveTonalTabLabelColor(
+                colors = colors,
+                isSelected = isSelected,
+                insideTintedPill = true,
+            )
             Row(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 44.dp)
@@ -386,7 +409,7 @@ fun <T> EInkFloatingNavPill(
                     BasicText(
                         text = tab.label,
                         style = EInkTypography.button.copy(
-                            color = fgColor,
+                            color = labelColor,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         ),
                         maxLines = 1,

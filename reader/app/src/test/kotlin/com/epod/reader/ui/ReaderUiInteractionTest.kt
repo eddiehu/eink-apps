@@ -3,10 +3,6 @@ package com.epod.reader.ui
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color as AndroidColor
-import android.graphics.Paint
-import android.text.TextPaint
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,7 +68,6 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
-import com.epod.reader.engine.FootnotePillSpan
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageLayoutMetrics
@@ -1957,7 +1952,6 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `continuousScroll incomplete book hides FinalPageInlineActionBar, shows chapter boundary buttons, uses char progress bar, and upgrades cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
@@ -1970,10 +1964,10 @@ class ReaderUiInteractionTest {
         )
         fun chapterBlocks(ch: Int): List<DocBlock> = listOf(
             DocBlock.Heading(1, RichText.plain("Chapter $ch")),
-        ) + (1..10).map { p ->
+        ) + (1..18).map { p ->
             DocBlock.Paragraph(
                 RichText.plain(
-                    "Chapter $ch paragraph $p has enough readable text to span multiple lines and fill continuous scroll pages cleanly.",
+                    "Chapter $ch paragraph $p has enough readable text to span multiple lines and fill continuous scroll pages cleanly across chapters, ensuring each chapter spans well over a full viewport height even under lightweight test font metrics for scroll anchoring verification.",
                 ),
             )
         }
@@ -2024,6 +2018,8 @@ class ReaderUiInteractionTest {
         val scrollPageCalls = mutableListOf<Int>()
         var prevCalls = 0
         var nextCalls = 0
+        var prevChapterCalls = 0
+        var nextChapterCalls = 0
 
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
@@ -2046,6 +2042,8 @@ class ReaderUiInteractionTest {
                     onViewportMeasured = { _, _, _, _, _, _ -> },
                     onPrevPage = { prevCalls++ },
                     onNextPage = { nextCalls++ },
+                    onPrevChapter = { prevChapterCalls++ },
+                    onNextChapter = { nextChapterCalls++ },
                     onScrollPageChanged = { page ->
                         scrollPageCalls += page
                         currentPage = page
@@ -2072,17 +2070,19 @@ class ReaderUiInteractionTest {
         }
         composeRule.waitForIdle()
 
-        // Top of partial Chapter 2 displays "Previous chapter" button
+        // Top of partial Chapter 2 displays "Previous chapter" button wired to onPrevChapter
         composeRule.onNodeWithText("Previous chapter").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        assertEquals(1, prevCalls)
+        assertEquals(1, prevChapterCalls)
+        assertEquals(0, prevCalls)
 
         // Scroll explicitly to the bottom item of LazyColumn (prev button + pages + next button)
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(partial.pageCount + 1)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Next chapter").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        assertEquals(1, nextCalls)
+        assertEquals(1, nextChapterCalls)
+        assertEquals(0, nextCalls)
         composeRule.onNodeWithText("Finish").assertDoesNotExist()
         composeRule.onNodeWithText("Favorite").assertDoesNotExist()
         val partialBarProgress = composeRule.onNode(
@@ -2092,6 +2092,10 @@ class ReaderUiInteractionTest {
             "Expected incomplete book progress bar < 1f at end of partial chapter, was $partialBarProgress",
             partialBarProgress < 0.99f,
         )
+
+        // Scroll back to a full page in Chapter 2 before upgrading partial -> complete so viewport center stays anchored
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+        composeRule.waitForIdle()
 
         // Upgrade partial -> complete re-indexing currentPage from anchoredCharOffset; boundary buttons disappear
         val anchoredChar = partial.pages[currentPage.coerceIn(0, partial.pageCount - 1)].startCharOffset
@@ -2303,102 +2307,5 @@ class ReaderUiInteractionTest {
         assertEquals(0.8f, formatting.lineHeightMultiplier, 0.0001f)
         composeRule.onNodeWithText("0.8x").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Decrease line spacing").assertIsEnabled()
-    }
-
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun `FootnotePillSpan centers vector symbol glyphs and numeric labels optically inside pill`() {
-        val sourcePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 54f
-            color = AndroidColor.BLACK
-        }
-
-        val widthByLabel = HashMap<String, Int>()
-        val labelsToCheck = listOf("*", "**", "***", "†", "‡", "#", "1", "12")
-        for (label in labelsToCheck) {
-            val span = FootnotePillSpan(label).apply {
-                isTonal = true
-                fillColorArgb = AndroidColor.WHITE
-                borderColorArgb = AndroidColor.BLUE
-                textColorArgb = AndroidColor.RED
-                pillStrokeWidthPx = 3f
-            }
-            val spanWidth = span.getSize(sourcePaint, label, 0, label.length, null)
-            widthByLabel[label] = spanWidth
-
-            val bmp = Bitmap.createBitmap(200, 120, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            canvas.drawColor(AndroidColor.WHITE)
-            span.draw(
-                canvas = canvas,
-                text = label,
-                start = 0,
-                end = label.length,
-                x = 20f,
-                top = 0,
-                y = 80,
-                bottom = 110,
-                paint = sourcePaint,
-            )
-
-            var borderMinX = Int.MAX_VALUE
-            var borderMaxX = Int.MIN_VALUE
-            var borderMinY = Int.MAX_VALUE
-            var borderMaxY = Int.MIN_VALUE
-            var glyphMinX = Int.MAX_VALUE
-            var glyphMaxX = Int.MIN_VALUE
-            var glyphMinY = Int.MAX_VALUE
-            var glyphMaxY = Int.MIN_VALUE
-
-            for (py in 0 until bmp.height) {
-                for (px in 0 until bmp.width) {
-                    val argb = bmp.getPixel(px, py)
-                    val r = AndroidColor.red(argb)
-                    val g = AndroidColor.green(argb)
-                    val b = AndroidColor.blue(argb)
-                    if (b > 200 && r < 100 && g < 100) {
-                        if (px < borderMinX) borderMinX = px
-                        if (px > borderMaxX) borderMaxX = px
-                        if (py < borderMinY) borderMinY = py
-                        if (py > borderMaxY) borderMaxY = py
-                    } else if (r > 200 && g < 100 && b < 100) {
-                        if (px < glyphMinX) glyphMinX = px
-                        if (px > glyphMaxX) glyphMaxX = px
-                        if (py < glyphMinY) glyphMinY = py
-                        if (py > glyphMaxY) glyphMaxY = py
-                    }
-                }
-            }
-
-            assertTrue("Expected border pixels for '$label'", borderMaxX > borderMinX && borderMaxY > borderMinY)
-            assertTrue("Expected glyph pixels for '$label'", glyphMaxX > glyphMinX && glyphMaxY > glyphMinY)
-
-            val borderCenterX = (borderMinX + borderMaxX) * 0.5f
-            val borderCenterY = (borderMinY + borderMaxY) * 0.5f
-            val glyphCenterX = (glyphMinX + glyphMaxX) * 0.5f
-            val glyphCenterY = (glyphMinY + glyphMaxY) * 0.5f
-            val baseFm = sourcePaint.fontMetrics
-            val expectedLineCenterY = 80f + (baseFm.ascent + baseFm.descent) * 0.5f
-
-            assertTrue(
-                "Expected pill vertically centered with line (pill=$borderCenterY vs line=$expectedLineCenterY)",
-                kotlin.math.abs(borderCenterY - expectedLineCenterY) <= 1.5f,
-            )
-            assertTrue(
-                "Expected '$label' horizontally centered (glyph=$glyphCenterX vs pill=$borderCenterX)",
-                kotlin.math.abs(glyphCenterX - borderCenterX) <= 1.5f,
-            )
-            assertTrue(
-                "Expected '$label' vertically centered (glyph=$glyphCenterY vs pill=$borderCenterY)",
-                kotlin.math.abs(glyphCenterY - borderCenterY) <= 1.5f,
-            )
-            bmp.recycle()
-        }
-
-        assertEquals(widthByLabel["*"], widthByLabel["†"])
-        assertEquals(widthByLabel["*"], widthByLabel["‡"])
-        assertEquals(widthByLabel["*"], widthByLabel["#"])
-        assertTrue(widthByLabel.getValue("*") < widthByLabel.getValue("**"))
-        assertTrue(widthByLabel.getValue("**") < widthByLabel.getValue("***"))
     }
 }

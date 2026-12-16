@@ -860,6 +860,8 @@ fun QueueScreen(
                                                     dragState = dragState,
                                                     queueListState = queueListState,
                                                     onReorderUpNext = onReorderUpNext,
+                                                    episodeIndex = idx,
+                                                    onMoveUpNextEpisodeBy = onMoveUpNextEpisodeBy,
                                                 )
                                             }
                                         } else {

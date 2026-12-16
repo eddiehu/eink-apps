@@ -5,12 +5,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/verify.sh <core-eink|reader|podcasts|all> [options]
+Usage: ./scripts/verify.sh <core-eink|reader|podcasts|kompakt-utilities|all> [options]
 
 Options:
-  --unit           Run non-screenshot unit tests (testDebugUnitTest)
-  --lint           Run Android lint (lintDebug)
-  --compile        Run fast debug + unit-test Kotlin compile checks
+  --unit           Run non-screenshot unit tests (qualified per-module tasks; test.sh for kompakt-utilities)
+  --lint           Run Android lint (lintDebug / build.sh for kompakt-utilities)
+  --compile        Run fast debug + unit-test Kotlin compile checks (build.sh for kompakt-utilities)
   --screenshots    Run Roborazzi screenshot verification (separate Gradle call)
   --record         Record Roborazzi reference screenshots (separate Gradle call)
   --tests <glob>   Filter tests (passed as --tests <glob>)
@@ -32,12 +32,12 @@ case "$1" in
     usage
     exit 0
     ;;
-  core-eink|reader|podcasts|all)
+  core-eink|reader|podcasts|kompakt-utilities|all)
     TARGET="$1"
     shift
     ;;
   *)
-    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, or all)" >&2
+    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, kompakt-utilities, or all)" >&2
     usage >&2
     exit 1
     ;;
@@ -113,7 +113,7 @@ if [ -n "${ANDROID_HOME:-}" ]; then
 fi
 
 if [ "$TARGET" = "all" ]; then
-  MODULES=(core-eink reader podcasts)
+  MODULES=(core-eink reader podcasts kompakt-utilities)
   STOP_DAEMONS=1
 else
   MODULES=("$TARGET")
@@ -124,9 +124,58 @@ if [ "$NO_DAEMON" -eq 1 ]; then
   EXTRA_GRADLE_ARGS+=(--no-daemon -Dkotlin.compiler.execution.strategy=in-process)
 fi
 
+resolve_filtered_test_subproject() {
+  local mod="$1"
+  local filter="$2"
+  python3 - "$REPO_ROOT" "$mod" "$filter" <<'PY'
+import re, sys
+from pathlib import Path
+
+repo_root = Path(sys.argv[1])
+mod = sys.argv[2]
+flt = sys.argv[3]
+
+tokens = [t for t in re.split(r"[*.,$/()]+", flt) if len(t) >= 3]
+
+def matches_dir(test_root: Path) -> bool:
+    if not test_root.is_dir():
+        return False
+    for p in test_root.rglob("*"):
+        if p.suffix not in (".kt", ".java"):
+            continue
+        stem = p.stem
+        for tok in tokens:
+            if tok == stem or tok in stem:
+                return True
+        # Fallback to package/class declarations inside file for method/package filters
+        if any(tok in p.as_posix() for tok in tokens):
+            return True
+    return False
+
+if matches_dir(repo_root / "core-common" / "src" / "test") or "common" in flt.lower():
+    print(":core-common:test|" + str(repo_root / "core-common"))
+elif mod == "reader" and (matches_dir(repo_root / "reader" / "backends" / "src" / "test") or "backends" in flt.lower()):
+    print(":reader-backends:test|" + str(repo_root / "reader" / "backends"))
+else:
+    print(":app:testDebugUnitTest|" + str(repo_root / mod / "app"))
+PY
+}
+
 run_module() {
   local mod="$1"
   local mod_dir="${REPO_ROOT}/${mod}"
+
+  if [ "$mod" = "kompakt-utilities" ]; then
+    echo "=== verify.sh: ${mod} ==="
+    if [ "$RUN_UNIT" -eq 1 ]; then
+      "${REPO_ROOT}/kompakt-utilities/scripts/test.sh"
+    fi
+    if [ "$RUN_COMPILE" -eq 1 ] || [ "$RUN_LINT" -eq 1 ]; then
+      "${REPO_ROOT}/kompakt-utilities/scripts/build.sh"
+    fi
+    return 0
+  fi
+
   local shot_prefix=""
   if [ "$mod" != "core-eink" ]; then
     shot_prefix=":app:"
@@ -162,30 +211,41 @@ run_module() {
   local phase1_tasks=()
   local test_results_root="$mod_dir"
   if [ "$RUN_COMPILE" -eq 1 ]; then
-    phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
-    if [ "$mod" = "reader" ]; then
-      phase1_tasks+=(":reader-backends:compileTestKotlin")
+    if [ "$mod" = "core-eink" ]; then
+      phase1_tasks+=(compileDebugKotlin compileDebugUnitTestKotlin)
+    elif [ "$mod" = "reader" ]; then
+      phase1_tasks+=(":app:compileDebugKotlin" ":app:compileDebugUnitTestKotlin" ":reader-backends:compileTestKotlin" ":core-common:compileTestKotlin")
+    else
+      phase1_tasks+=(":app:compileDebugKotlin" ":app:compileDebugUnitTestKotlin")
     fi
   fi
   if [ "$run_phase1_unit" -eq 1 ]; then
     if [ -n "$TEST_FILTER" ] && [ "$mod" != "core-eink" ]; then
-      if [[ "$TEST_FILTER" == *common* ]]; then
-        phase1_tasks+=(":core-common:test" --tests "$TEST_FILTER")
-        test_results_root="${REPO_ROOT}/core-common"
-      elif [ "$mod" = "reader" ] && [[ "$TEST_FILTER" == *backends* ]]; then
-        phase1_tasks+=(":reader-backends:test" --tests "$TEST_FILTER")
-      else
-        phase1_tasks+=(":app:testDebugUnitTest" --tests "$TEST_FILTER")
-      fi
-    else
+      local resolved
+      resolved="$(resolve_filtered_test_subproject "$mod" "$TEST_FILTER")"
+      local subproject_task="${resolved%%|*}"
+      test_results_root="${resolved#*|}"
+      phase1_tasks+=("$subproject_task" --tests "$TEST_FILTER")
+    elif [ "$mod" = "core-eink" ]; then
       phase1_tasks+=(testDebugUnitTest)
       if [ -n "$TEST_FILTER" ]; then
         phase1_tasks+=(--tests "$TEST_FILTER")
       fi
+    elif [ "$mod" = "reader" ]; then
+      phase1_tasks+=(":app:testDebugUnitTest" ":reader-backends:test" ":core-common:test")
+    else
+      phase1_tasks+=(":app:testDebugUnitTest")
+      if [ "$TARGET" != "all" ]; then
+        phase1_tasks+=(":core-common:test")
+      fi
     fi
   fi
   if [ "$RUN_LINT" -eq 1 ]; then
-    phase1_tasks+=(lintDebug)
+    if [ "$mod" = "core-eink" ]; then
+      phase1_tasks+=(lintDebug)
+    else
+      phase1_tasks+=(":app:lintDebug")
+    fi
   fi
 
   verify_matched_tests() {

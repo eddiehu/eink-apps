@@ -18,7 +18,7 @@ import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
-import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.ReaderTestFixtures

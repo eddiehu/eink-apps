@@ -31,7 +31,7 @@ import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
-import com.epod.podcasts.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore

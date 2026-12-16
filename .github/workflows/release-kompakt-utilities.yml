@@ -90,6 +90,9 @@ jobs:
           echo "$EPOD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/epod-release.jks"
           chmod 600 "$RUNNER_TEMP/epod-release.jks"
 
+      - name: Run Kompakt Utilities unit tests
+        run: ./kompakt-utilities/scripts/test.sh
+
       - name: Build signed release APK
         env:
           EPOD_KEYSTORE_FILE: ${{ runner.temp }}/epod-release.jks
@@ -98,6 +101,7 @@ jobs:
           EPOD_KEY_PASSWORD: ${{ secrets.EPOD_KEY_PASSWORD }}
         run: |
           ./kompakt-utilities/scripts/build.sh \
+            --release-signing \
             --version-code "$((1000 + VER))" \
             --version-name "v${VER}"
           cp kompakt-utilities/build/utilities.apk "$ASSET_NAME"

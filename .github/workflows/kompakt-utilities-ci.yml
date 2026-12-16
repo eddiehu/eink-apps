@@ -20,5 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Run Kompakt Utilities unit tests
+        run: ./kompakt-utilities/scripts/test.sh
       - name: Build Kompakt Utilities APK
         run: ./kompakt-utilities/scripts/build.sh

@@ -716,6 +716,38 @@ internal class ReaderDocumentOpenHelper(
         sessionController.notifyReaderVisibilityChanged(uiState.value)
     }
 
+    fun nextChapter() {
+        val cur = uiState.value
+        val paginated = cur.paginatedDocument ?: return
+        val lastPage = paginated.pages.lastOrNull()
+        if (!paginated.isComplete &&
+            lastPage != null &&
+            !lastPage.isFinalPage &&
+            lastPage.endCharOffset < paginated.totalChars
+        ) {
+            retargetAcrossChapterBoundary(
+                cur = cur,
+                paginated = paginated,
+                targetOffset = lastPage.endCharOffset,
+                forward = true,
+            )
+        }
+    }
+
+    fun prevChapter() {
+        val cur = uiState.value
+        val paginated = cur.paginatedDocument ?: return
+        val firstPage = paginated.pages.firstOrNull()
+        if (!paginated.isComplete && firstPage != null && firstPage.startCharOffset > 0) {
+            retargetAcrossChapterBoundary(
+                cur = cur,
+                paginated = paginated,
+                targetOffset = (firstPage.startCharOffset - 1).coerceAtLeast(0),
+                forward = false,
+            )
+        }
+    }
+
     fun nextReaderPage() {
         val cur = uiState.value
         val paginated = cur.paginatedDocument

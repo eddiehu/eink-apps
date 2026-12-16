@@ -28,7 +28,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -228,12 +230,16 @@ internal fun UpNextDragHandle(
     dragState: UpNextDragReorderState,
     queueListState: LazyListState,
     onReorderUpNext: (orderedTailUuids: List<String>, expectedHeadUuid: String?) -> Unit,
+    episodeIndex: Int = displayedUpNextEpisodes.indexOfFirst { it.uuid == episode.uuid },
+    onMoveUpNextEpisodeBy: (QueuedEpisodeEntity, Int) -> Unit = { _, _ -> },
 ) {
     val colors = EInkTheme.colors
     val haptic = LocalHapticFeedback.current
     val latestDisplayedUpNext by rememberUpdatedState(displayedUpNextEpisodes)
     val latestNowPlayingUuid by rememberUpdatedState(nowPlayingUuid)
     val latestOnReorderUpNext by rememberUpdatedState(onReorderUpNext)
+    val latestEpisode by rememberUpdatedState(episode)
+    val latestOnMoveUpNextEpisodeBy by rememberUpdatedState(onMoveUpNextEpisodeBy)
     var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Box(
@@ -242,6 +248,26 @@ internal fun UpNextDragHandle(
             .onGloballyPositioned { handleCoords = it }
             .semantics(mergeDescendants = true) {
                 contentDescription = "Reorder ${episode.title}"
+                val actions = ArrayList<CustomAccessibilityAction>(2)
+                if (episodeIndex > 0) {
+                    actions.add(
+                        CustomAccessibilityAction("Move Up") {
+                            latestOnMoveUpNextEpisodeBy(latestEpisode, -1)
+                            true
+                        },
+                    )
+                }
+                if (episodeIndex in 0 until displayedUpNextEpisodes.lastIndex) {
+                    actions.add(
+                        CustomAccessibilityAction("Move Down") {
+                            latestOnMoveUpNextEpisodeBy(latestEpisode, 1)
+                            true
+                        },
+                    )
+                }
+                if (actions.isNotEmpty()) {
+                    customActions = actions
+                }
             }
             .pointerInput(episode.uuid) {
                 awaitEachGesture {

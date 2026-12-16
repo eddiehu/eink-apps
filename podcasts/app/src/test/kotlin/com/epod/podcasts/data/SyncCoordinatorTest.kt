@@ -21,7 +21,7 @@ import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastDto
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
-import com.epod.podcasts.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore

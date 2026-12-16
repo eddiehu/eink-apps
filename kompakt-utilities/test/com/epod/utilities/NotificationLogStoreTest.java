@@ -63,9 +63,24 @@ public final class NotificationLogStoreTest {
         assertEquals(50, store.getAlertingCount(), "alerting count among retained 100 entries");
     }
 
+    private static void deleteRecursively(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try {
+            java.util.List<Path> paths = new ArrayList<>();
+            try (java.util.stream.Stream<Path> walk = Files.walk(dir)) {
+                walk.forEach(paths::add);
+            }
+            for (int i = paths.size() - 1; i >= 0; i--) {
+                Files.deleteIfExists(paths.get(i));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private static void testPersistenceRoundTripAndEscaping() throws Exception {
         Path tempDir = Files.createTempDirectory("notif-log-roundtrip-");
-        File logFile = new File(tempDir.toFile(), "sub/notification_log.tsv");
+        try {
+            File logFile = new File(tempDir.toFile(), "sub/notification_log.tsv");
 
         NotificationLogStore store = new NotificationLogStore(logFile);
         NotificationLogStore.Entry special = new NotificationLogStore.Entry(
@@ -129,11 +144,15 @@ public final class NotificationLogStoreTest {
         assertEquals("", e1.text, "empty text round-trip");
         assertEquals(NotificationLogStore.IMPORTANCE_UNKNOWN, e1.importance, "unknown importance round-trip");
         assertTrue(e1.ongoing, "ongoing=true round-trip");
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testCorruptLinesSkippedOnLoad() throws Exception {
         Path tempDir = Files.createTempDirectory("notif-log-corrupt-");
-        File logFile = new File(tempDir.toFile(), "notification_log.tsv");
+        try {
+            File logFile = new File(tempDir.toFile(), "notification_log.tsv");
 
         String content = ""
                 + "\n"
@@ -153,6 +172,9 @@ public final class NotificationLogStoreTest {
         assertEquals(2, entries.get(0).repeatCount, "first valid line repeatCount");
         assertEquals("com.good.two", entries.get(1).packageName, "second valid line");
         assertEquals(1, entries.get(1).repeatCount, "repeatCount < 1 clamped to 1");
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testSmartDedupAndAlertPreservation() {
@@ -314,7 +336,8 @@ public final class NotificationLogStoreTest {
 
     private static void testLoadMaxEntriesNonExistentAndStateReset() throws Exception {
         Path tempDir = Files.createTempDirectory("notif-log-load-edge-");
-        File missing = new File(tempDir.toFile(), "does_not_exist.tsv");
+        try {
+            File missing = new File(tempDir.toFile(), "does_not_exist.tsv");
         NotificationLogStore store = new NotificationLogStore(missing);
         store.record(new NotificationLogStore.Entry(
                 1000L, "com.prior", "Prior", "Old", "Body", "ch", "Ch", "k_old",
@@ -343,11 +366,15 @@ public final class NotificationLogStoreTest {
                 "load enforces MAX_ENTRIES (100) from >100 valid lines");
         assertEquals("Title 0", bigStore.getEntries(false).get(0).title, "first line retained");
         assertEquals("Title 99", bigStore.getEntries(false).get(99).title, "100th line retained");
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testEscapeEdgeCasesAndExtraColumns() throws Exception {
         Path tempDir = Files.createTempDirectory("notif-log-escape-edge-");
-        File logFile = new File(tempDir.toFile(), "edge.tsv");
+        try {
+            File logFile = new File(tempDir.toFile(), "edge.tsv");
 
         String content = ""
                 + "1\t1700000001000\tcom.extra\tExtra\tT\tX\tc\tC\tk\t3\t1\t0\t0\t1\textraCol\n"
@@ -375,6 +402,9 @@ public final class NotificationLogStoreTest {
         NotificationLogStore.Entry litEntry = litReload.getEntries(false).get(0);
         assertEquals("Literal \\\\n \\\\t", litEntry.title, "literal backslash-n/t preserved");
         assertEquals("Mix \\n and \\\\n and \\t and \\\\t", litEntry.text, "mixed literal escapes preserved");
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testDedupFieldMismatchesAndExactBoundaries() {
@@ -430,7 +460,8 @@ public final class NotificationLogStoreTest {
 
     private static void testConcurrentRecordClearSave() throws Exception {
         Path tempDir = Files.createTempDirectory("notif-log-concurrency-");
-        File logFile = new File(tempDir.toFile(), "concurrent.tsv");
+        try {
+            File logFile = new File(tempDir.toFile(), "concurrent.tsv");
         NotificationLogStore store = new NotificationLogStore(logFile);
 
         ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -485,6 +516,9 @@ public final class NotificationLogStoreTest {
         assertEquals(expected.size(), reloaded.getTotalCount(), "concurrent final persisted count matches memory");
         assertTrue(reloaded.getTotalCount() <= NotificationLogStore.MAX_ENTRIES, "concurrent cap respected");
         assertTrue(!new File(logFile.getPath() + ".tmp").exists(), "no leftover .tmp file after concurrent saves");
+        } finally {
+            deleteRecursively(tempDir);
+        }
     }
 
     private static void testMergeActiveSeedingAndDedup() {

@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -236,7 +238,12 @@ public class MainActivity extends Activity {
             title = UiKit.makeText(ctx, UiKit.FONT_HEADING, true);
             title.setText(titleText);
             title.setGravity(Gravity.CENTER);
-            addView(title);
+            title.setMaxLines(1);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setAutoSizeTextTypeUniformWithConfiguration(
+                    11, UiKit.FONT_HEADING, 1, TypedValue.COMPLEX_UNIT_DIP);
+            addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             subtitle = UiKit.makeText(ctx, UiKit.FONT_CAPTION, false);
             subtitle.setGravity(Gravity.CENTER);
@@ -248,7 +255,14 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(widthMeasureSpec, widthMeasureSpec);
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            int width = getMeasuredWidth();
+            int height = Math.max(width, getMeasuredHeight());
+            if (height != getMeasuredHeight()) {
+                super.onMeasure(
+                        MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+            }
         }
     }
 }

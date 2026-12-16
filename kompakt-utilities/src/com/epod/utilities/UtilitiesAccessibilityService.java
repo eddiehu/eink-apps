@@ -11,7 +11,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -33,9 +35,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WindowManager windowManager;
 
-    private boolean backDown = false;
-    private boolean backLongPressed = false;
-    private int swallowingWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+    private final AccessibilityBackKeyPolicy backKeyPolicy = new AccessibilityBackKeyPolicy();
 
     private View popupView;
     private View touchWatcherView;
@@ -44,22 +44,15 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
     private final Runnable backLongPressRunnable = () -> {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        if (pm != null && !pm.isInteractive()) {
-            backDown = false;
-            backLongPressed = false;
-            return;
-        }
-        if (backDown && Prefs.isQuickBrightnessEnabled(this)) {
-            backLongPressed = true;
+        boolean interactive = pm == null || pm.isInteractive();
+        if (backKeyPolicy.onLongPressTimeout(interactive, Prefs.isQuickBrightnessEnabled(this))) {
             toggleBrightnessPopup();
         }
     };
 
     private void resetBackKeyState() {
         handler.removeCallbacks(backLongPressRunnable);
-        backDown = false;
-        backLongPressed = false;
-        swallowingWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+        backKeyPolicy.reset();
     }
 
     private final Runnable backlightTimeoutRunnable = () -> {
@@ -92,8 +85,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         svc.handler.post(() -> {
             if (!Prefs.isQuickBrightnessEnabled(svc)) {
                 svc.handler.removeCallbacks(svc.backLongPressRunnable);
-                svc.backDown = false;
-                svc.backLongPressed = false;
+                svc.backKeyPolicy.onQuickBrightnessDisabled();
                 svc.dismissPopup();
             }
             if (Prefs.isBacklightTimeoutEnabled(svc)) {
@@ -148,69 +140,33 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         if (event == null) return false;
         int keyCode = event.getKeyCode();
         int action = event.getAction();
-
-        if (swallowingWakeKeyCode != KeyEvent.KEYCODE_UNKNOWN && keyCode == swallowingWakeKeyCode) {
-            if (action == KeyEvent.ACTION_UP) {
-                swallowingWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
-            }
-            return true;
+        AccessibilityBackKeyPolicy.KeyResult res = backKeyPolicy.handleKey(
+                keyCode,
+                action == KeyEvent.ACTION_DOWN,
+                action == KeyEvent.ACTION_UP,
+                event.getRepeatCount(),
+                Prefs.wasTimedOutByUs(this),
+                Prefs.isQuickBrightnessEnabled(this),
+                popupView != null,
+                keyCode == KeyEvent.KEYCODE_BACK);
+        if (res.wakeBacklightAndScheduleTimeout) {
+            wakeBacklightFromTimeout();
+            scheduleBacklightTimeout();
+        } else if (res.scheduleTimeout) {
+            scheduleBacklightTimeout();
         }
-
-        if (Prefs.wasTimedOutByUs(this)) {
-            if (action == KeyEvent.ACTION_DOWN) {
-                swallowingWakeKeyCode = keyCode;
-                wakeBacklightFromTimeout();
-                scheduleBacklightTimeout();
-            }
-            return true;
+        if (res.cancelBackLongPressTimer) {
+            handler.removeCallbacks(backLongPressRunnable);
+        } else if (res.scheduleBackLongPressTimer) {
+            handler.postDelayed(backLongPressRunnable, LONG_PRESS_MS);
         }
-
-        scheduleBacklightTimeout();
-
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (!Prefs.isQuickBrightnessEnabled(this)) {
-                if (popupView != null) {
-                    if (action == KeyEvent.ACTION_UP) {
-                        dismissPopup();
-                    }
-                    return true;
-                }
-                return false;
-            }
-
-            if (action == KeyEvent.ACTION_UP && backLongPressed) {
-                handler.removeCallbacks(backLongPressRunnable);
-                backDown = false;
-                backLongPressed = false;
-                return true;
-            }
-
-            if (popupView != null) {
-                if (action == KeyEvent.ACTION_UP) {
-                    dismissPopup();
-                }
-                return true;
-            }
-
-            if (action == KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0 && !backDown) {
-                    backDown = true;
-                    backLongPressed = false;
-                    handler.postDelayed(backLongPressRunnable, LONG_PRESS_MS);
-                }
-                return true;
-            } else if (action == KeyEvent.ACTION_UP) {
-                handler.removeCallbacks(backLongPressRunnable);
-                boolean wasLong = backLongPressed;
-                backDown = false;
-                backLongPressed = false;
-                if (!wasLong) {
-                    performGlobalAction(GLOBAL_ACTION_BACK);
-                }
-                return true;
-            }
+        if (res.dismissPopup) {
+            dismissPopup();
         }
-        return false;
+        if (res.performGlobalBack) {
+            performGlobalAction(GLOBAL_ACTION_BACK);
+        }
+        return res.handled;
     }
 
     private void wakeBacklightFromTimeout() {
@@ -463,7 +419,10 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private TextView makePresetButton(String label, int level, boolean selected) {
         TextView tv = UiKit.makeText(this, UiKit.FONT_BUTTON, true);
         tv.setText(label);
-        UiKit.enableAutoSize(tv, UiKit.FONT_BADGE, UiKit.FONT_BUTTON);
+        tv.setMaxLines(1);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setAutoSizeTextTypeUniformWithConfiguration(
+                10, UiKit.FONT_BUTTON, 1, TypedValue.COMPLEX_UNIT_DIP);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(4), dp(14), dp(4), dp(14));
 

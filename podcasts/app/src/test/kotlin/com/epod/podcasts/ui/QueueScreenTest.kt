@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -1412,5 +1413,49 @@ class QueueScreenTest {
 
         assertEquals(1, retryCalls)
         assertEquals(0, loadMoreCalls)
+    }
+
+    @Test
+    fun `nonEInk Up Next drag handles expose Move Up and Move Down custom accessibility actions with boundary gating`() {
+        val queue = sampleQueue(upNextCount = 3)
+        val moveCalls = mutableListOf<Pair<String, Int>>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.UP_NEXT,
+                    nonEInkMode = true,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onMoveUpNextEpisodeBy = { ep, delta -> moveCalls += ep.uuid to delta },
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        fun customActionLabels(desc: String): List<String> {
+            val node = composeRule.onNodeWithContentDescription(desc).fetchSemanticsNode()
+            return node.config[SemanticsActions.CustomActions].map { it.label }
+        }
+
+        // First Up Next item: Move Down only
+        assertEquals(listOf("Move Down"), customActionLabels("Reorder Queue Episode 1"))
+        // Middle Up Next item: Move Up and Move Down
+        assertEquals(listOf("Move Up", "Move Down"), customActionLabels("Reorder Queue Episode 2"))
+        // Last Up Next item: Move Up only
+        assertEquals(listOf("Move Up"), customActionLabels("Reorder Queue Episode 3"))
+
+        val midActions = composeRule.onNodeWithContentDescription("Reorder Queue Episode 2")
+            .fetchSemanticsNode()
+            .config[SemanticsActions.CustomActions]
+        assertTrue(midActions.first { it.label == "Move Up" }.action())
+        assertTrue(midActions.first { it.label == "Move Down" }.action())
+        assertEquals(listOf("ep-2" to -1, "ep-2" to 1), moveCalls)
     }
 }

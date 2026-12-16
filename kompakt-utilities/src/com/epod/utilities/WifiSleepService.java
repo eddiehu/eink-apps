@@ -35,7 +35,7 @@ public class WifiSleepService extends Service {
             app.startForegroundService(new Intent(app, WifiSleepService.class));
         } else {
             cancelDisableAlarm(app);
-            if (Prefs.wasTurnedOffByUs(app)) {
+            if (WifiSleepPolicy.shouldRestoreOnDisabled(false, Prefs.wasTurnedOffByUs(app))) {
                 restoreWifiIfNeeded(app, "Disabled app");
             }
             app.stopService(new Intent(app, WifiSleepService.class));
@@ -95,18 +95,18 @@ public class WifiSleepService extends Service {
     }
 
     private void onScreenOff(Context context) {
-        if (!Prefs.isEnabled(context)) return;
+        boolean enabled = Prefs.isEnabled(context);
         int delaySec = Prefs.getDelaySec(context);
-        if (delaySec <= 0) {
+        if (WifiSleepPolicy.shouldDisableImmediatelyOnScreenOff(enabled, delaySec)) {
             disableWifiNow(context);
-        } else {
+        } else if (WifiSleepPolicy.shouldScheduleDisableAlarmOnScreenOff(enabled, delaySec)) {
             scheduleDisableAlarm(context, delaySec * 1000L);
         }
     }
 
     private void onScreenOn(Context context) {
         cancelDisableAlarm(context);
-        if (Prefs.wasTurnedOffByUs(context)) {
+        if (WifiSleepPolicy.shouldRestoreOnScreenOn(Prefs.wasTurnedOffByUs(context))) {
             restoreWifiIfNeeded(context, "Screen on");
         }
     }
@@ -141,18 +141,27 @@ public class WifiSleepService extends Service {
 
     @SuppressWarnings("deprecation")
     static void disableWifiNow(Context context) {
-        if (!Prefs.isEnabled(context)) return;
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-        if (pm != null && pm.isInteractive()) {
-            return;
-        }
-        if (FileTransferService.isRunning() || FileTransferService.isStarting()) {
-            Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (File Transfer)"));
-            return;
-        }
-        if (Prefs.isKeepOnCharging(context) && isCharging(context)) {
-            Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (charging)"));
-            return;
+        boolean interactive = pm != null && pm.isInteractive();
+        WifiSleepPolicy.DisableDecision decision = WifiSleepPolicy.evaluateDisableWifi(
+                Prefs.isEnabled(context),
+                interactive,
+                FileTransferService.isRunning(),
+                FileTransferService.isStarting(),
+                Prefs.isKeepOnCharging(context),
+                isCharging(context));
+        switch (decision) {
+            case SKIP_DISABLED:
+            case SKIP_INTERACTIVE:
+                return;
+            case SKIP_FILE_TRANSFER:
+                Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (File Transfer)"));
+                return;
+            case SKIP_CHARGING:
+                Prefs.setLastEvent(context, stamp("Kept Wi-Fi on (charging)"));
+                return;
+            case DISABLE_WIFI:
+                break;
         }
         WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         if (wm == null) return;

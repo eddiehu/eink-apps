@@ -14,7 +14,7 @@ import com.epod.reader.data.FaviconImageTranscoder
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.testutil.DEFAULT_TEST_NOW_MS
 import com.epod.reader.testutil.FakeAssetDownloader
-import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.ReaderTestFixtures

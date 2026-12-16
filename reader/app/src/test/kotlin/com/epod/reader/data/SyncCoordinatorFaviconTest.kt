@@ -18,7 +18,7 @@ import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.FakeLaterBackend
-import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryReaderDocumentDao

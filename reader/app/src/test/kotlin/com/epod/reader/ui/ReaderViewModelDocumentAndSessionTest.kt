@@ -85,7 +85,7 @@ import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
 import com.epod.reader.testutil.FakeFeedBackend
 import com.epod.reader.testutil.FakeLaterBackend
-import com.epod.reader.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
@@ -4033,5 +4033,81 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         gate.releaseAll()
         testScheduler.runCurrent()
         assertTrue(vm.uiState.value.paginatedDocument!!.isComplete)
+    }
+
+    @Test
+    fun `prevChapter and nextChapter retarget across chapter boundaries even when currentReaderPage is not at boundary`() = runTest(testDispatcher) {
+        val ch1Body = (1..20).joinToString("") { "<p>Chapter 1 paragraph $it with enough text to span multiple pages.</p>" }
+        val ch2Body = (1..20).joinToString("") { "<p>Chapter 2 paragraph $it with enough text to span multiple pages.</p>" }
+        val ch3Body = (1..20).joinToString("") { "<p>Chapter 3 paragraph $it with enough text to span multiple pages.</p>" }
+        val epubFile = File(tempDir, "chapter_buttons_midpage.epub").apply {
+            writeBytes(
+                ReaderTestFixtures.minimalEpubBytes(
+                    title = "Midpage Chapter Jump",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><h1>Chapter 1</h1>$ch1Body</body></html>",
+                        "Chapter 2" to "<html><body><h1>Chapter 2</h1>$ch2Body</body></html>",
+                        "Chapter 3" to "<html><body><h1>Chapter 3</h1>$ch3Body</body></html>",
+                    ),
+                ),
+            )
+        }
+        val book = ReaderDocumentEntity(
+            id = "midpage_ch_book",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Midpage Chapter Jump",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+        val gate = ProgressiveGateDispatcher(testDispatcher)
+        val (vm, _, _) = createProgressiveVm(
+            initialDocs = listOf(book),
+            nowMs = { 1_700_000_000_000L },
+            gateDispatcher = gate,
+        )
+        testScheduler.runCurrent()
+
+        vm.openDocument(book)
+        testScheduler.runCurrent()
+        gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
+        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        testScheduler.runCurrent()
+
+        val partial1 = vm.uiState.value.paginatedDocument!!
+        assertFalse(partial1.isComplete)
+        assertTrue("Expected multi-page Chapter 1, was ${partial1.pageCount}", partial1.pageCount >= 2)
+        // Navigate to page 0 (not last page), then invoke nextChapter() directly
+        vm.goToReaderPage(0)
+        testScheduler.runCurrent()
+        assertEquals(0, vm.uiState.value.currentReaderPage)
+
+        vm.nextChapter()
+        gate.armForNextPartial(partial1) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val partial2 = vm.uiState.value.paginatedDocument!!
+        assertTrue(partial2 !== partial1)
+        assertFalse(partial2.isComplete)
+        assertTrue(partial2.pages.first().startCharOffset > 0)
+        assertTrue("Expected multi-page Chapter 2, was ${partial2.pageCount}", partial2.pageCount >= 2)
+
+        // Move to last page of Chapter 2 (not page 0), then invoke prevChapter() directly
+        vm.goToReaderPage(partial2.pageCount - 1)
+        testScheduler.runCurrent()
+        assertTrue(vm.uiState.value.currentReaderPage > 0)
+
+        vm.prevChapter()
+        gate.armForNextPartial(partial2) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        val backToCh1 = vm.uiState.value.paginatedDocument!!
+        assertTrue(backToCh1 !== partial2)
+        assertEquals(0, backToCh1.pages.first().startCharOffset)
+
+        gate.releaseAll()
+        testScheduler.runCurrent()
     }
 }

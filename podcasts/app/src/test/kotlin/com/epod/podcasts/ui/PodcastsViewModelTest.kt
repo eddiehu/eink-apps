@@ -51,7 +51,7 @@ import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
-import com.epod.podcasts.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
@@ -429,7 +429,7 @@ class PodcastsViewModelTest {
         val (vm, _, _) = createHarness(this, initialQueue = listOf(sampleEpisode("ep-1", 0)))
         advanceUntilIdle()
 
-        vm.openQueue()
+        vm.collapsePlayerSheet()
         vm.openSettings()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.route is AppRoute.Settings)
@@ -639,7 +639,7 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
 
         // Queue -> Settings -> DevSettings -> Settings -> Queue
-        vm.openQueue()
+        vm.collapsePlayerSheet()
         advanceUntilIdle()
         assertEquals(AppRoute.Queue, vm.uiState.value.route)
 
@@ -844,7 +844,7 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertEquals(AppRoute.Chapters("ep-1"), vm.uiState.value.route)
 
-            vm.openQueue()
+            vm.collapsePlayerSheet()
             advanceUntilIdle()
             assertEquals(AppRoute.Queue, vm.uiState.value.route)
 
@@ -857,7 +857,7 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertEquals(AppRoute.Description("ep-1"), vm.uiState.value.route)
 
-            vm.openQueue()
+            vm.collapsePlayerSheet()
             advanceUntilIdle()
             assertEquals(AppRoute.Queue, vm.uiState.value.route)
 
@@ -1700,7 +1700,7 @@ class PodcastsViewModelTest {
             localStore.replaceFeed(listOf(completedFeedEp0))
             testScheduler.runCurrent()
             advanceUntilIdle()
-            vm.openQueue()
+            vm.collapsePlayerSheet()
             player.pause()
             player.playFeedEpisodeCallCount = 0
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.cancel
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -46,6 +48,7 @@ import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.ParsedShowNotes
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesBlock
+import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.resolveAnimatedShellParent
 import com.epod.podcasts.toAnimatedShellRoute
@@ -54,6 +57,7 @@ import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.EInkPlayerHost
 import com.epod.podcasts.ui.screens.NowPlayingScreen
+import com.epod.podcasts.ui.screens.ShowNotesBlockText
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_CHAPTERS
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_DESCRIPTION
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
@@ -1555,5 +1559,52 @@ class PodcastPlayerSheetTest {
         assertEquals(1, chaptersClicks)
         assertEquals(1, detailsClicks)
         assertEquals(2, playerClicks)
+    }
+
+    @Test
+    fun `ShowNotesBlockText invokes updated onTimestampClick across recomposition when block timestamps are unchanged`() {
+        val block = ShowNotesBlock(
+            text = "01:15",
+            timestamps = listOf(
+                TimestampSpan(
+                    startIndex = 0,
+                    endIndex = 5,
+                    label = "01:15",
+                    positionMs = 75_000L,
+                ),
+            ),
+        )
+        val firstCalls = mutableListOf<Long>()
+        val secondCalls = mutableListOf<Long>()
+        var currentCallback by mutableStateOf<(Long) -> Unit>({ pos -> firstCalls += pos })
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ShowNotesBlockText(
+                    block = block,
+                    style = com.epod.eink.ui.theme.EInkTypography.body,
+                    onTimestampClick = currentCallback,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Recompose with a new callback while block.timestamps stays identical
+        currentCallback = { pos -> secondCalls += pos }
+        composeRule.waitForIdle()
+
+        // Trigger via accessibility customAction
+        val node = composeRule.onNodeWithText("01:15").fetchSemanticsNode()
+        val actions = node.config[SemanticsActions.CustomActions]
+        val seekAction = actions.first { it.label == "Seek to 01:15" }
+        assertTrue(seekAction.action())
+        assertTrue(firstCalls.isEmpty())
+        assertEquals(listOf(75_000L), secondCalls)
+
+        // Trigger via tap at start of timestamp text (indices 0 until 5)
+        composeRule.onNodeWithText("01:15").performTouchInput { click(Offset(1f, 1f)) }
+        composeRule.waitForIdle()
+        assertTrue(firstCalls.isEmpty())
+        assertEquals(listOf(75_000L, 75_000L), secondCalls)
     }
 }

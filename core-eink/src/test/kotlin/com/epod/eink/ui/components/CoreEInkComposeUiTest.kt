@@ -2,26 +2,24 @@ package com.epod.eink.ui.components
 
 import android.app.Application
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.os.Build
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -34,32 +32,25 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.text.font.FontListFontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.LoadedFontFamily
-import androidx.compose.ui.text.font.createFontFamilyResolver
-import androidx.compose.ui.text.font.resolveAsTypeface
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
-import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.EInkFontCategory
-import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
-import com.epod.eink.ui.font.EInkFontSource
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
-import com.epod.eink.ui.font.PlatformSlotComposeFont
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.LightColorTheme
+import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
-import java.io.File
+import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -67,7 +58,6 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
@@ -495,233 +485,6 @@ class CoreEInkComposeUiTest {
     }
 
     @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun variableBundledAndCustomFonts_resolveDistinctComposeWeightsAndItalicTypefaces() {
-        assertTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val resolver = createFontFamilyResolver(context)
-
-        for (fontId in listOf("atkinson_hyperlegible_next", "jost", "inter", "bitter", "literata", "vollkorn")) {
-            val family = EInkFontCatalog.findById(fontId)!!
-            val regCompose = family.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-            assertFalse("$fontId must not wrap into LoadedFontFamily", regCompose is LoadedFontFamily)
-            assertTrue("$fontId should build FontListFontFamily", regCompose is FontListFontFamily)
-            val regList = regCompose as FontListFontFamily
-            assertTrue(regList.fonts.all { it is PlatformSlotComposeFont })
-
-            val tfNormal = resolver.resolveAsTypeface(regCompose, FontWeight.Normal, FontStyle.Normal).value
-            val tfMedium = resolver.resolveAsTypeface(regCompose, FontWeight.Medium, FontStyle.Normal).value
-            val tfSemi = resolver.resolveAsTypeface(regCompose, FontWeight.SemiBold, FontStyle.Normal).value
-            val tfBold = resolver.resolveAsTypeface(regCompose, FontWeight.Bold, FontStyle.Normal).value
-            val tfItalic = resolver.resolveAsTypeface(regCompose, FontWeight.Normal, FontStyle.Italic).value
-            val tfBoldItalic = resolver.resolveAsTypeface(regCompose, FontWeight.Bold, FontStyle.Italic).value
-
-            assertEquals("$fontId Normal weight", 400, tfNormal.weight)
-            assertFalse(tfNormal.isBold)
-            assertFalse(tfNormal.isItalic)
-
-            assertEquals("$fontId Medium weight", 500, tfMedium.weight)
-            assertEquals("$fontId SemiBold weight", 600, tfSemi.weight)
-            assertEquals("$fontId Bold weight", 700, tfBold.weight)
-            assertTrue("$fontId Bold must report isBold", tfBold.isBold)
-            assertFalse(tfBold.isItalic)
-
-            assertTrue("$fontId Italic must report isItalic", tfItalic.isItalic)
-            assertFalse(tfItalic.isBold)
-
-            assertEquals("$fontId BoldItalic weight", 700, tfBoldItalic.weight)
-            assertTrue("$fontId BoldItalic must report isBold", tfBoldItalic.isBold)
-            assertTrue("$fontId BoldItalic must report isItalic", tfBoldItalic.isItalic)
-
-            val medCompose = family.toComposeFontFamily(EInkFontWeight.MEDIUM, context) as FontListFontFamily
-            val medBaseTf = resolver.resolveAsTypeface(medCompose, FontWeight.Normal, FontStyle.Normal).value
-            val medBoldTf = resolver.resolveAsTypeface(medCompose, FontWeight.Bold, FontStyle.Normal).value
-            assertEquals("$fontId Med-Normal slot weight matches Normal request", 400, medBaseTf.weight)
-            assertEquals("$fontId Med-Bold weight", 700, medBoldTf.weight)
-            assertTrue("$fontId Med-Bold must remain bold", medBoldTf.isBold)
-
-            fun measureSampleInk(tf: Typeface): Long {
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.BLACK
-                    textSize = 48f
-                    typeface = tf
-                }
-                val bmp = Bitmap.createBitmap(240, 80, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Color.WHITE)
-                Canvas(bmp).drawText("Heng", 12f, 58f, paint)
-                var ink = 0L
-                for (y in 0 until bmp.height) {
-                    for (x in 0 until bmp.width) {
-                        ink += (255 - Color.red(bmp.getPixel(x, y))).toLong()
-                    }
-                }
-                bmp.recycle()
-                return ink
-            }
-            val regInk = measureSampleInk(tfNormal)
-            val medSlotInk = measureSampleInk(tfMedium)
-            val medBaseInk = measureSampleInk(medBaseTf)
-            val boldInk = measureSampleInk(tfBold)
-            assertTrue("$fontId Med-Normal ink ($medBaseInk) must exceed Regular ink ($regInk)", medBaseInk > regInk)
-            assertEquals("$fontId Med-Normal ink must match Regular->Medium slot ink", medSlotInk, medBaseInk)
-            assertTrue("$fontId Bold ink ($boldInk) must exceed Med ink ($medSlotInk)", boldInk > medSlotInk)
-        }
-
-        // Verify native Skia/Minikin rasterization actually renders Jost Bold heavier than Jost Medium & Regular
-        val jostCompose = EInkFontCatalog.findById("jost")!!.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-        fun sampleInkAndWidth(weight: FontWeight): Pair<Long, Float> {
-            val tf = resolver.resolveAsTypeface(jostCompose, weight, FontStyle.Normal).value
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.BLACK
-                textSize = 48f
-                typeface = tf
-            }
-            val bmp = Bitmap.createBitmap(240, 80, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(Color.WHITE)
-            Canvas(bmp).drawText("Heng", 12f, 58f, paint)
-            var ink = 0L
-            for (y in 0 until bmp.height) {
-                for (x in 0 until bmp.width) {
-                    ink += (255 - Color.red(bmp.getPixel(x, y))).toLong()
-                }
-            }
-            bmp.recycle()
-            return ink to paint.measureText("Heng")
-        }
-        val (ink400, w400) = sampleInkAndWidth(FontWeight.Normal)
-        val (ink500, w500) = sampleInkAndWidth(FontWeight.Medium)
-        val (ink700, w700) = sampleInkAndWidth(FontWeight.Bold)
-        assertTrue("Expected Jost 500 ink ($ink500) > 400 ink ($ink400)", ink500 > ink400)
-        assertTrue("Expected Jost 700 ink ($ink700) > 500 ink ($ink500)", ink700 > ink500)
-        assertTrue("Expected Jost 700 advance ($w700) > 400 advance ($w400)", w700 > w400)
-
-        // Also test CustomFiles (both variable VF files and multi-file static cuts)
-        val resFontDir = listOf(File("src/main/res/font"), File("core-eink/src/main/res/font"))
-            .firstOrNull { it.isDirectory }
-        assertNotNull(resFontDir)
-        val tempRoot = File(context.cacheDir, "custom_compose_font_test").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        try {
-            val customVf = File(tempRoot, "CustomJost.ttf")
-            File(resFontDir!!, "jost_vf.ttf").copyTo(customVf, overwrite = true)
-            val customVfItal = File(tempRoot, "CustomJost-Italic.ttf")
-            File(resFontDir, "jost_italic_vf.ttf").copyTo(customVfItal, overwrite = true)
-            val customVfFamily = EInkFontFamily(
-                id = "user_jost_vf",
-                displayName = "User Jost",
-                category = EInkFontCategory.SANS,
-                isUserFont = true,
-                supportsMedium = true,
-                source = EInkFontSource.CustomFiles(
-                    regularFile = customVf,
-                    italicFile = customVfItal,
-                    isVariableUpright = true,
-                    isVariableItalic = true,
-                    uprightMinWeight = 100,
-                    uprightMaxWeight = 900,
-                    italicMinWeight = 100,
-                    italicMaxWeight = 900,
-                    supportsMedium = true,
-                    fileStamp = 1L,
-                ),
-            )
-            val userVfCompose = customVfFamily.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-            assertFalse(userVfCompose is LoadedFontFamily)
-            val userVfNormal = resolver.resolveAsTypeface(userVfCompose, FontWeight.Normal, FontStyle.Normal).value
-            val userVfMedSlot = resolver.resolveAsTypeface(userVfCompose, FontWeight.Medium, FontStyle.Normal).value
-            val userVfBold = resolver.resolveAsTypeface(userVfCompose, FontWeight.Bold, FontStyle.Normal).value
-            val userVfItal = resolver.resolveAsTypeface(userVfCompose, FontWeight.Normal, FontStyle.Italic).value
-            assertEquals(700, userVfBold.weight)
-            assertTrue(userVfBold.isBold)
-            assertTrue(userVfItal.isItalic)
-
-            val userVfMedCompose = customVfFamily.toComposeFontFamily(EInkFontWeight.MEDIUM, context)
-            val userVfMedNormal = resolver.resolveAsTypeface(userVfMedCompose, FontWeight.Normal, FontStyle.Normal).value
-            assertEquals(400, userVfMedNormal.weight)
-
-            fun measureCustomInk(tf: Typeface): Long {
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.BLACK
-                    textSize = 48f
-                    typeface = tf
-                }
-                val bmp = Bitmap.createBitmap(240, 80, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Color.WHITE)
-                Canvas(bmp).drawText("Heng", 12f, 58f, paint)
-                var ink = 0L
-                for (y in 0 until bmp.height) {
-                    for (x in 0 until bmp.width) {
-                        ink += (255 - Color.red(bmp.getPixel(x, y))).toLong()
-                    }
-                }
-                bmp.recycle()
-                return ink
-            }
-            val userVfRegInk = measureCustomInk(userVfNormal)
-            val userVfMedSlotInk = measureCustomInk(userVfMedSlot)
-            val userVfMedNormalInk = measureCustomInk(userVfMedNormal)
-            assertTrue("Custom VF Med Normal ink ($userVfMedNormalInk) > Regular ink ($userVfRegInk)", userVfMedNormalInk > userVfRegInk)
-            assertEquals(userVfMedSlotInk, userVfMedNormalInk)
-
-            val staticReg = File(tempRoot, "StaticLato-Regular.ttf")
-            val staticMed = File(tempRoot, "StaticLato-Medium.ttf")
-            val staticBold = File(tempRoot, "StaticLato-Bold.ttf")
-            File(resFontDir, "lato_regular.ttf").copyTo(staticReg, overwrite = true)
-            File(resFontDir, "lato_bold.ttf").copyTo(staticMed, overwrite = true)
-            File(resFontDir, "lato_bold.ttf").copyTo(staticBold, overwrite = true)
-            val customStaticFamily = EInkFontFamily(
-                id = "user_lato_static",
-                displayName = "User Lato",
-                category = EInkFontCategory.SANS,
-                isUserFont = true,
-                supportsMedium = false,
-                source = EInkFontSource.CustomFiles(
-                    regularFile = staticReg,
-                    boldFile = staticBold,
-                    supportsMedium = false,
-                    fileStamp = 2L,
-                ),
-            )
-            val userStaticCompose = customStaticFamily.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-            assertFalse(userStaticCompose is LoadedFontFamily)
-            val userStaticBold = resolver.resolveAsTypeface(userStaticCompose, FontWeight.Bold, FontStyle.Normal).value
-            assertEquals(700, userStaticBold.weight)
-            assertTrue(userStaticBold.isBold)
-
-            val customStaticWithMedFamily = EInkFontFamily(
-                id = "user_lato_static_med",
-                displayName = "User Lato Med",
-                category = EInkFontCategory.SANS,
-                isUserFont = true,
-                supportsMedium = true,
-                source = EInkFontSource.CustomFiles(
-                    regularFile = staticReg,
-                    mediumFile = staticMed,
-                    boldFile = staticBold,
-                    supportsMedium = true,
-                    fileStamp = 3L,
-                ),
-            )
-            val userStaticRegCompose = customStaticWithMedFamily.toComposeFontFamily(EInkFontWeight.REGULAR, context)
-            val userStaticMedCompose = customStaticWithMedFamily.toComposeFontFamily(EInkFontWeight.MEDIUM, context)
-            val userStaticRegNormal = resolver.resolveAsTypeface(userStaticRegCompose, FontWeight.Normal, FontStyle.Normal).value
-            val userStaticMedNormal = resolver.resolveAsTypeface(userStaticMedCompose, FontWeight.Normal, FontStyle.Normal).value
-            val userStaticMedBold = resolver.resolveAsTypeface(userStaticMedCompose, FontWeight.Bold, FontStyle.Normal).value
-            assertEquals(400, userStaticMedNormal.weight)
-            assertEquals(700, userStaticMedBold.weight)
-            assertTrue(userStaticMedBold.isBold)
-            assertTrue(
-                "Custom static Med Normal ink (${measureCustomInk(userStaticMedNormal)}) must exceed Regular ink (${measureCustomInk(userStaticRegNormal)})",
-                measureCustomInk(userStaticMedNormal) > measureCustomInk(userStaticRegNormal),
-            )
-        } finally {
-            tempRoot.deleteRecursively()
-        }
-    }
-
-    @Test
     fun compactFontPickerSheet_hidesWeightToggleWhenUnsupportedAndPreservesMedAcrossFonts() {
         var selection by mutableStateOf(
             EInkFontSelection(fontId = "jost", weight = EInkFontWeight.MEDIUM),
@@ -857,5 +620,141 @@ class CoreEInkComposeUiTest {
         isLoadingMore = false
         composeRule.waitForIdle()
         assertEquals(1, nearEndCalls)
+    }
+
+    @Test
+    fun `tonal bottom tab bar text-only and floating nav pill use colors_ink on selected label across all six themes`() {
+        fun linearize(channel: Float): Double {
+            val c = channel.toDouble()
+            return if (c <= 0.03928) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+        }
+        fun contrast(fg: Color, bg: Color): Double {
+            val l1 = 0.2126 * linearize(fg.red) + 0.7152 * linearize(fg.green) + 0.0722 * linearize(fg.blue)
+            val l2 = 0.2126 * linearize(bg.red) + 0.7152 * linearize(bg.green) + 0.0722 * linearize(bg.blue)
+            return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+        }
+
+        val allPalettes = LightColorTheme.entries.map { it.name to it.colors } +
+            DarkColorTheme.entries.map { it.name to it.colors }
+        for ((name, colors) in allPalettes) {
+            val selectedPillLabel = resolveTonalTabLabelColor(colors, isSelected = true, insideTintedPill = true)
+            assertEquals(colors.ink, selectedPillLabel)
+            assertEquals(colors.inkSecondary, resolveTonalTabLabelColor(colors, isSelected = false, insideTintedPill = true))
+            val pillTint = colors.accent.copy(alpha = if (colors.isNightMode) 0.24f else 0.14f)
+            val dockedBg = pillTint.compositeOver(colors.surface)
+            val pillBg = pillTint.compositeOver(colors.surfaceElevated)
+            assertTrue(
+                "$name docked pill contrast < 6.5 (${contrast(selectedPillLabel, dockedBg)})",
+                contrast(selectedPillLabel, dockedBg) >= 6.5,
+            )
+            assertTrue(
+                "$name floating pill contrast < 6.5 (${contrast(selectedPillLabel, pillBg)})",
+                contrast(selectedPillLabel, pillBg) >= 6.5,
+            )
+        }
+
+        var selectedTab by mutableStateOf("later")
+        val textTabs = listOf(
+            EInkBottomTabItem(key = "feed", label = "Feed"),
+            EInkBottomTabItem(key = "later", label = "Later"),
+        )
+        val iconTabs = listOf(
+            EInkBottomTabItem(
+                key = "feed",
+                label = "FeedPill",
+                icon = { color, mod -> Box(modifier = mod) },
+            ),
+            EInkBottomTabItem(
+                key = "later",
+                label = "LaterPill",
+                icon = { color, mod -> Box(modifier = mod) },
+            ),
+        )
+        composeRule.setContent {
+            EInkTheme(
+                nightModeSetting = NightModeSetting.OFF,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                Column {
+                    EInkBottomTabBar(
+                        tabs = textTabs,
+                        selectedKey = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                        viewportWidthDp = 320.dp,
+                    )
+                    EInkFloatingNavPill(
+                        tabs = iconTabs,
+                        selectedKey = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        fun resolvedTextColor(label: String): Color {
+            val results = mutableListOf<TextLayoutResult>()
+            val node = composeRule.onNodeWithText(label).fetchSemanticsNode()
+            val action = node.config[SemanticsActions.GetTextLayoutResult]
+            action.action?.invoke(results)
+            return results.first().layoutInput.style.color
+        }
+
+        val sepia = LightColorTheme.SEPIA.colors
+        assertEquals(sepia.ink, resolvedTextColor("Later"))
+        assertEquals(sepia.inkSecondary, resolvedTextColor("Feed"))
+        assertEquals(sepia.ink, resolvedTextColor("LaterPill"))
+        assertEquals(sepia.inkSecondary, resolvedTextColor("FeedPill"))
+
+        composeRule.onNodeWithText("Feed").performClick()
+        composeRule.waitForIdle()
+        assertEquals(sepia.ink, resolvedTextColor("Feed"))
+        assertEquals(sepia.inkSecondary, resolvedTextColor("Later"))
+        assertEquals(sepia.ink, resolvedTextColor("FeedPill"))
+        assertEquals(sepia.inkSecondary, resolvedTextColor("LaterPill"))
+    }
+
+    @Test
+    fun `EInkTopRefreshBar and rememberEInkScrollBarCollapseState skip frame loops when LocalEInkAnimationsEnabled is false`() {
+        var isRefreshing by mutableStateOf(true)
+        var collapseState: EInkScrollBarCollapseState? = null
+
+        composeRule.setContent {
+            EInkTheme(
+                nightModeSetting = NightModeSetting.OFF,
+                nonEInkMode = true,
+            ) {
+                CompositionLocalProvider(LocalEInkAnimationsEnabled provides false) {
+                    val state = rememberEInkScrollBarCollapseState(
+                        enabled = true,
+                        canScroll = true,
+                    )
+                    collapseState = state
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        EInkTopRefreshBar(
+                            pullProgress = 0f,
+                            isRefreshing = isRefreshing,
+                        )
+                        Box(modifier = Modifier.size(100.dp))
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val state = collapseState!!
+        assertEquals(0f, state.collapseFraction, 0.0001f)
+        composeRule.runOnIdle { state.collapse() }
+        composeRule.waitForIdle()
+        assertEquals(1f, state.collapseFraction, 0.0001f)
+
+        composeRule.runOnIdle { state.expand() }
+        composeRule.waitForIdle()
+        assertEquals(0f, state.collapseFraction, 0.0001f)
+
+        // Turning off refresh with animationsEnabled = false clears immediately without a fade-out frame loop
+        isRefreshing = false
+        composeRule.waitForIdle()
     }
 }

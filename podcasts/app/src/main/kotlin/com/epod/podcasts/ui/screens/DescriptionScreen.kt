@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -471,6 +472,7 @@ internal fun ShowNotesBlockText(
     onTimestampClick: (Long) -> Unit,
 ) {
     val linkColor = EInkTheme.colors.accent
+    val latestOnTimestampClick by rememberUpdatedState(onTimestampClick)
     val annotated = remember(block, linkColor) {
         buildShowNotesAnnotatedString(block, linkColor = linkColor)
     }
@@ -482,7 +484,7 @@ internal fun ShowNotesBlockText(
             .semantics {
                 customActions = block.timestamps.map { span ->
                     CustomAccessibilityAction("Seek to ${span.label}") {
-                        onTimestampClick(span.positionMs)
+                        latestOnTimestampClick(span.positionMs)
                         true
                     }
                 }
@@ -493,7 +495,7 @@ internal fun ShowNotesBlockText(
                     val charIndex = layout.getOffsetForPosition(offset)
                     val hit = block.timestamps.firstOrNull { charIndex in it.startIndex until it.endIndex }
                     if (hit != null) {
-                        onTimestampClick(hit.positionMs)
+                        latestOnTimestampClick(hit.positionMs)
                     }
                 }
             }

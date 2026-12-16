@@ -332,7 +332,7 @@ public class NotificationLogActivity extends Activity {
         card.setLayoutParams(new AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Header line: App Label + tag + timestamp
+        // Header line: App Label + timestamp (full width even at 140% font scale)
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -342,22 +342,24 @@ public class NotificationLogActivity extends Activity {
         appView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        appLp.rightMargin = UiKit.dp(this, 4);
+        appLp.rightMargin = UiKit.dp(this, 6);
         header.addView(appView, appLp);
 
+        TextView timeView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
+        timeView.setSingleLine(true);
+        timeView.setFontFeatureSettings("tnum");
+        header.addView(timeView);
+
+        card.addView(header);
+
+        // Compact second metadata row for [PING]/[ALERT]/[ONGOING]/repeat badge
         TextView tagView = UiKit.makeText(this, UiKit.FONT_BADGE, true);
         tagView.setFontFeatureSettings("tnum");
         tagView.setPadding(UiKit.dp(this, 5), UiKit.dp(this, 1), UiKit.dp(this, 5), UiKit.dp(this, 1));
         LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tagLp.rightMargin = UiKit.dp(this, 6);
-        header.addView(tagView, tagLp);
-
-        TextView timeView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
-        timeView.setFontFeatureSettings("tnum");
-        header.addView(timeView);
-
-        card.addView(header);
+        tagLp.topMargin = UiKit.dp(this, 3);
+        card.addView(tagView, tagLp);
 
         TextView titleView = UiKit.makeText(this, UiKit.FONT_BODY, true);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(

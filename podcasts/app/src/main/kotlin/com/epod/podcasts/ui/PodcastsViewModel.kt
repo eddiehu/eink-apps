@@ -1147,16 +1147,6 @@ class PodcastsViewModel(
         }
     }
 
-    fun openQueue() {
-        hasUserNavigated = true
-        _topBarMode.value = NowPlayingTopBarMode.Default
-        _overlayRoute.value = null
-        val resetStack = listOf<BrowseRoute>(AppRoute.Queue)
-        _browseStack.value = resetStack
-        updateProtectedDetailTargetsFromStack(resetStack)
-        syncDetailStateWithBrowseStack(resetStack)
-    }
-
     fun collapsePlayerSheet() {
         hasUserNavigated = true
         _topBarMode.value = NowPlayingTopBarMode.Default

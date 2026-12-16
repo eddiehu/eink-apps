@@ -3,8 +3,8 @@ package com.epod.reader.testutil
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
-import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.system.NetworkState
+import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
@@ -111,20 +111,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-
-class FakeNetworkMonitor(
-    initialState: NetworkState = NetworkState(isConnected = true, isUnmeteredWifi = true),
-) : NetworkMonitor {
-    private val _networkStateFlow = MutableStateFlow(initialState)
-    override val networkStateFlow: StateFlow<NetworkState> = _networkStateFlow.asStateFlow()
-
-    fun setState(isConnected: Boolean, isUnmeteredWifi: Boolean = isConnected) {
-        _networkStateFlow.value = NetworkState(
-            isConnected = isConnected,
-            isUnmeteredWifi = isConnected && isUnmeteredWifi,
-        )
-    }
-}
 
 class InMemoryAppPreferences(
     nightModeSetting: NightModeSetting = NightModeSetting.AUTO,

@@ -315,11 +315,6 @@ run_local_release() {
   if [ "$skip_local_verify" != "true" ]; then
     echo "Running full local verification matching CI for $APP_MODULE..."
     "$repo_root/scripts/verify.sh" "$APP_MODULE" --unit --lint --screenshots
-    if [ "$APP_MODULE" = "reader" ]; then
-      (cd "$APP_DIR" && ./gradlew :reader-backends:test :core-common:test)
-    elif [ "$APP_MODULE" = "podcasts" ]; then
-      (cd "$APP_DIR" && ./gradlew :core-common:test)
-    fi
   fi
 
   echo "Building signed release APK ($APP_MODULE, versionCode=$version_code, versionName=$version_name)..."

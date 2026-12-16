@@ -112,15 +112,6 @@ internal class AccountConnectionController(
         }
     }
 
-    fun clearConnectSourceError() {
-        val cur = currentState().connectSourceState ?: return
-        if (cur.errorMessage != null || cur.readwiseMismatchPrompt != null) {
-            updateConnectSourceState {
-                it.copy(errorMessage = null, readwiseMismatchPrompt = null)
-            }
-        }
-    }
-
     fun updateConnectSourceToken(token: String) {
         updateConnectSourceState {
             it.copy(token = token, errorMessage = null, readwiseMismatchPrompt = null)

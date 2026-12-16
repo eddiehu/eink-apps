@@ -42,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -156,6 +157,8 @@ fun ReaderScreen(
     ) -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
+    onPrevChapter: () -> Unit = onPrevPage,
+    onNextChapter: () -> Unit = onNextPage,
     onGoToPage: (Int) -> Unit = {},
     onScrollPageChanged: (Int) -> Unit = {},
     onToggleOverlay: () -> Unit,
@@ -900,6 +903,7 @@ fun ReaderScreen(
                                     listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
                                 ) {
                                     listState.scrollToItem(targetItemIndex, target.scrollOffsetPx)
+                                    withFrameNanos { }
                                 }
                             } finally {
                                 suppressAnchorCapture = false
@@ -978,6 +982,7 @@ fun ReaderScreen(
                                 suppressAnchorCapture = true
                                 try {
                                     listState.scrollToItem(targetItemIndex)
+                                    withFrameNanos { }
                                 } finally {
                                     suppressAnchorCapture = false
                                 }
@@ -1018,7 +1023,7 @@ fun ReaderScreen(
                                             EInkButton(
                                                 text = "Previous chapter",
                                                 contentDescription = "Previous chapter",
-                                                onClick = onPrevPage,
+                                                onClick = onPrevChapter,
                                                 filled = false,
                                                 minHeight = 40.dp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1195,7 +1200,7 @@ fun ReaderScreen(
                                             EInkButton(
                                                 text = "Next chapter",
                                                 contentDescription = "Next chapter",
-                                                onClick = onNextPage,
+                                                onClick = onNextChapter,
                                                 filled = false,
                                                 minHeight = 40.dp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1389,7 +1394,6 @@ fun ReaderScreen(
                         paginatedDocument?.pages?.getOrNull((currentPage - (currentPage % 2)) + 1)?.isFinalPage == true
                     )
             )
-        val fetchExtraBottomDp = if (isFinalPageActionBarVisible && showFinalFetchFullArticle) 48.dp else 0.dp
 
         ReaderOverlaysHost(
             context = context,
@@ -1403,7 +1407,6 @@ fun ReaderScreen(
             symHorizontalCutoutDp = symHorizontalCutoutDp,
             effectiveCutoutInsets = effectiveCutoutInsets,
             isFinalPageActionBarVisible = isFinalPageActionBarVisible,
-            fetchExtraBottomDp = fetchExtraBottomDp,
             footnoteReturnAnchor = footnoteReturnAnchor,
             activeFootnote = activeFootnote,
             activeFootnotePage = activeFootnotePage,

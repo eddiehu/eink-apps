@@ -32,8 +32,6 @@ import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeShowNotesEntity
 import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
 import com.epod.podcasts.data.FeedEpisodeEntity
-import com.epod.eink.system.NetworkMonitor
-import com.epod.eink.system.NetworkState
 import com.epod.podcasts.data.OutboxActionType
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastLocalStore
@@ -510,20 +508,6 @@ class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
     override fun clear() {
         _sessionEpoch++
         _sessionFlow.value = null
-    }
-}
-
-class FakeNetworkMonitor(
-    initialState: NetworkState = NetworkState(isConnected = true, isUnmeteredWifi = true),
-) : NetworkMonitor {
-    private val _networkStateFlow = MutableStateFlow(initialState)
-    override val networkStateFlow: StateFlow<NetworkState> = _networkStateFlow.asStateFlow()
-
-    fun setState(isConnected: Boolean, isUnmeteredWifi: Boolean = isConnected) {
-        _networkStateFlow.value = NetworkState(
-            isConnected = isConnected,
-            isUnmeteredWifi = isConnected && isUnmeteredWifi,
-        )
     }
 }
 

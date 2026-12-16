@@ -174,6 +174,7 @@ fun EInkTopRefreshBar(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val isScreenInteractive = rememberIsScreenInteractive()
+    val animationsEnabled = LocalEInkAnimationsEnabled.current
     var sweepPhase by remember { mutableFloatStateOf(0f) }
     var fadeAlpha by remember { mutableFloatStateOf(0f) }
     var isFadingOut by remember { mutableStateOf(false) }
@@ -182,13 +183,16 @@ fun EInkTopRefreshBar(
     val isSweeping = isRefreshing || holdActive
     val isPulling = !isSweeping && pullProgress.isFinite() && pullProgress > 0f
 
-    LaunchedEffect(isSweeping, isPulling, isScreenInteractive, lifecycleOwner) {
+    LaunchedEffect(isSweeping, isPulling, isScreenInteractive, animationsEnabled, lifecycleOwner) {
         when {
             isSweeping -> {
                 hadActiveSweep = true
                 isFadingOut = false
                 fadeAlpha = 1f
-                if (!isScreenInteractive) return@LaunchedEffect
+                if (!isScreenInteractive || !animationsEnabled) {
+                    sweepPhase = 0f
+                    return@LaunchedEffect
+                }
                 lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     var lastNanos = 0L
                     val periodNs = PULL_REFRESH_SWEEP_PERIOD_MS * 1_000_000f
@@ -218,7 +222,7 @@ fun EInkTopRefreshBar(
                     sweepPhase = 0f
                     return@LaunchedEffect
                 }
-                if (!isScreenInteractive) {
+                if (!isScreenInteractive || !animationsEnabled) {
                     hadActiveSweep = false
                     isFadingOut = false
                     fadeAlpha = 0f
@@ -284,19 +288,27 @@ fun EInkTopRefreshBar(
             } else {
                 val alpha = fadeAlpha.coerceIn(0f, 1f)
                 if (alpha <= 0f) return@Canvas
-                drawRect(
-                    color = colors.trackUnfilled.copy(alpha = colors.trackUnfilled.alpha * alpha),
-                    topLeft = Offset.Zero,
-                    size = size,
-                )
-                val span = computeIndeterminateSweepSpan(sweepPhase)
-                val spanWidth = (span.endFraction - span.startFraction).coerceAtLeast(0f) * size.width
-                if (spanWidth > 0f) {
+                if (!animationsEnabled) {
                     drawRect(
                         color = colors.accent.copy(alpha = colors.accent.alpha * alpha),
-                        topLeft = Offset(span.startFraction * size.width, 0f),
-                        size = Size(spanWidth, size.height),
+                        topLeft = Offset.Zero,
+                        size = size,
                     )
+                } else {
+                    drawRect(
+                        color = colors.trackUnfilled.copy(alpha = colors.trackUnfilled.alpha * alpha),
+                        topLeft = Offset.Zero,
+                        size = size,
+                    )
+                    val span = computeIndeterminateSweepSpan(sweepPhase)
+                    val spanWidth = (span.endFraction - span.startFraction).coerceAtLeast(0f) * size.width
+                    if (spanWidth > 0f) {
+                        drawRect(
+                            color = colors.accent.copy(alpha = colors.accent.alpha * alpha),
+                            topLeft = Offset(span.startFraction * size.width, 0f),
+                            size = Size(spanWidth, size.height),
+                        )
+                    }
                 }
             }
         }

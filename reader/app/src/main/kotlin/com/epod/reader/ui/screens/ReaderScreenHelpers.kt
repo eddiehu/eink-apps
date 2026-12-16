@@ -576,7 +576,10 @@ internal fun captureContinuousScrollAnchor(
         return ContinuousScrollAnchor(0, 0)
     }
     if (firstVisibleItemIndex <= 0 && firstVisibleItemScrollOffsetPx <= 0) {
-        return ContinuousScrollAnchor(0, 0)
+        val page0Start = paginated.pages.firstOrNull()?.startCharOffset
+            ?.coerceIn(0, parsed.totalChars.coerceAtLeast(0))
+            ?: 0
+        return ContinuousScrollAnchor(page0Start, 0)
     }
     val safeTotalChars = parsed.totalChars.coerceAtLeast(0)
     if (firstVisibleItemIndex >= paginated.pages.size) {
@@ -1391,7 +1394,6 @@ internal fun BoxScope.ReaderOverlaysHost(
     symHorizontalCutoutDp: Dp,
     effectiveCutoutInsets: DisplayCutoutInsets,
     isFinalPageActionBarVisible: Boolean,
-    fetchExtraBottomDp: Dp,
     footnoteReturnAnchor: ReaderReturnAnchor?,
     activeFootnote: FootnoteDefinition?,
     activeFootnotePage: Int,
@@ -1439,8 +1441,8 @@ internal fun BoxScope.ReaderOverlaysHost(
         !isFormattingSheetMounted
     ) {
         val returnPillBottomPad = when {
-            !toastMessage.isNullOrBlank() -> (if (isFinalPageActionBarVisible) 136.dp else 90.dp) + fetchExtraBottomDp
-            isFinalPageActionBarVisible -> 96.dp + fetchExtraBottomDp
+            !toastMessage.isNullOrBlank() -> if (isFinalPageActionBarVisible) 136.dp else 90.dp
+            isFinalPageActionBarVisible -> 96.dp
             else -> 44.dp
         }
         ReaderFootnoteReturnPill(
@@ -1560,7 +1562,7 @@ internal fun BoxScope.ReaderOverlaysHost(
     }
 
     val toastBottomPad = if (isFinalPageActionBarVisible) {
-        96.dp + fetchExtraBottomDp
+        96.dp
     } else {
         44.dp
     }
