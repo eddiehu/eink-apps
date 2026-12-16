@@ -492,4 +492,73 @@ class MonochromeArtworkAndHeaderSnifferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `MonochromeArtworkCache replaceModeEntry atomically swaps disk bytes, evicts RAM entry, and honors generation`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = Files.createTempDirectory("artwork_cache_replace_test").toFile()
+        try {
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = unsafeField.get(null)
+            val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
+            val oldBmp = allocateInstance.invoke(unsafe, android.graphics.Bitmap::class.java) as android.graphics.Bitmap
+
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { oldBmp },
+            )
+            val monoFile = cache.cachedFileFor("pod-rep", colorMode = false, isPreview = false)
+            val siblingColorFile = cache.cachedFileFor("pod-rep", colorMode = true, isPreview = false)
+            monoFile.writeBytes(byteArrayOf(1, 2, 3))
+            siblingColorFile.writeBytes(byteArrayOf(9, 9, 9))
+            assertNotNull(cache.warmDiskCachedBitmapIfPresent("pod-rep"))
+            assertNotNull(cache.peekCachedBitmapOrNull("pod-rep"))
+
+            val evictedKeys = mutableListOf<String>()
+            val replaced = cache.replaceModeEntry(
+                cacheKey = "pod-rep",
+                colorMode = false,
+                isPreview = false,
+                transcodedBytes = byteArrayOf(4, 5, 6, 7),
+                expectedGeneration = cache.currentGeneration(),
+                onReplacedLocked = { evictedKeys.add(it) },
+            )
+            assertTrue(replaced)
+            assertArrayEquals(byteArrayOf(4, 5, 6, 7), monoFile.readBytes())
+            assertArrayEquals(byteArrayOf(9, 9, 9), siblingColorFile.readBytes())
+            assertNull("Stale RAM bitmap must be evicted on replaceModeEntry", cache.peekCachedBitmapOrNull("pod-rep"))
+            assertEquals(listOf("mono:pod-rep"), evictedKeys)
+
+            // Rejects stale generation and empty/blank inputs
+            val staleGen = cache.currentGeneration()
+            cache.clearCache()
+            assertFalse(
+                cache.replaceModeEntry(
+                    cacheKey = "pod-rep",
+                    colorMode = false,
+                    transcodedBytes = byteArrayOf(8, 8),
+                    expectedGeneration = staleGen,
+                ),
+            )
+            assertFalse(monoFile.exists())
+            assertFalse(
+                cache.replaceModeEntry(
+                    cacheKey = "pod-rep",
+                    colorMode = false,
+                    transcodedBytes = ByteArray(0),
+                ),
+            )
+            assertFalse(
+                cache.replaceModeEntry(
+                    cacheKey = "   ",
+                    colorMode = false,
+                    transcodedBytes = byteArrayOf(1, 2),
+                ),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -13,6 +13,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.EpisodeSyncRequest
 import com.epod.podcasts.api.NewReleaseEpisodeDto
@@ -26,14 +27,19 @@ import com.epod.podcasts.api.UpNextSyncResult
 import com.epod.podcasts.api.UserPodcastDto
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.data.AppPreferences
+import com.epod.podcasts.data.ArtworkCacheMetaEntity
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeShowNotesEntity
 import com.epod.podcasts.data.FEED_REVERSE_CHRONO_COMPARATOR
 import com.epod.podcasts.data.FeedEpisodeEntity
+import com.epod.podcasts.data.MAX_PERSISTED_EPISODES_PER_SHOW
 import com.epod.podcasts.data.OutboxActionType
+import com.epod.podcasts.data.PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR
 import com.epod.podcasts.data.PlaybackSyncBridge
+import com.epod.podcasts.data.PodcastCatalogEntity
+import com.epod.podcasts.data.PodcastEpisodeEntity
 import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.PodcastsLayoutMode
 import com.epod.podcasts.data.PodcastsSortOrder
@@ -72,6 +78,8 @@ open class FakePocketCastsApi(
     val episodeProgressRequests = mutableListOf<EpisodeSyncRequest>()
     val userEpisodesCalls = mutableListOf<String>()
     val metadataCalls = mutableListOf<Pair<String, String?>>()
+    val conditionalMetadataCalls = mutableListOf<Triple<String, String?, String?>>()
+    val conditionalRawBytesCalls = mutableListOf<Triple<String, String?, String?>>()
     var newReleasesCallCount = 0
     var subscribedPodcastsCallCount = 0
     var showNotesCallCount = 0
@@ -103,6 +111,7 @@ open class FakePocketCastsApi(
 
     var podcastMetadataByUuid: MutableMap<String, PodcastCacheInfoDto> = mutableMapOf()
     var onFetchPodcastMetadata: (suspend (podcastUuid: String, episodeUuid: String?) -> PodcastCacheInfoDto?)? = null
+    var onFetchPodcastMetadataConditional: (suspend (podcastUuid: String, etag: String?, lastModified: String?) -> ConditionalFetchResult<PodcastCacheInfoDto>?)? = null
 
     var showNotesResponse: ShowNotesResponse? = null
     var onFetchPodcastShowNotes: (suspend (String) -> ShowNotesResponse?)? = null
@@ -111,6 +120,7 @@ open class FakePocketCastsApi(
     var onFetchChaptersJson: (suspend (String) -> List<PodcastIndexChapterDto>)? = null
 
     var onFetchRawBytes: suspend (String) -> ByteArray = { ByteArray(0) }
+    var onFetchRawBytesConditional: (suspend (url: String, etag: String?, lastModified: String?) -> ConditionalFetchResult<ByteArray>)? = null
 
     override suspend fun login(email: String, password: String): AuthSession {
         return loginHandler(email, password)
@@ -162,6 +172,19 @@ open class FakePocketCastsApi(
         return podcastMetadataByUuid[podcastUuid]
     }
 
+    override suspend fun fetchPodcastMetadataConditional(
+        podcastUuid: String,
+        etag: String?,
+        lastModified: String?,
+    ): ConditionalFetchResult<PodcastCacheInfoDto>? {
+        conditionalMetadataCalls.add(Triple(podcastUuid, etag, lastModified))
+        onFetchPodcastMetadataConditional?.let { handler ->
+            metadataCalls.add(podcastUuid to null)
+            return handler(podcastUuid, etag, lastModified)
+        }
+        return fetchPodcastMetadata(podcastUuid, null)?.let { ConditionalFetchResult.Modified(it) }
+    }
+
     override suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse? {
         showNotesCallCount++
         onFetchPodcastShowNotes?.let { return it(podcastUuid) }
@@ -177,6 +200,19 @@ open class FakePocketCastsApi(
     override suspend fun fetchRawBytes(url: String): ByteArray {
         rawBytesCallCount++
         return onFetchRawBytes(url)
+    }
+
+    override suspend fun fetchRawBytesConditional(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+    ): ConditionalFetchResult<ByteArray> {
+        conditionalRawBytesCalls.add(Triple(url, etag, lastModified))
+        onFetchRawBytesConditional?.let { handler ->
+            rawBytesCallCount++
+            return handler(url, etag, lastModified)
+        }
+        return ConditionalFetchResult.Modified(fetchRawBytes(url))
     }
 
     override fun podcastArtworkUrl(podcastUuid: String, size: Int): String =
@@ -668,6 +704,9 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val outboxState = MutableStateFlow<List<SyncOutboxEntity>>(emptyList())
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
     private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
+    private val podcastCatalogsMap = LinkedHashMap<String, PodcastCatalogEntity>()
+    private val podcastEpisodesMap = LinkedHashMap<String, PodcastEpisodeEntity>()
+    private val artworkCacheMetaMap = LinkedHashMap<String, ArtworkCacheMetaEntity>()
     private var nextOutboxId = 1L
     var transactionCount: Int = 0
         private set
@@ -748,6 +787,13 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
             } else {
                 ep
             }
+        }
+        podcastEpisodesMap[uuid]?.let { existingCatalogEp ->
+            podcastEpisodesMap[uuid] = existingCatalogEp.copy(
+                playedUpToMs = clampedPosMs,
+                durationSec = if (durationSec > 0L) durationSec else existingCatalogEp.durationSec,
+                playingStatus = status,
+            )
         }
         val assigned = SyncOutboxEntity(
             id = nextOutboxId++,
@@ -863,6 +909,9 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         outboxState.value = emptyList()
         chaptersState.value = emptyMap()
         showNotesMap.clear()
+        podcastCatalogsMap.clear()
+        podcastEpisodesMap.clear()
+        artworkCacheMetaMap.clear()
     }
 
     override fun observeFeed(): Flow<List<FeedEpisodeEntity>> = feedState
@@ -918,6 +967,291 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
         if (subscribedPodcastsState.value != normalized) {
             subscribedPodcastsState.value = normalized
         }
+    }
+
+    override suspend fun getPodcastCatalog(podcastUuid: String): PodcastCatalogEntity? = mutex.withLock {
+        val clean = podcastUuid.trim()
+        if (clean.isEmpty()) null else podcastCatalogsMap[clean]
+    }
+
+    override suspend fun getAllPodcastCatalogs(): List<PodcastCatalogEntity> = mutex.withLock {
+        podcastCatalogsMap.values.toList()
+    }
+
+    override suspend fun getPodcastEpisodes(podcastUuid: String): List<PodcastEpisodeEntity> = mutex.withLock {
+        val clean = podcastUuid.trim()
+        if (clean.isEmpty()) {
+            emptyList()
+        } else {
+            podcastEpisodesMap.values
+                .filter { it.podcastUuid == clean }
+                .sortedWith(PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR)
+        }
+    }
+
+    override suspend fun replacePodcastCatalog(
+        catalog: PodcastCatalogEntity,
+        episodes: List<PodcastEpisodeEntity>,
+    ) = mutex.withLock {
+        val cleanPodUuid = catalog.podcastUuid.trim()
+        if (cleanPodUuid.isEmpty()) return@withLock
+        val existingCatalog = podcastCatalogsMap[cleanPodUuid]
+        val existingForShow = podcastEpisodesMap.values.filter { it.podcastUuid == cleanPodUuid }
+        val existingByUuid = existingForShow.associateBy { it.uuid }
+
+        val normalizedIncoming = episodes
+            .asSequence()
+            .filter { it.uuid.isNotBlank() }
+            .map { ep -> ep.copy(uuid = ep.uuid.trim(), podcastUuid = cleanPodUuid) }
+            .distinctBy { it.uuid }
+            .sortedWith(PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR)
+            .take(MAX_PERSISTED_EPISODES_PER_SHOW)
+            .toList()
+
+        val mergedEpisodes = normalizedIncoming.map { inc ->
+            val prev = existingByUuid[inc.uuid]
+            if (prev == null) {
+                inc
+            } else {
+                val incomingHasUserState = inc.playedUpToMs > 0L ||
+                    inc.playingStatus != EpisodePlayingStatus.NOT_PLAYED.code ||
+                    inc.isArchived ||
+                    inc.isStarred
+                val resolvedDurationSec = if (inc.durationSec > 0L) inc.durationSec else prev.durationSec
+                if (incomingHasUserState) {
+                    inc.copy(durationSec = resolvedDurationSec)
+                } else {
+                    inc.copy(
+                        durationSec = resolvedDurationSec,
+                        playedUpToMs = prev.playedUpToMs,
+                        playingStatus = prev.playingStatus,
+                        isArchived = prev.isArchived,
+                        isStarred = prev.isStarred,
+                    )
+                }
+            }
+        }
+
+        val keepSet = mergedEpisodes.mapTo(HashSet(mergedEpisodes.size)) { it.uuid }
+        for (old in existingForShow) {
+            if (old.uuid !in keepSet) {
+                podcastEpisodesMap.remove(old.uuid)
+            }
+        }
+        for (ep in mergedEpisodes) {
+            podcastEpisodesMap[ep.uuid] = ep
+        }
+
+        val resolvedLatestEpochMs = mergedEpisodes.maxOfOrNull { it.publishedEpochMs }
+            ?: catalog.latestEpisodeEpochMs
+        val resolvedUserStateFetchedAtMs = if (catalog.userStateFetchedAtMs > 0L) {
+            catalog.userStateFetchedAtMs
+        } else {
+            existingCatalog?.userStateFetchedAtMs ?: 0L
+        }
+        podcastCatalogsMap[cleanPodUuid] = catalog.copy(
+            podcastUuid = cleanPodUuid,
+            latestEpisodeEpochMs = resolvedLatestEpochMs,
+            userStateFetchedAtMs = resolvedUserStateFetchedAtMs,
+        )
+    }
+
+    override suspend fun touchPodcastCatalogChecked(
+        podcastUuid: String,
+        fetchedAtMs: Long,
+        etag: String?,
+        lastModified: String?,
+    ) = mutex.withLock {
+        val clean = podcastUuid.trim()
+        val existing = podcastCatalogsMap[clean] ?: return@withLock
+        podcastCatalogsMap[clean] = existing.copy(
+            catalogFetchedAtMs = fetchedAtMs,
+            catalogEtag = etag?.trim()?.takeIf { it.isNotEmpty() } ?: existing.catalogEtag,
+            catalogLastModified = lastModified?.trim()?.takeIf { it.isNotEmpty() } ?: existing.catalogLastModified,
+            isDirty = false,
+        )
+    }
+
+    override suspend fun upsertFeedReleasesIntoCachedCatalogs(
+        feedEpisodes: List<FeedEpisodeEntity>,
+    ): Set<String> = mutex.withLock {
+        if (feedEpisodes.isEmpty() || podcastCatalogsMap.isEmpty()) return@withLock emptySet()
+        val affected = LinkedHashSet<String>()
+        val grouped = LinkedHashMap<String, MutableList<FeedEpisodeEntity>>()
+        for (ep in feedEpisodes) {
+            val podUuid = ep.podcastUuid.trim()
+            val epUuid = ep.uuid.trim()
+            if (podUuid.isNotEmpty() && epUuid.isNotEmpty()) {
+                grouped.getOrPut(podUuid) { ArrayList() }.add(ep)
+            }
+        }
+        for ((podUuid, podFeedEps) in grouped) {
+            val catalog = podcastCatalogsMap[podUuid] ?: continue
+            var hasMissingOrNewer = false
+            var anyChanged = false
+            var maxEpochMs = catalog.latestEpisodeEpochMs
+
+            for (feedEp in podFeedEps) {
+                val epUuid = feedEp.uuid.trim()
+                val existing = podcastEpisodesMap[epUuid]?.takeIf { it.podcastUuid == podUuid }
+                if (existing == null) {
+                    hasMissingOrNewer = true
+                    anyChanged = true
+                    if (feedEp.publishedEpochMs > maxEpochMs) maxEpochMs = feedEp.publishedEpochMs
+                    podcastEpisodesMap[epUuid] = PodcastEpisodeEntity(
+                        uuid = epUuid,
+                        podcastUuid = podUuid,
+                        title = feedEp.title,
+                        enclosureUrl = feedEp.enclosureUrl,
+                        publishedIso = feedEp.publishedIso,
+                        publishedEpochMs = feedEp.publishedEpochMs,
+                        durationSec = feedEp.durationSec,
+                        playedUpToMs = feedEp.playedUpToMs,
+                        playingStatus = feedEp.playingStatus,
+                        isArchived = feedEp.isArchived,
+                        isStarred = false,
+                    )
+                } else {
+                    if (feedEp.publishedEpochMs > catalog.latestEpisodeEpochMs) {
+                        hasMissingOrNewer = true
+                        if (feedEp.publishedEpochMs > maxEpochMs) maxEpochMs = feedEp.publishedEpochMs
+                    }
+                    val nextDur = if (feedEp.durationSec > 0L) feedEp.durationSec else existing.durationSec
+                    val updated = existing.copy(
+                        durationSec = nextDur,
+                        playedUpToMs = feedEp.playedUpToMs,
+                        playingStatus = feedEp.playingStatus,
+                        isArchived = feedEp.isArchived,
+                    )
+                    if (updated != existing) {
+                        podcastEpisodesMap[epUuid] = updated
+                        anyChanged = true
+                    }
+                }
+            }
+
+            if (anyChanged) {
+                val showEps = podcastEpisodesMap.values
+                    .filter { it.podcastUuid == podUuid }
+                    .sortedWith(PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR)
+                if (showEps.size > MAX_PERSISTED_EPISODES_PER_SHOW) {
+                    for (overflow in showEps.drop(MAX_PERSISTED_EPISODES_PER_SHOW)) {
+                        podcastEpisodesMap.remove(overflow.uuid)
+                    }
+                }
+            }
+
+            if (hasMissingOrNewer) {
+                podcastCatalogsMap[podUuid] = catalog.copy(
+                    latestEpisodeEpochMs = maxOf(catalog.latestEpisodeEpochMs, maxEpochMs),
+                    isDirty = true,
+                )
+                affected.add(podUuid)
+            } else if (anyChanged) {
+                affected.add(podUuid)
+            }
+        }
+        affected
+    }
+
+    override suspend fun applyUserPodcastEpisodeStates(
+        podcastUuid: String,
+        statesByUuid: Map<String, UserPodcastEpisodeDto>,
+        fetchedAtMs: Long,
+    ): Boolean = mutex.withLock {
+        val cleanPodUuid = podcastUuid.trim()
+        if (cleanPodUuid.isEmpty()) return@withLock false
+        var changed = false
+        for ((epUuid, ep) in podcastEpisodesMap.entries.toList()) {
+            if (ep.podcastUuid != cleanPodUuid) continue
+            val dto = statesByUuid[epUuid] ?: continue
+            val nextDurationSec = dto.durationSecOrNull?.takeIf { it > 0L } ?: ep.durationSec
+            val nextPlayedUpToMs = dto.playedUpToMsOrNull ?: ep.playedUpToMs
+            val nextPlayingStatus = EpisodePlayingStatus.fromCode(dto.playingStatus).code
+            val nextIsArchived = dto.isDeleted ?: ep.isArchived
+            val nextIsStarred = dto.starred ?: ep.isStarred
+            val updated = ep.copy(
+                durationSec = nextDurationSec,
+                playedUpToMs = nextPlayedUpToMs,
+                playingStatus = nextPlayingStatus,
+                isArchived = nextIsArchived,
+                isStarred = nextIsStarred,
+            )
+            if (updated != ep) {
+                podcastEpisodesMap[epUuid] = updated
+                changed = true
+            }
+        }
+        podcastCatalogsMap[cleanPodUuid]?.let { existing ->
+            podcastCatalogsMap[cleanPodUuid] = existing.copy(userStateFetchedAtMs = fetchedAtMs)
+        }
+        changed
+    }
+
+    override suspend fun updateCatalogEpisodePlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    ) = mutex.withLock {
+        val clean = uuid.trim()
+        val existing = podcastEpisodesMap[clean] ?: return@withLock
+        podcastEpisodesMap[clean] = existing.copy(
+            playedUpToMs = playedUpToMs,
+            durationSec = if (durationSec > 0L) durationSec else existing.durationSec,
+            playingStatus = playingStatus,
+        )
+    }
+
+    override suspend fun getBackfillEpisodesPage(
+        beforeEpochMs: Long?,
+        beforeUuid: String?,
+        limit: Int,
+    ): List<PodcastEpisodeEntity> = mutex.withLock {
+        if (limit <= 0) return@withLock emptyList()
+        podcastEpisodesMap.values
+            .asSequence()
+            .filter { ep ->
+                if (beforeEpochMs == null || beforeUuid == null) {
+                    true
+                } else {
+                    ep.publishedEpochMs < beforeEpochMs ||
+                        (ep.publishedEpochMs == beforeEpochMs && ep.uuid > beforeUuid)
+                }
+            }
+            .sortedWith(PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR)
+            .take(limit)
+            .toList()
+    }
+
+    override suspend fun pruneOrphanedPodcastCatalogs(activePodcastUuids: Set<String>) {
+        mutex.withLock {
+            if (activePodcastUuids.isEmpty()) {
+                podcastCatalogsMap.clear()
+                podcastEpisodesMap.clear()
+                artworkCacheMetaMap.clear()
+            } else {
+                podcastCatalogsMap.keys.retainAll(activePodcastUuids)
+                podcastEpisodesMap.entries.removeAll { it.value.podcastUuid !in activePodcastUuids }
+                artworkCacheMetaMap.keys.retainAll(activePodcastUuids)
+            }
+        }
+    }
+
+    override suspend fun getArtworkCacheMeta(podcastUuid: String): ArtworkCacheMetaEntity? = mutex.withLock {
+        val clean = podcastUuid.trim()
+        if (clean.isEmpty()) null else artworkCacheMetaMap[clean]
+    }
+
+    override suspend fun upsertArtworkCacheMeta(meta: ArtworkCacheMetaEntity) = mutex.withLock {
+        val clean = meta.podcastUuid.trim()
+        if (clean.isNotEmpty()) {
+            artworkCacheMetaMap[clean] = if (meta.podcastUuid == clean) meta else meta.copy(podcastUuid = clean)
+        }
+    }
+
+    override suspend fun clearArtworkCacheMeta() = mutex.withLock {
+        artworkCacheMetaMap.clear()
     }
 }
 

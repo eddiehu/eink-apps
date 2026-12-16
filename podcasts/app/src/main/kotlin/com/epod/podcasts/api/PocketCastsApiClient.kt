@@ -30,6 +30,19 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 
+sealed interface ConditionalFetchResult<out T> {
+    data class Modified<out T>(
+        val value: T,
+        val etag: String? = null,
+        val lastModified: String? = null,
+    ) : ConditionalFetchResult<T>
+
+    data class NotModified(
+        val etag: String? = null,
+        val lastModified: String? = null,
+    ) : ConditionalFetchResult<Nothing>
+}
+
 interface PocketCastsApi {
     suspend fun login(email: String, password: String): AuthSession
     suspend fun syncUpNext(request: UpNextSyncRequest): UpNextSyncResult
@@ -40,9 +53,21 @@ interface PocketCastsApi {
     suspend fun fetchNewReleases(): List<NewReleaseEpisodeDto>
     suspend fun fetchSubscribedPodcasts(): List<UserPodcastDto>
     suspend fun fetchPodcastMetadata(podcastUuid: String, episodeUuid: String? = null): PodcastCacheInfoDto?
+    suspend fun fetchPodcastMetadataConditional(
+        podcastUuid: String,
+        etag: String? = null,
+        lastModified: String? = null,
+    ): ConditionalFetchResult<PodcastCacheInfoDto>? =
+        fetchPodcastMetadata(podcastUuid, null)?.let { ConditionalFetchResult.Modified(it) }
     suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse?
     suspend fun fetchChaptersJson(chaptersUrl: String): List<PodcastIndexChapterDto>
     suspend fun fetchRawBytes(url: String): ByteArray
+    suspend fun fetchRawBytesConditional(
+        url: String,
+        etag: String? = null,
+        lastModified: String? = null,
+    ): ConditionalFetchResult<ByteArray> =
+        ConditionalFetchResult.Modified(fetchRawBytes(url))
     fun podcastArtworkUrl(podcastUuid: String, size: Int = 480): String
     fun podcastArtworkJpegUrl(podcastUuid: String, size: Int = 400): String =
         PocketCastsApiClient.buildPodcastArtworkJpegUrl(
@@ -280,6 +305,56 @@ class PocketCastsApiClient(
         null
     }
 
+    override suspend fun fetchPodcastMetadataConditional(
+        podcastUuid: String,
+        etag: String?,
+        lastModified: String?,
+    ): ConditionalFetchResult<PodcastCacheInfoDto>? = withContext(Dispatchers.IO) {
+        if (!isSafePathSegmentId(podcastUuid)) return@withContext null
+
+        val url = cacheBaseUrl.toHttpUrl().newBuilder()
+            .addPathSegments("mobile/podcast/full")
+            .addPathSegment(podcastUuid)
+            .build()
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
+        etag?.trim()?.takeIf { it.isNotEmpty() }?.let { reqBuilder.header("If-None-Match", it) }
+        lastModified?.trim()?.takeIf { it.isNotEmpty() }?.let { reqBuilder.header("If-Modified-Since", it) }
+
+        try {
+            currentCoroutineContext().ensureActive()
+            executeCancellable(unauthenticatedClient.newCall(reqBuilder.build())) { response ->
+                val respEtag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                val respLastModified = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+                when {
+                    response.code == 304 -> ConditionalFetchResult.NotModified(
+                        etag = respEtag,
+                        lastModified = respLastModified,
+                    )
+                    response.isSuccessful -> {
+                        val podcast = decodeBoundedJsonStreamOrNull<PodcastCacheResponse>(
+                            body = response.body,
+                            maxBytes = maxApiJsonBytes,
+                        )?.podcast
+                        podcast?.let {
+                            ConditionalFetchResult.Modified(
+                                value = it,
+                                etag = respEtag,
+                                lastModified = respLastModified,
+                            )
+                        }
+                    }
+                    else -> null
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun fetchPodcastShowNotes(podcastUuid: String): ShowNotesResponse? =
         withContext(Dispatchers.IO) {
             if (!isSafePathSegmentId(podcastUuid)) return@withContext null
@@ -365,18 +440,43 @@ class PocketCastsApiClient(
         }
 
     override suspend fun fetchRawBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+        when (val result = fetchRawBytesConditional(url, etag = null, lastModified = null)) {
+            is ConditionalFetchResult.Modified -> result.value
+            is ConditionalFetchResult.NotModified -> ByteArray(0)
+        }
+    }
+
+    override suspend fun fetchRawBytesConditional(
+        url: String,
+        etag: String?,
+        lastModified: String?,
+    ): ConditionalFetchResult<ByteArray> = withContext(Dispatchers.IO) {
         val parsedUrl = url.trim().toHttpUrlOrNull()
             ?: throw IOException("Unsupported URL: ${redactUrlForError(url)}")
         val redactedUrl = redactUrlForError(url, parsedUrl)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(parsedUrl)
             .get()
-            .build()
-        executeCancellable(unauthenticatedClient.newCall(req)) { response ->
+        etag?.trim()?.takeIf { it.isNotEmpty() }?.let { reqBuilder.header("If-None-Match", it) }
+        lastModified?.trim()?.takeIf { it.isNotEmpty() }?.let { reqBuilder.header("If-Modified-Since", it) }
+        executeCancellable(unauthenticatedClient.newCall(reqBuilder.build())) { response ->
+            val respEtag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+            val respLastModified = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+            if (response.code == 304) {
+                return@executeCancellable ConditionalFetchResult.NotModified(
+                    etag = respEtag,
+                    lastModified = respLastModified,
+                )
+            }
             if (!response.isSuccessful) {
                 throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
             }
-            response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
+            val bytes = response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
+            ConditionalFetchResult.Modified(
+                value = bytes,
+                etag = respEtag,
+                lastModified = respLastModified,
+            )
         }
     }
 

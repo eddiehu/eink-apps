@@ -1,5 +1,6 @@
 package com.epod.podcasts
 
+import android.app.ActivityManager
 import android.content.Context
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.storage.EInkBootstrapAppearance
@@ -19,6 +20,8 @@ import com.epod.podcasts.api.EncryptedPrefsAuthStore
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PocketCastsApiClient
 import com.epod.podcasts.data.AppPreferences
+import com.epod.podcasts.data.ArtworkCacheMetaEntity
+import com.epod.podcasts.data.ArtworkCacheMetadataStore
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.EpisodeDownloadController
 import com.epod.podcasts.data.EpisodeDownloadManager
@@ -126,9 +129,32 @@ class AppContainer(context: Context) {
         } else {
             MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX
         }
+        val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memoryInfo = ActivityManager.MemoryInfo()
+        val totalDeviceRamBytes = runCatching {
+            activityManager?.getMemoryInfo(memoryInfo)
+            memoryInfo.totalMem
+        }.getOrDefault(0L)
+        val isLowRamDevice = runCatching {
+            activityManager?.isLowRamDevice == true
+        }.getOrDefault(false)
         val maxMemoryBitmapBytes = MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
             minDisplayDimPx = minDisplayDimPx,
+            totalDeviceRamBytes = totalDeviceRamBytes,
+            isLowRamDevice = isLowRamDevice,
         )
+        val artworkMetadataStore = object : ArtworkCacheMetadataStore {
+            override suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity? =
+                localStore.getArtworkCacheMeta(podcastUuid)
+
+            override suspend fun upsert(meta: ArtworkCacheMetaEntity) {
+                localStore.upsertArtworkCacheMeta(meta)
+            }
+
+            override suspend fun clear() {
+                localStore.clearArtworkCacheMeta()
+            }
+        }
         MonochromeArtworkRepository(
             artworkDir = File(appContext.filesDir, "artwork"),
             api = api,
@@ -137,6 +163,8 @@ class AppContainer(context: Context) {
             thumbnailArtworkDimensionPx = thumbnailArtworkDimensionPx,
             maxMemoryBitmapBytes = maxMemoryBitmapBytes,
             isLoggedInProvider = { authStore.isLoggedIn },
+            metadataStore = artworkMetadataStore,
+            networkMonitor = networkMonitor,
         )
     }
 

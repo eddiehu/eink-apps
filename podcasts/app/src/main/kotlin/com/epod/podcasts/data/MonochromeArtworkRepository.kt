@@ -4,16 +4,29 @@ import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
+import com.epod.eink.system.NetworkMonitor
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.playback.AudioPlayerController
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+interface ArtworkCacheMetadataStore {
+    suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity?
+    suspend fun upsert(meta: ArtworkCacheMetaEntity)
+    suspend fun clear()
+}
 
 class MonochromeArtworkRepository(
     private val artworkDir: File,
@@ -83,9 +96,11 @@ class MonochromeArtworkRepository(
             )
         }
     },
+    private val metadataStore: ArtworkCacheMetadataStore? = null,
+    private val networkMonitor: NetworkMonitor? = null,
 ) {
     // Metadata-only encoded PNG LRU (256 KiB cap) for synchronous MediaMetadata lookup;
-    // disk files and the decoded RGB_565 bitmap LRU (4 MiB Kompakt / 128 MiB hi-DPI) already back UI rendering.
+    // disk files and the decoded RGB_565 bitmap LRU (4 MiB Kompakt / RAM-tiered hi-DPI) already back UI rendering.
     private val memoryPngCache = com.epod.eink.storage.BoundedMemoryCache<String, ByteArray>(
         maxBytes = METADATA_PNG_CACHE_MAX_BYTES,
     ) { bytes ->
@@ -94,6 +109,10 @@ class MonochromeArtworkRepository(
     private val failureLock = Any()
     private val failureCooldownUntilMs = LinkedHashMap<String, Long>(64, 0.75f, true)
     private val thumbnailLoadSemaphore = Semaphore(MAX_CONCURRENT_THUMBNAIL_LOADS)
+    private val revalidateSemaphore = Semaphore(MAX_CONCURRENT_ARTWORK_REVALIDATIONS)
+    private val inFlightRevalidations = ConcurrentHashMap.newKeySet<String>()
+    private val _artworkVersionFlow = MutableStateFlow(0L)
+    val artworkVersionFlow: StateFlow<Long> = _artworkVersionFlow.asStateFlow()
     private val cache = MonochromeArtworkCache(
         cacheDir = artworkDir,
         ioDispatcher = ioDispatcher,
@@ -292,9 +311,11 @@ class MonochromeArtworkRepository(
                     return@getOrFetchBytesWithModeMatch null
                 }
                 val fetchResult = MonochromeArtworkCache.runCatchingCancellable {
-                    api.fetchRawBytes(url)
+                    api.fetchRawBytesConditional(url)
                 }
-                val rawBytes = fetchResult.getOrNull()
+                val conditional = fetchResult.getOrNull()
+                val modified = conditional as? ConditionalFetchResult.Modified<ByteArray>
+                val rawBytes = modified?.value
                 if (rawBytes != null && rawBytes.isNotEmpty() && rawBytes.size <= MAX_IMAGE_DOWNLOAD_BYTES) {
                     val transcodedPng = transcodeForMode(rawBytes, mode, isPreview = isPreview)
                     if (transcodedPng != null && transcodedPng.isNotEmpty()) {
@@ -302,6 +323,18 @@ class MonochromeArtworkRepository(
                             return@getOrFetchBytesWithModeMatch null
                         }
                         clearFailureCooldownFor(podcastUuid, mode, isPreview = isPreview)
+                        metadataStore?.let { store ->
+                            MonochromeArtworkCache.runCatchingCancellable {
+                                store.upsert(
+                                    ArtworkCacheMetaEntity(
+                                        podcastUuid = podcastUuid,
+                                        etag = modified.etag?.trim()?.takeIf { it.isNotEmpty() },
+                                        lastModified = modified.lastModified?.trim()?.takeIf { it.isNotEmpty() },
+                                        checkedAtMs = clockMs(),
+                                    ),
+                                )
+                            }
+                        }
                         return@getOrFetchBytesWithModeMatch transcodedPng
                     }
                     allNotFound = false
@@ -430,6 +463,176 @@ class MonochromeArtworkRepository(
         isPreview = true,
     )
 
+    /**
+     * Foreground-only conditional staleness revalidation (ETag / Last-Modified) for already-cached
+     * podcast artwork. Replaces full and/or thumbnail files atomically on HTTP 200 and bumps
+     * [artworkVersionFlow]; refreshes `checkedAtMs` without disk writes on HTTP 304.
+     */
+    suspend fun revalidateArtworkIfStale(
+        podcastUuid: String,
+        fallbackUrl: String? = null,
+        force: Boolean = false,
+    ): Boolean = withContext(ioDispatcher) {
+        val cleanUuid = podcastUuid.trim()
+        if (cleanUuid.isEmpty() || !isLoggedInProvider() || networkMonitor?.isOnline == false) {
+            return@withContext false
+        }
+        val expectedGen = cache.currentGeneration()
+        val activeColorMode = colorModeProvider()
+        val hasFull = cache.isValidDiskFile(cache.cachedFileFor(cleanUuid, activeColorMode, isPreview = false))
+        val hasThumb = cache.isValidDiskFile(cache.cachedFileFor(cleanUuid, activeColorMode, isPreview = true))
+        if (!hasFull && !hasThumb) {
+            return@withContext false
+        }
+
+        val initialMeta = metadataStore?.let { store ->
+            MonochromeArtworkCache.runCatchingCancellable { store.get(cleanUuid) }.getOrNull()
+        }
+        if (!force &&
+            initialMeta != null &&
+            initialMeta.checkedAtMs > 0L &&
+            (clockMs() - initialMeta.checkedAtMs) < ARTWORK_REVALIDATE_TTL_MS
+        ) {
+            return@withContext false
+        }
+
+        if (!inFlightRevalidations.add(cleanUuid)) {
+            return@withContext false
+        }
+        try {
+            revalidateSemaphore.withPermit {
+                currentCoroutineContext().ensureActive()
+                if (!isLoggedInProvider() ||
+                    networkMonitor?.isOnline == false ||
+                    !cache.isGenerationCurrent(expectedGen)
+                ) {
+                    return@withPermit false
+                }
+                val modeNow = colorModeProvider()
+                val fullExists = cache.isValidDiskFile(cache.cachedFileFor(cleanUuid, modeNow, isPreview = false))
+                val thumbExists = cache.isValidDiskFile(cache.cachedFileFor(cleanUuid, modeNow, isPreview = true))
+                if (!fullExists && !thumbExists) {
+                    return@withPermit false
+                }
+                val meta = metadataStore?.let { store ->
+                    MonochromeArtworkCache.runCatchingCancellable { store.get(cleanUuid) }.getOrNull()
+                }
+                if (!force &&
+                    meta != null &&
+                    meta.checkedAtMs > 0L &&
+                    (clockMs() - meta.checkedAtMs) < ARTWORK_REVALIDATE_TTL_MS
+                ) {
+                    return@withPermit false
+                }
+
+                val primaryUrl = if (fullExists) {
+                    val reqSize = if (maxArtworkDimensionPx > KOMPAKT_ARTWORK_DIMENSION_PX) 960 else 480
+                    api.podcastArtworkUrl(cleanUuid, size = reqSize)
+                } else {
+                    api.podcastArtworkUrl(cleanUuid, size = thumbnailArtworkDimensionPx)
+                }
+                val candidateUrls = buildList {
+                    add(primaryUrl)
+                    fallbackUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                }.distinct()
+
+                for (url in candidateUrls) {
+                    currentCoroutineContext().ensureActive()
+                    if (!isLoggedInProvider() || !cache.isGenerationCurrent(expectedGen)) {
+                        return@withPermit false
+                    }
+                    val result = MonochromeArtworkCache.runCatchingCancellable {
+                        api.fetchRawBytesConditional(
+                            url = url,
+                            etag = meta?.etag,
+                            lastModified = meta?.lastModified,
+                        )
+                    }.getOrNull() ?: continue
+
+                    if (!isLoggedInProvider() || !cache.isGenerationCurrent(expectedGen)) {
+                        return@withPermit false
+                    }
+
+                    when (result) {
+                        is ConditionalFetchResult.NotModified -> {
+                            metadataStore?.let { store ->
+                                MonochromeArtworkCache.runCatchingCancellable {
+                                    store.upsert(
+                                        ArtworkCacheMetaEntity(
+                                            podcastUuid = cleanUuid,
+                                            etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: meta?.etag,
+                                            lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?: meta?.lastModified,
+                                            checkedAtMs = clockMs(),
+                                        ),
+                                    )
+                                }
+                            }
+                            return@withPermit false
+                        }
+                        is ConditionalFetchResult.Modified -> {
+                            val rawBytes = result.value
+                            if (rawBytes.isEmpty() || rawBytes.size > MAX_IMAGE_DOWNLOAD_BYTES) {
+                                continue
+                            }
+                            var anyReplaced = false
+                            if (fullExists) {
+                                val fullPng = transcodeForMode(rawBytes, modeNow, isPreview = false)
+                                if (fullPng != null && fullPng.isNotEmpty()) {
+                                    val replaced = cache.replaceModeEntry(
+                                        cacheKey = cleanUuid,
+                                        colorMode = modeNow,
+                                        isPreview = false,
+                                        transcodedBytes = fullPng,
+                                        expectedGeneration = expectedGen,
+                                        onReplacedLocked = { memKey ->
+                                            memoryPngCache.retainIf { it != memKey }
+                                        },
+                                    )
+                                    if (replaced) anyReplaced = true
+                                }
+                            }
+                            if (thumbExists) {
+                                val thumbPng = transcodeForMode(rawBytes, modeNow, isPreview = true)
+                                if (thumbPng != null && thumbPng.isNotEmpty()) {
+                                    val replaced = cache.replaceModeEntry(
+                                        cacheKey = cleanUuid,
+                                        colorMode = modeNow,
+                                        isPreview = true,
+                                        transcodedBytes = thumbPng,
+                                        expectedGeneration = expectedGen,
+                                    )
+                                    if (replaced) anyReplaced = true
+                                }
+                            }
+                            if (anyReplaced && isLoggedInProvider() && cache.isGenerationCurrent(expectedGen)) {
+                                metadataStore?.let { store ->
+                                    MonochromeArtworkCache.runCatchingCancellable {
+                                        store.upsert(
+                                            ArtworkCacheMetaEntity(
+                                                podcastUuid = cleanUuid,
+                                                etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: meta?.etag,
+                                                lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+                                                    ?: meta?.lastModified,
+                                                checkedAtMs = clockMs(),
+                                            ),
+                                        )
+                                    }
+                                }
+                                _artworkVersionFlow.update { it + 1L }
+                                return@withPermit true
+                            }
+                            return@withPermit false
+                        }
+                    }
+                }
+                false
+            }
+        } finally {
+            inFlightRevalidations.remove(cleanUuid)
+        }
+    }
+
     suspend fun pruneOrphanedArtwork(activePodcastUuids: Set<String>) {
         val allowedStems = activePodcastUuids.mapTo(mutableSetOf()) { com.epod.eink.storage.SafeKey.toSafeFileStem(it) }
         val retainKeyPredicate: (String) -> Boolean = { key ->
@@ -452,6 +655,9 @@ class MonochromeArtworkRepository(
             memoryPngCache.clear()
             clearFailureCooldowns()
         }
+        metadataStore?.let { store ->
+            MonochromeArtworkCache.runCatchingCancellable { store.clear() }
+        }
     }
 
     fun cachedFileFor(
@@ -466,10 +672,16 @@ class MonochromeArtworkRepository(
         const val THUMBNAIL_ARTWORK_DIMENSION_PX = 200
         const val HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX = 480
         const val HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 128 * 1024 * 1024
+        const val MID_TIER_HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 64 * 1024 * 1024
+        const val LOW_TIER_HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 32 * 1024 * 1024
         const val MIN_HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 16 * 1024 * 1024
+        private const val LOW_TIER_RAM_BYTES = 4L * 1024L * 1024L * 1024L
+        private const val MID_TIER_RAM_BYTES = 6L * 1024L * 1024L * 1024L
         const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
         const val MAX_CONCURRENT_THUMBNAIL_LOADS = 4
+        const val MAX_CONCURRENT_ARTWORK_REVALIDATIONS = 2
+        const val ARTWORK_REVALIDATE_TTL_MS = 7L * 24L * 60L * 60_000L
         const val TRANSIENT_FAILURE_COOLDOWN_MS = 5 * 60_000L
         const val PERMANENT_FAILURE_COOLDOWN_MS = 24 * 60 * 60_000L
         private const val MAX_FAILURE_COOLDOWN_ENTRIES = 256
@@ -480,16 +692,28 @@ class MonochromeArtworkRepository(
         fun resolveMemoryBitmapCacheBytes(
             minDisplayDimPx: Int,
             maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+            totalDeviceRamBytes: Long = 0L,
+            isLowRamDevice: Boolean = false,
         ): Int {
             val isKompaktDisplay = minDisplayDimPx in 1..KOMPAKT_ARTWORK_DIMENSION_PX
             if (isKompaktDisplay) {
                 return MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES
             }
+            if (isLowRamDevice) {
+                return MIN_HI_DPI_MEMORY_BITMAP_CACHE_BYTES
+            }
+            val tierCap = when {
+                totalDeviceRamBytes in 1L until LOW_TIER_RAM_BYTES ->
+                    LOW_TIER_HI_DPI_MEMORY_BITMAP_CACHE_BYTES
+                totalDeviceRamBytes in LOW_TIER_RAM_BYTES until MID_TIER_RAM_BYTES ->
+                    MID_TIER_HI_DPI_MEMORY_BITMAP_CACHE_BYTES
+                else -> HI_DPI_MEMORY_BITMAP_CACHE_BYTES
+            }.toLong()
             val safeMaxHeap = if (maxHeapBytes > 0L) maxHeapBytes else HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong()
             return (safeMaxHeap / 3L)
                 .coerceIn(
                     MIN_HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong(),
-                    HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong(),
+                    tierCap,
                 )
                 .toInt()
         }

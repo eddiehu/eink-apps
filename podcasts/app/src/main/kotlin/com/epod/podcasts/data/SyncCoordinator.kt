@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks2
 import com.epod.eink.system.NetworkMonitor
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastCacheInfoDto
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -120,6 +122,7 @@ class SyncCoordinator(
     private var pendingTriggerForceEpisodeReconcile: Boolean = false
     private val lastPrefetchedArtworkPodcastUuids = ConcurrentHashMap.newKeySet<String>()
     private val subscribedPodcastTitlesCache = ConcurrentHashMap<String, String>()
+    private val persistedLatestEpisodeEpochByPodcast = ConcurrentHashMap<String, Long>()
 
     private val _detailMutationVersionFlow = MutableStateFlow(0L)
     val detailMutationVersionFlow: StateFlow<Long> = _detailMutationVersionFlow.asStateFlow()
@@ -192,6 +195,19 @@ class SyncCoordinator(
         isWithinReplayGrace = ::isWithinReplayGrace,
         clearReplayGrace = { uuid -> recentlyReplayedAtMs.remove(uuid) },
         currentSessionEpoch = { sessionEpoch.get() },
+        onCatalogsUpdatedFromFeed = { affectedPodcastUuids, feedEntities ->
+            synchronized(podcastDetailCacheLock) {
+                for (podUuid in affectedPodcastUuids) {
+                    podcastCatalogCache.remove(podUuid)
+                }
+            }
+            for (ep in feedEntities) {
+                val podUuid = ep.podcastUuid.trim()
+                if (podUuid in affectedPodcastUuids && ep.publishedEpochMs > 0L) {
+                    persistedLatestEpisodeEpochByPodcast.merge(podUuid, ep.publishedEpochMs, ::maxOf)
+                }
+            }
+        },
     )
 
     private val feedBackfillHelper = FeedBackfillHelper(
@@ -208,48 +224,51 @@ class SyncCoordinator(
         activeRecentlyCompleted = ::activeRecentlyCompleted,
         isWithinReplayGrace = ::isWithinReplayGrace,
         clockMs = clockMs,
-        getFreshPodcastCatalog = { podUuid, expectedEpoch, expectedSessionUuid ->
-            getCachedPodcastCatalog(
-                podcastUuid = podUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = clockMs(),
-                allowStale = false,
-            )
+        persistCatalogFromBackfill = { catalog, episodes, expectedEpoch, expectedSessionUuid ->
+            localMutationMutex.withLock {
+                if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                    return@withLock false
+                }
+                localStore.replacePodcastCatalog(catalog, episodes)
+                if (catalog.latestEpisodeEpochMs > 0L) {
+                    persistedLatestEpisodeEpochByPodcast.merge(
+                        catalog.podcastUuid,
+                        catalog.latestEpisodeEpochMs,
+                        ::maxOf,
+                    )
+                }
+                synchronized(podcastDetailCacheLock) {
+                    podcastCatalogCache.remove(catalog.podcastUuid)
+                }
+                true
+            }
         },
-        putCachedPodcastCatalog = ::putCachedPodcastCatalog,
-        buildCachedPodcastCatalog = { podUuid, meta, fallbackTitle, fallbackAuthor, fallbackArtUrl, fetchedAtMs, ownerUserUuid, epoch ->
-            buildCachedPodcastCatalog(
-                podcastUuid = podUuid,
-                meta = meta,
-                fallbackTitle = fallbackTitle,
-                fallbackAuthor = fallbackAuthor,
-                fallbackArtUrl = fallbackArtUrl,
-                fetchedAtMs = fetchedAtMs,
-                ownerUserUuid = ownerUserUuid,
-                sessionEpoch = epoch,
-            )
+        persistUserStateFromBackfill = { podUuid, response, fetchedAtMs, expectedEpoch, expectedSessionUuid ->
+            localMutationMutex.withLock {
+                if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                    return@withLock false
+                }
+                val statesByUuid = LinkedHashMap<String, UserPodcastEpisodeDto>()
+                for (ep in response.episodes.orEmpty()) {
+                    val clean = ep.uuid.trim()
+                    if (clean.isNotEmpty()) statesByUuid[clean] = ep
+                }
+                val changed = localStore.applyUserPodcastEpisodeStates(podUuid, statesByUuid, fetchedAtMs)
+                putCachedUserPodcastState(
+                    podcastUuid = podUuid,
+                    response = response,
+                    fetchedAtMs = fetchedAtMs,
+                    expectedEpoch = expectedEpoch,
+                    expectedSessionUuid = expectedSessionUuid,
+                )
+                if (changed) {
+                    synchronized(podcastDetailCacheLock) {
+                        podcastCatalogCache.remove(podUuid)
+                    }
+                }
+                changed
+            }
         },
-        getFreshUserPodcastState = { podUuid, expectedEpoch, expectedSessionUuid ->
-            getCachedUserPodcastState(
-                podcastUuid = podUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = clockMs(),
-                allowStale = false,
-            )
-        },
-        getAnyUserPodcastState = { podUuid, expectedEpoch, expectedSessionUuid ->
-            getCachedUserPodcastState(
-                podcastUuid = podUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = clockMs(),
-                allowStale = true,
-            )
-        },
-        putCachedUserPodcastState = ::putCachedUserPodcastState,
-        maxPoolEpisodes = feedBackfillMaxPoolEpisodes,
         pageSize = feedBackfillPageSize,
     )
 
@@ -267,6 +286,25 @@ class SyncCoordinator(
 
     init {
         chapterExtractor?.bindPersistenceMutexIfUnset(localMutationMutex)
+        // Lazily hydrate lightweight latestEpisodeEpochMs map from persisted SQLite catalogs without blocking Main.
+        scope.launch(ioDispatcher) {
+            val session = authStore.currentSession
+            if (authStore.isLoggedIn && session != null && session.uuid.isNotBlank()) {
+                val expectedEpoch = sessionEpoch.get()
+                val catalogs = runCatching { localStore.getAllPodcastCatalogs() }.getOrNull().orEmpty()
+                if (isSessionValidForMutation(expectedEpoch, session.uuid)) {
+                    for (cat in catalogs) {
+                        if (cat.latestEpisodeEpochMs > 0L) {
+                            persistedLatestEpisodeEpochByPodcast.merge(
+                                cat.podcastUuid,
+                                cat.latestEpisodeEpochMs,
+                                ::maxOf,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // Watch session state so 4xx refresh-token rejections, cold-start logged-out orphans, or account changes purge local user state.
         scope.launch(ioDispatcher) {
             authStore.sessionFlow.collect { session ->
@@ -397,7 +435,8 @@ class SyncCoordinator(
         localStore.getQueue().isNotEmpty() ||
             localStore.getOutboxEntries().isNotEmpty() ||
             localStore.getFeed().isNotEmpty() ||
-            localStore.getSubscribedPodcasts().isNotEmpty()
+            localStore.getSubscribedPodcasts().isNotEmpty() ||
+            localStore.getAllPodcastCatalogs().isNotEmpty()
 
     private suspend fun hasResidualSessionStateLocked(): Boolean {
         return hadActiveSession ||
@@ -502,6 +541,7 @@ class SyncCoordinator(
         recentlyCompletedAtMs.clear()
         lastPrefetchedArtworkPodcastUuids.clear()
         subscribedPodcastTitlesCache.clear()
+        persistedLatestEpisodeEpochByPodcast.clear()
         clearPodcastDetailCache()
     }
 
@@ -529,69 +569,80 @@ class SyncCoordinator(
         }
     }
 
-    fun latestCachedEpisodeEpochMsByPodcast(): Map<String, Long> =
+    fun latestCachedEpisodeEpochMsByPodcast(): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>(persistedLatestEpisodeEpochByPodcast.size + MAX_RAM_PODCAST_CATALOG_ENTRIES)
+        for ((podUuid, epochMs) in persistedLatestEpisodeEpochByPodcast) {
+            if (epochMs > 0L) {
+                out[podUuid] = epochMs
+            }
+        }
         synchronized(podcastDetailCacheLock) {
-            val out = LinkedHashMap<String, Long>(podcastCatalogCache.size)
             for ((podUuid, catalog) in podcastCatalogCache) {
                 if (catalog.latestEpisodeEpochMs > 0L) {
-                    out[podUuid] = catalog.latestEpisodeEpochMs
+                    val prev = out[podUuid] ?: 0L
+                    if (catalog.latestEpisodeEpochMs > prev) {
+                        out[podUuid] = catalog.latestEpisodeEpochMs
+                    }
                 }
             }
-            out
         }
+        return out
+    }
 
-    internal fun buildCachedPodcastCatalog(
-        podcastUuid: String,
-        meta: PodcastCacheInfoDto,
+    internal fun buildCachedPodcastCatalogFromEntities(
+        catalog: PodcastCatalogEntity,
+        episodes: List<PodcastEpisodeEntity>,
         fallbackTitle: String = "",
         fallbackAuthor: String = "",
         fallbackArtUrl: String? = null,
-        fetchedAtMs: Long,
+        ramLoadedAtMs: Long,
         ownerUserUuid: String,
         sessionEpoch: Long,
     ): CachedPodcastCatalog {
-        val cleanUuid = podcastUuid.trim()
-        val showTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanUuid = catalog.podcastUuid.trim()
+        val showTitle = catalog.title.trim().takeIf { it.isNotEmpty() }
             ?: fallbackTitle.trim().takeIf { it.isNotEmpty() }
             ?: upNextReconciler.cachedPodcastTitle(cleanUuid).orEmpty()
-        val showAuthor = meta.author?.trim()?.takeIf { it.isNotEmpty() }
+        val showAuthor = catalog.author.trim().takeIf { it.isNotEmpty() }
             ?: fallbackAuthor.trim()
-        val showDescription = meta.description?.trim().orEmpty()
-        val artUrl = fallbackArtUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val artUrl = catalog.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackArtUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: api.podcastArtworkUrl(cleanUuid)
-        val catalogEpisodes = meta.episodes.orEmpty()
-            .mapNotNull { ep ->
-                val epUuid = ep.uuid.trim()
-                if (epUuid.isEmpty()) return@mapNotNull null
-                val publishedIso = ep.published?.trim().orEmpty()
-                PodcastDetailEpisode(
-                    uuid = epUuid,
-                    podcastUuid = cleanUuid,
-                    podcastTitle = showTitle,
-                    title = ep.title?.trim().orEmpty(),
-                    enclosureUrl = ep.url?.trim().orEmpty(),
-                    publishedIso = publishedIso,
-                    publishedEpochMs = parsePublishedEpochMs(publishedIso),
-                    durationSec = ep.duration
-                        ?.takeIf { it.isFinite() && it >= 0.0 }
-                        ?.toLong()
-                        ?: 0L,
-                    playedUpToMs = 0L,
-                    playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
-                    isArchived = false,
-                    isStarred = false,
-                    artworkUrl = artUrl,
-                )
-            }
-            .distinctBy { it.uuid }
+        val detailEpisodes = episodes.map { ep ->
+            PodcastDetailEpisode(
+                uuid = ep.uuid,
+                podcastUuid = cleanUuid,
+                podcastTitle = showTitle,
+                title = ep.title,
+                enclosureUrl = ep.enclosureUrl,
+                publishedIso = ep.publishedIso,
+                publishedEpochMs = ep.publishedEpochMs,
+                durationSec = ep.durationSec,
+                playedUpToMs = ep.playedUpToMs,
+                playingStatus = ep.playingStatus,
+                isArchived = ep.isArchived,
+                isStarred = ep.isStarred,
+                artworkUrl = artUrl,
+            )
+        }
+        val latestEpoch = maxOf(
+            catalog.latestEpisodeEpochMs,
+            detailEpisodes.maxOfOrNull { it.publishedEpochMs } ?: 0L,
+        )
         return CachedPodcastCatalog(
             podcastUuid = cleanUuid,
             title = showTitle,
             author = showAuthor,
-            description = showDescription,
-            episodes = catalogEpisodes,
-            latestEpisodeEpochMs = catalogEpisodes.maxOfOrNull { it.publishedEpochMs } ?: 0L,
-            fetchedAtMs = fetchedAtMs,
+            description = catalog.description,
+            artworkUrl = artUrl,
+            episodes = detailEpisodes,
+            latestEpisodeEpochMs = latestEpoch,
+            catalogEtag = catalog.catalogEtag,
+            catalogLastModified = catalog.catalogLastModified,
+            diskFetchedAtMs = catalog.catalogFetchedAtMs,
+            userStateFetchedAtMs = catalog.userStateFetchedAtMs,
+            isDirty = catalog.isDirty,
+            ramLoadedAtMs = ramLoadedAtMs,
             ownerUserUuid = ownerUserUuid,
             sessionEpoch = sessionEpoch,
         )
@@ -614,7 +665,7 @@ class SyncCoordinator(
             if (entry.ownerUserUuid != expectedSessionUuid || entry.sessionEpoch != expectedEpoch) {
                 return@synchronized null
             }
-            if (!allowStale && (nowMs - entry.fetchedAtMs) >= PODCAST_CATALOG_TTL_MS) {
+            if (!allowStale && (nowMs - entry.ramLoadedAtMs) >= RAM_PODCAST_CATALOG_TTL_MS) {
                 return@synchronized null
             }
             entry
@@ -629,7 +680,7 @@ class SyncCoordinator(
                 return
             }
             podcastCatalogCache[cleanUuid] = catalog
-            while (podcastCatalogCache.size > MAX_PODCAST_CATALOG_CACHE_ENTRIES) {
+            while (podcastCatalogCache.size > MAX_RAM_PODCAST_CATALOG_ENTRIES) {
                 val eldest = podcastCatalogCache.entries.firstOrNull()?.key ?: break
                 podcastCatalogCache.remove(eldest)
             }
@@ -653,7 +704,7 @@ class SyncCoordinator(
             if (entry.ownerUserUuid != expectedSessionUuid || entry.sessionEpoch != expectedEpoch) {
                 return@synchronized null
             }
-            if (!allowStale && (!entry.isFromServer || (nowMs - entry.fetchedAtMs) >= USER_EPISODE_STATE_TTL_MS)) {
+            if (!allowStale && (!entry.isFromServer || (nowMs - entry.fetchedAtMs) >= RAM_USER_EPISODE_STATE_TTL_MS)) {
                 return@synchronized null
             }
             entry
@@ -688,7 +739,7 @@ class SyncCoordinator(
                 return null
             }
             userEpisodeStateCache[cleanUuid] = entry
-            while (userEpisodeStateCache.size > MAX_USER_EPISODE_STATE_CACHE_ENTRIES) {
+            while (userEpisodeStateCache.size > MAX_RAM_USER_EPISODE_STATE_ENTRIES) {
                 val eldest = userEpisodeStateCache.entries.firstOrNull()?.key ?: break
                 userEpisodeStateCache.remove(eldest)
             }
@@ -747,9 +798,31 @@ class SyncCoordinator(
                             isFromServer = false,
                         )
                     }
-                    while (userEpisodeStateCache.size > MAX_USER_EPISODE_STATE_CACHE_ENTRIES) {
+                    while (userEpisodeStateCache.size > MAX_RAM_USER_EPISODE_STATE_ENTRIES) {
                         val eldest = userEpisodeStateCache.entries.firstOrNull()?.key ?: break
                         userEpisodeStateCache.remove(eldest)
+                    }
+
+                    // Keep RAM catalog entry coherent when present.
+                    val cachedCatalog = podcastCatalogCache[cleanPod]?.takeIf {
+                        it.ownerUserUuid == sessionUuid && it.sessionEpoch == currentEpoch
+                    }
+                    if (cachedCatalog != null) {
+                        val idx = cachedCatalog.episodes.indexOfFirst { it.uuid == cleanEp }
+                        if (idx >= 0) {
+                            val ep = cachedCatalog.episodes[idx]
+                            val nextDur = durationSec.takeIf { it > 0L } ?: ep.durationSec
+                            val updatedEp = ep.copy(
+                                playedUpToMs = playedUpToMs,
+                                playingStatus = playingStatus,
+                                durationSec = nextDur,
+                            )
+                            if (updatedEp != ep) {
+                                val nextList = ArrayList(cachedCatalog.episodes)
+                                nextList[idx] = updatedEp
+                                podcastCatalogCache[cleanPod] = cachedCatalog.copy(episodes = nextList)
+                            }
+                        }
                     }
                 }
             }
@@ -1364,6 +1437,12 @@ class SyncCoordinator(
             durationSec = durationSec,
             playingStatus = playingStatus,
         )
+        localStore.updateCatalogEpisodePlaybackState(
+            uuid = episodeUuid,
+            playedUpToMs = playedUpToMs,
+            durationSec = durationSec,
+            playingStatus = playingStatus,
+        )
     }
 
     private suspend fun commitUpNextReplaceAndSync(
@@ -1537,6 +1616,12 @@ class SyncCoordinator(
                 ),
             )
             localStore.updateFeedPlaybackState(
+                uuid = queuedMatch.uuid,
+                playedUpToMs = effectiveDurationSec * 1000L,
+                durationSec = effectiveDurationSec,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            )
+            localStore.updateCatalogEpisodePlaybackState(
                 uuid = queuedMatch.uuid,
                 playedUpToMs = effectiveDurationSec * 1000L,
                 durationSec = effectiveDurationSec,
@@ -1811,12 +1896,345 @@ class SyncCoordinator(
         }
     }
 
+    private suspend fun buildDetailDataFromCatalogLocked(
+        catalog: CachedPodcastCatalog,
+        userState: CachedUserPodcastState?,
+    ): PodcastDetailData {
+        val cleanUuid = catalog.podcastUuid
+        val subscribed = localStore.getSubscribedPodcasts().firstOrNull { it.uuid == cleanUuid }
+        val artUrl = catalog.artworkUrl?.takeIf { it.isNotBlank() }
+            ?: subscribed?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: api.podcastArtworkUrl(cleanUuid)
+        val shouldApplyRamUserState = userState != null &&
+            (!userState.isFromServer || userState.fetchedAtMs > catalog.userStateFetchedAtMs)
+        val joined = if (shouldApplyRamUserState) {
+            joinCatalogWithUserState(
+                catalogEpisodes = catalog.episodes,
+                userState = userState,
+            )
+        } else {
+            catalog.episodes
+        }
+        val overlaid = applyLiveOverlaysToPodcastDetail(
+            episodes = joined,
+            sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
+        )
+        val resolvedTitle = catalog.title.ifBlank { subscribed?.title.orEmpty() }
+        val resolvedAuthor = catalog.author.ifBlank { subscribed?.author.orEmpty() }
+        return PodcastDetailData(
+            podcastUuid = cleanUuid,
+            title = resolvedTitle,
+            author = resolvedAuthor,
+            description = catalog.description,
+            artworkUrl = artUrl,
+            sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
+            episodes = overlaid,
+            isFromOfflineFallback = false,
+        )
+    }
+
+    private suspend fun loadCatalogFromRamOrSqlite(
+        cleanUuid: String,
+        expectedEpoch: Long,
+        expectedSessionUuid: String,
+        preferRam: Boolean = true,
+    ): CachedPodcastCatalog? {
+        val nowMs = clockMs()
+        if (preferRam) {
+            getCachedPodcastCatalog(
+                podcastUuid = cleanUuid,
+                expectedEpoch = expectedEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+                nowMs = nowMs,
+                allowStale = false,
+            )?.let { return it }
+        }
+        val persistedCatalog = localStore.getPodcastCatalog(cleanUuid) ?: return null
+        val persistedEpisodes = localStore.getPodcastEpisodes(cleanUuid)
+        if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+            return null
+        }
+        val subscribed = localStore.getSubscribedPodcasts().firstOrNull { it.uuid == cleanUuid }
+        val loaded = buildCachedPodcastCatalogFromEntities(
+            catalog = persistedCatalog,
+            episodes = persistedEpisodes,
+            fallbackTitle = subscribed?.title.orEmpty(),
+            fallbackAuthor = subscribed?.author.orEmpty(),
+            fallbackArtUrl = subscribed?.thumbnailUrl,
+            ramLoadedAtMs = clockMs(),
+            ownerUserUuid = expectedSessionUuid,
+            sessionEpoch = expectedEpoch,
+        )
+        if (loaded.latestEpisodeEpochMs > 0L) {
+            persistedLatestEpisodeEpochByPodcast.merge(cleanUuid, loaded.latestEpisodeEpochMs, ::maxOf)
+        }
+        putCachedPodcastCatalog(loaded)
+        return loaded
+    }
+
     /**
-     * Fetches full per-podcast metadata & user episode state (reusing session-scoped LRU caches
-     * shared with [FeedBackfillHelper]), left-joining user state onto the neutral CDN catalog
-     * (keeping archived/`isDeleted` episodes), defaulting to newest-first ordering, and
-     * re-applying live local overlays on every read.
-     * Falls back cleanly to local `queue` + `feed` + `subscribed_podcasts` when offline and uncached.
+     * Reads show detail immediately from the 8-entry RAM hot cache or persistent Room SQLite
+     * (`podcast_catalogs` + `podcast_episodes`) and applies live local overlays with zero network I/O.
+     * Returns `null` only if the show has never been persisted or the session is invalid.
+     */
+    suspend fun getCachedPodcastDetailInstant(podcastUuid: String): PodcastDetailData? =
+        withContext(ioDispatcher) {
+            val cleanUuid = podcastUuid.trim()
+            val initialSession = authStore.currentSession
+            if (cleanUuid.isEmpty() || !authStore.isLoggedIn || initialSession == null) {
+                return@withContext null
+            }
+            val expectedEpoch = sessionEpoch.get()
+            val expectedSessionUuid = initialSession.uuid
+            if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                return@withContext null
+            }
+            val catalog = loadCatalogFromRamOrSqlite(
+                cleanUuid = cleanUuid,
+                expectedEpoch = expectedEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+                preferRam = true,
+            ) ?: return@withContext null
+            val userState = getCachedUserPodcastState(
+                podcastUuid = cleanUuid,
+                expectedEpoch = expectedEpoch,
+                expectedSessionUuid = expectedSessionUuid,
+                nowMs = clockMs(),
+                allowStale = true,
+            )
+            localMutationMutex.withLock {
+                if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                    return@withLock null
+                }
+                buildDetailDataFromCatalogLocked(catalog = catalog, userState = userState)
+            }
+        }
+
+    /**
+     * Foreground-only Stale-While-Revalidate (SWR) entry point for a single podcast detail screen.
+     *
+     * Checks persistent `podcast_catalogs` staleness (`isDirty`, 24h catalog SWR window, 20m user
+     * play-state SWR window), executes conditional CDN GET (`If-None-Match` / `If-Modified-Since`)
+     * and `/user/podcast/episodes` in parallel only for stale components, persists diffs atomically
+     * to SQLite, and returns the updated [PodcastDetailData] when changed (or when `forceRefresh` /
+     * cold-open). Returns `null` when fresh (zero network) or when `304 Not Modified` + zero
+     * user-state diff.
+     */
+    suspend fun revalidatePodcastDetailIfStale(
+        podcastUuid: String,
+        forceRefresh: Boolean = false,
+    ): PodcastDetailData? = withContext(ioDispatcher) {
+        val cleanUuid = podcastUuid.trim()
+        val initialSession = authStore.currentSession
+        if (cleanUuid.isEmpty() || !authStore.isLoggedIn || initialSession == null) {
+            return@withContext null
+        }
+        val expectedEpoch = sessionEpoch.get()
+        val expectedSessionUuid = initialSession.uuid
+        if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+            return@withContext null
+        }
+
+        val existingCatalog = localStore.getPodcastCatalog(cleanUuid)
+        val nowMs = clockMs()
+        val needsCatalog = forceRefresh ||
+            existingCatalog == null ||
+            existingCatalog.isDirty ||
+            existingCatalog.catalogFetchedAtMs <= 0L ||
+            (nowMs - existingCatalog.catalogFetchedAtMs) >= DISK_PODCAST_CATALOG_SWR_MS
+        val needsUserState = forceRefresh ||
+            existingCatalog == null ||
+            existingCatalog.userStateFetchedAtMs <= 0L ||
+            (nowMs - existingCatalog.userStateFetchedAtMs) >= DISK_USER_EPISODE_STATE_SWR_MS
+
+        if (!forceRefresh && !needsCatalog && !needsUserState) {
+            return@withContext null
+        }
+
+        if (!networkMonitor.isOnline) {
+            return@withContext if (existingCatalog == null) {
+                fetchPodcastDetail(cleanUuid, forceRefresh = false, allowNetwork = true)
+            } else {
+                null
+            }
+        }
+
+        val (fetchedMetaResult, fetchedUserResp) = coroutineScope {
+            val metaDeferred = if (needsCatalog) {
+                async {
+                    val sendEtag = if (!forceRefresh) existingCatalog?.catalogEtag else null
+                    val sendLastModified = if (!forceRefresh) existingCatalog?.catalogLastModified else null
+                    runCatching {
+                        api.fetchPodcastMetadataConditional(
+                            podcastUuid = cleanUuid,
+                            etag = sendEtag,
+                            lastModified = sendLastModified,
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                }
+            } else {
+                null
+            }
+            val userDeferred = if (needsUserState) {
+                async {
+                    runCatching { api.fetchUserPodcastEpisodesResponse(cleanUuid) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                }
+            } else {
+                null
+            }
+            metaDeferred?.await() to userDeferred?.await()
+        }
+
+        if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+            return@withContext null
+        }
+
+        val fetchedAtMs = clockMs()
+        localMutationMutex.withLock {
+            if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                return@withLock null
+            }
+
+            var catalogChanged = false
+            var userStateChanged = false
+            val subscribed = localStore.getSubscribedPodcasts().firstOrNull { it.uuid == cleanUuid }
+
+            when (fetchedMetaResult) {
+                is ConditionalFetchResult.NotModified -> {
+                    if (existingCatalog != null) {
+                        localStore.touchPodcastCatalogChecked(
+                            podcastUuid = cleanUuid,
+                            fetchedAtMs = fetchedAtMs,
+                            etag = fetchedMetaResult.etag,
+                            lastModified = fetchedMetaResult.lastModified,
+                        )
+                        synchronized(podcastDetailCacheLock) {
+                            val ramEntry = podcastCatalogCache[cleanUuid]
+                            if (ramEntry != null &&
+                                ramEntry.ownerUserUuid == expectedSessionUuid &&
+                                ramEntry.sessionEpoch == expectedEpoch
+                            ) {
+                                podcastCatalogCache[cleanUuid] = ramEntry.copy(
+                                    diskFetchedAtMs = fetchedAtMs,
+                                    isDirty = false,
+                                    catalogEtag = fetchedMetaResult.etag?.takeIf { it.isNotBlank() }
+                                        ?: ramEntry.catalogEtag,
+                                    catalogLastModified = fetchedMetaResult.lastModified?.takeIf { it.isNotBlank() }
+                                        ?: ramEntry.catalogLastModified,
+                                    ramLoadedAtMs = fetchedAtMs,
+                                )
+                            }
+                        }
+                    }
+                }
+                is ConditionalFetchResult.Modified -> {
+                    val (catalogEntity, episodeEntities) = FeedBackfillHelper.buildPersistedCatalogEntities(
+                        podcastUuid = cleanUuid,
+                        meta = fetchedMetaResult.value,
+                        fallbackTitle = subscribed?.title.orEmpty(),
+                        fallbackAuthor = subscribed?.author.orEmpty(),
+                        fallbackArtUrl = subscribed?.thumbnailUrl,
+                        artworkUrlProvider = { api.podcastArtworkUrl(it) },
+                        etag = fetchedMetaResult.etag,
+                        lastModified = fetchedMetaResult.lastModified,
+                        fetchedAtMs = fetchedAtMs,
+                    )
+                    localStore.replacePodcastCatalog(catalogEntity, episodeEntities)
+                    if (catalogEntity.latestEpisodeEpochMs > 0L) {
+                        persistedLatestEpisodeEpochByPodcast.merge(
+                            cleanUuid,
+                            catalogEntity.latestEpisodeEpochMs,
+                            ::maxOf,
+                        )
+                    }
+                    catalogChanged = true
+                }
+                null -> Unit
+            }
+
+            var cachedUserState: CachedUserPodcastState? = null
+            if (fetchedUserResp != null) {
+                val statesByUuid = LinkedHashMap<String, UserPodcastEpisodeDto>()
+                for (ep in fetchedUserResp.episodes.orEmpty()) {
+                    val clean = ep.uuid.trim()
+                    if (clean.isNotEmpty()) statesByUuid[clean] = ep
+                }
+                if (localStore.applyUserPodcastEpisodeStates(cleanUuid, statesByUuid, fetchedAtMs)) {
+                    userStateChanged = true
+                }
+                cachedUserState = putCachedUserPodcastState(
+                    podcastUuid = cleanUuid,
+                    response = fetchedUserResp,
+                    fetchedAtMs = fetchedAtMs,
+                    expectedEpoch = expectedEpoch,
+                    expectedSessionUuid = expectedSessionUuid,
+                )
+            }
+
+            if (catalogChanged || userStateChanged) {
+                synchronized(podcastDetailCacheLock) {
+                    podcastCatalogCache.remove(cleanUuid)
+                }
+            }
+
+            val refreshAttemptedAndCompletelyFailed = forceRefresh &&
+                fetchedMetaResult == null &&
+                fetchedUserResp == null
+
+            if (catalogChanged || userStateChanged || (forceRefresh && !refreshAttemptedAndCompletelyFailed) || existingCatalog == null) {
+                val persistedCatalog = localStore.getPodcastCatalog(cleanUuid)
+                if (persistedCatalog != null) {
+                    val persistedEpisodes = localStore.getPodcastEpisodes(cleanUuid)
+                    val loaded = buildCachedPodcastCatalogFromEntities(
+                        catalog = persistedCatalog,
+                        episodes = persistedEpisodes,
+                        fallbackTitle = subscribed?.title.orEmpty(),
+                        fallbackAuthor = subscribed?.author.orEmpty(),
+                        fallbackArtUrl = subscribed?.thumbnailUrl,
+                        ramLoadedAtMs = fetchedAtMs,
+                        ownerUserUuid = expectedSessionUuid,
+                        sessionEpoch = expectedEpoch,
+                    )
+                    putCachedPodcastCatalog(loaded)
+                    if (catalogChanged || userStateChanged) {
+                        _detailMutationVersionFlow.update { it + 1L }
+                    }
+                    return@withLock buildDetailDataFromCatalogLocked(
+                        catalog = loaded,
+                        userState = cachedUserState ?: getCachedUserPodcastState(
+                            podcastUuid = cleanUuid,
+                            expectedEpoch = expectedEpoch,
+                            expectedSessionUuid = expectedSessionUuid,
+                            nowMs = fetchedAtMs,
+                            allowStale = true,
+                        ),
+                    )
+                }
+                val artUrl = subscribed?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: api.podcastArtworkUrl(cleanUuid)
+                return@withLock buildOfflinePodcastDetailFallback(
+                    podcastUuid = cleanUuid,
+                    subscribed = subscribed,
+                    artUrl = artUrl,
+                )
+            }
+            null
+        }
+    }
+
+    /**
+     * Fetches full per-podcast metadata & user episode state backed by persistent SQLite
+     * (`podcast_catalogs` + `podcast_episodes`) and a small 8-entry RAM hot cache.
+     *
+     * - Serves fresh persisted SQLite catalogs with zero network calls (including offline or after
+     *   [trimMemory]).
+     * - Revalidates stale catalogs/user-state conditionally when `allowNetwork && online`, never
+     *   downgrading an existing persisted full catalog to [buildOfflinePodcastDetailFallback] on
+     *   transient network errors.
+     * - Falls back cleanly to local `queue` + `feed` + `subscribed_podcasts` only when uncached
+     *   and offline / unreachable.
      */
     suspend fun fetchPodcastDetail(
         podcastUuid: String,
@@ -1834,144 +2252,64 @@ class SyncCoordinator(
             return@withContext null
         }
 
-        val nowMs = clockMs()
-        var catalog = if (!forceRefresh) {
-            getCachedPodcastCatalog(
-                podcastUuid = cleanUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = nowMs,
-                allowStale = !allowNetwork,
-            )
-        } else {
-            null
-        }
-        var userState = if (!forceRefresh) {
-            getCachedUserPodcastState(
-                podcastUuid = cleanUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = nowMs,
-                allowStale = !allowNetwork,
-            )
-        } else {
-            null
+        if (!allowNetwork) {
+            return@withContext getCachedPodcastDetailInstant(cleanUuid)
         }
 
-        if (catalog == null && !allowNetwork) {
-            return@withContext null
-        }
-
-        val needsCatalogFetch = catalog == null
-        val needsUserStateFetch = userState == null
-        if ((needsCatalogFetch || needsUserStateFetch) && allowNetwork && networkMonitor.isOnline) {
-            val (fetchedMeta, fetchedUserResp) = coroutineScope {
-                val metaDeferred = if (needsCatalogFetch) {
-                    async {
-                        runCatching { api.fetchPodcastMetadata(cleanUuid, episodeUuid = null) }
-                            .onFailure { if (it is CancellationException) throw it }
-                            .getOrNull()
-                    }
-                } else {
-                    null
-                }
-                val userDeferred = if (needsUserStateFetch) {
-                    async {
-                        runCatching { api.fetchUserPodcastEpisodesResponse(cleanUuid) }
-                            .onFailure { if (it is CancellationException) throw it }
-                            .getOrNull()
-                    }
-                } else {
-                    null
-                }
-                metaDeferred?.await() to userDeferred?.await()
+        if (forceRefresh) {
+            val hasPersistedCatalog = localStore.getPodcastCatalog(cleanUuid) != null
+            if (networkMonitor.isOnline) {
+                return@withContext revalidatePodcastDetailIfStale(cleanUuid, forceRefresh = true)
             }
-
-            if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+            if (hasPersistedCatalog) {
+                // Offline forced refresh: report refresh failure (null) so UI keeps its persisted catalog and can toast.
                 return@withContext null
             }
-
-            val fetchedAtMs = clockMs()
-            if (fetchedMeta != null) {
+            return@withContext localMutationMutex.withLock {
+                if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                    return@withLock null
+                }
                 val subscribed = localStore.getSubscribedPodcasts().firstOrNull { it.uuid == cleanUuid }
-                val builtCatalog = buildCachedPodcastCatalog(
+                val artUrl = subscribed?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: api.podcastArtworkUrl(cleanUuid)
+                buildOfflinePodcastDetailFallback(
                     podcastUuid = cleanUuid,
-                    meta = fetchedMeta,
-                    fallbackTitle = subscribed?.title.orEmpty(),
-                    fallbackAuthor = subscribed?.author.orEmpty(),
-                    fallbackArtUrl = subscribed?.thumbnailUrl,
-                    fetchedAtMs = fetchedAtMs,
-                    ownerUserUuid = expectedSessionUuid,
-                    sessionEpoch = expectedEpoch,
-                )
-                // Always cache valid CDN catalog even when userResp == null!
-                putCachedPodcastCatalog(builtCatalog)
-                catalog = builtCatalog
-            }
-            if (fetchedUserResp != null) {
-                userState = putCachedUserPodcastState(
-                    podcastUuid = cleanUuid,
-                    response = fetchedUserResp,
-                    fetchedAtMs = fetchedAtMs,
-                    expectedEpoch = expectedEpoch,
-                    expectedSessionUuid = expectedSessionUuid,
+                    subscribed = subscribed,
+                    artUrl = artUrl,
                 )
             }
         }
 
-        if (catalog == null && !forceRefresh) {
-            catalog = getCachedPodcastCatalog(
-                podcastUuid = cleanUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = clockMs(),
-                allowStale = true,
-            )
+        val existingCatalog = localStore.getPodcastCatalog(cleanUuid)
+        if (existingCatalog != null) {
+            val nowMs = clockMs()
+            val needsCatalog = existingCatalog.isDirty ||
+                existingCatalog.catalogFetchedAtMs <= 0L ||
+                (nowMs - existingCatalog.catalogFetchedAtMs) >= DISK_PODCAST_CATALOG_SWR_MS
+            val needsUserState = existingCatalog.userStateFetchedAtMs <= 0L ||
+                (nowMs - existingCatalog.userStateFetchedAtMs) >= DISK_USER_EPISODE_STATE_SWR_MS
+            if ((!needsCatalog && !needsUserState) || !networkMonitor.isOnline) {
+                return@withContext getCachedPodcastDetailInstant(cleanUuid)
+            }
+            val refreshed = revalidatePodcastDetailIfStale(cleanUuid, forceRefresh = false)
+            return@withContext refreshed ?: getCachedPodcastDetailInstant(cleanUuid)
         }
-        if (userState == null) {
-            userState = getCachedUserPodcastState(
-                podcastUuid = cleanUuid,
-                expectedEpoch = expectedEpoch,
-                expectedSessionUuid = expectedSessionUuid,
-                nowMs = clockMs(),
-                allowStale = true,
-            )
+
+        if (networkMonitor.isOnline) {
+            return@withContext revalidatePodcastDetailIfStale(cleanUuid, forceRefresh = false)
         }
 
         localMutationMutex.withLock {
             if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
                 return@withLock null
             }
-
             val subscribed = localStore.getSubscribedPodcasts().firstOrNull { it.uuid == cleanUuid }
             val artUrl = subscribed?.thumbnailUrl?.takeIf { it.isNotBlank() }
                 ?: api.podcastArtworkUrl(cleanUuid)
-
-            val resolvedCatalog = catalog ?: return@withLock buildOfflinePodcastDetailFallback(
+            buildOfflinePodcastDetailFallback(
                 podcastUuid = cleanUuid,
                 subscribed = subscribed,
                 artUrl = artUrl,
-            )
-
-            val joined = joinCatalogWithUserState(
-                catalogEpisodes = resolvedCatalog.episodes,
-                userState = userState,
-            )
-            val overlaid = applyLiveOverlaysToPodcastDetail(
-                episodes = joined,
-                sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
-            )
-            val resolvedTitle = resolvedCatalog.title.ifBlank { subscribed?.title.orEmpty() }
-            val resolvedAuthor = resolvedCatalog.author.ifBlank { subscribed?.author.orEmpty() }
-            PodcastDetailData(
-                podcastUuid = cleanUuid,
-                title = resolvedTitle,
-                author = resolvedAuthor,
-                description = resolvedCatalog.description,
-                artworkUrl = artUrl,
-                sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
-                episodes = overlaid,
-                isFromOfflineFallback = false,
             )
         }
     }
@@ -2581,7 +2919,19 @@ class SyncCoordinator(
             addAll(protectedDetailEpisodeUuids)
         }
         localStore.pruneOrphanedMetadata(activeEpisodeUuids)
-        val repo = artworkRepository ?: return
+        val repo = artworkRepository
+        val hasPersistedCatalogs = persistedLatestEpisodeEpochByPodcast.isNotEmpty() ||
+            synchronized(podcastDetailCacheLock) {
+                podcastCatalogCache.isNotEmpty() || userEpisodeStateCache.isNotEmpty()
+            } ||
+            localStore.getAllPodcastCatalogs().isNotEmpty()
+        if (repo == null && !hasPersistedCatalogs) return
+
+        val subscribedPodcasts = localStore.getSubscribedPodcasts()
+        val canPruneCatalogs = hasPersistedCatalogs &&
+            (subscribedPodcasts.isNotEmpty() || lastSubscribedPodcastsSyncEpochMs > 0L)
+        if (repo == null && !canPruneCatalogs) return
+
         val activePodcastUuids = buildSet {
             for (ep in activeQueue) {
                 ep.podcastUuid.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -2589,12 +2939,20 @@ class SyncCoordinator(
             for (ep in localStore.getFeed()) {
                 ep.podcastUuid.trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
-            for (pod in localStore.getSubscribedPodcasts()) {
+            for (pod in subscribedPodcasts) {
                 pod.uuid.trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
             activeDetailPodcastUuid?.let(::add)
         }
-        repo.pruneOrphanedArtwork(activePodcastUuids)
+        if (canPruneCatalogs) {
+            localStore.pruneOrphanedPodcastCatalogs(activePodcastUuids)
+            persistedLatestEpisodeEpochByPodcast.keys.retainAll(activePodcastUuids)
+            synchronized(podcastDetailCacheLock) {
+                podcastCatalogCache.keys.retainAll(activePodcastUuids)
+                userEpisodeStateCache.keys.retainAll(activePodcastUuids)
+            }
+        }
+        repo?.pruneOrphanedArtwork(activePodcastUuids)
     }
 
     private fun prefetchQueuedArtworkAsync(
@@ -2693,10 +3051,13 @@ class SyncCoordinator(
         internal const val FULL_RECONCILE_TTL_MS = 5 * 60_000L
         internal const val FEED_SYNC_TTL_MS = 5 * 60_000L
         internal const val SUBSCRIBED_PODCASTS_TTL_MS = 5 * 60_000L
-        internal const val MAX_PODCAST_CATALOG_CACHE_ENTRIES = 100
-        internal const val PODCAST_CATALOG_TTL_MS = 15 * 60_000L
-        internal const val MAX_USER_EPISODE_STATE_CACHE_ENTRIES = 100
-        internal const val USER_EPISODE_STATE_TTL_MS = 10 * 60_000L
+        internal const val MAX_RAM_PODCAST_CATALOG_ENTRIES = 8
+        internal const val RAM_PODCAST_CATALOG_TTL_MS = 3 * 60_000L
+        internal const val MAX_RAM_USER_EPISODE_STATE_ENTRIES = 8
+        internal const val RAM_USER_EPISODE_STATE_TTL_MS = 3 * 60_000L
+        internal const val DISK_PODCAST_CATALOG_SWR_MS = 24 * 60 * 60_000L
+        internal const val DISK_USER_EPISODE_STATE_SWR_MS = 20 * 60_000L
+        internal const val DISK_ARTWORK_REVALIDATE_MS = 7 * 24 * 60 * 60_000L
         internal const val MAX_FEED_EPISODES = 500
         const val FEED_BACKFILL_MAX_POOL_EPISODES = 5_000
         const val FEED_BACKFILL_PAGE_SIZE = 50

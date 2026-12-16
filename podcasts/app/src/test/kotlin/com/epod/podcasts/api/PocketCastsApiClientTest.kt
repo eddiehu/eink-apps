@@ -1238,4 +1238,120 @@ class PocketCastsApiClientTest {
                 slowServer.shutdown()
             }
         }
+
+    @Test
+    fun `fetchPodcastMetadataConditional sends conditional headers and distinguishes 200 Modified vs 304 NotModified`() =
+        runTest {
+            val authStore = InMemoryAuthStore()
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = baseHttpClient,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+            )
+
+            // 1. 200 OK returns Modified with ETag and Last-Modified headers
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("ETag", "\"pod-etag-1\"")
+                    .addHeader("Last-Modified", "Mon, 01 Dec 2026 00:00:00 GMT")
+                    .setBody("""{"podcast":{"uuid":"pod-cond","title":"Cond Show","episodes":[{"uuid":"ep-1","title":"Ep 1"}]}}"""),
+            )
+            val res200 = client.fetchPodcastMetadataConditional("pod-cond")
+            assertTrue(res200 is ConditionalFetchResult.Modified)
+            val mod = res200 as ConditionalFetchResult.Modified<PodcastCacheInfoDto>
+            assertEquals("Cond Show", mod.value.title)
+            assertEquals("\"pod-etag-1\"", mod.etag)
+            assertEquals("Mon, 01 Dec 2026 00:00:00 GMT", mod.lastModified)
+            val req1 = server.takeRequest()
+            assertEquals("/mobile/podcast/full/pod-cond", req1.path)
+            assertNull(req1.getHeader("If-None-Match"))
+            assertNull(req1.getHeader("If-Modified-Since"))
+
+            // 2. 304 Not Modified sends If-None-Match + If-Modified-Since and returns NotModified
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(304)
+                    .addHeader("ETag", "\"pod-etag-1\"")
+                    .addHeader("Last-Modified", "Tue, 02 Dec 2026 00:00:00 GMT"),
+            )
+            val res304 = client.fetchPodcastMetadataConditional(
+                podcastUuid = "pod-cond",
+                etag = "\"pod-etag-1\"",
+                lastModified = "Mon, 01 Dec 2026 00:00:00 GMT",
+            )
+            assertTrue(res304 is ConditionalFetchResult.NotModified)
+            val notMod = res304 as ConditionalFetchResult.NotModified
+            assertEquals("\"pod-etag-1\"", notMod.etag)
+            assertEquals("Tue, 02 Dec 2026 00:00:00 GMT", notMod.lastModified)
+            val req2 = server.takeRequest()
+            assertEquals("\"pod-etag-1\"", req2.getHeader("If-None-Match"))
+            assertEquals("Mon, 01 Dec 2026 00:00:00 GMT", req2.getHeader("If-Modified-Since"))
+
+            // 3. Invalid traversal podcastUuid returns null without issuing HTTP request
+            val countBeforeInvalid = serverRequestCount()
+            assertNull(client.fetchPodcastMetadataConditional(".."))
+            assertEquals(countBeforeInvalid, serverRequestCount())
+        }
+
+    @Test
+    fun `fetchRawBytesConditional sends conditional headers, handles 304 vs 200, and enforces maxArtworkBytes`() =
+        runTest {
+            val authStore = InMemoryAuthStore()
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = PocketCastsApiClient(
+                authStore = authStore,
+                baseHttpClient = baseHttpClient,
+                apiBaseUrl = baseUrl,
+                cacheBaseUrl = baseUrl,
+                staticBaseUrl = baseUrl,
+                maxArtworkBytes = 16L,
+            )
+            val artUrl = "$baseUrl/art/pod-1.webp"
+
+            // 1. 200 OK returns Modified bytes + headers
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("ETag", "\"art-v1\"")
+                    .addHeader("Last-Modified", "Wed, 03 Dec 2026 00:00:00 GMT")
+                    .setBody(Buffer().write(byteArrayOf(1, 2, 3, 4))),
+            )
+            val res200 = client.fetchRawBytesConditional(artUrl)
+            assertTrue(res200 is ConditionalFetchResult.Modified)
+            val mod = res200 as ConditionalFetchResult.Modified<ByteArray>
+            assertEquals(listOf<Byte>(1, 2, 3, 4), mod.value.toList())
+            assertEquals("\"art-v1\"", mod.etag)
+            assertEquals("Wed, 03 Dec 2026 00:00:00 GMT", mod.lastModified)
+            server.takeRequest()
+
+            // 2. 304 Not Modified returns NotModified with headers
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(304)
+                    .addHeader("ETag", "\"art-v1\""),
+            )
+            val res304 = client.fetchRawBytesConditional(
+                url = artUrl,
+                etag = "\"art-v1\"",
+                lastModified = "Wed, 03 Dec 2026 00:00:00 GMT",
+            )
+            assertTrue(res304 is ConditionalFetchResult.NotModified)
+            assertEquals("\"art-v1\"", (res304 as ConditionalFetchResult.NotModified).etag)
+            val req2 = server.takeRequest()
+            assertEquals("\"art-v1\"", req2.getHeader("If-None-Match"))
+            assertEquals("Wed, 03 Dec 2026 00:00:00 GMT", req2.getHeader("If-Modified-Since"))
+
+            // 3. Oversized body (> maxArtworkBytes) throws IOException
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(Buffer().write(ByteArray(32) { 0x55 })),
+            )
+            val err = runCatching { client.fetchRawBytesConditional(artUrl) }.exceptionOrNull()
+            assertTrue("Expected IOException for oversized artwork body, got $err", err is IOException)
+        }
 }

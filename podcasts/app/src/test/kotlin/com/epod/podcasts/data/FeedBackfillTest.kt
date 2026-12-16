@@ -39,7 +39,7 @@ class FeedBackfillTest {
         Instant.ofEpochSecond(baseEpochSec + offsetSeconds).toString()
 
     @Test
-    fun `initial loadMore fetches CDN catalogs, deduplicates Room feed, sorts reverse-chrono, reveals 50, and never writes SQLite`() =
+    fun `initial loadMore fetches CDN catalogs, persists to podcast_episodes while keeping feed_episodes clean, sorts reverse-chrono, and pages from SQLite`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val api = FakePocketCastsApi()
@@ -153,9 +153,10 @@ class FeedBackfillTest {
             assertEquals("Show B From CDN", sampleB.podcastTitle)
             assertEquals(api.podcastArtworkUrl("pod-b"), sampleB.artworkUrl)
 
-            // Page 2 slices next 50 instantly with ZERO additional network calls
+            // Page 2 slices next 50 from SQLite with ZERO additional network calls
             val metadataCallsAfterPage1 = api.metadataCalls.size
             coordinator.loadMoreFeedEpisodes()
+            drainTasks()
             val page2 = coordinator.feedBackfillStateFlow.value
             assertFalse(page2.isLoading)
             assertTrue(page2.hasMore)
@@ -165,6 +166,7 @@ class FeedBackfillTest {
 
             // Page 3 exhausts remaining 15 items and sets hasMore = false
             coordinator.loadMoreFeedEpisodes()
+            drainTasks()
             val page3 = coordinator.feedBackfillStateFlow.value
             assertFalse(page3.isLoading)
             assertFalse(page3.hasMore)
@@ -201,7 +203,7 @@ class FeedBackfillTest {
         }
 
     @Test
-    fun `bounded pool cap retains only the newest N episodes across shows and bounds CDN concurrency`() =
+    fun `SQLite backfill bounds CDN concurrency and streams newest episodes across shows`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val api = FakePocketCastsApi()
@@ -261,8 +263,7 @@ class FeedBackfillTest {
                 networkMonitor = network,
                 scope = backgroundScope,
                 ioDispatcher = dispatcher,
-                feedBackfillMaxPoolEpisodes = 5,
-                feedBackfillPageSize = 50,
+                feedBackfillPageSize = 5,
             )
             drainTasks()
 
@@ -281,7 +282,7 @@ class FeedBackfillTest {
 
             val state = coordinator.feedBackfillStateFlow.value
             assertFalse(state.isLoading)
-            assertFalse(state.hasMore)
+            assertTrue(state.hasMore)
             assertNull(state.errorMessage)
             // Top 5 newest across 40 total episodes: ep-4 of shows 10, 9, 8, 7, 6
             assertEquals(
@@ -566,30 +567,20 @@ class FeedBackfillTest {
             drainTasks()
             assertEquals(listOf("ep-old-1"), coordinator.feedBackfillStateFlow.value.revealedEpisodes.map { it.uuid })
 
-            // Explicit pull-to-refresh (forceFeed = true) MUST reset backfill
+            // Explicit pull-to-refresh (forceFeed = true) resets backfill cursor without wiping persistent SQLite catalogs
             clock += 1_000L
+            val metadataCallsBeforePull = api.metadataCalls.size
             coordinator.syncNow(silent = false, includeFeed = true, forceFeed = true)
             drainTasks()
             assertEquals(FeedBackfillState(), coordinator.feedBackfillStateFlow.value)
+            assertNotNull("Persistent SQLite catalog must survive forceFeed pull-to-refresh", localStore.getPodcastCatalog("pod-1"))
 
-            // Next bottom scroll fetches fresh CDN catalog
-            api.podcastMetadataByUuid["pod-1"] = PodcastCacheInfoDto(
-                uuid = "pod-1",
-                title = "Show 1",
-                episodes = listOf(
-                    PodcastCacheEpisodeDto(
-                        uuid = "ep-old-refreshed",
-                        title = "Fresh Older",
-                        url = "https://cdn/old2.mp3",
-                        duration = 1200.0,
-                        published = "2026-01-20T12:00:00Z",
-                    ),
-                ),
-            )
+            // Next bottom scroll serves directly from persisted SQLite with 0 redundant CDN fan-out
             coordinator.loadMoreFeedEpisodes()
             drainTasks()
+            assertEquals(metadataCallsBeforePull, api.metadataCalls.size)
             assertEquals(
-                listOf("ep-old-refreshed"),
+                listOf("ep-old-1"),
                 coordinator.feedBackfillStateFlow.value.revealedEpisodes.map { it.uuid },
             )
         }
@@ -679,6 +670,7 @@ class FeedBackfillTest {
                 ),
             )
             coordinator.loadMoreFeedEpisodes()
+            drainTasks()
             val revealedEp2 = coordinator.feedBackfillStateFlow.value.revealedEpisodes.first { it.uuid == "ep-bf-2" }
             assertEquals(EpisodePlayingStatus.COMPLETED.code, revealedEp2.playingStatus)
             assertEquals(2_400_000L, revealedEp2.playedUpToMs)
@@ -1329,5 +1321,162 @@ class FeedBackfillTest {
             val ep2 = coordinator.feedBackfillStateFlow.value.revealedEpisodes.first { it.uuid == "ep-2" }
             assertEquals(EpisodePlayingStatus.COMPLETED.code, ep2.playingStatus)
             assertEquals(1_200_000L, ep2.playedUpToMs)
+        }
+
+    @Test
+    fun `SQLite backfill fetches only missing shows, serves persisted shows offline, and does instant reveal plus background SWR for stale shows`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 20_000_000L
+            val api = FakePocketCastsApi()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@test", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "user-1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            localStore.replaceSubscribedPodcasts(
+                listOf(
+                    SubscribedPodcastEntity(uuid = "pod-fresh", title = "Fresh Show"),
+                    SubscribedPodcastEntity(uuid = "pod-stale", title = "Stale Show"),
+                    SubscribedPodcastEntity(uuid = "pod-missing", title = "Missing Show"),
+                ),
+            )
+            // Pre-persist pod-fresh (userStateFetchedAtMs fresh) and pod-stale (userStateFetchedAtMs > 20m ago)
+            localStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-fresh",
+                    title = "Fresh Show",
+                    catalogFetchedAtMs = nowMs - 1_000L,
+                    userStateFetchedAtMs = nowMs - 60_000L,
+                ),
+                episodes = listOf(
+                    PodcastEpisodeEntity(
+                        uuid = "ep-fresh-1",
+                        podcastUuid = "pod-fresh",
+                        title = "Fresh Ep",
+                        publishedIso = "2026-03-05T12:00:00Z",
+                        publishedEpochMs = parsePublishedEpochMs("2026-03-05T12:00:00Z"),
+                        durationSec = 1200L,
+                        playedUpToMs = 300_000L,
+                        playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    ),
+                ),
+            )
+            localStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-stale",
+                    title = "Stale Show",
+                    catalogFetchedAtMs = nowMs - 1_000L,
+                    userStateFetchedAtMs = nowMs - SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS - 1_000L,
+                ),
+                episodes = listOf(
+                    PodcastEpisodeEntity(
+                        uuid = "ep-stale-1",
+                        podcastUuid = "pod-stale",
+                        title = "Stale Ep",
+                        publishedIso = "2026-03-04T12:00:00Z",
+                        publishedEpochMs = parsePublishedEpochMs("2026-03-04T12:00:00Z"),
+                        durationSec = 1800L,
+                        playedUpToMs = 0L,
+                        playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                    ),
+                ),
+            )
+            api.podcastMetadataByUuid["pod-missing"] = PodcastCacheInfoDto(
+                uuid = "pod-missing",
+                title = "Missing Show",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-missing-1",
+                        title = "Missing Ep",
+                        url = "https://cdn/m1.mp3",
+                        duration = 900.0,
+                        published = "2026-03-03T12:00:00Z",
+                    ),
+                ),
+            )
+
+            val staleSwrEntered = CompletableDeferred<Unit>()
+            val staleSwrRelease = CompletableDeferred<PodcastEpisodesResponse?>()
+            api.onFetchUserPodcastEpisodesResponse = { podUuid ->
+                when (podUuid) {
+                    "pod-stale" -> {
+                        staleSwrEntered.complete(Unit)
+                        staleSwrRelease.await()
+                    }
+                    "pod-missing" -> PodcastEpisodesResponse(
+                        episodes = listOf(
+                            UserPodcastEpisodeDto(
+                                uuid = "ep-missing-1",
+                                duration = 900.0,
+                                playedUpTo = 900.0,
+                                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                            ),
+                        ),
+                    )
+                    else -> error("Fresh show $podUuid must not fetch user state!")
+                }
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+                feedBackfillPageSize = 5,
+            )
+            drainTasks()
+
+            // 1. Load online: fetches ONLY pod-missing from CDN (0 CDN calls for pod-fresh & pod-stale!),
+            //    hydrates pod-missing pre-reveal, reveals immediately BEFORE pod-stale SWR resolves,
+            //    and makes 0 user-state calls for pod-fresh!
+            coordinator.loadMoreFeedEpisodes()
+            staleSwrEntered.await()
+
+            assertEquals(listOf("pod-missing"), api.metadataCalls.map { it.first })
+            val immediateState = coordinator.feedBackfillStateFlow.value
+            assertFalse("Slice must be revealed immediately while stale SWR runs in background", immediateState.isLoading)
+            assertEquals(listOf("ep-fresh-1", "ep-stale-1", "ep-missing-1"), immediateState.revealedEpisodes.map { it.uuid })
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, immediateState.revealedEpisodes[0].playingStatus)
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, immediateState.revealedEpisodes[1].playingStatus)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, immediateState.revealedEpisodes[2].playingStatus)
+
+            // 2. When background SWR for pod-stale resolves with changed state, revealed slice patches in place!
+            staleSwrRelease.complete(
+                PodcastEpisodesResponse(
+                    episodes = listOf(
+                        UserPodcastEpisodeDto(
+                            uuid = "ep-stale-1",
+                            duration = 1800.0,
+                            playedUpTo = 1800.0,
+                            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                        ),
+                    ),
+                ),
+            )
+            drainTasks()
+            val afterSwr = coordinator.feedBackfillStateFlow.value
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, afterSwr.revealedEpisodes.first { it.uuid == "ep-stale-1" }.playingStatus)
+            assertFalse("pod-fresh must never trigger user-state fetch", "pod-fresh" in api.userEpisodesCalls)
+
+            // 3. Offline infinite Feed: reset and load while offline -> serves persisted SQLite shows with 0 network calls!
+            coordinator.resetFeedBackfill()
+            network.setState(isConnected = false)
+            val metaCallsBeforeOffline = api.metadataCalls.size
+            val userCallsBeforeOffline = api.userEpisodesCalls.size
+            coordinator.loadMoreFeedEpisodes()
+            drainTasks()
+            val offlineState = coordinator.feedBackfillStateFlow.value
+            assertFalse(offlineState.isLoading)
+            assertNull(offlineState.errorMessage)
+            assertEquals(listOf("ep-fresh-1", "ep-stale-1", "ep-missing-1"), offlineState.revealedEpisodes.map { it.uuid })
+            assertEquals(metaCallsBeforeOffline, api.metadataCalls.size)
+            assertEquals(userCallsBeforeOffline, api.userEpisodesCalls.size)
         }
 }

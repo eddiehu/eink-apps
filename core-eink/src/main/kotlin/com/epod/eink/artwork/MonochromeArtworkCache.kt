@@ -294,6 +294,45 @@ class MonochromeArtworkCache(
         return if (stillCurrent) decoded else null
     }
 
+    suspend fun replaceModeEntry(
+        cacheKey: String,
+        colorMode: Boolean,
+        isPreview: Boolean = false,
+        transcodedBytes: ByteArray,
+        expectedGeneration: Long = currentGeneration(),
+        onReplacedLocked: ((memKey: String) -> Unit)? = null,
+    ): Boolean = withContext(ioDispatcher) {
+        if (cacheKey.isBlank() ||
+            transcodedBytes.isEmpty() ||
+            transcodedBytes.size > maxDiskFileBytes ||
+            !isGenerationCurrent(expectedGeneration)
+        ) {
+            return@withContext false
+        }
+        withKeyLock(keyLockFor(cacheKey, isPreview)) {
+            currentCoroutineContext().ensureActive()
+            if (!isGenerationCurrent(expectedGeneration)) return@withKeyLock false
+            maintenanceMutex.withLock {
+                if (!isGenerationCurrent(expectedGeneration)) {
+                    false
+                } else {
+                    val cachedFile = cachedFileFor(cacheKey, colorMode, isPreview)
+                    val memKey = memoryKey(cacheKey, colorMode, isPreview)
+                    SafeKey.writeBytesAtomically(cachedFile, transcodedBytes, syncFd = false)
+                    synchronized(ramCacheLock) {
+                        if (!isGenerationCurrent(expectedGeneration)) {
+                            false
+                        } else {
+                            memoryBitmapCache.retainIf { key -> key != memKey }
+                            onReplacedLocked?.invoke(memKey)
+                            true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun removeModeEntry(
         cacheKey: String,
         colorMode: Boolean,

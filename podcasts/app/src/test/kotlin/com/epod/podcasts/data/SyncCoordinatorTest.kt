@@ -2,6 +2,7 @@ package com.epod.podcasts.data
 
 import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PocketCastsApiException
@@ -41,6 +42,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -3215,7 +3217,7 @@ class SyncCoordinatorTest {
         }
 
     @Test
-    fun `fetchPodcastDetail left-joins catalog including archived, defaults to DATE_NEWEST, caches 100-show LRU with TTL and live overlay, and falls back offline`() =
+    fun `fetchPodcastDetail left-joins catalog including archived, defaults to DATE_NEWEST, persists to SQLite with 20m user and 24h catalog SWR, and falls back offline`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             var nowMs = 6_000_000L
@@ -3272,7 +3274,7 @@ class SyncCoordinatorTest {
             assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, epC.playingStatus)
             assertFalse(detail1.isFromOfflineFallback)
 
-            // 2. Cached LRU hit (0 extra API calls) still re-applies live local overlays (markCandidateUnplayed / progress)
+            // 2. Cached SQLite/RAM hit (0 extra API calls) still re-applies live local overlays (markCandidateUnplayed / progress)
             val callsBeforeCacheRead = api.metadataCalls.size
             val userCallsBeforeCacheRead = api.userEpisodesCalls.size
             assertTrue(coordinator.markCandidateUnplayed(epA.toQueueCandidate()))
@@ -3284,21 +3286,21 @@ class SyncCoordinatorTest {
             assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, epAAfter.playingStatus)
             assertEquals(0L, epAAfter.playedUpToMs)
 
-            // 3. TTL expiry: after 10m user-state refreshes with 0 CDN calls; after 15m CDN catalog refreshes too
-            nowMs += SyncCoordinator.USER_EPISODE_STATE_TTL_MS
+            // 3. Disk SWR expiry: after 20m user-state refreshes with 0 CDN calls; after 24h CDN catalog refreshes too
+            nowMs += SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS
             val callsBeforeUserTtl = api.metadataCalls.size
             val userCallsBeforeUserTtl = api.userEpisodesCalls.size
             coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
-            assertEquals("Catalog still fresh at 10m", callsBeforeUserTtl, api.metadataCalls.size)
-            assertEquals("User state expired at 10m", userCallsBeforeUserTtl + 1, api.userEpisodesCalls.size)
+            assertEquals("Catalog still fresh at 20m", callsBeforeUserTtl, api.metadataCalls.size)
+            assertEquals("User state expired at 20m", userCallsBeforeUserTtl + 1, api.userEpisodesCalls.size)
 
-            nowMs += (SyncCoordinator.PODCAST_CATALOG_TTL_MS - SyncCoordinator.USER_EPISODE_STATE_TTL_MS)
+            nowMs += (SyncCoordinator.DISK_PODCAST_CATALOG_SWR_MS - SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS)
             val callsBeforeCatalogTtl = api.metadataCalls.size
             coordinator.fetchPodcastDetail("pod-1", forceRefresh = false)!!
-            assertEquals("Catalog expired at 15m", callsBeforeCatalogTtl + 1, api.metadataCalls.size)
+            assertEquals("Catalog expired at 24h", callsBeforeCatalogTtl + 1, api.metadataCalls.size)
 
-            // 4. 100-show LRU eviction: load pod-2..pod-101 -> evicts pod-1
-            for (i in 2..(SyncCoordinator.MAX_PODCAST_CATALOG_CACHE_ENTRIES + 1)) {
+            // 4. Aggressive RAM eviction (>8 shows) evicts RAM hot cache, but SQLite still serves pod-1 with 0 CDN calls!
+            for (i in 2..(SyncCoordinator.MAX_RAM_PODCAST_CATALOG_ENTRIES + 2)) {
                 api.podcastMetadataByUuid["pod-$i"] = PodcastCacheInfoDto(
                     uuid = "pod-$i",
                     title = "Show $i",
@@ -3306,12 +3308,16 @@ class SyncCoordinatorTest {
                 )
                 coordinator.fetchPodcastDetail("pod-$i")
             }
-            assertEquals(SyncCoordinator.MAX_PODCAST_CATALOG_CACHE_ENTRIES, coordinator.latestCachedEpisodeEpochMsByPodcast().size)
-            val callsBeforeEvictedReload = api.metadataCalls.size
-            coordinator.fetchPodcastDetail("pod-1")
-            assertEquals("Evicted pod-1 must re-fetch", callsBeforeEvictedReload + 1, api.metadataCalls.size)
+            assertEquals(
+                SyncCoordinator.MAX_RAM_PODCAST_CATALOG_ENTRIES + 2,
+                coordinator.latestCachedEpisodeEpochMsByPodcast().size,
+            )
+            val callsBeforeSqliteReload = api.metadataCalls.size
+            val reloadedFromSqlite = coordinator.fetchPodcastDetail("pod-1")!!
+            assertEquals("SQLite persisted pod-1 must serve with 0 CDN calls after RAM eviction", callsBeforeSqliteReload, api.metadataCalls.size)
+            assertEquals(3, reloadedFromSqlite.episodes.size)
 
-            // 5. Offline fallback from queue + feed + subscribed_podcasts
+            // 5. Offline fallback from queue + feed + subscribed_podcasts when never persisted
             network.setState(isConnected = false, isUnmeteredWifi = false)
             localStore.replaceSubscribedPodcasts(
                 listOf(SubscribedPodcastEntity("pod-offline", "Offline Show", "Offline Host", syncedAtMs = nowMs)),
@@ -3442,17 +3448,21 @@ class SyncCoordinatorTest {
 
                 coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
                 assertEquals(0, chapterExtractor.cachedShowNotesPodcastCount())
-                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty())
+                // Persisted SQLite catalog survives trimMemory, keeps latest episode timestamp, and serves offline with 0 CDN calls!
+                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().containsKey("pod-sub"))
                 val callsAfterTrim = api.metadataCalls.size
-                coordinator.fetchPodcastDetail("pod-sub")
-                assertEquals("Podcast detail LRU must be cleared by trimMemory", callsAfterTrim + 1, api.metadataCalls.size)
+                val afterTrimDetail = coordinator.fetchPodcastDetail("pod-sub")!!
+                assertEquals("Persisted SQLite catalog must serve with 0 CDN calls after trimMemory", callsAfterTrim, api.metadataCalls.size)
+                assertEquals(listOf("ep-sub-1"), afterTrimDetail.episodes.map { it.uuid })
 
-                // 5. signOut wipes subscribed_podcasts, podcast-detail LRU, show-notes LRU, and artwork
+                // 5. signOut wipes subscribed_podcasts, podcast_catalogs/episodes, show-notes LRU, and artwork
                 chapterExtractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sub-1", "pod-sub"), forceRefreshRemote = true)
                 assertEquals(1, chapterExtractor.cachedShowNotesPodcastCount())
                 coordinator.signOut()
                 drainTasks()
                 assertTrue(localStore.getSubscribedPodcasts().isEmpty())
+                assertTrue(localStore.getAllPodcastCatalogs().isEmpty())
+                assertTrue(localStore.getPodcastEpisodes("pod-sub").isEmpty())
                 assertEquals(0, chapterExtractor.cachedShowNotesPodcastCount())
                 assertFalse(podSubThumb.exists())
             } finally {
@@ -3923,5 +3933,170 @@ class SyncCoordinatorTest {
             assertEquals(10_000L, localStore.getEpisode("ep-1")?.playedUpToMs)
             assertEquals(interactionBefore, prefs.lastLocalInteractionEpochMs)
             assertTrue(localStore.getOutboxEntries().isEmpty())
+        }
+
+    @Test
+    fun `SWR revalidatePodcastDetailIfStale handles 304 vs 200, feed isDirty invalidation, offline after trimMemory, never downgrades on forceRefresh error, and blocks sign-out races`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 50_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            var nextCatalogConditional: ConditionalFetchResult<PodcastCacheInfoDto>? = ConditionalFetchResult.Modified(
+                value = PodcastCacheInfoDto(
+                    uuid = "pod-swr",
+                    title = "SWR Show",
+                    author = "Host",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto("ep-1", title = "Ep 1", url = "https://cdn/1.mp3", duration = 1200.0, published = "2026-12-01T10:00:00Z"),
+                        PodcastCacheEpisodeDto("ep-2", title = "Ep 2", url = "https://cdn/2.mp3", duration = 1800.0, published = "2026-12-02T10:00:00Z"),
+                    ),
+                ),
+                etag = "\"cat-v1\"",
+                lastModified = "Wed, 02 Dec 2026 10:00:00 GMT",
+            )
+            var nextUserResponse: PodcastEpisodesResponse? = PodcastEpisodesResponse(
+                episodes = listOf(
+                    UserPodcastEpisodeDto("ep-1", duration = 1200.0, playedUpTo = 600.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                ),
+            )
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchPodcastMetadataConditional = { _, _, _ -> nextCatalogConditional }
+                onFetchUserPodcastEpisodesResponse = { nextUserResponse }
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            drainTasks()
+
+            // 1. Cold open: getCachedPodcastDetailInstant returns null; revalidatePodcastDetailIfStale fetches & persists to SQLite
+            assertNull(coordinator.getCachedPodcastDetailInstant("pod-swr"))
+            val initial = coordinator.revalidatePodcastDetailIfStale("pod-swr")!!
+            assertEquals(listOf("ep-2", "ep-1"), initial.episodes.map { it.uuid })
+            assertEquals(600_000L, initial.episodes.first { it.uuid == "ep-1" }.playedUpToMs)
+            assertEquals("\"cat-v1\"", localStore.getPodcastCatalog("pod-swr")?.catalogEtag)
+
+            // 2. Fresh show: revalidatePodcastDetailIfStale returns null with 0 network calls
+            val metaCallsAfterInit = api.metadataCalls.size
+            val userCallsAfterInit = api.userEpisodesCalls.size
+            assertNull(coordinator.revalidatePodcastDetailIfStale("pod-swr"))
+            assertEquals(metaCallsAfterInit, api.metadataCalls.size)
+            assertEquals(userCallsAfterInit, api.userEpisodesCalls.size)
+
+            // 3. Feed sync sees a brand-new episode for pod-swr -> upserts episode & marks catalog isDirty = true
+            api.newReleases = listOf(
+                NewReleaseEpisodeDto(
+                    uuid = "ep-3-new",
+                    podcastUuid = "pod-swr",
+                    podcastTitle = "SWR Show",
+                    title = "Ep 3 New",
+                    url = "https://cdn/3.mp3",
+                    published = "2026-12-05T10:00:00Z",
+                    duration = 1500.0,
+                ),
+            )
+            nowMs += 60_000L
+            coordinator.syncNow(silent = false, includeFeed = true, forceFeed = false)
+            drainTasks()
+            assertTrue("Feed release must mark cached catalog isDirty", localStore.getPodcastCatalog("pod-swr")!!.isDirty)
+            val instantWithFeedRelease = coordinator.getCachedPodcastDetailInstant("pod-swr")!!
+            assertTrue(instantWithFeedRelease.episodes.any { it.uuid == "ep-3-new" })
+
+            // 4. Revalidate dirty show -> sends If-None-Match & If-Modified-Since; 304 clears isDirty without changing episodes
+            nextCatalogConditional = ConditionalFetchResult.NotModified(etag = "\"cat-v1\"")
+            val detailVersionBefore304 = coordinator.detailMutationVersionFlow.value
+            val swr304Result = coordinator.revalidatePodcastDetailIfStale("pod-swr")
+            assertNull("304 NotModified with fresh user state must return null (no UI redraw)", swr304Result)
+            assertEquals(detailVersionBefore304, coordinator.detailMutationVersionFlow.value)
+            assertEquals("\"cat-v1\"", api.conditionalMetadataCalls.last().second)
+            assertEquals("Wed, 02 Dec 2026 10:00:00 GMT", api.conditionalMetadataCalls.last().third)
+            assertFalse("304 must clear isDirty", localStore.getPodcastCatalog("pod-swr")!!.isDirty)
+
+            // 5. After 24h, 200 Modified replaces catalog while preserving ep-1 user state, bumps detailMutationVersionFlow
+            nowMs += SyncCoordinator.DISK_PODCAST_CATALOG_SWR_MS + 1_000L
+            nextCatalogConditional = ConditionalFetchResult.Modified(
+                value = PodcastCacheInfoDto(
+                    uuid = "pod-swr",
+                    title = "SWR Show v2",
+                    author = "Host",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto("ep-1", title = "Ep 1", url = "https://cdn/1.mp3", duration = 1200.0, published = "2026-12-01T10:00:00Z"),
+                        PodcastCacheEpisodeDto("ep-2", title = "Ep 2", url = "https://cdn/2.mp3", duration = 1800.0, published = "2026-12-02T10:00:00Z"),
+                        PodcastCacheEpisodeDto("ep-3-new", title = "Ep 3 Full", url = "https://cdn/3.mp3", duration = 1500.0, published = "2026-12-05T10:00:00Z"),
+                    ),
+                ),
+                etag = "\"cat-v2\"",
+            )
+            nextUserResponse = PodcastEpisodesResponse(
+                episodes = listOf(
+                    UserPodcastEpisodeDto("ep-1", duration = 1200.0, playedUpTo = 1200.0, playingStatus = EpisodePlayingStatus.COMPLETED.code),
+                ),
+            )
+            val versionBefore200 = coordinator.detailMutationVersionFlow.value
+            val swr200Result = coordinator.revalidatePodcastDetailIfStale("pod-swr")!!
+            assertEquals("SWR Show v2", swr200Result.title)
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, swr200Result.episodes.first { it.uuid == "ep-1" }.playingStatus)
+            assertTrue(coordinator.detailMutationVersionFlow.value > versionBefore200)
+            assertEquals("\"cat-v2\"", localStore.getPodcastCatalog("pod-swr")?.catalogEtag)
+
+            // 6. trimMemory clears RAM, then offline getCachedPodcastDetailInstant STILL returns full persisted catalog!
+            coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            network.setState(isConnected = false)
+            val offlineInstant = coordinator.getCachedPodcastDetailInstant("pod-swr")!!
+            assertFalse(offlineInstant.isFromOfflineFallback)
+            assertEquals(3, offlineInstant.episodes.size)
+
+            // 7. forceRefresh transient network failure reports null (for failure toast) and NEVER downgrades persisted full catalog!
+            network.setState(isConnected = true)
+            nextCatalogConditional = null
+            nextUserResponse = null
+            assertNull(coordinator.fetchPodcastDetail("pod-swr", forceRefresh = true))
+            val persistedAfterForceFail = coordinator.getCachedPodcastDetailInstant("pod-swr")!!
+            assertFalse("Persisted catalog must never downgrade to offline fallback on error", persistedAfterForceFail.isFromOfflineFallback)
+            assertEquals(3, persistedAfterForceFail.episodes.size)
+            // And stale non-forced fetchPodcastDetail on transient error returns persisted catalog directly (never fallback)
+            nowMs += SyncCoordinator.DISK_PODCAST_CATALOG_SWR_MS + 1_000L
+            val staleErrorRead = coordinator.fetchPodcastDetail("pod-swr", forceRefresh = false)!!
+            assertFalse(staleErrorRead.isFromOfflineFallback)
+            assertEquals(3, staleErrorRead.episodes.size)
+
+            // 8. Mid-flight signOut during revalidatePodcastDetailIfStale aborts cleanly without writing to SQLite
+            val gateEntered = CompletableDeferred<Unit>()
+            val gateRelease = CompletableDeferred<ConditionalFetchResult<PodcastCacheInfoDto>?>()
+            api.onFetchPodcastMetadataConditional = { _, _, _ ->
+                gateEntered.complete(Unit)
+                gateRelease.await()
+            }
+            val raceJob = launch(dispatcher) {
+                assertNull(coordinator.revalidatePodcastDetailIfStale("pod-race-swr"))
+            }
+            gateEntered.await()
+            coordinator.signOut()
+            gateRelease.complete(
+                ConditionalFetchResult.Modified(
+                    PodcastCacheInfoDto(
+                        uuid = "pod-race-swr",
+                        title = "Leaked",
+                        episodes = listOf(PodcastCacheEpisodeDto("ep-leak", title = "Leak", published = "2026-12-01T00:00:00Z")),
+                    ),
+                ),
+            )
+            raceJob.join()
+            assertNull(localStore.getPodcastCatalog("pod-race-swr"))
+            assertTrue(localStore.getAllPodcastCatalogs().isEmpty())
         }
 }

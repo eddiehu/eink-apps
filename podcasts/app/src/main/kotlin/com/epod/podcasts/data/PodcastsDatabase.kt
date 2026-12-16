@@ -269,6 +269,142 @@ interface SubscribedPodcastDao {
     }
 }
 
+@Dao
+interface PodcastCatalogDao {
+    @Query("SELECT * FROM podcast_catalogs WHERE podcastUuid = :podcastUuid LIMIT 1")
+    suspend fun getByUuid(podcastUuid: String): PodcastCatalogEntity?
+
+    @Query("SELECT * FROM podcast_catalogs")
+    suspend fun getAll(): List<PodcastCatalogEntity>
+
+    @Query("SELECT podcastUuid FROM podcast_catalogs")
+    suspend fun getAllPodcastUuids(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(catalog: PodcastCatalogEntity)
+
+    @Query(
+        """
+        UPDATE podcast_catalogs
+        SET catalogFetchedAtMs = :fetchedAtMs,
+            catalogEtag = COALESCE(:etag, catalogEtag),
+            catalogLastModified = COALESCE(:lastModified, catalogLastModified),
+            isDirty = 0
+        WHERE podcastUuid = :podcastUuid
+        """,
+    )
+    suspend fun touchChecked(
+        podcastUuid: String,
+        fetchedAtMs: Long,
+        etag: String?,
+        lastModified: String?,
+    )
+
+    @Query("UPDATE podcast_catalogs SET userStateFetchedAtMs = :fetchedAtMs WHERE podcastUuid = :podcastUuid")
+    suspend fun updateUserStateFetchedAt(podcastUuid: String, fetchedAtMs: Long)
+
+    @Query(
+        """
+        UPDATE podcast_catalogs
+        SET latestEpisodeEpochMs = CASE WHEN :latestEpisodeEpochMs > latestEpisodeEpochMs THEN :latestEpisodeEpochMs ELSE latestEpisodeEpochMs END,
+            isDirty = 1
+        WHERE podcastUuid = :podcastUuid
+        """,
+    )
+    suspend fun markDirtyAndBumpLatest(podcastUuid: String, latestEpisodeEpochMs: Long)
+
+    @Query("DELETE FROM podcast_catalogs WHERE podcastUuid IN (:podcastUuids)")
+    suspend fun deleteByPodcastUuids(podcastUuids: List<String>)
+
+    @Query("DELETE FROM podcast_catalogs")
+    suspend fun clearAll()
+}
+
+@Dao
+interface PodcastEpisodeDao {
+    @Query("SELECT * FROM podcast_episodes WHERE podcastUuid = :podcastUuid ORDER BY publishedEpochMs DESC, uuid ASC")
+    suspend fun getByPodcastUuid(podcastUuid: String): List<PodcastEpisodeEntity>
+
+    @Query("SELECT * FROM podcast_episodes WHERE uuid = :uuid LIMIT 1")
+    suspend fun getByUuid(uuid: String): PodcastEpisodeEntity?
+
+    @Query("SELECT DISTINCT podcastUuid FROM podcast_episodes")
+    suspend fun getDistinctPodcastUuids(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(episodes: List<PodcastEpisodeEntity>)
+
+    @Query("DELETE FROM podcast_episodes WHERE uuid IN (:uuids)")
+    suspend fun deleteByUuids(uuids: List<String>)
+
+    @Query("DELETE FROM podcast_episodes WHERE podcastUuid IN (:podcastUuids)")
+    suspend fun deleteByPodcastUuids(podcastUuids: List<String>)
+
+    @Query("DELETE FROM podcast_episodes WHERE podcastUuid = :podcastUuid")
+    suspend fun deleteForPodcast(podcastUuid: String)
+
+    @Query("DELETE FROM podcast_episodes")
+    suspend fun clearAll()
+
+    @Query(
+        """
+        UPDATE podcast_episodes
+        SET playedUpToMs = :playedUpToMs,
+            durationSec = CASE WHEN :durationSec > 0 THEN :durationSec ELSE durationSec END,
+            playingStatus = :playingStatus
+        WHERE uuid = :uuid
+        """,
+    )
+    suspend fun updatePlaybackState(
+        uuid: String,
+        playedUpToMs: Long,
+        durationSec: Long,
+        playingStatus: Int,
+    )
+
+    @Query(
+        """
+        SELECT * FROM podcast_episodes
+        ORDER BY publishedEpochMs DESC, uuid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getBackfillFirstPage(limit: Int): List<PodcastEpisodeEntity>
+
+    @Query(
+        """
+        SELECT * FROM podcast_episodes
+        WHERE publishedEpochMs < :beforeEpochMs
+           OR (publishedEpochMs = :beforeEpochMs AND uuid > :beforeUuid)
+        ORDER BY publishedEpochMs DESC, uuid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getBackfillPageAfter(
+        beforeEpochMs: Long,
+        beforeUuid: String,
+        limit: Int,
+    ): List<PodcastEpisodeEntity>
+}
+
+@Dao
+interface ArtworkCacheMetaDao {
+    @Query("SELECT * FROM artwork_cache_meta WHERE podcastUuid = :podcastUuid LIMIT 1")
+    suspend fun getByUuid(podcastUuid: String): ArtworkCacheMetaEntity?
+
+    @Query("SELECT podcastUuid FROM artwork_cache_meta")
+    suspend fun getAllPodcastUuids(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(meta: ArtworkCacheMetaEntity)
+
+    @Query("DELETE FROM artwork_cache_meta WHERE podcastUuid IN (:podcastUuids)")
+    suspend fun deleteByPodcastUuids(podcastUuids: List<String>)
+
+    @Query("DELETE FROM artwork_cache_meta")
+    suspend fun clearAll()
+}
+
 internal const val SQLITE_MAX_BIND_PARAMS = 900
 
 @Database(
@@ -279,8 +415,11 @@ internal const val SQLITE_MAX_BIND_PARAMS = 900
         ChapterEntity::class,
         FeedEpisodeEntity::class,
         SubscribedPodcastEntity::class,
+        PodcastCatalogEntity::class,
+        PodcastEpisodeEntity::class,
+        ArtworkCacheMetaEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(PodcastsTypeConverters::class)
@@ -291,6 +430,9 @@ abstract class PodcastsDatabase : RoomDatabase() {
     abstract fun episodeShowNotesDao(): EpisodeShowNotesDao
     abstract fun feedEpisodeDao(): FeedEpisodeDao
     abstract fun subscribedPodcastDao(): SubscribedPodcastDao
+    abstract fun podcastCatalogDao(): PodcastCatalogDao
+    abstract fun podcastEpisodeDao(): PodcastEpisodeDao
+    abstract fun artworkCacheMetaDao(): ArtworkCacheMetaDao
 
     companion object {
         val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -338,13 +480,71 @@ abstract class PodcastsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `podcast_catalogs` (
+                        `podcastUuid` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `artworkUrl` TEXT,
+                        `latestEpisodeEpochMs` INTEGER NOT NULL,
+                        `catalogEtag` TEXT,
+                        `catalogLastModified` TEXT,
+                        `catalogFetchedAtMs` INTEGER NOT NULL,
+                        `userStateFetchedAtMs` INTEGER NOT NULL,
+                        `isDirty` INTEGER NOT NULL,
+                        PRIMARY KEY(`podcastUuid`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `podcast_episodes` (
+                        `uuid` TEXT NOT NULL,
+                        `podcastUuid` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `enclosureUrl` TEXT NOT NULL,
+                        `publishedIso` TEXT NOT NULL,
+                        `publishedEpochMs` INTEGER NOT NULL,
+                        `durationSec` INTEGER NOT NULL,
+                        `playedUpToMs` INTEGER NOT NULL,
+                        `playingStatus` INTEGER NOT NULL,
+                        `isArchived` INTEGER NOT NULL,
+                        `isStarred` INTEGER NOT NULL,
+                        PRIMARY KEY(`uuid`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_podcast_episodes_podcastUuid_publishedEpochMs_uuid` ON `podcast_episodes` (`podcastUuid`, `publishedEpochMs`, `uuid`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_podcast_episodes_publishedEpochMs_uuid` ON `podcast_episodes` (`publishedEpochMs`, `uuid`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `artwork_cache_meta` (
+                        `podcastUuid` TEXT NOT NULL,
+                        `etag` TEXT,
+                        `lastModified` TEXT,
+                        `checkedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`podcastUuid`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): PodcastsDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PodcastsDatabase::class.java,
                 "epod_podcasts.db",
             )
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
         }

@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.epod.eink.testsqlite.JdbcSupportSQLiteOpenHelperFactory
 import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.podcasts.api.EpisodePlayingStatus
+import com.epod.podcasts.api.UserPodcastEpisodeDto
 import java.io.File
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -12,6 +13,8 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -247,7 +250,11 @@ class PodcastsDatabaseSqliteTest {
                 dbFile.absolutePath,
             )
                 .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
-                .addMigrations(PodcastsDatabase.MIGRATION_2_3, PodcastsDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    PodcastsDatabase.MIGRATION_2_3,
+                    PodcastsDatabase.MIGRATION_3_4,
+                    PodcastsDatabase.MIGRATION_4_5,
+                )
                 .setQueryExecutor(executor)
                 .setTransactionExecutor(executor)
                 .allowMainThreadQueries()
@@ -465,7 +472,10 @@ class PodcastsDatabaseSqliteTest {
                 dbFile.absolutePath,
             )
                 .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
-                .addMigrations(PodcastsDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    PodcastsDatabase.MIGRATION_3_4,
+                    PodcastsDatabase.MIGRATION_4_5,
+                )
                 .setQueryExecutor(executor)
                 .setTransactionExecutor(executor)
                 .allowMainThreadQueries()
@@ -555,6 +565,379 @@ class PodcastsDatabaseSqliteTest {
                 // clearAllUserData wipes subscribed_podcasts too
                 store.clearAllUserData()
                 assertTrue(store.getSubscribedPodcasts().isEmpty())
+            } finally {
+                db.close()
+                executor.shutdownNow()
+            }
+        }
+
+    @Test
+    fun `PodcastsDatabase MIGRATION_4_5 preserves v4 data and supports catalog, episode, SWR diff, backfill keyset, 10k cap, prune, and wipe`() =
+        runBlocking {
+            val dbFile = File(tempDir, "podcasts_v4.db")
+            // 1. Create authentic v4 SQLite schema and seed all 6 v4 tables
+            DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute(
+                        """
+                        CREATE TABLE `queued_episodes` (
+                            `uuid` TEXT NOT NULL,
+                            `queuePosition` INTEGER NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `podcastTitle` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `enclosureUrl` TEXT NOT NULL,
+                            `publishedIso` TEXT NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playedUpToMs` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `localModifiedAtMs` INTEGER NOT NULL,
+                            `downloadStatus` TEXT NOT NULL,
+                            `downloadProgressPct` INTEGER NOT NULL,
+                            `localAudioPath` TEXT,
+                            `artworkUrl` TEXT,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_queued_episodes_queuePosition` ON `queued_episodes` (`queuePosition`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_show_notes` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `html` TEXT NOT NULL,
+                            `fetchedAtMs` INTEGER NOT NULL,
+                            PRIMARY KEY(`episodeUuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE `sync_outbox` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `type` TEXT NOT NULL,
+                            `episodeUuid` TEXT NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `title` TEXT,
+                            `enclosureUrl` TEXT,
+                            `publishedIso` TEXT,
+                            `positionSec` INTEGER NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `clientModifiedMs` INTEGER NOT NULL,
+                            `payloadJson` TEXT
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_sync_outbox_episodeUuid` ON `sync_outbox` (`episodeUuid`)")
+                    st.execute("CREATE INDEX `index_sync_outbox_clientModifiedMs` ON `sync_outbox` (`clientModifiedMs`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_chapters` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `chapterIndex` INTEGER NOT NULL,
+                            `startTimeMs` INTEGER NOT NULL,
+                            `endTimeMs` INTEGER,
+                            `title` TEXT NOT NULL,
+                            `url` TEXT,
+                            `source` TEXT NOT NULL,
+                            PRIMARY KEY(`episodeUuid`, `chapterIndex`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE `feed_episodes` (
+                            `uuid` TEXT NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `podcastTitle` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `enclosureUrl` TEXT NOT NULL,
+                            `publishedIso` TEXT NOT NULL,
+                            `publishedEpochMs` INTEGER NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playedUpToMs` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `isArchived` INTEGER NOT NULL,
+                            `artworkUrl` TEXT,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_feed_episodes_publishedEpochMs_uuid` ON `feed_episodes` (`publishedEpochMs`, `uuid`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `subscribed_podcasts` (
+                            `uuid` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `author` TEXT NOT NULL,
+                            `thumbnailUrl` TEXT,
+                            `syncedAtMs` INTEGER NOT NULL,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `queued_episodes` VALUES (
+                            'ep-q1', 0, 'pod-1', 'Show 1', 'Ep Q1',
+                            'https://cdn/q1.mp3', '2026-12-01T10:00:00Z',
+                            1800, 120000, 2, 1000, 'DOWNLOADED', 100, '/tmp/q1.audio', NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `feed_episodes` VALUES (
+                            'ep-f1', 'pod-1', 'Show 1', 'Ep F1',
+                            'https://cdn/f1.mp3', '2026-12-02T10:00:00Z',
+                            1764669600000, 1500, 0, 1, 0, NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("INSERT INTO `subscribed_podcasts` VALUES ('pod-1', 'Show 1', 'Host 1', NULL, 2000)")
+                    st.execute("INSERT INTO `episode_show_notes` VALUES ('ep-q1', '<p>Notes</p>', 3000)")
+                    st.execute("INSERT INTO `episode_chapters` VALUES ('ep-q1', 0, 0, 60000, 'Intro', NULL, 'EMBEDDED_ID3')")
+                    st.execute(
+                        """
+                        INSERT INTO `sync_outbox` (`type`, `episodeUuid`, `podcastUuid`, `title`, `enclosureUrl`, `publishedIso`, `positionSec`, `durationSec`, `playingStatus`, `clientModifiedMs`, `payloadJson`)
+                        VALUES ('EPISODE_PROGRESS', 'ep-q1', 'pod-1', 'Ep Q1', 'https://cdn/q1.mp3', '2026-12-01T10:00:00Z', 120, 1800, 2, 4000, NULL)
+                        """.trimIndent(),
+                    )
+                    st.execute("PRAGMA user_version = 4")
+                }
+            }
+
+            // 2. Open PodcastsDatabase v5 STRICTLY with MIGRATION_4_5 (no destructive fallback!)
+            val executor = Executors.newSingleThreadExecutor()
+            val db = Room.databaseBuilder(
+                JdbcTestContext("com.epod.podcasts.test"),
+                PodcastsDatabase::class.java,
+                dbFile.absolutePath,
+            )
+                .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
+                .addMigrations(PodcastsDatabase.MIGRATION_4_5)
+                .setQueryExecutor(executor)
+                .setTransactionExecutor(executor)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                val store = RoomPodcastLocalStore(db)
+                // Existing v4 rows survive intact
+                assertEquals(listOf("ep-q1"), store.getQueue().map { it.uuid })
+                assertEquals(listOf("ep-f1"), store.getFeed().map { it.uuid })
+                assertEquals(listOf("pod-1"), store.getSubscribedPodcasts().map { it.uuid })
+                assertEquals("<p>Notes</p>", store.getShowNotes("ep-q1"))
+                assertEquals(1, store.getChapters("ep-q1").size)
+                assertEquals(1, store.getOutboxEntries().size)
+
+                // 3. replacePodcastCatalog + user-state preservation on neutral CDN re-replace
+                store.replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(
+                        podcastUuid = "pod-1",
+                        title = "Show 1",
+                        author = "Host 1",
+                        description = "Desc",
+                        catalogEtag = "\"etag-1\"",
+                        catalogLastModified = "Mon, 01 Dec 2026 00:00:00 GMT",
+                        catalogFetchedAtMs = 10_000L,
+                        userStateFetchedAtMs = 11_000L,
+                    ),
+                    episodes = listOf(
+                        PodcastEpisodeEntity(
+                            uuid = "ep-q1",
+                            podcastUuid = "pod-1",
+                            title = "Ep Q1",
+                            publishedEpochMs = 2000L,
+                            durationSec = 1800L,
+                            playedUpToMs = 450_000L,
+                            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                            isArchived = true,
+                            isStarred = true,
+                        ),
+                        PodcastEpisodeEntity(
+                            uuid = "ep-old",
+                            podcastUuid = "pod-1",
+                            title = "Ep Old",
+                            publishedEpochMs = 1000L,
+                            durationSec = 900L,
+                        ),
+                    ),
+                )
+                // Neutral CDN re-replace (0L userStateFetchedAtMs, default user fields, durationSec=0) preserves user state + positive duration + userStateFetchedAtMs
+                store.replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(
+                        podcastUuid = "pod-1",
+                        title = "Show 1 Updated",
+                        author = "Host 1",
+                        description = "New Desc",
+                        catalogEtag = "\"etag-2\"",
+                        catalogFetchedAtMs = 20_000L,
+                        userStateFetchedAtMs = 0L,
+                    ),
+                    episodes = listOf(
+                        PodcastEpisodeEntity(
+                            uuid = "ep-q1",
+                            podcastUuid = "pod-1",
+                            title = "Ep Q1 Renamed",
+                            publishedEpochMs = 2000L,
+                            durationSec = 0L,
+                        ),
+                        PodcastEpisodeEntity(
+                            uuid = "ep-old",
+                            podcastUuid = "pod-1",
+                            title = "Ep Old",
+                            publishedEpochMs = 1000L,
+                            durationSec = 900L,
+                        ),
+                    ),
+                )
+                val catAfterReplace = store.getPodcastCatalog("pod-1")!!
+                assertEquals("Show 1 Updated", catAfterReplace.title)
+                assertEquals(11_000L, catAfterReplace.userStateFetchedAtMs)
+                val epQ1After = store.getPodcastEpisodes("pod-1").first { it.uuid == "ep-q1" }
+                assertEquals("Ep Q1 Renamed", epQ1After.title)
+                assertEquals(1800L, epQ1After.durationSec)
+                assertEquals(450_000L, epQ1After.playedUpToMs)
+                assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, epQ1After.playingStatus)
+                assertTrue(epQ1After.isArchived)
+                assertTrue(epQ1After.isStarred)
+
+                // 4. applyUserPodcastEpisodeStates diffs and returns true only when changed
+                val changed1 = store.applyUserPodcastEpisodeStates(
+                    podcastUuid = "pod-1",
+                    statesByUuid = mapOf(
+                        "ep-old" to UserPodcastEpisodeDto(
+                            uuid = "ep-old",
+                            duration = 900.0,
+                            playedUpTo = 900.0,
+                            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                            isDeleted = false,
+                            starred = true,
+                        ),
+                    ),
+                    fetchedAtMs = 30_000L,
+                )
+                assertTrue(changed1)
+                assertEquals(30_000L, store.getPodcastCatalog("pod-1")!!.userStateFetchedAtMs)
+                val changed2 = store.applyUserPodcastEpisodeStates(
+                    podcastUuid = "pod-1",
+                    statesByUuid = mapOf(
+                        "ep-old" to UserPodcastEpisodeDto(
+                            uuid = "ep-old",
+                            duration = 900.0,
+                            playedUpTo = 900.0,
+                            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                            isDeleted = false,
+                            starred = true,
+                        ),
+                    ),
+                    fetchedAtMs = 35_000L,
+                )
+                assertFalse("Identical user state must return false", changed2)
+                assertEquals(35_000L, store.getPodcastCatalog("pod-1")!!.userStateFetchedAtMs)
+
+                // 5. upsertFeedReleasesIntoCachedCatalogs marks cached show dirty, inserts missing ep, syncs playback, skips uncached shows
+                val affected = store.upsertFeedReleasesIntoCachedCatalogs(
+                    listOf(
+                        FeedEpisodeEntity(
+                            uuid = "ep-new-from-feed",
+                            podcastUuid = "pod-1",
+                            title = "Brand New",
+                            publishedEpochMs = 5000L,
+                            durationSec = 600L,
+                        ),
+                        FeedEpisodeEntity(
+                            uuid = "ep-uncached-show",
+                            podcastUuid = "pod-never-cached",
+                            title = "Ignored",
+                            publishedEpochMs = 6000L,
+                        ),
+                    ),
+                )
+                assertEquals(setOf("pod-1"), affected)
+                val dirtyCat = store.getPodcastCatalog("pod-1")!!
+                assertTrue(dirtyCat.isDirty)
+                assertEquals(5000L, dirtyCat.latestEpisodeEpochMs)
+                assertNull(store.getPodcastCatalog("pod-never-cached"))
+                assertTrue(store.getPodcastEpisodes("pod-1").any { it.uuid == "ep-new-from-feed" })
+
+                // 6. touchPodcastCatalogChecked clears isDirty, updates timestamp, preserves existing non-null header when null passed
+                store.touchPodcastCatalogChecked(
+                    podcastUuid = "pod-1",
+                    fetchedAtMs = 40_000L,
+                    etag = null,
+                    lastModified = "Tue, 02 Dec 2026 00:00:00 GMT",
+                )
+                val touchedCat = store.getPodcastCatalog("pod-1")!!
+                assertFalse(touchedCat.isDirty)
+                assertEquals(40_000L, touchedCat.catalogFetchedAtMs)
+                assertEquals("\"etag-2\"", touchedCat.catalogEtag)
+                assertEquals("Tue, 02 Dec 2026 00:00:00 GMT", touchedCat.catalogLastModified)
+
+                // 7. recordPlaybackProgressTransaction updates podcast_episodes atomically too
+                store.recordPlaybackProgressTransaction(
+                    uuid = "ep-q1",
+                    positionMs = 700_000L,
+                    durationMs = 1_800_000L,
+                    modifiedAtMs = 45_000L,
+                )
+                assertEquals(700_000L, store.getPodcastEpisodes("pod-1").first { it.uuid == "ep-q1" }.playedUpToMs)
+
+                // 8. Keyset pagination getBackfillEpisodesPage with tie-breaking (publishedEpochMs DESC, uuid ASC)
+                store.replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(podcastUuid = "pod-2", title = "Show 2", catalogFetchedAtMs = 40_000L),
+                    episodes = listOf(
+                        PodcastEpisodeEntity(uuid = "ep-tie-a", podcastUuid = "pod-2", publishedEpochMs = 2000L),
+                        PodcastEpisodeEntity(uuid = "ep-tie-z", podcastUuid = "pod-2", publishedEpochMs = 2000L),
+                    ),
+                )
+                val page1 = store.getBackfillEpisodesPage(beforeEpochMs = null, beforeUuid = null, limit = 3)
+                assertEquals(listOf("ep-new-from-feed", "ep-q1", "ep-tie-a"), page1.map { it.uuid })
+                val page2 = store.getBackfillEpisodesPage(
+                    beforeEpochMs = page1.last().publishedEpochMs,
+                    beforeUuid = page1.last().uuid,
+                    limit = 3,
+                )
+                assertEquals(listOf("ep-tie-z", "ep-old"), page2.map { it.uuid })
+
+                // 9. Hard 10,000-episode sanity ceiling per show (keeps newest 10,000)
+                val hugeEpisodes = (1..10_050).map { i ->
+                    PodcastEpisodeEntity(
+                        uuid = "ep-huge-%05d".format(i),
+                        podcastUuid = "pod-huge",
+                        title = "Huge $i",
+                        publishedEpochMs = i.toLong() * 1_000L,
+                    )
+                }
+                store.replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(podcastUuid = "pod-huge", title = "Huge Show", catalogFetchedAtMs = 50_000L),
+                    episodes = hugeEpisodes,
+                )
+                val persistedHuge = store.getPodcastEpisodes("pod-huge")
+                assertEquals(MAX_PERSISTED_EPISODES_PER_SHOW, persistedHuge.size)
+                assertEquals("ep-huge-10050", persistedHuge.first().uuid)
+                assertEquals("ep-huge-00051", persistedHuge.last().uuid)
+
+                // 10. Artwork cache meta CRUD + pruneOrphanedPodcastCatalogs + clearAllUserData
+                store.upsertArtworkCacheMeta(ArtworkCacheMetaEntity("pod-1", etag = "\"a1\"", checkedAtMs = 50_000L))
+                store.upsertArtworkCacheMeta(ArtworkCacheMetaEntity("pod-2", etag = "\"a2\"", checkedAtMs = 50_000L))
+                assertNotNull(store.getArtworkCacheMeta("pod-1"))
+
+                store.pruneOrphanedPodcastCatalogs(setOf("pod-1"))
+                assertNotNull(store.getPodcastCatalog("pod-1"))
+                assertNull(store.getPodcastCatalog("pod-2"))
+                assertNull(store.getPodcastCatalog("pod-huge"))
+                assertTrue(store.getPodcastEpisodes("pod-2").isEmpty())
+                assertTrue(store.getPodcastEpisodes("pod-huge").isEmpty())
+                assertNotNull(store.getArtworkCacheMeta("pod-1"))
+                assertNull(store.getArtworkCacheMeta("pod-2"))
+
+                store.clearAllUserData()
+                assertTrue(store.getAllPodcastCatalogs().isEmpty())
+                assertTrue(store.getPodcastEpisodes("pod-1").isEmpty())
+                assertNull(store.getArtworkCacheMeta("pod-1"))
             } finally {
                 db.close()
                 executor.shutdownNow()

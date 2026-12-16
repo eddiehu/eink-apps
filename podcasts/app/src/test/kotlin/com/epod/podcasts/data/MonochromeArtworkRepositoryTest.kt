@@ -1,6 +1,9 @@
 package com.epod.podcasts.data
 
 import android.graphics.Bitmap
+import com.epod.eink.system.NetworkState
+import com.epod.eink.testutil.FakeNetworkMonitor
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.allocateTestBitmap
 import java.io.File
@@ -667,20 +670,53 @@ class MonochromeArtworkRepositoryTest {
         }
 
     @Test
-    fun `resolveMemoryBitmapCacheBytes preserves 4 MiB on Kompakt and scales hi-DPI budget safely by heap size`() {
+    fun `resolveMemoryBitmapCacheBytes preserves 4 MiB on Kompakt and scales hi-DPI budget by heap and device RAM tier`() {
         val mib = 1024L * 1024L
+        val gib = 1024L * 1024L * 1024L
+        // Kompakt (<= 480px) always 4 MiB regardless of RAM/heap
         assertEquals(
             4 * 1024 * 1024,
             MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
                 minDisplayDimPx = 480,
                 maxHeapBytes = 512L * mib,
+                totalDeviceRamBytes = 8L * gib,
             ),
         )
+        // isLowRamDevice always pins to 16 MiB
+        assertEquals(
+            16 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 512L * mib,
+                totalDeviceRamBytes = 3L * gib,
+                isLowRamDevice = true,
+            ),
+        )
+        // < 4 GiB device RAM caps hi-DPI LRU at 32 MiB
+        assertEquals(
+            32 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 512L * mib,
+                totalDeviceRamBytes = 3L * gib,
+            ),
+        )
+        // 4..6 GiB device RAM caps hi-DPI LRU at 64 MiB
+        assertEquals(
+            64 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 512L * mib,
+                totalDeviceRamBytes = 4L * gib,
+            ),
+        )
+        // >= 6 GiB (or unknown 0L) caps hi-DPI LRU at 128 MiB while scaling by heap/3
         assertEquals(
             ((128L * mib) / 3L).toInt(),
             MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
                 minDisplayDimPx = 1080,
                 maxHeapBytes = 128L * mib,
+                totalDeviceRamBytes = 8L * gib,
             ),
         )
         assertEquals(
@@ -695,6 +731,7 @@ class MonochromeArtworkRepositoryTest {
             MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
                 minDisplayDimPx = 1080,
                 maxHeapBytes = 512L * mib,
+                totalDeviceRamBytes = 6L * gib,
             ),
         )
         assertEquals(
@@ -705,6 +742,100 @@ class MonochromeArtworkRepositoryTest {
             ),
         )
     }
+
+    @Test
+    fun `revalidateArtworkIfStale honors 7d TTL, handles 304 vs 200 replacement with artworkVersionFlow bump, force bypass, and clearCache wipe`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 10_000_000L
+            val metaMap = LinkedHashMap<String, ArtworkCacheMetaEntity>()
+            val metadataStore = object : ArtworkCacheMetadataStore {
+                override suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity? = metaMap[podcastUuid]
+                override suspend fun upsert(meta: ArtworkCacheMetaEntity) {
+                    metaMap[meta.podcastUuid] = meta
+                }
+                override suspend fun clear() {
+                    metaMap.clear()
+                }
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bmpV1 = allocateTestBitmap()
+            val bmpV2 = allocateTestBitmap()
+            var nextConditionalResult: ConditionalFetchResult<ByteArray> = ConditionalFetchResult.Modified(
+                value = byteArrayOf(1, 1, 1),
+                etag = "\"art-v1\"",
+                lastModified = "Mon, 01 Dec 2026 00:00:00 GMT",
+            )
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytesConditional = { _, _, _ -> nextConditionalResult }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+                imageTranscoder = { raw -> raw + byteArrayOf(10) },
+                thumbnailImageTranscoder = { raw -> raw + byteArrayOf(20) },
+                bitmapDecoder = { bytes -> if (bytes.firstOrNull() == 2.toByte()) bmpV2 else bmpV1 },
+                thumbnailBitmapDecoder = { bytes -> if (bytes.firstOrNull() == 2.toByte()) bmpV2 else bmpV1 },
+                metadataStore = metadataStore,
+                networkMonitor = network,
+            )
+
+            // 1. Revalidating uncached show returns false with 0 network calls
+            assertFalse(repo.revalidateArtworkIfStale("pod-1"))
+            assertEquals(0, api.rawBytesCallCount)
+
+            // 2. Initial full + thumb fetch stores ETag/Last-Modified/checkedAtMs
+            assertSame(bmpV1, repo.getArtworkBitmap("pod-1"))
+            assertSame(bmpV1, repo.getThumbnailBitmap("pod-1"))
+            assertEquals("\"art-v1\"", metaMap["pod-1"]?.etag)
+            assertEquals(nowMs, metaMap["pod-1"]?.checkedAtMs)
+            val callsAfterInitial = api.rawBytesCallCount
+
+            // 3. Within 7d TTL, revalidateArtworkIfStale(force=false) makes 0 network calls
+            nowMs += MonochromeArtworkRepository.ARTWORK_REVALIDATE_TTL_MS - 1_000L
+            assertFalse(repo.revalidateArtworkIfStale("pod-1", force = false))
+            assertEquals(callsAfterInitial, api.rawBytesCallCount)
+
+            // 4. After 7d TTL: 304 NotModified updates checkedAtMs without modifying files or bumping artworkVersionFlow
+            nowMs += 2_000L
+            nextConditionalResult = ConditionalFetchResult.NotModified(
+                etag = "\"art-v1\"",
+                lastModified = "Tue, 08 Dec 2026 00:00:00 GMT",
+            )
+            assertFalse(repo.revalidateArtworkIfStale("pod-1", force = false))
+            assertEquals(callsAfterInitial + 1, api.rawBytesCallCount)
+            assertEquals("\"art-v1\"", api.conditionalRawBytesCalls.last().second)
+            assertEquals(nowMs, metaMap["pod-1"]?.checkedAtMs)
+            assertEquals("Tue, 08 Dec 2026 00:00:00 GMT", metaMap["pod-1"]?.lastModified)
+            assertEquals(0L, repo.artworkVersionFlow.value)
+
+            // 5. force=true bypasses 7d TTL; 200 Modified replaces BOTH full & thumb files, evicts RAM, and bumps artworkVersionFlow
+            nextConditionalResult = ConditionalFetchResult.Modified(
+                value = byteArrayOf(2, 2, 2),
+                etag = "\"art-v2\"",
+                lastModified = "Wed, 09 Dec 2026 00:00:00 GMT",
+            )
+            assertTrue(repo.revalidateArtworkIfStale("pod-1", force = true))
+            assertEquals(1L, repo.artworkVersionFlow.value)
+            assertEquals("\"art-v2\"", metaMap["pod-1"]?.etag)
+            assertArrayEquals(byteArrayOf(2, 2, 2, 10), repo.cachedFileFor("pod-1", isPreview = false).readBytes())
+            assertArrayEquals(byteArrayOf(2, 2, 2, 20), repo.cachedFileFor("pod-1", isPreview = true).readBytes())
+            assertNull("Stale full bitmap must be evicted from RAM", repo.peekCachedBitmapOrNull("pod-1"))
+            assertNull("Stale thumb bitmap must be evicted from RAM", repo.peekCachedThumbnailOrNull("pod-1"))
+            assertSame(bmpV2, repo.getArtworkBitmap("pod-1"))
+
+            // 6. Offline skips revalidation cleanly
+            network.setState(isConnected = false)
+            val callsBeforeOffline = api.rawBytesCallCount
+            assertFalse(repo.revalidateArtworkIfStale("pod-1", force = true))
+            assertEquals(callsBeforeOffline, api.rawBytesCallCount)
+
+            // 7. clearCache clears metadataStore as well
+            repo.clearCache()
+            assertTrue(metaMap.isEmpty())
+        }
 
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }

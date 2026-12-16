@@ -113,6 +113,55 @@ data class SubscribedPodcastEntity(
     val syncedAtMs: Long = 0L,
 )
 
+const val MAX_PERSISTED_EPISODES_PER_SHOW = 10_000
+
+@Entity(tableName = "podcast_catalogs")
+data class PodcastCatalogEntity(
+    @PrimaryKey val podcastUuid: String,
+    val title: String = "",
+    val author: String = "",
+    val description: String = "",
+    val artworkUrl: String? = null,
+    val latestEpisodeEpochMs: Long = 0L,
+    val catalogEtag: String? = null,
+    val catalogLastModified: String? = null,
+    val catalogFetchedAtMs: Long = 0L,
+    val userStateFetchedAtMs: Long = 0L,
+    val isDirty: Boolean = false,
+)
+
+@Entity(
+    tableName = "podcast_episodes",
+    indices = [
+        Index(value = ["podcastUuid", "publishedEpochMs", "uuid"]),
+        Index(value = ["publishedEpochMs", "uuid"]),
+    ],
+)
+data class PodcastEpisodeEntity(
+    @PrimaryKey val uuid: String,
+    val podcastUuid: String,
+    val title: String = "",
+    val enclosureUrl: String = "",
+    val publishedIso: String = "",
+    val publishedEpochMs: Long = 0L,
+    val durationSec: Long = 0L,
+    val playedUpToMs: Long = 0L,
+    val playingStatus: Int = EpisodePlayingStatus.NOT_PLAYED.code,
+    val isArchived: Boolean = false,
+    val isStarred: Boolean = false,
+)
+
+internal val PODCAST_EPISODE_REVERSE_CHRONO_COMPARATOR: Comparator<PodcastEpisodeEntity> =
+    compareByDescending<PodcastEpisodeEntity> { it.publishedEpochMs }.thenBy { it.uuid }
+
+@Entity(tableName = "artwork_cache_meta")
+data class ArtworkCacheMetaEntity(
+    @PrimaryKey val podcastUuid: String,
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val checkedAtMs: Long = 0L,
+)
+
 @Entity(tableName = "episode_show_notes")
 data class EpisodeShowNotesEntity(
     @PrimaryKey val episodeUuid: String,
