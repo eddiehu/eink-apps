@@ -3415,7 +3415,13 @@ class SyncCoordinatorTest {
                 api.podcastMetadataByUuid["pod-sub"] = PodcastCacheInfoDto(
                     uuid = "pod-sub",
                     title = "Subscribed Show",
-                    episodes = listOf(PodcastCacheEpisodeDto("ep-sub-1", title = "Ep 1")),
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-sub-1",
+                            title = "Ep 1",
+                            published = "2026-12-04T10:00:00Z",
+                        ),
+                    ),
                 )
                 api.showNotesResponse = ShowNotesResponse(
                     podcast = ShowNotesPodcastDto(
@@ -3426,10 +3432,11 @@ class SyncCoordinatorTest {
                 coordinator.fetchPodcastDetail("pod-sub")
                 chapterExtractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sub-1", "pod-sub"))
                 assertEquals(1, chapterExtractor.cachedShowNotesPodcastCount())
-                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty() || true)
+                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().containsKey("pod-sub"))
 
                 coordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
                 assertEquals(0, chapterExtractor.cachedShowNotesPodcastCount())
+                assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty())
                 val callsAfterTrim = api.metadataCalls.size
                 coordinator.fetchPodcastDetail("pod-sub")
                 assertEquals("Podcast detail LRU must be cleared by trimMemory", callsAfterTrim + 1, api.metadataCalls.size)
@@ -3445,5 +3452,311 @@ class SyncCoordinatorTest {
             } finally {
                 artDir.deleteRecursively()
             }
+        }
+
+    @Test
+    fun `401 during subscribed podcast title resolution aborts feed write and sync tail without resurrecting signed-out data`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchNewReleases = {
+                    listOf(
+                        NewReleaseEpisodeDto(
+                            uuid = "ep-nr-1",
+                            podcastUuid = "pod-missing-title",
+                            podcastTitle = "",
+                            title = "New Release",
+                            url = "https://cdn.example.com/nr1.mp3",
+                            published = "2026-12-05T10:00:00Z",
+                            duration = 1200.0,
+                        ),
+                    )
+                }
+                onFetchSubscribedPodcasts = {
+                    authStore.clear()
+                    throw PocketCastsApiException(401, "Session expired")
+                }
+            }
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+
+            coordinator.syncNow(silent = false, includeFeed = true, forceFeed = true)
+            drainTasks()
+
+            assertFalse(authStore.isLoggedIn)
+            assertTrue("feed_episodes must stay empty after 401 auth loss", localStore.getFeed().isEmpty())
+            assertNull("lastSyncEpochMs must remain null after 401 auth loss", prefs.lastSyncEpochMsFlow.value)
+            assertFalse(
+                "syncStatusFlow must not report Synced after 401 auth loss",
+                coordinator.syncStatusFlow.value is SyncStatus.Synced,
+            )
+        }
+
+    @Test
+    fun `catalog-only markCandidatePlayed and markCandidateUnplayed patch podcastDetailLru past 2m grace and feed overlays apply`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 1_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                podcastMetadataByUuid["pod-cat"] = PodcastCacheInfoDto(
+                    uuid = "pod-cat",
+                    title = "Catalog Show",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-cat-only",
+                            title = "Catalog Episode",
+                            url = "https://cdn.example.com/cat.mp3",
+                            published = "2026-12-04T10:00:00Z",
+                            duration = 1800.0,
+                        ),
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-feed-ov",
+                            title = "Feed Overlaid Episode",
+                            url = "https://cdn.example.com/feed.mp3",
+                            published = "2026-12-03T10:00:00Z",
+                            duration = 1200.0,
+                        ),
+                    ),
+                )
+                userEpisodesResponseByPodcast["pod-cat"] = PodcastEpisodesResponse(
+                    episodes = listOf(
+                        UserPodcastEpisodeDto(
+                            uuid = "ep-cat-only",
+                            duration = 1800.0,
+                            playedUpTo = 0.0,
+                            playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                        ),
+                    ),
+                )
+            }
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = FakeEpisodeDownloadController(),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            val initial = coordinator.fetchPodcastDetail("pod-cat")!!
+            val catEp = initial.episodes.first { it.uuid == "ep-cat-only" }
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, catEp.playingStatus)
+            val versionBefore = coordinator.detailMutationVersionFlow.value
+
+            // 1. Mark catalog-only episode played -> patches LRU & bumps detailMutationVersionFlow
+            assertTrue(coordinator.markCandidatePlayed(catEp.toQueueCandidate()))
+            assertTrue(coordinator.detailMutationVersionFlow.value > versionBefore)
+            // Flush outbox and advance clock > 2m grace window
+            coordinator.flushProgressOutbox()
+            drainTasks()
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+            nowMs += 3 * 60_000L
+
+            val afterGracePlayed = coordinator.reapplyCachedPodcastDetailOverlays("pod-cat")!!
+            val playedEp = afterGracePlayed.episodes.first { it.uuid == "ep-cat-only" }
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, playedEp.playingStatus)
+            assertEquals(1_800_000L, playedEp.playedUpToMs)
+
+            // 2. Mark catalog-only episode unplayed -> patches LRU & persists past 2m grace
+            val versionBeforeUnplayed = coordinator.detailMutationVersionFlow.value
+            assertTrue(coordinator.markCandidateUnplayed(playedEp.toQueueCandidate()))
+            assertTrue(coordinator.detailMutationVersionFlow.value > versionBeforeUnplayed)
+            coordinator.flushProgressOutbox()
+            drainTasks()
+            nowMs += 3 * 60_000L
+
+            val afterGraceUnplayed = coordinator.reapplyCachedPodcastDetailOverlays("pod-cat")!!
+            val unplayedEp = afterGraceUnplayed.episodes.first { it.uuid == "ep-cat-only" }
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, unplayedEp.playingStatus)
+            assertEquals(0L, unplayedEp.playedUpToMs)
+
+            // 3. Live feed_episodes state overlays non-queued snapshot outside grace
+            localStore.replaceFeed(
+                listOf(
+                    makeFeedEpisode(
+                        uuid = "ep-feed-ov",
+                        podcastUuid = "pod-cat",
+                        durationSec = 1200L,
+                        playedUpToMs = 450_000L,
+                        playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+                    ),
+                ),
+            )
+            val withFeedOverlay = coordinator.reapplyCachedPodcastDetailOverlays("pod-cat")!!
+            val feedEp = withFeedOverlay.episodes.first { it.uuid == "ep-feed-ov" }
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, feedEp.playingStatus)
+            assertEquals(450_000L, feedEp.playedUpToMs)
+        }
+
+    @Test
+    fun `fetchPodcastDetail does not poison LRU when user episodes endpoint fails`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "u-1"))
+        val localStore = InMemoryPodcastLocalStore()
+        var failUserResp = true
+        val api = FakePocketCastsApi(authStore).apply {
+            podcastMetadataByUuid["pod-partial"] = PodcastCacheInfoDto(
+                uuid = "pod-partial",
+                title = "Partial Show",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-p1",
+                        title = "Ep 1",
+                        published = "2026-12-04T10:00:00Z",
+                        duration = 900.0,
+                    ),
+                ),
+            )
+            onFetchUserPodcastEpisodesResponse = {
+                if (failUserResp) {
+                    throw java.io.IOException("Transient 503")
+                } else {
+                    PodcastEpisodesResponse(
+                        episodes = listOf(
+                            UserPodcastEpisodeDto(
+                                uuid = "ep-p1",
+                                duration = 900.0,
+                                playedUpTo = 900.0,
+                                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                                isDeleted = true,
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        val coordinator = SyncCoordinator(
+            api = api,
+            authStore = authStore,
+            localStore = localStore,
+            appPreferences = InMemoryAppPreferences(),
+            downloadController = FakeEpisodeDownloadController(),
+            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+
+        // Call 1: user endpoint fails -> still returns degraded display, does NOT cache in LRU
+        val first = coordinator.fetchPodcastDetail("pod-partial")!!
+        assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, first.episodes.single().playingStatus)
+        assertFalse(first.episodes.single().isArchived)
+        assertNull("LRU must not be poisoned when userResp == null", coordinator.reapplyCachedPodcastDetailOverlays("pod-partial"))
+
+        // Call 2: user endpoint succeeds -> re-fetches and reflects played + archived state, and caches in LRU
+        failUserResp = false
+        val second = coordinator.fetchPodcastDetail("pod-partial")!!
+        assertEquals(2, api.metadataCalls.size)
+        assertEquals(2, api.userEpisodesCalls.size)
+        assertEquals(EpisodePlayingStatus.COMPLETED.code, second.episodes.single().playingStatus)
+        assertTrue(second.episodes.single().isArchived)
+        assertEquals(
+            EpisodePlayingStatus.COMPLETED.code,
+            coordinator.reapplyCachedPodcastDetailOverlays("pod-partial")!!.episodes.single().playingStatus,
+        )
+    }
+
+    @Test
+    fun `sessionEpoch races on refreshSubscribedPodcasts and fetchPodcastDetail plus orphan subscribed_podcasts wipe on signIn`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(AuthSession("tok-a", "ref-a", "a@epod.dev", "user-a"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val subEntered = CompletableDeferred<Unit>()
+            val subRelease = CompletableDeferred<List<UserPodcastDto>>()
+            val detailEntered = CompletableDeferred<Unit>()
+            val detailRelease = CompletableDeferred<PodcastCacheInfoDto?>()
+
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchSubscribedPodcasts = {
+                    subEntered.complete(Unit)
+                    subRelease.await()
+                }
+                onFetchPodcastMetadata = { _, _ ->
+                    detailEntered.complete(Unit)
+                    detailRelease.await()
+                }
+            }
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = FakeEpisodeDownloadController(),
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+            )
+
+            // 1. Mid-flight signOut during fetchPodcastDetail must return null and leave LRU empty
+            val detailJob = launch(dispatcher) {
+                val res = coordinator.fetchPodcastDetail("pod-race")
+                assertNull("Mid-flight signOut must abort fetchPodcastDetail", res)
+            }
+            detailEntered.await()
+            coordinator.signOut()
+            detailRelease.complete(
+                PodcastCacheInfoDto(
+                    uuid = "pod-race",
+                    title = "User A Show",
+                    episodes = listOf(PodcastCacheEpisodeDto("ep-a", title = "Ep A", published = "2026-12-04T10:00:00Z")),
+                ),
+            )
+            detailJob.join()
+            assertTrue(coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty())
+
+            // 2. Orphan subscribed_podcasts row while logged out must be wiped on signIn via hasPersistedUserDataLocked()
+            localStore.replaceSubscribedPodcasts(
+                listOf(SubscribedPodcastEntity("pod-orphan", "Orphan Show", "Ghost", syncedAtMs = 100L)),
+            )
+            assertEquals(1, localStore.getSubscribedPodcasts().size)
+            api.loginHandler = { _, _ ->
+                AuthSession("tok-b", "ref-b", "b@epod.dev", "user-b").also { authStore.saveSession(it) }
+            }
+            api.onFetchSubscribedPodcasts = { emptyList() }
+            val loginRes = coordinator.signIn("b@epod.dev", "secret")
+            assertTrue(loginRes.isSuccess)
+            drainTasks()
+            assertTrue("Orphan subscribed_podcasts must be wiped on signIn", localStore.getSubscribedPodcasts().isEmpty())
+
+            // 3. Mid-flight account switch during refreshSubscribedPodcasts must abort write
+            val subGateEntered = CompletableDeferred<Unit>()
+            val subGateRelease = CompletableDeferred<List<UserPodcastDto>>()
+            api.onFetchSubscribedPodcasts = {
+                subGateEntered.complete(Unit)
+                subGateRelease.await()
+            }
+            val subJob = launch(dispatcher) {
+                coordinator.refreshSubscribedPodcasts(force = true)
+            }
+            subGateEntered.await()
+            // Invalidate session while refreshSubscribedPodcasts holds syncMutex (authStore cleared -> session check fails under localMutationMutex)
+            authStore.clear()
+            subGateRelease.complete(listOf(UserPodcastDto(uuid = "pod-stale", title = "Stale Show")))
+            subJob.join()
+            drainTasks()
+            assertTrue("Mid-flight session loss must block subscribed_podcasts commit", localStore.getSubscribedPodcasts().isEmpty())
         }
 }

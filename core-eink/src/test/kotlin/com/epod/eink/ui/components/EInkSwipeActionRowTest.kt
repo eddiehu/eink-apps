@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
@@ -477,10 +478,31 @@ class EInkSwipeActionRowTest {
         assertEquals(0, removeCount)
         assertEquals(0, clickCount)
 
-        // 4. Subsequent normal tap still fires onClick cleanly
+        // 4. Subsequent normal tap AND semantic OnClick (TalkBack/keyboard) still fire onClick cleanly
+        composeRule.onNodeWithContentDescription("Swipeable Episode")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("Semantic OnClick after long-press must fire onClick", 1, clickCount)
+        assertEquals(2, longClickCount)
+
+        // 5. Swipe followed immediately by semantic OnClick (no pointer-down) must also fire onClick
+        composeRule.onNodeWithTag("arb-swipe-row").performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(180f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, nextCount)
+        assertEquals(1, clickCount)
+
+        composeRule.onNodeWithContentDescription("Swipeable Episode")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("Semantic OnClick after swipe must fire onClick", 2, clickCount)
+
         composeRule.onNodeWithText("Arbitrated Episode").performClick()
         composeRule.waitForIdle()
-        assertEquals(1, clickCount)
+        assertEquals(3, clickCount)
         assertEquals(2, longClickCount)
     }
 

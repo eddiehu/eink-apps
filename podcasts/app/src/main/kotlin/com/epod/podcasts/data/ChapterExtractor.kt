@@ -13,6 +13,8 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class EpisodeNotesTarget(
@@ -40,14 +42,49 @@ class ChapterExtractor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxShowNotesLruEntries: Int = MAX_SHOW_NOTES_LRU_ENTRIES,
     private val maxShowNotesLruBytes: Int = MAX_SHOW_NOTES_LRU_BYTES,
+    private val isLoggedInProvider: () -> Boolean = { true },
+    persistenceMutex: Mutex? = null,
 ) {
     private data class CachedPodcastShowNotes(
         val episodesByUuid: Map<String, ShowNotesEpisodeDto>,
         val approxBytes: Int,
     )
 
+    @Volatile
+    private var activePersistenceMutex: Mutex? = persistenceMutex
+
     private val showNotesCacheLock = Any()
     private val cacheGeneration = AtomicLong(0L)
+
+    internal fun bindPersistenceMutexIfUnset(mutex: Mutex) {
+        if (activePersistenceMutex == null) {
+            activePersistenceMutex = mutex
+        }
+    }
+
+    private suspend inline fun persistIfCurrent(
+        expectedGen: Long,
+        crossinline block: suspend () -> Unit,
+    ): Boolean {
+        val mutex = activePersistenceMutex
+        return if (mutex != null) {
+            mutex.withLock {
+                if (isLoggedInProvider() && cacheGeneration.get() == expectedGen) {
+                    block()
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            if (isLoggedInProvider() && cacheGeneration.get() == expectedGen) {
+                block()
+                true
+            } else {
+                false
+            }
+        }
+    }
     private val showNotesCache = BoundedMemoryCache<String, CachedPodcastShowNotes>(
         maxBytes = maxShowNotesLruBytes.coerceAtLeast(1),
     ) { entry ->
@@ -121,7 +158,7 @@ class ChapterExtractor(
     ) {
         if (cached.approxBytes > maxShowNotesLruBytes) return
         synchronized(showNotesCacheLock) {
-            if (cacheGeneration.get() != expectedGen) return
+            if (!isLoggedInProvider() || cacheGeneration.get() != expectedGen) return
             showNotesCache.put(podcastUuid, cached)
             showNotesLruOrder[podcastUuid] = Unit
             val maxEntries = maxShowNotesLruEntries.coerceAtLeast(1)
@@ -152,6 +189,14 @@ class ChapterExtractor(
         target: EpisodeNotesTarget,
         forceRefreshRemote: Boolean = false,
     ): EpisodeNotesAndChapters = withContext(ioDispatcher) {
+        if (!isLoggedInProvider()) {
+            return@withContext EpisodeNotesAndChapters(
+                episodeUuid = target.episodeUuid,
+                showNotes = ParsedShowNotes("", emptyList()),
+                chapters = emptyList(),
+                hasTransientFailure = false,
+            )
+        }
         val expectedGen = cacheGeneration.get()
         var cachedChapters = localStore.getChapters(target.episodeUuid)
         var cachedHtml = localStore.getShowNotes(target.episodeUuid)
@@ -200,13 +245,13 @@ class ChapterExtractor(
                     }
                     if (!dto.chapters.isNullOrEmpty()) {
                         val siblingChapters = mapPodcastIndexChapters(siblingUuid, dto.chapters)
-                        if (siblingChapters.isNotEmpty() && cacheGeneration.get() == expectedGen) {
+                        if (siblingChapters.isNotEmpty() && isLoggedInProvider() && cacheGeneration.get() == expectedGen) {
                             val existingSibling = localStore.getChapters(siblingUuid)
                             val resolvedSibling = reconcileChaptersPreferringCleanTitles(
                                 primary = siblingChapters,
                                 fallback = existingSibling,
                             )
-                            if (cacheGeneration.get() == expectedGen) {
+                            persistIfCurrent(expectedGen) {
                                 localStore.replaceChapters(siblingUuid, resolvedSibling)
                             }
                         }
@@ -267,7 +312,7 @@ class ChapterExtractor(
                                 }
                             }
                         }
-                        if (cacheGeneration.get() == expectedGen) {
+                        persistIfCurrent(expectedGen) {
                             localStore.replaceChapters(target.episodeUuid, resolvedTier1)
                         }
                         cachedChapters = resolvedTier1
@@ -279,13 +324,24 @@ class ChapterExtractor(
                 } else if (chaptersFetchFailed) {
                     hasTransientFailure = true
                 }
-                if (notesBatch.isNotEmpty() && cacheGeneration.get() == expectedGen) {
-                    localStore.saveShowNotes(notesBatch)
+                if (notesBatch.isNotEmpty()) {
+                    persistIfCurrent(expectedGen) {
+                        localStore.saveShowNotes(notesBatch)
+                    }
                 }
                 cachedHtml = targetNotesHtml
             } else {
                 hasTransientFailure = true
             }
+        }
+
+        if (!isLoggedInProvider() || cacheGeneration.get() != expectedGen) {
+            return@withContext EpisodeNotesAndChapters(
+                episodeUuid = target.episodeUuid,
+                showNotes = ParsedShowNotes("", emptyList()),
+                chapters = emptyList(),
+                hasTransientFailure = false,
+            )
         }
 
         // Tier 2 fallback or repair: parse embedded ID3v2 CHAP / MP4 chpl directly from local .audio file
@@ -299,6 +355,15 @@ class ChapterExtractor(
                     cachedChapters = embedded
                 }
             }
+        }
+
+        if (!isLoggedInProvider() || cacheGeneration.get() != expectedGen) {
+            return@withContext EpisodeNotesAndChapters(
+                episodeUuid = target.episodeUuid,
+                showNotes = ParsedShowNotes("", emptyList()),
+                chapters = emptyList(),
+                hasTransientFailure = false,
+            )
         }
 
         EpisodeNotesAndChapters(
@@ -328,6 +393,9 @@ class ChapterExtractor(
         audioFile: File,
         expectedGen: Long,
     ): List<ChapterEntity> = withContext(ioDispatcher) {
+        if (!isLoggedInProvider() || cacheGeneration.get() != expectedGen) {
+            return@withContext emptyList()
+        }
         val existing = localStore.getChapters(episodeUuid)
         val hasJson = existing.any { it.source == ChapterSource.PODCAST_INDEX_JSON }
         val hasCorrupted = existing.any { ChapterTextDecoding.hasCorruptedChapterText(it.title) }
@@ -346,8 +414,11 @@ class ChapterExtractor(
         } else {
             parsed
         }
-        if (resolved != existing && cacheGeneration.get() == expectedGen) {
-            localStore.replaceChapters(episodeUuid, resolved)
+        if (resolved != existing) {
+            val persisted = persistIfCurrent(expectedGen) {
+                localStore.replaceChapters(episodeUuid, resolved)
+            }
+            if (!persisted) return@withContext emptyList()
         }
         resolved
     }

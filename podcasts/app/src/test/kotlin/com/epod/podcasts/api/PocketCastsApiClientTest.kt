@@ -9,9 +9,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.Dns
@@ -1118,5 +1120,60 @@ class PocketCastsApiClientTest {
             assertTrue(emptyRes is UpNextSyncResult.Success)
             assertEquals(emptyList<UpNextEpisodeDto>(), (emptyRes as UpNextSyncResult.Success).response.episodes)
             server.takeRequest()
+        }
+
+    @Test
+    fun `fetchRawBytes cancels in-flight OkHttp call and propagates CancellationException on coroutine cancel`() =
+        runBlocking {
+            val authStore = InMemoryAuthStore()
+            val requestStarted = CountDownLatch(1)
+            val releaseServer = CountDownLatch(1)
+            val callCancelled = CountDownLatch(1)
+            val slowServer = MockWebServer()
+            slowServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requestStarted.countDown()
+                    releaseServer.await(5, TimeUnit.SECONDS)
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setBody("0123456789")
+                }
+            }
+            slowServer.start()
+            val observingClient = baseHttpClient.newBuilder()
+                .eventListener(
+                    object : okhttp3.EventListener() {
+                        override fun canceled(call: okhttp3.Call) {
+                            callCancelled.countDown()
+                        }
+                    },
+                )
+                .build()
+            try {
+                val baseUrl = slowServer.url("/").toString().trimEnd('/')
+                val client = PocketCastsApiClient(
+                    authStore = authStore,
+                    baseHttpClient = observingClient,
+                    apiBaseUrl = baseUrl,
+                    cacheBaseUrl = baseUrl,
+                    staticBaseUrl = baseUrl,
+                )
+                var caughtCancellation = false
+                val job = launch(Dispatchers.Default) {
+                    try {
+                        client.fetchRawBytes(slowServer.url("/slow-art.webp").toString())
+                    } catch (_: CancellationException) {
+                        caughtCancellation = true
+                    }
+                }
+                assertTrue("Server should receive request", requestStarted.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                job.join()
+                assertTrue("Expected OkHttp call.cancel() on coroutine cancellation", callCancelled.await(5, TimeUnit.SECONDS))
+                assertTrue("Expected CancellationException propagation", caughtCancellation)
+            } finally {
+                releaseServer.countDown()
+                slowServer.shutdown()
+            }
         }
 }

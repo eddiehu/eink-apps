@@ -242,7 +242,20 @@ interface SubscribedPodcastDao {
             .distinctBy { it.uuid }
             .sortedWith(compareBy<SubscribedPodcastEntity>({ it.title.lowercase() }, { it.uuid }))
         val existing = getAll()
-        if (existing == normalized) return
+        if (existing.size == normalized.size) {
+            val existingByUuid = HashMap<String, SubscribedPodcastEntity>((existing.size * 2).coerceAtLeast(8))
+            for (item in existing) {
+                existingByUuid[item.uuid] = item
+            }
+            val unchanged = normalized.all { next ->
+                val prev = existingByUuid[next.uuid]
+                prev != null &&
+                    prev.title == next.title &&
+                    prev.author == next.author &&
+                    prev.thumbnailUrl == next.thumbnailUrl
+            }
+            if (unchanged) return
+        }
         if (normalized.isEmpty()) {
             clearAll()
         } else {

@@ -38,6 +38,7 @@ class MonochromeArtworkCache(
     private val keyLocksGuard = Any()
     private val keyLocks = HashMap<String, KeyLockEntry>()
     private val maintenanceMutex = Mutex()
+    private val ramCacheLock = Any()
     private val artworkGeneration = AtomicLong(0L)
     val memoryBitmapCache = BoundedMemoryCache<String, Bitmap>(maxBytes = maxMemoryBitmapBytes) { bmp ->
         runCatching { bmp.allocationByteCount }.getOrDefault(0).coerceAtLeast(1)
@@ -121,6 +122,16 @@ class MonochromeArtworkCache(
         return memoryBitmapCache.get(memoryKey(cacheKey, isPreview = isPreview))
     }
 
+    private inline fun runIfGenerationCurrentLocked(expectedGeneration: Long, block: () -> Unit): Boolean =
+        synchronized(ramCacheLock) {
+            if (artworkGeneration.get() == expectedGeneration) {
+                block()
+                true
+            } else {
+                false
+            }
+        }
+
     fun warmDiskCachedBitmapIfPresent(
         cacheKey: String,
         onDiskBytesLoaded: ((memKey: String, bytes: ByteArray) -> Unit)? = null,
@@ -132,13 +143,14 @@ class MonochromeArtworkCache(
         memoryBitmapCache.get(memKey)?.let { return it }
         val cachedFile = cachedFileFor(cacheKey, colorMode)
         val diskBytes = readBoundedFileBytes(cachedFile) ?: return null
-        if (!isGenerationCurrent(expectedGen)) return null
-        onDiskBytesLoaded?.invoke(memKey, diskBytes)
+        if (!runIfGenerationCurrentLocked(expectedGen) { onDiskBytesLoaded?.invoke(memKey, diskBytes) }) {
+            return null
+        }
         val decoded = bitmapDecoder(diskBytes) ?: return null
-        if (isGenerationCurrent(expectedGen)) {
+        val stored = runIfGenerationCurrentLocked(expectedGen) {
             memoryBitmapCache.put(memKey, decoded)
         }
-        return decoded
+        return if (stored) decoded else null
     }
 
     suspend fun getOrFetchFile(
@@ -169,7 +181,7 @@ class MonochromeArtworkCache(
                         if (!isGenerationCurrent(expectedGen)) {
                             false
                         } else {
-                            SafeKey.writeBytesAtomically(cachedFile, transcoded)
+                            SafeKey.writeBytesAtomically(cachedFile, transcoded, syncFd = false)
                             true
                         }
                     }
@@ -202,10 +214,10 @@ class MonochromeArtworkCache(
             val cachedFile = cachedFileFor(cacheKey, colorMode, isPreview)
             val fastDiskBytes = readBoundedFileBytes(cachedFile)
             if (fastDiskBytes != null) {
-                if (isGenerationCurrent(expectedGen)) {
+                val stillCurrent = runIfGenerationCurrentLocked(expectedGen) {
                     onExactBytesLoaded?.invoke(key, fastDiskBytes)
                 }
-                return@withContext fastDiskBytes to true
+                return@withContext if (stillCurrent) (fastDiskBytes to true) else null
             }
 
             withKeyLock(keyLockFor(cacheKey, isPreview)) {
@@ -215,8 +227,10 @@ class MonochromeArtworkCache(
 
                 val lockedDiskBytes = readBoundedFileBytes(cachedFile)
                 if (lockedDiskBytes != null) {
-                    onExactBytesLoaded?.invoke(key, lockedDiskBytes)
-                    return@withKeyLock lockedDiskBytes to true
+                    val stillCurrent = runIfGenerationCurrentLocked(expectedGen) {
+                        onExactBytesLoaded?.invoke(key, lockedDiskBytes)
+                    }
+                    return@withKeyLock if (stillCurrent) (lockedDiskBytes to true) else null
                 }
 
                 val transcoded = fetchAndTranscodeLocked(colorMode, expectedGen)
@@ -226,9 +240,10 @@ class MonochromeArtworkCache(
                         if (!isGenerationCurrent(expectedGen)) {
                             false
                         } else {
-                            SafeKey.writeBytesAtomically(cachedFile, transcoded)
-                            onExactBytesLoaded?.invoke(key, transcoded)
-                            true
+                            SafeKey.writeBytesAtomically(cachedFile, transcoded, syncFd = false)
+                            runIfGenerationCurrentLocked(expectedGen) {
+                                onExactBytesLoaded?.invoke(key, transcoded)
+                            }
                         }
                     }
                     return@withKeyLock if (committed) (transcoded to true) else null
@@ -237,7 +252,7 @@ class MonochromeArtworkCache(
                 // Offline fallback: serve sibling artwork without poisoning the active mode's cache
                 val fallbackSibling = cachedFileFor(cacheKey, !colorMode, isPreview)
                 val siblingBytes = readBoundedFileBytes(fallbackSibling)
-                if (siblingBytes != null) {
+                if (siblingBytes != null && isGenerationCurrent(expectedGen)) {
                     return@withKeyLock siblingBytes to false
                 }
                 null
@@ -254,10 +269,12 @@ class MonochromeArtworkCache(
     ): Bitmap? {
         if (!isGenerationCurrent(expectedGeneration)) return null
         val decoded = decoder(bytes) ?: return null
-        if (isExactModeMatch && isGenerationCurrent(expectedGeneration)) {
-            memoryBitmapCache.put(memKey, decoded)
+        val stillCurrent = runIfGenerationCurrentLocked(expectedGeneration) {
+            if (isExactModeMatch) {
+                memoryBitmapCache.put(memKey, decoded)
+            }
         }
-        return decoded
+        return if (stillCurrent) decoded else null
     }
 
     suspend fun removeModeEntry(
@@ -270,8 +287,10 @@ class MonochromeArtworkCache(
         withKeyLock(keyLockFor(cacheKey, isPreview)) {
             maintenanceMutex.withLock {
                 val memKey = memoryKey(cacheKey, colorMode, isPreview)
-                memoryBitmapCache.retainIf { key -> key != memKey }
-                onRemovedLocked?.invoke(memKey)
+                synchronized(ramCacheLock) {
+                    memoryBitmapCache.retainIf { key -> key != memKey }
+                    onRemovedLocked?.invoke(memKey)
+                }
                 runCatching { cachedFileFor(cacheKey, colorMode, isPreview).delete() }
             }
         }
@@ -283,8 +302,10 @@ class MonochromeArtworkCache(
         onPrunedLocked: (() -> Unit)? = null,
     ) = withContext(ioDispatcher) {
         maintenanceMutex.withLock {
-            memoryBitmapCache.retainIf(retainMemoryKeyPredicate)
-            onPrunedLocked?.invoke()
+            synchronized(ramCacheLock) {
+                memoryBitmapCache.retainIf(retainMemoryKeyPredicate)
+                onPrunedLocked?.invoke()
+            }
             val files = cacheDir.listFiles() ?: return@withLock
             for (file in files) {
                 val stem = stripTranscodedPngSuffix(file.name)
@@ -296,11 +317,17 @@ class MonochromeArtworkCache(
     }
 
     suspend fun clearCache(onClearedLocked: (() -> Unit)? = null) {
-        artworkGeneration.incrementAndGet()
+        synchronized(ramCacheLock) {
+            artworkGeneration.incrementAndGet()
+            memoryBitmapCache.clear()
+            onClearedLocked?.invoke()
+        }
         withContext(ioDispatcher) {
             maintenanceMutex.withLock {
-                memoryBitmapCache.clear()
-                onClearedLocked?.invoke()
+                synchronized(ramCacheLock) {
+                    memoryBitmapCache.clear()
+                    onClearedLocked?.invoke()
+                }
                 cacheDir.listFiles()?.forEach { it.delete() }
             }
         }

@@ -541,6 +541,17 @@ class PodcastsDatabaseSqliteTest {
                 )
                 assertEquals(listOf("pod-a", "pod-b"), store.getSubscribedPodcasts().map { it.uuid })
 
+                // Re-replacing identical podcasts with newer syncedAtMs is a no-op preserving original syncedAtMs
+                store.replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-a", "Alpha Show", "A", syncedAtMs = 99_000L),
+                        SubscribedPodcastEntity("pod-b", "beta show", "B", syncedAtMs = 99_000L),
+                    ),
+                )
+                val afterNoOp = store.getSubscribedPodcasts()
+                assertEquals(listOf("pod-a", "pod-b"), afterNoOp.map { it.uuid })
+                assertEquals(listOf(5_000L, 5_000L), afterNoOp.map { it.syncedAtMs })
+
                 // clearAllUserData wipes subscribed_podcasts too
                 store.clearAllUserData()
                 assertTrue(store.getSubscribedPodcasts().isEmpty())

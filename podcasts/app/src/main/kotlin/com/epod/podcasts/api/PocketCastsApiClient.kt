@@ -9,6 +9,10 @@ import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -359,11 +363,26 @@ class PocketCastsApiClient(
             .url(parsedUrl)
             .get()
             .build()
-        unauthenticatedClient.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
+        val call = unauthenticatedClient.newCall(req)
+        @OptIn(InternalCoroutinesApi::class)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
+            if (cause != null) {
+                call.cancel()
             }
-            response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
+                }
+                response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
+            }
+        } catch (ioe: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw ioe
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 

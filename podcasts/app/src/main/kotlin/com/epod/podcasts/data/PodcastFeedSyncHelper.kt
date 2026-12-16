@@ -28,6 +28,7 @@ internal class PodcastFeedSyncHelper(
     private val clearRecentlyCompleted: (uuid: String) -> Unit,
     private val isWithinReplayGrace: (uuid: String, referenceMs: Long) -> Boolean,
     private val clearReplayGrace: (uuid: String) -> Unit,
+    private val currentSessionEpoch: () -> Long = { 0L },
 ) {
     private var lastFeedSyncEpochMs: Long = 0L
 
@@ -43,12 +44,22 @@ internal class PodcastFeedSyncHelper(
         force: Boolean,
         flushedOutbox: FlushedOutboxSnapshot = FlushedOutboxSnapshot(),
     ) {
+        val initialSession = authStore.currentSession
+        if (!authStore.isLoggedIn || initialSession == null) return
+        val expectedSessionEpoch = currentSessionEpoch()
+        val expectedSessionUuid = initialSession.uuid
+        fun isSessionCurrent(): Boolean =
+            authStore.isLoggedIn &&
+                currentSessionEpoch() == expectedSessionEpoch &&
+                authStore.currentSession?.uuid == expectedSessionUuid
+
         val nowMs = clockMs()
         if (!force && !isFeedStale(nowMs)) return
 
         isFeedSyncingFlow.value = true
         try {
             val rawReleases = api.fetchNewReleases()
+            if (!isSessionCurrent()) return
             val validReleases = rawReleases
                 .filter { it.uuid.isNotBlank() && it.isDeleted != true }
                 .distinctBy { it.uuid }
@@ -74,10 +85,12 @@ internal class PodcastFeedSyncHelper(
             }
             if (needsSubscribedPodcastList) {
                 syncSubscribedPodcastsIfStaleLocked()
+                if (!isSessionCurrent()) return
             }
 
             val playbackBridge = playbackBridgeProvider()
-            localMutationMutex.withLock {
+            val committed = localMutationMutex.withLock {
+                if (!isSessionCurrent()) return@withLock false
                 val liveQueueByUuid = localStore.getQueue().associateBy { it.uuid }
                 val outbox = localStore.getOutboxEntries()
                 val pendingMarkPlayedByUuid = outbox
@@ -191,8 +204,11 @@ internal class PodcastFeedSyncHelper(
                     .take(SyncCoordinator.MAX_FEED_EPISODES)
 
                 localStore.replaceFeed(entities)
+                true
             }
-            lastFeedSyncEpochMs = clockMs()
+            if (committed && isSessionCurrent()) {
+                lastFeedSyncEpochMs = clockMs()
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

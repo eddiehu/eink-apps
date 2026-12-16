@@ -20,7 +20,10 @@ import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1604,6 +1607,70 @@ class ChapterExtractorAndShowNotesTest {
             assertEquals(0, extractor.cachedShowNotesPodcastCount())
             assertNull("Generation guard must prevent stale SQLite show-notes write", localStore.getShowNotes("nq-race"))
             assertTrue("Generation guard must prevent stale SQLite chapter write", localStore.getChapters("nq-race").isEmpty())
+        }
+
+    @Test
+    fun `ChapterExtractor returns empty when logged out and synchronizes Room writes with persistenceMutex on clearCache`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore()
+            val persistenceMutex = Mutex()
+            var loggedIn = false
+            var fetchCalls = 0
+            val fetchEntered = CompletableDeferred<Unit>()
+            val fetchGate = CompletableDeferred<ShowNotesResponse?>()
+            val fakeApi = FakePocketCastsApi().apply {
+                onFetchPodcastShowNotes = {
+                    fetchCalls++
+                    fetchEntered.complete(Unit)
+                    fetchGate.await()
+                }
+            }
+            val extractor = ChapterExtractor(
+                api = fakeApi,
+                localStore = localStore,
+                isLoggedInProvider = { loggedIn },
+                persistenceMutex = persistenceMutex,
+            )
+
+            // 1. Logged-out call must short-circuit with zero network or DB reads/writes
+            val loggedOutRes = extractor.loadNotesAndChapters(EpisodeNotesTarget("ep-out", "pod-out"))
+            assertEquals("", loggedOutRes.showNotes.plainText)
+            assertTrue(loggedOutRes.chapters.isEmpty())
+            assertFalse(loggedOutRes.hasTransientFailure)
+            assertEquals(0, fetchCalls)
+            assertNull(localStore.getShowNotes("ep-out"))
+
+            // 2. Concurrent sign-out + persistenceMutex wipe prevents Room resurrection
+            loggedIn = true
+            val inFlight = async {
+                extractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sync-wipe", "pod-sync-wipe"))
+            }
+            fetchEntered.await()
+            persistenceMutex.withLock {
+                loggedIn = false
+                extractor.clearCache()
+                localStore.clearAllUserData()
+            }
+            fetchGate.complete(
+                ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-sync-wipe",
+                        episodes = listOf(
+                            ShowNotesEpisodeDto(
+                                uuid = "ep-sync-wipe",
+                                showNotes = "<p>Should not resurrect</p>",
+                                chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Ghost Chapter")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val raceResult = inFlight.await()
+            assertEquals("", raceResult.showNotes.plainText)
+            assertTrue(raceResult.chapters.isEmpty())
+            assertEquals(0, extractor.cachedShowNotesPodcastCount())
+            assertNull(localStore.getShowNotes("ep-sync-wipe"))
+            assertTrue(localStore.getChapters("ep-sync-wipe").isEmpty())
         }
 
     private fun id3v23FrameWithFlags(id: String, flags: Int, payload: ByteArray): ByteArray {

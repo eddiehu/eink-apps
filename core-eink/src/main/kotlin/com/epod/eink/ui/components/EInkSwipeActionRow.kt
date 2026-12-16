@@ -348,13 +348,14 @@ fun EInkSwipeActionRow(
                 try {
                     while (true) {
                         val canLongPress = !locked && !longPressFired && latestOnLongClick != null
+                        val pass = if (locked) PointerEventPass.Initial else PointerEventPass.Main
                         val event = if (canLongPress) {
                             val remainingMs = (longPressDeadlineMs - lastUptimeMs).coerceAtLeast(1L)
                             withTimeoutOrNull(remainingMs) {
-                                awaitPointerEvent(PointerEventPass.Main)
+                                awaitPointerEvent(pass)
                             }
                         } else {
-                            awaitPointerEvent(PointerEventPass.Main)
+                            awaitPointerEvent(pass)
                         }
 
                         if (event == null) {
@@ -385,6 +386,9 @@ fun EInkSwipeActionRow(
                         }
                         lastUptimeMs = change.uptimeMillis
                         if (!change.pressed) {
+                            if (locked) {
+                                change.consume()
+                            }
                             break
                         }
 
@@ -474,6 +478,7 @@ fun EInkSwipeActionRow(
                         }
                     }
                 } finally {
+                    suppressClickFlag[0] = false
                     if (!completedNormally && (locked || offsetAnim.value != 0f)) {
                         scope.launch { offsetAnim.snapTo(0f) }
                     }
