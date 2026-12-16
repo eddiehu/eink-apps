@@ -1461,30 +1461,25 @@ class AudioPlayerController internal constructor(
         checkpointJob = null
     }
 
-    private fun launchPersistProgress(
+    internal fun pendingPersistJobCountForTest(): Int = pendingPersistJobs.size
+
+    internal fun launchPersistProgress(
         uuid: String?,
         posMs: Long,
         durMs: Long,
         flushRemote: Boolean,
     ) {
         if (uuid == null || !isLoggedInProvider()) return
-        lateinit var job: Job
-        job = appScope.launch(mainDispatcher) {
-            try {
-                persistProgressForUuid(
-                    uuid = uuid,
-                    posMs = posMs,
-                    durMs = durMs,
-                    flushRemote = flushRemote,
-                )
-            } finally {
-                pendingPersistJobs.remove(job)
-            }
+        val job = appScope.launch(mainDispatcher) {
+            persistProgressForUuid(
+                uuid = uuid,
+                posMs = posMs,
+                durMs = durMs,
+                flushRemote = flushRemote,
+            )
         }
         pendingPersistJobs.add(job)
-        if (job.isCompleted) {
-            pendingPersistJobs.remove(job)
-        }
+        job.invokeOnCompletion { pendingPersistJobs.remove(job) }
     }
 
     private fun cancelPendingPersistJobs() {

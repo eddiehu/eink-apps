@@ -235,6 +235,7 @@ class SyncCoordinator internal constructor(
             nowMs = nowMs,
             runInTransaction = runInTransaction,
             isTabValid = ::isTabValid,
+            isTabBoundToAccount = ::isTabBoundToAccount,
             markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
             updateTabStatus = ::updateTabStatus,
             purgeRemoteDeletedDocument = { docId, tab, epoch, accId ->
@@ -699,13 +700,15 @@ class SyncCoordinator internal constructor(
                         // 1. Flush pending local outbox mutations for this tab first
                         val preSyncOutbox = outboxProcessor.flushPendingOutboxForTab(tab)
                         if (preSyncOutbox.unauthorized) {
-                            updateTabStatus(tab) {
-                                it.copy(
-                                    isSyncing = false,
-                                    needsReauth = true,
-                                    errorMessage = preSyncOutbox.lastErrorMessage ?: "$providerLabel sign-in required",
-                                    syncProgress = SyncProgress(),
-                                )
+                            if (isTabBoundToAccount(tab, startEpoch, account.id)) {
+                                updateTabStatus(tab) {
+                                    it.copy(
+                                        isSyncing = false,
+                                        needsReauth = true,
+                                        errorMessage = preSyncOutbox.lastErrorMessage ?: "$providerLabel sign-in required",
+                                        syncProgress = SyncProgress(),
+                                    )
+                                }
                             }
                             return@withLock false
                         }
@@ -1538,6 +1541,14 @@ class SyncCoordinator internal constructor(
         downloadManager.invalidateTabDownloads(tab)
         if (tab == TabSlot.FEED) {
             backfillDelegate.invalidateFeedBackfill()
+        }
+        updateTabStatus(tab) {
+            it.copy(
+                isSyncing = false,
+                needsReauth = false,
+                errorMessage = null,
+                syncProgress = SyncProgress(),
+            )
         }
     }
 

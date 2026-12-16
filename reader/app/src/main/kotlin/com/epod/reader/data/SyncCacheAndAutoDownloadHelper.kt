@@ -39,6 +39,7 @@ internal class SyncCacheAndAutoDownloadHelper(
     private val nowMs: () -> Long,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
+    private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean = isTabValid,
     private val markNeedsReauthIfCurrent: suspend (TabSlot, Long, AccountRecord) -> Boolean = { tab, epoch, acc ->
         if (isTabValid(tab, epoch, acc.id) &&
             accountStore.accountFor(acc.id)?.credentials == acc.credentials
@@ -764,8 +765,10 @@ internal class SyncCacheAndAutoDownloadHelper(
         if (tabSyncMutexes.getValue(tab).isLocked) return true
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
-            updateTabStatus(tab) {
-                it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+            if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
+                updateTabStatus(tab) {
+                    it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+                }
             }
         }
         val remainingEmpty = outboxDbMutex.withLock { outboxDao.getAllOrdered().isEmpty() }

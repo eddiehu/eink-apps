@@ -919,6 +919,59 @@ public final class FileTransferCoreTest {
             assertTrue(stopElapsed < 2000L, "server.stop() should close active socket promptly, took " + stopElapsed + "ms");
         } finally {
             stopServer.stop();
+        }
+
+        // 3. server.stop() also closes sockets waiting in the executor queue
+        FileTransferServer queuedServer = new FileTransferServer(root, 0, null, null);
+        queuedServer.start();
+        java.util.List<Socket> sockets = new java.util.ArrayList<>();
+        try {
+            int port = queuedServer.getPort();
+            String partialReq = "POST /api/text HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                    + "\r\nContent-Type: text/plain\r\nContent-Length: 10000\r\n\r\npartial";
+            // Saturate all 8 workers with hanging active requests
+            for (int i = 0; i < 8; i++) {
+                Socket s = new Socket("127.0.0.1", port);
+                s.setSoTimeout(3000);
+                OutputStream os = s.getOutputStream();
+                os.write(partialReq.getBytes(StandardCharsets.ISO_8859_1));
+                os.flush();
+                sockets.add(s);
+            }
+            long waitWorkers = System.currentTimeMillis() + 2000L;
+            while (queuedServer.getActiveRequestCount() < 8 && System.currentTimeMillis() < waitWorkers) {
+                Thread.sleep(15);
+            }
+            assertEquals(8, queuedServer.getActiveRequestCount(), "All 8 workers should be busy");
+
+            // Add 3 more connections that sit in ArrayBlockingQueue
+            for (int i = 0; i < 3; i++) {
+                Socket q = new Socket("127.0.0.1", port);
+                q.setSoTimeout(3000);
+                OutputStream os = q.getOutputStream();
+                os.write(partialReq.getBytes(StandardCharsets.ISO_8859_1));
+                os.flush();
+                sockets.add(q);
+            }
+            // Give acceptLoop a moment to accept and enqueue the queued sockets
+            Thread.sleep(50);
+
+            long stopStart = System.currentTimeMillis();
+            queuedServer.stop();
+            for (int i = 0; i < sockets.size(); i++) {
+                int r = sockets.get(i).getInputStream().read();
+                assertEquals(-1, r, "Socket " + i + " (active or queued) must observe EOF after stop()");
+            }
+            long stopElapsed = System.currentTimeMillis() - stopStart;
+            assertTrue(stopElapsed < 2000L, "stop() should close active and queued sockets promptly, took " + stopElapsed + "ms");
+        } finally {
+            queuedServer.stop();
+            for (Socket s : sockets) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+            }
             deleteTree(tempRoot.toFile());
         }
         pass("testHeaderDeadlineAndStopClosesActiveSockets");

@@ -2870,4 +2870,70 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun onAccountReauthenticated_clearsSyncingNeedsReauthErrorAndProgressEvenWhenCancellingInFlightSync() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("reauth_resets_status").toFile()
+        try {
+            val acc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore.readwiseLegacy()
+            val syncEntered = CompletableDeferred<Unit>()
+            val holdSync = CompletableDeferred<Unit>()
+            val feedBackend = FakeFeedBackend(
+                onSyncFeedHook = { _, _, _, _ ->
+                    syncEntered.complete(Unit)
+                    holdSync.await()
+                },
+            )
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                feedBackend = feedBackend,
+            )
+
+            val inFlightJob = async {
+                harness.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true)
+            }
+            testScheduler.runCurrent()
+            assertTrue("Expected sync to enter backend", syncEntered.isCompleted)
+
+            val syncingStatus = harness.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]!!
+            assertTrue(syncingStatus.isSyncing)
+            assertTrue(syncingStatus.syncProgress.active)
+
+            // Reauthenticate while the previous sync is still in flight
+            accountStore.upsertAndBindAccount(
+                acc.copy(
+                    credentials = AuthCredentials.ReadwiseToken("fresh_reauth_token"),
+                    needsReauth = false,
+                ),
+                bindToTab = TabSlot.FEED,
+            )
+            harness.syncCoordinator.onAccountReauthenticated(TabSlot.FEED, acc.id)
+
+            // Immediately after onAccountReauthenticated, tab status must be clean (not stuck isSyncing=true)
+            val resetStatus = harness.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]!!
+            assertFalse("isSyncing must be cleared on reauth", resetStatus.isSyncing)
+            assertFalse("needsReauth must be cleared on reauth", resetStatus.needsReauth)
+            assertNull("errorMessage must be cleared on reauth", resetStatus.errorMessage)
+            assertEquals(SyncProgress(), resetStatus.syncProgress)
+
+            holdSync.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            val err = runCatching { inFlightJob.await() }.exceptionOrNull()
+            assertTrue(
+                "In-flight sync job must be cancelled on reauth",
+                err is CancellationException || inFlightJob.isCancelled,
+            )
+            val settledStatus = harness.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]!!
+            assertFalse(settledStatus.isSyncing)
+            assertFalse(settledStatus.needsReauth)
+            assertNull(settledStatus.errorMessage)
+            assertEquals(SyncProgress(), settledStatus.syncProgress)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

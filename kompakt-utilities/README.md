@@ -32,4 +32,4 @@ The app uses a 2-stage monochrome E-Ink UI sized for the Mudita Kompakt (`320×5
 ./kompakt-utilities/scripts/publish-release.sh [version]
 ```
 
-Signing automatically checks `kompakt-utilities/keystore.properties` (or `podcasts/keystore.properties` / `EPOD_KEYSTORE_*` env vars) and falls back to an untracked local debug keystore in `kompakt-utilities/build/debug.jks`.
+Signing automatically checks `kompakt-utilities/keystore.properties` (or `podcasts/keystore.properties` / `EPOD_KEYSTORE_*` env vars), failing fast if a configured keystore file is missing, and otherwise persists a local debug fallback keystore at `${XDG_CACHE_HOME:-$HOME/.cache}/epod-kompakt-utilities/debug.jks`.

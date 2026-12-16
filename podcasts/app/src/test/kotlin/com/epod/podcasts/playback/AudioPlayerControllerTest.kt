@@ -1639,4 +1639,98 @@ class AudioPlayerControllerTest {
             h.controller.pause()
             runCurrent()
         }
+
+    @Test
+    fun `launchPersistProgress with unconfined dispatcher when isLoggedInProvider returns false does not throw UninitializedPropertyAccessException or leak jobs`() =
+        runTest {
+            val unconfined = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)
+            val authStore = InMemoryAuthStore(initial = null)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore)
+            val downloads = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
+                scope = backgroundScope,
+                ioDispatcher = unconfined,
+            )
+            val adapter = FakeMediaPlayerAdapter()
+            var loggedIn = false
+            val controller = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-unconfined"),
+                    api = api,
+                    ioDispatcher = unconfined,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = unconfined,
+                ioDispatcher = unconfined,
+                playerFactory = { adapter },
+                isLoggedInProvider = { loggedIn },
+            )
+
+            // 1. Logged out from the start -> early return, zero jobs
+            controller.launchPersistProgress(
+                uuid = "ep-1",
+                posMs = 12_000L,
+                durMs = 60_000L,
+                flushRemote = true,
+            )
+            assertEquals(0, controller.pendingPersistJobCountForTest())
+
+            // 2. Passes outer guard (true), then flips to false inside persistProgressForUuid synchronously
+            var allowNextCheck = false
+            val flippingController = AudioPlayerController(
+                appContext = null,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                artworkRepository = MonochromeArtworkRepository(
+                    artworkDir = File(tempDir, "art-flip"),
+                    api = api,
+                    ioDispatcher = unconfined,
+                    imageTranscoder = { it },
+                ),
+                syncCoordinator = syncCoordinator,
+                appScope = backgroundScope,
+                mainDispatcher = unconfined,
+                ioDispatcher = unconfined,
+                playerFactory = { adapter },
+                isLoggedInProvider = {
+                    val allowed = allowNextCheck
+                    allowNextCheck = false
+                    allowed
+                },
+            )
+            allowNextCheck = true
+            flippingController.launchPersistProgress(
+                uuid = "ep-1",
+                posMs = 12_000L,
+                durMs = 60_000L,
+                flushRemote = true,
+            )
+            assertFalse(allowNextCheck)
+            assertEquals(0, flippingController.pendingPersistJobCountForTest())
+
+            // 3. Stays true, authStore logged out so recordPlaybackProgress returns immediately without suspending
+            loggedIn = true
+            controller.launchPersistProgress(
+                uuid = "ep-1",
+                posMs = 15_000L,
+                durMs = 60_000L,
+                flushRemote = false,
+            )
+            assertEquals(0, controller.pendingPersistJobCountForTest())
+        }
 }

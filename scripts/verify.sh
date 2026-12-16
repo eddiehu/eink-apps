@@ -135,26 +135,38 @@ repo_root = Path(sys.argv[1])
 mod = sys.argv[2]
 flt = sys.argv[3]
 
-tokens = [t for t in re.split(r"[*.,$/()]+", flt) if len(t) >= 3]
+if "com.epod.common" in flt:
+    print(":core-common:test|" + str(repo_root / "core-common"))
+    sys.exit(0)
+if mod == "reader" and "com.epod.reader.backends" in flt:
+    print(":reader-backends:test|" + str(repo_root / "reader" / "backends"))
+    sys.exit(0)
+if "com.epod.reader." in flt or "com.epod.podcasts." in flt:
+    print(":app:testDebugUnitTest|" + str(repo_root / mod / "app"))
+    sys.exit(0)
+
+PKG_SEGMENTS = {
+    "com", "epod", "reader", "podcasts", "common", "backends",
+    "data", "ui", "api", "engine", "playback", "screens",
+    "components", "screenshot", "testutil",
+}
+raw_tokens = [t for t in re.split(r"[.*$,/()\s]+", flt.replace("*", "")) if t]
+class_tokens = [t for t in raw_tokens if len(t) >= 3 and t not in PKG_SEGMENTS]
 
 def matches_dir(test_root: Path) -> bool:
-    if not test_root.is_dir():
+    if not test_root.is_dir() or not class_tokens:
         return False
     for p in test_root.rglob("*"):
         if p.suffix not in (".kt", ".java"):
             continue
         stem = p.stem
-        for tok in tokens:
-            if tok == stem or tok in stem:
-                return True
-        # Fallback to package/class declarations inside file for method/package filters
-        if any(tok in p.as_posix() for tok in tokens):
+        if any(tok in stem for tok in class_tokens):
             return True
     return False
 
-if matches_dir(repo_root / "core-common" / "src" / "test") or "common" in flt.lower():
+if matches_dir(repo_root / "core-common" / "src" / "test"):
     print(":core-common:test|" + str(repo_root / "core-common"))
-elif mod == "reader" and (matches_dir(repo_root / "reader" / "backends" / "src" / "test") or "backends" in flt.lower()):
+elif mod == "reader" and matches_dir(repo_root / "reader" / "backends" / "src" / "test"):
     print(":reader-backends:test|" + str(repo_root / "reader" / "backends"))
 else:
     print(":app:testDebugUnitTest|" + str(repo_root / mod / "app"))

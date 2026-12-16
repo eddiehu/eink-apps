@@ -197,14 +197,14 @@ public final class FileTransferServer {
             }
             serverSocket = null;
         }
-        for (Socket s : activeSockets) {
-            closeQuietly(s);
-        }
-        activeSockets.clear();
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
         }
+        for (Socket s : activeSockets) {
+            closeQuietly(s);
+        }
+        activeSockets.clear();
         if (acceptThread != null) {
             acceptThread.interrupt();
             acceptThread = null;
@@ -262,14 +262,22 @@ public final class FileTransferServer {
             }
             try {
                 final Socket client = ss.accept();
+                activeSockets.add(client);
+                if (!running) {
+                    activeSockets.remove(client);
+                    closeQuietly(client);
+                    break;
+                }
                 ExecutorService pool = this.executor;
                 if (pool == null || pool.isShutdown()) {
+                    activeSockets.remove(client);
                     closeQuietly(client);
                     break;
                 }
                 try {
                     pool.execute(() -> handleConnection(client));
                 } catch (RejectedExecutionException e) {
+                    activeSockets.remove(client);
                     closeQuietly(client);
                     if (!running || pool.isShutdown()) {
                         break;

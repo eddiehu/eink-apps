@@ -96,8 +96,10 @@ internal class SyncMutationDelegate(
         }
         val outcome = outboxProcessor.flushPendingOutboxForTab(tab)
         if (outcome.unauthorized) {
-            updateTabStatus(tab) {
-                it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+            if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
+                updateTabStatus(tab) {
+                    it.copy(needsReauth = true, errorMessage = outcome.lastErrorMessage)
+                }
             }
         } else if (!outcome.allSucceeded && outcome.lastErrorMessage != null &&
             isTabBoundToAccount(tab, callerEpoch, accountId)
