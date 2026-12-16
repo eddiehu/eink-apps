@@ -15,6 +15,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.model.TabSlot
 import kotlinx.coroutines.flow.Flow
 
@@ -796,7 +797,7 @@ interface OutboxDao {
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -946,6 +947,39 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val idsToMarkFavorite = ArrayList<String>()
+                db.query(
+                    """
+                    SELECT id, tagsJson
+                    FROM reader_documents
+                    WHERE providerId = 'readwise'
+                      AND isFavorite = 0
+                      AND tagsJson != '[]'
+                      AND tagsJson != ''
+                      AND id NOT IN (SELECT docId FROM sync_outbox WHERE mutationType = 'SET_FAVORITE')
+                    """.trimIndent(),
+                ).use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow("id")
+                    val tagsIdx = cursor.getColumnIndexOrThrow("tagsJson")
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(idIdx) ?: continue
+                        val rawTags = cursor.getString(tagsIdx) ?: continue
+                        val tags = runCatching {
+                            SharedJson.json.decodeFromString<List<String>>(rawTags)
+                        }.getOrNull() ?: continue
+                        if (tags.any { it.trim().equals("favorite", ignoreCase = true) }) {
+                            idsToMarkFavorite.add(id)
+                        }
+                    }
+                }
+                for (id in idsToMarkFavorite) {
+                    db.execSQL("UPDATE reader_documents SET isFavorite = 1 WHERE id = ?", arrayOf(id))
+                }
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -962,6 +996,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

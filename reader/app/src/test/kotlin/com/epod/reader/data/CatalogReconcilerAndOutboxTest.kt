@@ -175,7 +175,7 @@ class CatalogReconcilerAndOutboxTest {
                         location = NormalizedArticleLocation.FEED,
                         title = "Fav Feed",
                         isFavorite = true,
-                        opaqueTagsJson = """["favorites","reading"]""",
+                        opaqueTagsJson = """["favorite","reading"]""",
                         publishedAtMs = now - 1_000L,
                         remoteUpdatedAtMs = now - 1_000L,
                     ),
@@ -204,7 +204,7 @@ class CatalogReconcilerAndOutboxTest {
                         author = "Marcus Aurelius",
                         shelf = NormalizedBookShelf.CURRENTLY_READING,
                         isFavorite = true,
-                        opaqueTagsJson = """["Favorites","philosophy"]""",
+                        opaqueTagsJson = """["Favorite","philosophy"]""",
                         remoteUpdatedAtMs = now - 1_000L,
                     ),
                 ),
@@ -225,7 +225,7 @@ class CatalogReconcilerAndOutboxTest {
 
             val syncedFeed = docDao.getById("feed_fav")!!
             assertTrue(syncedFeed.isFavorite)
-            assertEquals("""["favorites","reading"]""", syncedFeed.tagsJson)
+            assertEquals("""["favorite","reading"]""", syncedFeed.tagsJson)
 
             val syncedLater = docDao.getById("later_plain")!!
             assertFalse(syncedLater.isFavorite)
@@ -233,7 +233,7 @@ class CatalogReconcilerAndOutboxTest {
 
             val syncedBook = docDao.getById("book_fav")!!
             assertTrue(syncedBook.isFavorite)
-            assertEquals("""["Favorites","philosophy"]""", syncedBook.tagsJson)
+            assertEquals("""["Favorite","philosophy"]""", syncedBook.tagsJson)
 
             // Book delta returning default opaqueTagsJson = "[]" preserves local favorite & opaque tagsJson when book_fav wasn't touched
             now += 10_000L
@@ -251,7 +251,7 @@ class CatalogReconcilerAndOutboxTest {
             )
             assertTrue(harness.syncCoordinator.syncTab(TabSlot.BOOKS, forceFullSync = false))
             assertTrue(docDao.getById("book_fav")!!.isFavorite)
-            assertEquals("""["Favorites","philosophy"]""", docDao.getById("book_fav")!!.tagsJson)
+            assertEquals("""["Favorite","philosophy"]""", docDao.getById("book_fav")!!.tagsJson)
 
             // Queue pure-boolean setDocumentFavorite on later_plain -> passes local opaqueTagsJson cleanly
             harness.syncCoordinator.setDocumentFavorite("later_plain", isFavorite = true)
@@ -981,6 +981,7 @@ class CatalogReconcilerAndOutboxTest {
             }
 
             val accountStore = InMemoryAccountStore.singleAccount(readwiseAcc, TabSlot.BOOKS)
+            accountStore.setAccountExtrasJson(readwiseAcc.id, """{"favoriteTagBackfillV1Done":true}""")
             val registry = DefaultBackendRegistry(
                 callFactory = okHttp,
                 credentialsUpdater = AccountCredentialsUpdater { _, _, _ -> true },

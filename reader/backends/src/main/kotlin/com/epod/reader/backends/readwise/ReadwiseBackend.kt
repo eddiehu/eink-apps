@@ -3,8 +3,10 @@ package com.epod.reader.backends.readwise
 import com.epod.reader.backends.api.BooksBackend
 import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
+import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
+import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.SyncCycleCache
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -23,13 +25,18 @@ import com.epod.reader.backends.model.SaveUrlMetadata
 import com.epod.reader.backends.model.SavedRemoteDoc
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 
 internal class ReadwiseBackend(
     private val apiClient: ReadwiseReaderApiClient,
     private val mcpClient: ReadwiseMcpClient,
+    private val accountExtrasStore: AccountExtrasReader? = null,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val maxPreloadedHtmlChars: Int = MAX_PRELOADED_HTML_CHARS,
 ) {
@@ -261,11 +268,87 @@ internal class ReadwiseBackend(
         val truncated: Boolean,
     )
 
+    @Serializable
+    private data class ReadwiseAccountExtras(
+        val favoriteTagBackfillV1Done: Boolean = false,
+    )
+
     private val deltaCycleCache = SyncCycleCache<DeltaCacheKey, CachedDeltaSnapshot>(
         maxEntries = MAX_DELTA_CACHE_ENTRIES,
         sameScope = { existing, incoming -> existing.accountId == incoming.accountId },
     )
     private val mcpBooksCacheByAccount = ConcurrentHashMap<AccountId, List<ReadwiseBook>>()
+    private val completedFavoriteBackfillAccounts = ConcurrentHashMap.newKeySet<AccountId>()
+    private val favoriteBackfillMutexByAccount = ConcurrentHashMap<AccountId, Mutex>()
+
+    internal suspend fun ensureFavoriteTagBackfill(account: AccountRecord) {
+        val store = accountExtrasStore ?: return
+        if (account.id in completedFavoriteBackfillAccounts) return
+        if (readAccountExtras(store, account.id).favoriteTagBackfillV1Done) {
+            completedFavoriteBackfillAccounts.add(account.id)
+            return
+        }
+        val mutex = favoriteBackfillMutexByAccount.computeIfAbsent(account.id) { Mutex() }
+        mutex.withLock {
+            if (account.id in completedFavoriteBackfillAccounts) return@withLock
+            if (readAccountExtras(store, account.id).favoriteTagBackfillV1Done) {
+                completedFavoriteBackfillAccounts.add(account.id)
+                return@withLock
+            }
+            try {
+                val batch = apiClient.listDocumentsBatch(
+                    account = account,
+                    tag = ReadwiseTags.LEGACY_FAVORITES_TAG,
+                    withHtmlContent = false,
+                    maxPages = FAVORITE_BACKFILL_MAX_PAGES,
+                )
+                for (doc in batch.documents) {
+                    if (doc.id.isBlank()) continue
+                    val currentTags = doc.parsedTagNames()
+                    if (!ReadwiseTags.hasLegacyFavoriteTag(currentTags)) continue
+                    val targetTags = ReadwiseTags.replaceLegacyFavoriteTag(currentTags)
+                    try {
+                        apiClient.updateDocument(
+                            account = account,
+                            docId = doc.id,
+                            tags = targetTags,
+                        )
+                    } catch (_: BackendException.Deleted) {
+                        // Document was deleted remotely; skip cleanly and continue.
+                    } catch (err: BackendException.PermanentProtocol) {
+                        if (err.statusCode != 404 && err.statusCode != 410) throw err
+                    }
+                }
+                if (!batch.truncated) {
+                    val encoded = SharedJson.json.encodeToString(
+                        ReadwiseAccountExtras.serializer(),
+                        ReadwiseAccountExtras(favoriteTagBackfillV1Done = true),
+                    )
+                    store.setAccountExtrasJson(account.id, encoded)
+                    completedFavoriteBackfillAccounts.add(account.id)
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                throw err
+            } catch (_: BackendException) {
+                // Best-effort backfill: allow normal sync to proceed and retry next sync.
+            } catch (_: IOException) {
+                // Best-effort backfill: allow normal sync to proceed and retry next sync.
+            }
+        }
+    }
+
+    private fun readAccountExtras(
+        store: AccountExtrasReader,
+        accountId: AccountId,
+    ): ReadwiseAccountExtras {
+        val raw = store.getAccountExtrasJson(accountId)
+        if (raw.isBlank()) return ReadwiseAccountExtras()
+        return runCatching {
+            SharedJson.json.decodeFromString(ReadwiseAccountExtras.serializer(), raw)
+        }.getOrDefault(ReadwiseAccountExtras())
+    }
 
     suspend fun syncFeed(
         account: AccountRecord,
@@ -277,6 +360,7 @@ internal class ReadwiseBackend(
         includeRawBookUrlsInDelta: Boolean = false,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
+        ensureFavoriteTagBackfill(account)
         val syncStartedMs = nowMs()
         val isInitialFullSweep = isInitialOrForcedArticleFullSweep(syncState, forceFullSync)
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
@@ -347,6 +431,7 @@ internal class ReadwiseBackend(
         includeRawBookUrlsInDelta: Boolean = false,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
     ): BackendSyncResult<NormalizedDocument> {
+        ensureFavoriteTagBackfill(account)
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
         val isBootstrapOrForced = isInitialOrForcedArticleFullSweep(syncState, forceFullSync)
@@ -501,6 +586,7 @@ internal class ReadwiseBackend(
         includeRawBookUrlsInDelta: Boolean = true,
         onProgress: ((loaded: Int, total: Int) -> Unit)? = null,
     ): BackendSyncResult<NormalizedBook> {
+        ensureFavoriteTagBackfill(account)
         val syncStartedMs = nowMs()
         val watermarkIso = IsoTimestamps.formatEpochMs(syncStartedMs)
         val isFullSweep = isInitialOrForcedArticleFullSweep(syncState, forceFullSync) ||
@@ -940,6 +1026,7 @@ internal class ReadwiseBackend(
     fun clearSessionCache(accountId: AccountId) {
         mcpClient.clearSession(accountId)
         mcpBooksCacheByAccount.remove(accountId)
+        completedFavoriteBackfillAccounts.remove(accountId)
     }
 
     private suspend fun preloadLaterArticleHtmlBestEffort(
@@ -1409,6 +1496,7 @@ internal class ReadwiseBackend(
         private const val FULL_SYNC_INTERVAL_MS = 24L * 3_600_000L
         private const val INCREMENTAL_OVERLAP_MS = 120_000L
         private const val MAX_DELTA_CACHE_ENTRIES = 8
+        private const val FAVORITE_BACKFILL_MAX_PAGES = 20
 
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
         private val MULTI_SPACE_REGEX = Regex("\\s+")

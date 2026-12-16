@@ -10,7 +10,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 internal object ReadwiseTags {
-    const val FAVORITES_TAG = "favorites"
+    const val FAVORITE_TAG = "favorite"
+    const val LEGACY_FAVORITES_TAG = "favorites"
 
     fun parseJsonElement(element: JsonElement?): List<String> {
         if (element == null || element is JsonNull) return emptyList()
@@ -49,15 +50,24 @@ internal object ReadwiseTags {
     }
 
     fun hasFavoriteTag(tags: Collection<String>): Boolean =
-        tags.any { it.trim().equals(FAVORITES_TAG, ignoreCase = true) }
+        tags.any { it.trim().equals(FAVORITE_TAG, ignoreCase = true) }
+
+    fun hasLegacyFavoriteTag(tags: Collection<String>): Boolean =
+        tags.any { it.trim().equals(LEGACY_FAVORITES_TAG, ignoreCase = true) }
 
     fun withFavoriteTag(tags: Collection<String>, isFavorite: Boolean): List<String> {
-        val deduped = normalizeTagList(tags)
-        return if (isFavorite) {
-            if (hasFavoriteTag(deduped)) deduped else deduped + FAVORITES_TAG
-        } else {
-            deduped.filterNot { it.equals(FAVORITES_TAG, ignoreCase = true) }
+        if (isFavorite) return replaceLegacyFavoriteTag(tags)
+        return normalizeTagList(tags).filterNot {
+            it.equals(FAVORITE_TAG, ignoreCase = true) ||
+                it.equals(LEGACY_FAVORITES_TAG, ignoreCase = true)
         }
+    }
+
+    fun replaceLegacyFavoriteTag(tags: Collection<String>): List<String> {
+        val withoutLegacy = normalizeTagList(tags).filterNot {
+            it.equals(LEGACY_FAVORITES_TAG, ignoreCase = true)
+        }
+        return if (hasFavoriteTag(withoutLegacy)) withoutLegacy else withoutLegacy + FAVORITE_TAG
     }
 
     fun encodeTagsJson(tags: Collection<String>): String =

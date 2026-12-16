@@ -6,6 +6,7 @@ import com.epod.reader.backends.api.BooksBackend
 import com.epod.reader.backends.api.FeedBackend
 import com.epod.reader.backends.api.LaterBackend
 import com.epod.reader.backends.api.ReaderBackendProvider
+import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
@@ -24,6 +25,7 @@ fun createReadwiseProvider(
     deviceVendor: String? = null,
     baseUrl: String = ReadwiseReaderApiClient.DEFAULT_BASE_URL,
     mcpUrl: String = ReadwiseMcpClient.DEFAULT_MCP_ENDPOINT,
+    accountExtrasStore: AccountExtrasReader? = null,
 ): ReaderBackendProvider = createReadwiseProviderInternal(
     callFactory = callFactory,
     rateLimitExecutor = RateLimitExecutor(),
@@ -31,6 +33,7 @@ fun createReadwiseProvider(
     deviceVendor = deviceVendor,
     baseUrl = baseUrl,
     mcpUrl = mcpUrl,
+    accountExtrasStore = accountExtrasStore,
 )
 
 internal fun createReadwiseProviderInternal(
@@ -40,6 +43,7 @@ internal fun createReadwiseProviderInternal(
     deviceVendor: String? = null,
     baseUrl: String = ReadwiseReaderApiClient.DEFAULT_BASE_URL,
     mcpUrl: String = ReadwiseMcpClient.DEFAULT_MCP_ENDPOINT,
+    accountExtrasStore: AccountExtrasReader? = null,
     nowMs: () -> Long = System::currentTimeMillis,
 ): ReaderBackendProvider {
     val cleanBaseUrl = baseUrl.trimEnd('/')
@@ -59,6 +63,7 @@ internal fun createReadwiseProviderInternal(
     val backend = ReadwiseBackend(
         apiClient = apiClient,
         mcpClient = mcpClient,
+        accountExtrasStore = accountExtrasStore,
         nowMs = nowMs,
     )
     val host = cleanBaseUrl.toHttpUrl().host

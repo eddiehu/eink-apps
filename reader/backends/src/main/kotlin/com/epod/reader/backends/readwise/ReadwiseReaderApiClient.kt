@@ -72,6 +72,7 @@ internal class ReadwiseReaderApiClient(
         account: AccountRecord,
         location: String? = null,
         category: String? = null,
+        tag: String? = null,
         updatedAfter: String? = null,
         withHtmlContent: Boolean = false,
         withRawSourceUrl: Boolean = false,
@@ -80,6 +81,7 @@ internal class ReadwiseReaderApiClient(
         val urlBuilder = "$normalizedBaseUrl/api/v3/list/".toHttpUrl().newBuilder()
         if (!location.isNullOrBlank()) urlBuilder.addQueryParameter("location", location)
         if (!category.isNullOrBlank()) urlBuilder.addQueryParameter("category", category)
+        if (!tag.isNullOrBlank()) urlBuilder.addQueryParameter("tag", tag)
         if (!updatedAfter.isNullOrBlank()) urlBuilder.addQueryParameter("updatedAfter", updatedAfter)
         if (withHtmlContent) urlBuilder.addQueryParameter("withHtmlContent", "true")
         if (withRawSourceUrl) urlBuilder.addQueryParameter("withRawSourceUrl", "true")
@@ -97,6 +99,7 @@ internal class ReadwiseReaderApiClient(
         account: AccountRecord,
         location: String? = null,
         category: String? = null,
+        tag: String? = null,
         updatedAfter: String? = null,
         withHtmlContent: Boolean = false,
         withRawSourceUrl: Boolean = false,
@@ -112,6 +115,7 @@ internal class ReadwiseReaderApiClient(
             account = account,
             location = location,
             category = category,
+            tag = tag,
             updatedAfter = updatedAfter,
             withHtmlContent = withHtmlContent,
             withRawSourceUrl = withRawSourceUrl,
@@ -123,6 +127,7 @@ internal class ReadwiseReaderApiClient(
         account: AccountRecord,
         location: String? = null,
         category: String? = null,
+        tag: String? = null,
         updatedAfter: String? = null,
         withHtmlContent: Boolean = false,
         withRawSourceUrl: Boolean = false,
@@ -132,6 +137,7 @@ internal class ReadwiseReaderApiClient(
         account = account,
         location = location,
         category = category,
+        tag = tag,
         updatedAfter = updatedAfter,
         withHtmlContent = withHtmlContent,
         withRawSourceUrl = withRawSourceUrl,

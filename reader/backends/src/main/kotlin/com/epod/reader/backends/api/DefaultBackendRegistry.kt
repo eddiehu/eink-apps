@@ -33,6 +33,7 @@ class DefaultBackendRegistry(
                 deviceVendor = deviceVendor,
                 baseUrl = readwiseBaseUrl,
                 mcpUrl = readwiseMcpUrl,
+                accountExtrasStore = accountExtrasStore,
                 nowMs = nowMs,
             ),
         )

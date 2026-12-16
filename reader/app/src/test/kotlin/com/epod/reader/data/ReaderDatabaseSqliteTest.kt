@@ -53,6 +53,7 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_7_8,
                 ReaderDatabase.MIGRATION_8_9,
                 ReaderDatabase.MIGRATION_9_10,
+                ReaderDatabase.MIGRATION_10_11,
             )
             .build()
         return db to executor
@@ -230,7 +231,7 @@ class ReaderDatabaseSqliteTest {
                         seriesName, seriesIndex, seriesMetadataScanned
                     ) VALUES
                         ('art_feed', 'ARTICLE', 'feed', NULL, NULL, 'Feed Story', 'A', 'RSS', '', 100, 1, 0, 500, NULL, NULL, NULL, 0, 0, 0.0, 0, 1000, 1000, 1000, 1000, 'https://ex.com/f', 0, '[]', '', NULL, 0),
-                        ('art_later', 'ARTICLE', 'later', NULL, NULL, 'Later Story', 'B', 'Web', '', 200, 1, 0, 800, NULL, NULL, '/a/l.html', 1, 1, 0.2, 2000, 2000, 2000, 0, 2000, 'https://ex.com/l', 1, '["favorites"]', '', NULL, 0),
+                        ('art_later', 'ARTICLE', 'later', NULL, NULL, 'Later Story', 'B', 'Web', '', 200, 1, 0, 800, NULL, NULL, '/a/l.html', 1, 1, 0.2, 2000, 2000, 2000, 0, 2000, 'https://ex.com/l', 1, '["favorite"]', '', NULL, 0),
                         ('art_arch', 'ARTICLE', 'archive', NULL, NULL, 'Arch Story', 'C', 'Web', '', 300, 2, 0, 900, NULL, NULL, NULL, 0, 1, 1.0, 3000, 3000, 3000, 0, 3000, 'https://ex.com/a', 0, '[]', '', NULL, 0),
                         ('book_v7', 'BOOK', 'later', 'rw_42', 'currently_reading', 'V7 Book', 'D', 'EPUB', '', 5000, 25, 120, 20000, NULL, NULL, '/b/v7.epub', 1, 1, 0.4, 4000, 4000, 4000, 0, 4000, NULL, 0, '[]', 'Series', 1.0, 1)
                     """.trimIndent(),
@@ -1151,6 +1152,130 @@ class ReaderDatabaseSqliteTest {
             docDao.updateSavedToLater("v9_feed", true)
             assertTrue(docDao.getById("v9_feed")!!.isSavedToLater)
             assertFalse(docDao.getById("v9_later")!!.isSavedToLater)
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun migration_v10ToV11_refreshesReadwiseIsFavoriteFromFavoriteTagRespectingGuards() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v10_v11.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        providerId TEXT NOT NULL DEFAULT 'readwise',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        remoteId TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        summary TEXT NOT NULL DEFAULT '',
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        charCount INTEGER NOT NULL DEFAULT 0,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        isSeen INTEGER NOT NULL DEFAULT 0,
+                        seenAtMs INTEGER NOT NULL DEFAULT 0,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        feedPublishedAtMs INTEGER NOT NULL DEFAULT 0,
+                        sortTimestampMs INTEGER NOT NULL,
+                        sourceUrl TEXT,
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        tagsJson TEXT NOT NULL DEFAULT '[]',
+                        seriesName TEXT NOT NULL DEFAULT '',
+                        seriesIndex REAL,
+                        seriesMetadataScanned INTEGER NOT NULL DEFAULT 0,
+                        isFullTextFetched INTEGER NOT NULL DEFAULT 1,
+                        extractedContentUrl TEXT,
+                        feedId TEXT,
+                        feedHomeUrl TEXT,
+                        sourceIconUrl TEXT,
+                        isSavedToLater INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_sortTimestampMs` ON `reader_documents` (`tabSlot`, `kind`, `location`, `sortTimestampMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_feedPublishedAtMs_id` ON `reader_documents` (`tabSlot`, `kind`, `location`, `feedPublishedAtMs`, `id`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_accountId` ON `reader_documents` (`tabSlot`, `accountId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_readwiseBookId` ON `reader_documents` (`readwiseBookId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_accountId_remoteId` ON `reader_documents` (`accountId`, `remoteId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_tabSlot_createdAtMs` ON `sync_outbox` (`tabSlot`, `createdAtMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_docId` ON `sync_outbox` (`docId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_createdAtMs` ON `sync_outbox` (`createdAtMs`)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, tabSlot, providerId, accountId, remoteId, kind, location, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, isDownloaded, isSeen, seenAtMs, readingProgress,
+                        lastReadAtMs, remoteUpdatedAtMs, addedAtMs, feedPublishedAtMs, sortTimestampMs,
+                        isFavorite, tagsJson
+                    ) VALUES
+                        ('rw_fav_exact', 'LATER', 'readwise', 'rw_1', '1', 'ARTICLE', 'later', 'RW Exact', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["reading","favorite"]'),
+                        ('rw_fav_case', 'BOOKS', 'readwise', 'rw_1', '2', 'BOOK', 'later', 'RW Case', '', 'EPUB', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '[" Favorite "]'),
+                        ('rw_fav_outbox', 'LATER', 'readwise', 'rw_1', '3', 'ARTICLE', 'later', 'RW Outbox', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["favorite"]'),
+                        ('rw_fav_other_outbox', 'LATER', 'readwise', 'rw_1', '4', 'ARTICLE', 'later', 'RW Other Outbox', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["favorite"]'),
+                        ('rw_legacy_favorites', 'LATER', 'readwise', 'rw_1', '5', 'ARTICLE', 'later', 'RW Legacy', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["favorites"]'),
+                        ('rw_other_tags', 'LATER', 'readwise', 'rw_1', '6', 'ARTICLE', 'later', 'RW Other', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["deep-work"]'),
+                        ('rw_already_fav', 'LATER', 'readwise', 'rw_1', '7', 'ARTICLE', 'later', 'RW Already', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 1, '["other"]'),
+                        ('rw_malformed_json', 'LATER', 'readwise', 'rw_1', '8', 'ARTICLE', 'later', 'RW Malformed', '', 'Web', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '{not-json'),
+                        ('fb_fav', 'FEED', 'feedbin', 'fb_1', '9', 'ARTICLE', 'feed', 'Feedbin', '', 'RSS', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["favorite"]'),
+                        ('gr_fav', 'FEED', 'greader', 'gr_1', '10', 'ARTICLE', 'feed', 'GReader', '', 'RSS', 100, 1, 0, 0, 0, 0, 0.0, 0, 1000, 1000, 0, 1000, 0, '["favorite"]')
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO sync_outbox (tabSlot, accountId, docId, mutationType, payloadJson, createdAtMs, attemptCount) VALUES
+                        ('LATER', 'rw_1', 'rw_fav_outbox', 'SET_FAVORITE', '{"isFavorite":false}', 1000, 0),
+                        ('LATER', 'rw_1', 'rw_fav_other_outbox', 'ARCHIVE_ARTICLE', '{}', 1001, 0)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 10")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            assertTrue(docDao.getById("rw_fav_exact")!!.isFavorite)
+            assertTrue(docDao.getById("rw_fav_case")!!.isFavorite)
+            assertFalse(docDao.getById("rw_fav_outbox")!!.isFavorite)
+            assertTrue(docDao.getById("rw_fav_other_outbox")!!.isFavorite)
+            assertFalse(docDao.getById("rw_legacy_favorites")!!.isFavorite)
+            assertFalse(docDao.getById("rw_other_tags")!!.isFavorite)
+            assertTrue(docDao.getById("rw_already_fav")!!.isFavorite)
+            assertFalse(docDao.getById("rw_malformed_json")!!.isFavorite)
+            assertFalse(docDao.getById("fb_fav")!!.isFavorite)
+            assertFalse(docDao.getById("gr_fav")!!.isFavorite)
         } finally {
             db.close()
             executor.shutdownNow()

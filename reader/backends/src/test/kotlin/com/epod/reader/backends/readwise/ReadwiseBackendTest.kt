@@ -60,6 +60,20 @@ private class NoopExtrasReader : AccountExtrasReader {
     override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
 }
 
+private class InMemoryExtrasReader(
+    initialJson: Map<AccountId, String> = emptyMap(),
+) : AccountExtrasReader {
+    val store = java.util.concurrent.ConcurrentHashMap<AccountId, String>(initialJson)
+    val writeCount = AtomicInteger(0)
+
+    override fun getAccountExtrasJson(accountId: AccountId): String = store[accountId] ?: ""
+
+    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
+        writeCount.incrementAndGet()
+        store[accountId] = extrasJson
+    }
+}
+
 class ReadwiseBackendTest {
     private var serverRequestOffset = 0
 
@@ -234,7 +248,7 @@ class ReadwiseBackendTest {
                           "nextPageCursor": null,
                           "results": [
                             {"id":"feed_1","url":"https://read.io/f1","title":"RSS Item","category":"rss","location":"feed","tags":[]},
-                            {"id":"later_1","url":"https://read.io/l1","title":"Later Item","category":"article","location":"later","tags":{"favorites":{},"science":{"name":"Science"}}}
+                            {"id":"later_1","url":"https://read.io/l1","title":"Later Item","category":"article","location":"later","tags":{"favorite":{},"science":{"name":"Science"}}}
                           ]
                         }
                         """.trimIndent(),
@@ -497,7 +511,7 @@ class ReadwiseBackendTest {
         val backend = ReadwiseBackend(api, mcp)
         val account = testAccount()
 
-        // Case 1: remote document has existing tags -> add "favorites" preserving them
+        // Case 1: remote document has existing tags -> add "favorite" preserving them
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"count":1,"results":[{"id":"doc1","url":"https://read.io/d1","tags":{"ai":{"name":"ai"},"reading":{"name":"reading"}}}]}""",
@@ -510,20 +524,20 @@ class ReadwiseBackendTest {
             isFavorite = true,
             knownOpaqueTagsJson = "[]",
         )
-        assertEquals(listOf("ai", "reading", "favorites"), SharedJson.json.decodeFromString<List<String>>(updatedJson!!))
+        assertEquals(listOf("ai", "reading", "favorite"), SharedJson.json.decodeFromString<List<String>>(updatedJson!!))
         server.takeRequest() // GET list?id=doc1
         val patch1 = server.takeRequest()
         assertEquals("PATCH", patch1.method)
-        assertTrue(patch1.body.readUtf8().contains(""""tags":["ai","reading","favorites"]"""))
+        assertTrue(patch1.body.readUtf8().contains(""""tags":["ai","reading","favorite"]"""))
 
-        // Case 2: remote omits tags (null) -> fall back to knownOpaqueTagsJson and strip "favorites" on unfavorite
+        // Case 2: remote omits tags (null) -> fall back to knownOpaqueTagsJson and strip both "favorite" and legacy "favorites" on unfavorite
         server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
         val unfavedJson = backend.setFavorite(
             account = account,
             remoteId = "doc2",
             isFavorite = false,
-            knownOpaqueTagsJson = """["eink","favorites","notes"]""",
+            knownOpaqueTagsJson = """["eink","favorite","favorites","notes"]""",
         )
         assertEquals(listOf("eink", "notes"), SharedJson.json.decodeFromString<List<String>>(unfavedJson!!))
         server.takeRequest()
@@ -1438,5 +1452,301 @@ class ReadwiseBackendTest {
         assertEquals("Huge Story", obj4["title"]?.jsonPrimitive?.contentOrNull)
         assertFalse("html" in obj4)
         assertFalse("should_clean_html" in obj4)
+    }
+
+    @Test
+    fun `ReadwiseTags handles favorite tag detection, legacy stripping, and deduplication`() {
+        assertTrue(ReadwiseTags.hasFavoriteTag(listOf("reading", "favorite")))
+        assertTrue(ReadwiseTags.hasFavoriteTag(listOf("  Favorite  ")))
+        assertFalse(ReadwiseTags.hasFavoriteTag(listOf("favorites")))
+        assertFalse(ReadwiseTags.hasFavoriteTag(listOf("reading", "fav")))
+
+        assertTrue(ReadwiseTags.hasLegacyFavoriteTag(listOf("reading", "favorites")))
+        assertTrue(ReadwiseTags.hasLegacyFavoriteTag(listOf("  Favorites ")))
+        assertFalse(ReadwiseTags.hasLegacyFavoriteTag(listOf("favorite")))
+
+        // withFavoriteTag(true) replaces legacy "favorites" without duplicating "favorite"
+        assertEquals(
+            listOf("reading", "deep-work", "favorite"),
+            ReadwiseTags.withFavoriteTag(listOf("reading", "favorites", "deep-work"), isFavorite = true),
+        )
+        assertEquals(
+            listOf("reading", "Favorite", "notes"),
+            ReadwiseTags.withFavoriteTag(listOf("reading", "Favorites", "Favorite", "notes"), isFavorite = true),
+        )
+
+        // withFavoriteTag(false) strips both "favorite" and "favorites"
+        assertEquals(
+            listOf("reading", "notes"),
+            ReadwiseTags.withFavoriteTag(listOf("reading", "Favorite", "Favorites", "notes"), isFavorite = false),
+        )
+
+        // replaceLegacyFavoriteTag preserves order of other tags and never duplicates "favorite"
+        assertEquals(
+            listOf("alpha", "beta", "favorite"),
+            ReadwiseTags.replaceLegacyFavoriteTag(listOf("alpha", "Favorites", "beta", "  ")),
+        )
+        assertEquals(
+            listOf("alpha", "favorite", "beta"),
+            ReadwiseTags.replaceLegacyFavoriteTag(listOf("alpha", "favorite", "favorites", "beta")),
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `favorite tag backfill paginates legacy favorites, patches tags, skips 404, and runs once per account`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
+        val extras = InMemoryExtrasReader(mapOf(AccountId("rw_corrupt") to "{not valid json"))
+        val backend = ReadwiseBackend(api, mcp, accountExtrasStore = extras, nowMs = { 1_760_000_500_000L })
+        val account = testAccount(id = "rw_backfill")
+
+        val backfillListPaths = CopyOnWriteArrayList<String>()
+        val patchedDocs = CopyOnWriteArrayList<Pair<String, List<String>>>()
+        val firstBackfillStarted = CompletableDeferred<Unit>()
+        val releaseBackfillPage1 = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/v3/list/") && path.contains("tag=favorites") && !path.contains("pageCursor=") -> {
+                        backfillListPaths.add(path)
+                        firstBackfillStarted.complete(Unit)
+                        assertTrue(releaseBackfillPage1.await(5, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": "page2",
+                              "results": [
+                                {"id":"doc_1","url":"https://read.io/1","tags":{"favorites":{},"ai":{"name":"AI"}}},
+                                {"id":"doc_deleted","url":"https://read.io/del","tags":["favorites"]}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    path.startsWith("/api/v3/list/") && path.contains("tag=favorites") && path.contains("pageCursor=page2") -> {
+                        backfillListPaths.add(path)
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {
+                              "count": 4,
+                              "nextPageCursor": null,
+                              "results": [
+                                {"id":"doc_dup","url":"https://read.io/dup","tags":["reading","Favorites","favorite"]},
+                                {"id":"doc_skip","url":"https://read.io/skip","tags":["reading","favorite"]}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                    path == "/api/v3/update/doc_deleted/" && request.method == "PATCH" -> {
+                        MockResponse().setResponseCode(404).setBody("""{"detail":"Not found"}""")
+                    }
+                    path.startsWith("/api/v3/update/") && request.method == "PATCH" -> {
+                        val docId = path.removePrefix("/api/v3/update/").trimEnd('/')
+                        val bodyObj = SharedJson.json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                        val tags = bodyObj["tags"]!!.jsonArray.map { it.jsonPrimitive.content }
+                        patchedDocs.add(docId to tags)
+                        MockResponse().setResponseCode(200).setBody("{}")
+                    }
+                    path.startsWith("/api/v3/list/") && path.contains("updatedAfter=") -> {
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    }
+                    path.startsWith("/api/v3/list/") && path.contains("category=epub") -> {
+                        MockResponse().setResponseCode(200).setBody("""{"count":0,"nextPageCursor":null,"results":[]}""")
+                    }
+                    path == "/mcp" -> MockResponse().setResponseCode(404)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val syncState = TabSyncState(
+            accountId = account.id.value,
+            lastSyncEpochMs = 1_760_000_000_000L,
+            lastFullSyncEpochMs = 1_760_000_000_000L,
+            lastSyncWatermark = "2025-10-09T00:00:00Z",
+            backfillCompleted = true,
+        )
+
+        // Concurrent multi-tab syncs share the per-account backfill mutex and run backfill only once
+        coroutineScope {
+            val d1 = async {
+                backend.syncFeed(
+                    account = account,
+                    syncState = syncState,
+                    forceFullSync = false,
+                    feedWindowCutoffMs = 0L,
+                    syncCycleId = "c_concurrent",
+                )
+            }
+            firstBackfillStarted.await()
+            val d2 = async {
+                backend.syncLaterAndArchive(
+                    account = account,
+                    syncState = syncState,
+                    forceFullSync = false,
+                    includeHtmlContent = false,
+                    syncCycleId = "c_concurrent",
+                )
+            }
+            val d3 = async {
+                backend.syncBooks(
+                    account = account,
+                    syncState = syncState,
+                    forceFullSync = false,
+                    syncCycleId = "c_concurrent",
+                )
+            }
+            runCurrent()
+            releaseBackfillPage1.countDown()
+            d1.await()
+            d2.await()
+            d3.await()
+        }
+
+        assertEquals(2, backfillListPaths.size)
+        assertEquals(
+            listOf(
+                "doc_1" to listOf("AI", "favorite"),
+                "doc_dup" to listOf("reading", "favorite"),
+            ),
+            patchedDocs,
+        )
+        assertTrue(extras.getAccountExtrasJson(account.id).contains(""""favoriteTagBackfillV1Done":true"""))
+        assertEquals(1, extras.writeCount.get())
+
+        // Subsequent sync (and even after clearSessionCache) makes 0 additional backfill calls
+        backend.clearSessionCache(account.id)
+        backend.syncFeed(
+            account = account,
+            syncState = syncState,
+            forceFullSync = false,
+            feedWindowCutoffMs = 0L,
+            syncCycleId = "c_after",
+        )
+        assertEquals(2, backfillListPaths.size)
+        assertEquals(1, extras.writeCount.get())
+    }
+
+    @Test
+    fun `favorite tag backfill does not mark done on truncation or 429-5xx, lets sync proceed, and propagates 401-403`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val sharedExecutor = RateLimitExecutor(
+            clockMs = { 1_000_000L },
+            sleepFn = { },
+            maxRateLimitRetries = 0,
+            maxAutoWaitMs = 2_000L,
+        )
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl, rateLimitExecutor = sharedExecutor)
+        val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp", rateLimitExecutor = sharedExecutor)
+
+        // 1. Truncated backfill (cursor cycle) does NOT mark done and does NOT fail main sync
+        val extrasTrunc = InMemoryExtrasReader()
+        val backendTrunc = ReadwiseBackend(api, mcp, accountExtrasStore = extrasTrunc, nowMs = { 1_760_000_500_000L })
+        val accTrunc = testAccount(id = "rw_trunc", token = "tok_trunc")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("tag=favorites") && !path.contains("pageCursor=") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":200,"nextPageCursor":"loop","results":[{"id":"d_t1","url":"https://read.io/t1","tags":["favorites"]}]}""",
+                        )
+                    path.contains("tag=favorites") && path.contains("pageCursor=loop") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":200,"nextPageCursor":"loop","results":[]}""",
+                        )
+                    path == "/api/v3/update/d_t1/" -> MockResponse().setResponseCode(200).setBody("{}")
+                    path.contains("location=feed") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"feed_1","url":"https://read.io/f1","category":"rss","location":"feed"}]}""",
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val truncSyncRes = backendTrunc.syncFeed(accTrunc, syncState = null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        assertEquals(listOf("feed_1"), truncSyncRes.items.map { it.remoteId })
+        assertEquals("", extrasTrunc.getAccountExtrasJson(accTrunc.id))
+        assertEquals(0, extrasTrunc.writeCount.get())
+
+        // 2. 5xx error during backfill does NOT mark done, lets main sync proceed, and retries cleanly on next sync
+        val extrasErr = InMemoryExtrasReader(mapOf(AccountId("rw_err") to "corrupt-json"))
+        val backendErr = ReadwiseBackend(api, mcp, accountExtrasStore = extrasErr, nowMs = { 1_760_000_500_000L })
+        val accErr = testAccount(id = "rw_err", token = "tok_err")
+        val errListCalls = AtomicInteger(0)
+        val errPatchCalls = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("tag=favorites") -> {
+                        if (errListCalls.getAndIncrement() == 0) {
+                            MockResponse().setResponseCode(503)
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"count":1,"nextPageCursor":null,"results":[{"id":"d_ok","url":"https://read.io/ok","tags":["favorites","work"]}]}""",
+                            )
+                        }
+                    }
+                    path == "/api/v3/update/d_ok/" -> {
+                        errPatchCalls.incrementAndGet()
+                        MockResponse().setResponseCode(200).setBody("{}")
+                    }
+                    path.contains("location=feed") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"count":1,"nextPageCursor":null,"results":[{"id":"feed_2","url":"https://read.io/f2","category":"rss","location":"feed"}]}""",
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val resFirst = backendErr.syncFeed(accErr, syncState = null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        assertEquals(listOf("feed_2"), resFirst.items.map { it.remoteId })
+        assertEquals(0, extrasErr.writeCount.get())
+
+        val resRetry = backendErr.syncFeed(accErr, syncState = null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        assertEquals(listOf("feed_2"), resRetry.items.map { it.remoteId })
+        assertEquals(1, errPatchCalls.get())
+        assertEquals(1, extrasErr.writeCount.get())
+
+        // 3. 429 during backfill does NOT mark done and does NOT throw out of ensureFavoriteTagBackfill
+        val extras429 = InMemoryExtrasReader()
+        val backend429 = ReadwiseBackend(api, mcp, accountExtrasStore = extras429)
+        val acc429 = testAccount(id = "rw_bf_429", token = "tok_bf_429")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(429).addHeader("Retry-After", "60")
+        }
+        backend429.ensureFavoriteTagBackfill(acc429)
+        assertEquals(0, extras429.writeCount.get())
+
+        // 4. 401 and 403 propagate BackendException.Unauthorized
+        val extrasAuth = InMemoryExtrasReader()
+        val backendAuth = ReadwiseBackend(api, mcp, accountExtrasStore = extrasAuth)
+        val acc401 = testAccount(id = "rw_bf_401", token = "tok_bf_401")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(401)
+        }
+        val err401 = runCatching {
+            backendAuth.syncFeed(acc401, syncState = null, forceFullSync = true, feedWindowCutoffMs = 0L)
+        }.exceptionOrNull()
+        assertTrue(err401 is BackendException.Unauthorized)
+        assertEquals(0, extrasAuth.writeCount.get())
+
+        val acc403 = testAccount(id = "rw_bf_403", token = "tok_bf_403")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(403)
+        }
+        val err403 = runCatching {
+            backendAuth.syncLaterAndArchive(acc403, syncState = null, forceFullSync = true, includeHtmlContent = false)
+        }.exceptionOrNull()
+        assertTrue(err403 is BackendException.Unauthorized && err403.statusCode == 403)
+        assertEquals(0, extrasAuth.writeCount.get())
     }
 }

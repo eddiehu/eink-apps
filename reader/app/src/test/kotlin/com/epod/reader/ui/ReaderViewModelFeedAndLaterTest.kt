@@ -1605,7 +1605,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             localContentPath = articleHtml.absolutePath,
             isDownloaded = true,
             isFavorite = true,
-            tagsJson = """["favorites","reading"]""",
+            tagsJson = """["favorite","reading"]""",
         )
         val plainBook = ReaderDocumentEntity(
             id = "book_plain",
@@ -1642,7 +1642,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         advanceUntilIdle()
 
         assertFalse(harness.documentDao.getById("art_fav")!!.isFavorite)
-        assertEquals(Triple("art_fav", false, """["favorites","reading"]"""), laterBackend.favoriteCalls[0])
+        assertEquals(Triple("art_fav", false, """["favorite","reading"]"""), laterBackend.favoriteCalls[0])
 
         // 3. Toggling again re-adds favorite
         harness.viewModel.toggleActiveDocumentFavorite()
@@ -1706,7 +1706,7 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
                     }
                 }
                 super.setFavorite(account, remoteId, isFavorite, knownOpaqueTagsJson)
-                return if (isFavorite) """["reading","deep-work","favorites"]""" else """["reading","deep-work"]"""
+                return if (isFavorite) """["reading","deep-work","favorite"]""" else """["reading","deep-work"]"""
             }
         }
         val harness = createHarness(
@@ -1736,14 +1736,14 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         assertFalse(harness.documentDao.getById("art_rapid")!!.isFavorite)
         assertEquals("""["reading","deep-work"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
 
-        // 2. Toggle ON -> remote merges "deep-work" + "favorites" -> override must clear so later remote updates take effect
+        // 2. Toggle ON -> remote merges "deep-work" + "favorite" -> override must clear so later remote updates take effect
         harness.viewModel.toggleActiveDocumentFavorite()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
         advanceUntilIdle()
         assertTrue(harness.viewModel.uiState.value.activeDoc!!.isFavorite)
-        assertEquals("""["reading","deep-work","favorites"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
+        assertEquals("""["reading","deep-work","favorite"]""", harness.viewModel.uiState.value.activeDoc!!.tagsJson)
 
-        // Simulate subsequent remote sync removing "favorites" -> activeDoc must update to false (not stuck on override!)
+        // Simulate subsequent remote sync removing "favorite" -> activeDoc must update to false (not stuck on override!)
         harness.documentDao.updateFavoriteState(
             id = "art_rapid",
             isFavorite = false,
