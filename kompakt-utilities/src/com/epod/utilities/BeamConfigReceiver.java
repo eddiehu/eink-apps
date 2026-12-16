@@ -1,5 +1,6 @@
 package com.epod.utilities;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -15,9 +16,11 @@ public final class BeamConfigReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) {
+            setResultCode(Activity.RESULT_CANCELED);
             return;
         }
         if (!ACTION_CONFIGURE_ADB_BEAM.equals(intent.getAction())) {
+            setResultCode(Activity.RESULT_CANCELED);
             return;
         }
 
@@ -25,6 +28,7 @@ public final class BeamConfigReceiver extends BroadcastReceiver {
             Prefs.clearAdbBeamConfig(context);
             Log.i(TAG, "Cleared ADB Beam config");
             QuickToggleController.onBeamConfigChanged();
+            setResultCode(Activity.RESULT_OK);
             return;
         }
 
@@ -37,6 +41,7 @@ public final class BeamConfigReceiver extends BroadcastReceiver {
                     + AdbBeamPolicy.isValidTargetHost(host)
                     + ", portValid=" + AdbBeamPolicy.isValidTargetPort(port)
                     + ", tokenValid=" + AdbBeamPolicy.isValidToken(token) + ")");
+            setResultCode(Activity.RESULT_CANCELED);
             return;
         }
 
@@ -51,5 +56,6 @@ public final class BeamConfigReceiver extends BroadcastReceiver {
                 + " (token=" + AdbBeamPolicy.maskToken(token)
                 + ", autoBeam=" + Prefs.isAdbAutoBeamEnabled(context) + ")");
         QuickToggleController.onBeamConfigChanged();
+        setResultCode(Activity.RESULT_OK);
     }
 }

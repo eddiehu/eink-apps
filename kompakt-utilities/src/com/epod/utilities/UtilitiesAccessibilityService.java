@@ -593,6 +593,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         tv.setGravity(Gravity.CENTER);
         tv.setMaxLines(1);
+        tv.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP);
         tv.setPadding(dp(8), dp(8), dp(8), dp(8));
         tv.setBackground(UiKit.makeBorderBox(this, 6));
         return tv;

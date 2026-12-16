@@ -366,7 +366,9 @@ public final class AdbBeamTest {
                     LOOPBACK, 1700000000L, VALID_NONCE, 500, 150);
             t.join(2000);
 
-            assertTrue(!res.ok, "timed-out response ok=false");
+            assertEquals(10000, AdbBeamClient.DEFAULT_READ_TIMEOUT_MS,
+                "default read timeout allows synchronous adb connect");
+        assertTrue(!res.ok, "timed-out response ok=false");
             assertEquals(0, res.httpStatus, "httpStatus=0 on timeout");
             assertTrue(res.message.toLowerCase().contains("timed out"), "timeout message clear");
             assertTrue(!res.message.contains(VALID_TOKEN), "timeout message never leaks token");

@@ -366,11 +366,12 @@ final class QuickToggleController {
         private int discoveredPort = 0;
 
         private ExecutorService beamExecutor;
-        private long beamRequestSeq = 0L;
+        private volatile long beamRequestSeq = 0L;
         private String lastAutoBeamAttemptedEndpoint = null;
         private WirelessAdbEndpointMonitor.BeamStatus beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
         private String beamMessage = "";
         private String lastBeamedEndpoint = null;
+        private String beamOutcomeEndpoint = null;
 
         private final Runnable refreshRunnable = this::refreshNow;
         private final Runnable retryResolveRunnable = () -> {
@@ -431,6 +432,12 @@ final class QuickToggleController {
                     activeServiceName = null;
                     resolvedHostIp = null;
                     discoveredPort = 0;
+                    if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                        beamRequestSeq++;
+                        beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                        beamMessage = "";
+                        beamOutcomeEndpoint = null;
+                    }
                 }
             });
         }
@@ -461,6 +468,8 @@ final class QuickToggleController {
         void onBeamConfigChanged() {
             runOnMain(() -> {
                 lastAutoBeamAttemptedEndpoint = null;
+                lastBeamedEndpoint = null;
+                beamOutcomeEndpoint = null;
                 beamRequestSeq++;
                 beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
                 beamMessage = "";
@@ -474,7 +483,7 @@ final class QuickToggleController {
 
         void triggerManualBeam() {
             runOnMain(() -> {
-                if (!coreActive) {
+                if (!coreActive || beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
                     return;
                 }
                 syncDiscoveryState();
@@ -509,6 +518,7 @@ final class QuickToggleController {
                     beamRequestSeq++;
                     beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
                     beamMessage = "";
+                    beamOutcomeEndpoint = null;
                 }
                 stopDiscovery();
                 activeServiceName = null;
@@ -600,6 +610,12 @@ final class QuickToggleController {
                             activeServiceName = null;
                             resolvedHostIp = null;
                             discoveredPort = 0;
+                            if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                                beamRequestSeq++;
+                            }
+                            beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                            beamMessage = "";
+                            beamOutcomeEndpoint = null;
                             emitStateToAll();
                         }
                     });
@@ -694,6 +710,22 @@ final class QuickToggleController {
                                         discoveredPort = port;
                                         resolvedHostIp = host.getHostAddress();
                                         activeServiceName = serviceInfo.getServiceName();
+                                        boolean tsActive = isTailscaleInstalled(appContext)
+                                                && isTailscaleVpnActive(appContext);
+                                        String newDisplayIp = WirelessAdbPolicy.selectDisplayIp(
+                                                collectInterfaceInfos(), resolvedHostIp, tsActive);
+                                        String newEndpoint = (newDisplayIp != null && port > 0)
+                                                ? (newDisplayIp + ":" + port)
+                                                : null;
+                                        if (beamOutcomeEndpoint != null
+                                                && !beamOutcomeEndpoint.equals(newEndpoint)) {
+                                            if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                                                beamRequestSeq++;
+                                            }
+                                            beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                                            beamMessage = "";
+                                            beamOutcomeEndpoint = null;
+                                        }
                                         evaluateAutoBeamAndEmit();
                                     }
                                 }
@@ -848,12 +880,17 @@ final class QuickToggleController {
             if (!AdbBeamPolicy.isConfigured(targetHost, targetPort, token)) {
                 beamStatus = WirelessAdbEndpointMonitor.BeamStatus.FAILED;
                 beamMessage = "Not configured";
+                beamOutcomeEndpoint = endpoint;
                 return;
             }
             final long reqId = ++beamRequestSeq;
             beamStatus = WirelessAdbEndpointMonitor.BeamStatus.BEAMING;
             beamMessage = "Beaming\u2026";
+            beamOutcomeEndpoint = endpoint;
             getBeamExecutor().execute(() -> {
+                if (reqId != beamRequestSeq) {
+                    return;
+                }
                 AdbBeamClient.Result res = AdbBeamClient.sendBeam(targetHost, targetPort, token, endpoint);
                 mainHandler.post(() -> {
                     if (reqId != beamRequestSeq) {
@@ -862,6 +899,7 @@ final class QuickToggleController {
                     if (!isWirelessAdbEnabled(appContext)) {
                         beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
                         beamMessage = "";
+                        beamOutcomeEndpoint = null;
                         if (coreActive) {
                             emitStateToAll();
                         }
@@ -871,9 +909,11 @@ final class QuickToggleController {
                         beamStatus = WirelessAdbEndpointMonitor.BeamStatus.BEAMED;
                         beamMessage = res.adbConnected ? "Beamed" : "Beamed (ADB off)";
                         lastBeamedEndpoint = endpoint;
+                        beamOutcomeEndpoint = endpoint;
                     } else {
                         beamStatus = WirelessAdbEndpointMonitor.BeamStatus.FAILED;
                         beamMessage = shortError(res);
+                        beamOutcomeEndpoint = endpoint;
                     }
                     if (coreActive) {
                         emitStateToAll();

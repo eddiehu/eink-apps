@@ -133,6 +133,13 @@ OUTPUT_FILE="$CACHE_DIR/adb-endpoint"
 SYSTEMD_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT_FILE="$SYSTEMD_DIR/epod-adb-beam.service"
 
+for check_path in "$CONFIG_DIR" "$CACHE_DIR" "$TOKEN_FILE" "$OUTPUT_FILE"; do
+  if [ -L "$check_path" ]; then
+    echo "Error: Refusing to use symlink path '$check_path'." >&2
+    exit 1
+  fi
+done
+
 mkdir -p "$CONFIG_DIR" "$CACHE_DIR" "$SYSTEMD_DIR"
 chmod 700 "$CONFIG_DIR" "$CACHE_DIR"
 
@@ -177,8 +184,9 @@ EOF
 
 echo "Installed systemd user service at $UNIT_FILE."
 systemctl --user daemon-reload
-systemctl --user enable --now epod-adb-beam.service
-echo "Enabled and started epod-adb-beam.service on ${BIND_IP}:${PORT}."
+systemctl --user enable epod-adb-beam.service
+systemctl --user restart epod-adb-beam.service
+echo "Enabled and restarted epod-adb-beam.service on ${BIND_IP}:${PORT}."
 
 if [ "$NO_PROVISION" -eq 1 ]; then
   echo "Skipping Kompakt provisioning (--no-provision)."
@@ -212,13 +220,28 @@ fi
 
 if [ "$provision_ready" -eq 1 ]; then
   TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
-  "$ADB_BIN" "${ADB_ARGS[@]}" shell am broadcast \
-    -n com.epod.utilities/.BeamConfigReceiver \
-    -a com.epod.utilities.ACTION_CONFIGURE_ADB_BEAM \
-    --es host "$BIND_IP" \
-    --ei port "$PORT" \
-    --es token "$TOKEN" \
-    --ez auto_beam true >/dev/null
+  if [[ ! "$TOKEN" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
+    unset TOKEN
+    echo "Error: Refusing to provision invalid token from '$TOKEN_FILE'." >&2
+    exit 1
+  fi
+  broadcast_rc=0
+  broadcast_out="$(
+    printf 'am broadcast -n com.epod.utilities/.BeamConfigReceiver -a com.epod.utilities.ACTION_CONFIGURE_ADB_BEAM --es host %s --ei port %s --es token %s --ez auto_beam true\n' \
+      "$BIND_IP" "$PORT" "$TOKEN" \
+      | "$ADB_BIN" "${ADB_ARGS[@]}" shell 2>&1
+  )" || broadcast_rc=$?
+  safe_out="${broadcast_out//"$TOKEN"/[REDACTED]}"
   unset TOKEN
+  if [ "$broadcast_rc" -ne 0 ]; then
+    echo "Error: Failed to send ADB Beam provisioning broadcast (exit $broadcast_rc)." >&2
+    echo "$safe_out" >&2
+    exit 1
+  fi
+  if ! grep -Eq 'result=-1([^0-9]|$)' <<< "$safe_out"; then
+    echo "Error: Kompakt rejected or did not acknowledge ADB Beam provisioning (expected result=-1)." >&2
+    echo "$safe_out" >&2
+    exit 1
+  fi
   echo "Provisioned Kompakt ADB Beam config (${BIND_IP}:${PORT}, auto_beam=true)."
 fi

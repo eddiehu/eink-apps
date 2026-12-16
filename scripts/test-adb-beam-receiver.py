@@ -4,6 +4,7 @@
 import hashlib
 import hmac
 import http.client
+import importlib.util
 import json
 import os
 import secrets
@@ -15,6 +16,8 @@ import sys
 import tempfile
 import time
 import unittest
+
+sys.dont_write_bytecode = True
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RECEIVER_SCRIPT = os.path.join(REPO_ROOT, "scripts", "adb-beam-receiver.py")
@@ -590,6 +593,179 @@ public final class JavaBeamE2EDriver {
             self.assertNotEqual(proc_unreach.returncode, 0)
             self.assertIn("100.88.77.66:41234", proc_unreach.stderr)
             self.assertIn("unreachable", proc_unreach.stderr)
+
+
+    def test_unknown_http_methods_gated_and_close_connection(self):
+        def raw_exchange(port, raw_req):
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+                s.settimeout(2)
+                s.sendall(raw_req.encode("ascii"))
+                chunks = []
+                while True:
+                    data = s.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+                resp_raw = b"".join(chunks).decode("utf-8", errors="replace")
+                # Connection must already be closed by the server (EOF reached without client close).
+                return resp_raw
+
+        # 1. Authorized peer: TRACE and FOO with Connection: keep-alive -> 405 JSON & closed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with ReceiverProcess(tmpdir, extra_args=["--allow-endpoint-mismatch"]) as srv:
+                for method in ("TRACE", "FOO"):
+                    req = (
+                        f"{method} /v1/adb-endpoint HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{srv.port}\r\n"
+                        "Connection: keep-alive\r\n\r\n"
+                    )
+                    resp = raw_exchange(srv.port, req)
+                    head, _, body = resp.partition("\r\n\r\n")
+                    self.assertTrue(head.startswith("HTTP/1.1 405 "), f"expected 405 for {method}: {head!r}")
+                    self.assertIn("connection: close", head.lower())
+                    parsed = json.loads(body)
+                    self.assertEqual(parsed, {"ok": False, "error": "method_not_allowed"})
+
+        # 2. Unauthorized peer: TRACE -> 403 JSON (gated before method check) & closed
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with ReceiverProcess(
+                tmpdir,
+                extra_args=["--allowed-peer", "100.64.0.77", "--allow-endpoint-mismatch"],
+            ) as srv:
+                req = (
+                    f"TRACE /v1/adb-endpoint HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{srv.port}\r\n"
+                    "Connection: keep-alive\r\n\r\n"
+                )
+                resp = raw_exchange(srv.port, req)
+                head, _, body = resp.partition("\r\n\r\n")
+                self.assertTrue(head.startswith("HTTP/1.1 403 "), f"expected 403 for unauthorized TRACE: {head!r}")
+                self.assertIn("connection: close", head.lower())
+                parsed = json.loads(body)
+                self.assertEqual(parsed, {"ok": False, "error": "forbidden_peer"})
+
+    def test_duplicate_framing_and_auth_headers_rejected(self):
+        def raw_post(port, extra_header_lines, body):
+            body_bytes = body.encode("utf-8")
+            req = (
+                "POST /v1/adb-endpoint HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Content-Type: application/json\r\n"
+                + "".join(f"{line}\r\n" for line in extra_header_lines)
+                + "\r\n"
+            ).encode("ascii") + body_bytes
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+                s.settimeout(2)
+                s.sendall(req)
+                chunks = []
+                while True:
+                    data = s.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+                resp = b"".join(chunks).decode("utf-8", errors="replace")
+                head, _, resp_body = resp.partition("\r\n\r\n")
+                status_code = int(head.split(" ", 2)[1])
+                return status_code, json.loads(resp_body)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with ReceiverProcess(tmpdir, extra_args=["--allow-endpoint-mismatch"]) as srv:
+                body = json.dumps({"endpoint": "100.64.0.5:38921"}, separators=(",", ":"))
+                ts = str(int(time.time()))
+                nonce = secrets.token_hex(16)
+                sig = sign(VALID_TOKEN, ts, nonce, body)
+
+                # Duplicate Content-Length -> 400
+                st, payload = raw_post(
+                    srv.port,
+                    [
+                        f"Content-Length: {len(body)}",
+                        f"Content-Length: {len(body)}",
+                        f"X-Beam-Timestamp: {ts}",
+                        f"X-Beam-Nonce: {nonce}",
+                        f"X-Beam-Signature: {sig}",
+                    ],
+                    body,
+                )
+                self.assertEqual(st, 400)
+                self.assertEqual(payload.get("error"), "invalid_content_length")
+
+                # Empty first Transfer-Encoding + second chunked -> 400
+                st, payload = raw_post(
+                    srv.port,
+                    [
+                        "Transfer-Encoding: ",
+                        "Transfer-Encoding: chunked",
+                        f"Content-Length: {len(body)}",
+                        f"X-Beam-Timestamp: {ts}",
+                        f"X-Beam-Nonce: {nonce}",
+                        f"X-Beam-Signature: {sig}",
+                    ],
+                    body,
+                )
+                self.assertEqual(st, 400)
+                self.assertEqual(payload.get("error"), "unsupported_transfer_encoding")
+
+                # Duplicate X-Beam-Signature -> 401
+                st, payload = raw_post(
+                    srv.port,
+                    [
+                        f"Content-Length: {len(body)}",
+                        f"X-Beam-Timestamp: {ts}",
+                        f"X-Beam-Nonce: {nonce}",
+                        f"X-Beam-Signature: {sig}",
+                        f"X-Beam-Signature: {sig}",
+                    ],
+                    body,
+                )
+                self.assertEqual(st, 401)
+                self.assertEqual(payload.get("error"), "unauthorized")
+
+    def test_refuses_symlink_token_file_and_symlink_output_dir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_token = os.path.join(tmpdir, "real-token")
+            with open(real_token, "w", encoding="utf-8") as fh:
+                fh.write(VALID_TOKEN + "\n")
+            os.chmod(real_token, 0o600)
+            link_token = os.path.join(tmpdir, "link-token")
+            os.symlink(real_token, link_token)
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    RECEIVER_SCRIPT,
+                    "--bind", "127.0.0.1",
+                    "--port", str(pick_free_port()),
+                    "--token-file", link_token,
+                    "--output-file", os.path.join(tmpdir, "adb-endpoint"),
+                    "--allow-loopback",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn(VALID_TOKEN, proc.stderr)
+            self.assertNotIn(VALID_TOKEN, proc.stdout)
+
+            # Verify atomic_write_private refuses symlink parent dir
+            spec = importlib.util.spec_from_file_location("adb_beam_receiver", RECEIVER_SCRIPT)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            real_dir = os.path.join(tmpdir, "real-out")
+            os.makedirs(real_dir, mode=0o700)
+            link_dir = os.path.join(tmpdir, "link-out")
+            os.symlink(real_dir, link_dir)
+            with self.assertRaises(OSError):
+                mod.atomic_write_private(os.path.join(link_dir, "adb-endpoint"), b"100.64.0.5:38921\n")
+
+    def test_nonce_ttl_exceeds_double_timestamp_skew_and_adb_timeout(self):
+        spec = importlib.util.spec_from_file_location("adb_beam_receiver_consts", RECEIVER_SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertGreater(mod.NONCE_TTL_SEC, 2 * mod.TIMESTAMP_SKEW_SEC)
+        self.assertEqual(mod.ADB_TIMEOUT_SEC, 5)
 
 
 if __name__ == "__main__":

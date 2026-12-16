@@ -273,6 +273,7 @@ public class QuickSettingsActivity extends Activity {
         tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         tv.setGravity(Gravity.CENTER);
         tv.setMaxLines(1);
+        tv.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP);
         tv.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
         tv.setBackground(UiKit.makeBorderBox(this, 6));
         return tv;
@@ -300,7 +301,9 @@ public class QuickSettingsActivity extends Activity {
 
     private void onMonitorStateChanged(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
         latestState = state;
-        if (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
+        if (!state.beamConfigured) {
+            sessionBeamStatusText = null;
+        } else if (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
                 && !state.beamMessage.isEmpty()) {
             sessionBeamStatusText = state.beamMessage;
         }
@@ -490,9 +493,12 @@ public class QuickSettingsActivity extends Activity {
         }
         form.addView(tokenInput);
 
+        ScrollView dialogScroll = new ScrollView(this);
+        dialogScroll.addView(form);
+
         final AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("ADB Beam Target")
-                .setView(form)
+                .setView(dialogScroll)
                 .setPositiveButton("Save", null)
                 .setNeutralButton("Clear", (d, which) -> {
                     Prefs.clearAdbBeamConfig(this);

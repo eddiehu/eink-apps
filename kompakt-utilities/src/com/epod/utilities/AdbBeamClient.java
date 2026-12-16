@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  */
 public final class AdbBeamClient {
     public static final int DEFAULT_CONNECT_TIMEOUT_MS = 2500;
-    public static final int DEFAULT_READ_TIMEOUT_MS = 3000;
+    public static final int DEFAULT_READ_TIMEOUT_MS = 10000;
     static final int MAX_RESPONSE_BYTES = 1024;
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();

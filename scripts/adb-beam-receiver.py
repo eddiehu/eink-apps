@@ -25,14 +25,14 @@ ENDPOINT_PATH = "/v1/adb-endpoint"
 TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
 MAX_BODY_BYTES = 256
 TIMESTAMP_SKEW_SEC = 60
-NONCE_TTL_SEC = 120
+NONCE_TTL_SEC = 2 * TIMESTAMP_SKEW_SEC + 10
 MAX_NONCES = 256
 RATE_WINDOW_SEC = 60
 RATE_MAX_REQ = 10
 AUTH_FAIL_MAX = 5
 AUTH_LOCKOUT_SEC = 60
 SOCKET_TIMEOUT_SEC = 3.0
-ADB_TIMEOUT_SEC = 8
+ADB_TIMEOUT_SEC = 5
 MAX_TRACKED_IPS = 1024
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
@@ -138,19 +138,28 @@ def resolve_adb_binary(explicit_path):
 
 def load_token(token_file):
     path = os.path.expanduser(token_file)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        st = os.stat(path)
+        fd = os.open(path, flags)
     except OSError as exc:
-        raise ValueError(f"Unable to read token file '{path}': {exc}") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"Token file '{path}' must be a regular file")
-    mode = stat.S_IMODE(st.st_mode)
-    if mode & 0o077 != 0:
-        raise ValueError(
-            f"Refusing insecure token file permissions ({oct(mode)}) on '{path}'; run chmod 600"
-        )
-    with open(path, "r", encoding="utf-8") as fh:
-        token = fh.read().strip()
+        raise ValueError(f"Unable to open token file '{path}': {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Token file '{path}' must be a regular file")
+        if st.st_uid != os.getuid():
+            raise ValueError(f"Token file '{path}' must be owned by current user")
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o077 != 0:
+            raise ValueError(
+                f"Refusing insecure token file permissions ({oct(mode)}) on '{path}'; run chmod 600"
+            )
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            token = fh.read().strip()
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if not TOKEN_RE.match(token):
         raise ValueError(
             f"Invalid token in '{path}': expected 32..128 characters matching [A-Za-z0-9_-]"
@@ -161,11 +170,17 @@ def load_token(token_file):
 def atomic_write_private(target_path, data_bytes):
     target_path = os.path.abspath(os.path.expanduser(target_path))
     parent_dir = os.path.dirname(target_path)
-    if not os.path.exists(parent_dir):
-        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
     try:
-        st = os.stat(parent_dir)
-        if st.st_uid == os.getuid() and not (st.st_mode & stat.S_ISVTX):
+        parent_st = os.lstat(parent_dir)
+    except FileNotFoundError:
+        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+        parent_st = os.lstat(parent_dir)
+    if stat.S_ISLNK(parent_st.st_mode):
+        raise OSError(f"Refusing to write into symlink directory '{parent_dir}'")
+    if not stat.S_ISDIR(parent_st.st_mode):
+        raise OSError(f"Parent path '{parent_dir}' is not a directory")
+    try:
+        if parent_st.st_uid == os.getuid() and not (parent_st.st_mode & stat.S_ISVTX):
             os.chmod(parent_dir, 0o700)
     except OSError:
         pass
@@ -174,11 +189,17 @@ def atomic_write_private(target_path, data_bytes):
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as fh:
+            fd = -1
             fh.write(data_bytes)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, target_path)
     except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(tmp_path)
         except OSError:
@@ -445,6 +466,31 @@ class BeamRequestHandler(http.server.BaseHTTPRequestHandler):
 
         return client_ip
 
+    def handle_one_request(self):
+        self.close_connection = True
+        try:
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = ""
+                self.request_version = ""
+                self.command = ""
+                self._send_json(414, {"ok": False, "error": "uri_too_long"})
+                self.wfile.flush()
+                return
+            if not self.raw_requestline:
+                return
+            if not self.parse_request():
+                return
+            if self.command == "POST":
+                self.do_POST()
+            else:
+                self._check_gate_and_route()
+            self.wfile.flush()
+        except (OSError, socket.timeout):
+            return
+        finally:
+            self.close_connection = True
+
     def _handle_non_post(self):
         self._check_gate_and_route()
 
@@ -462,15 +508,15 @@ class BeamRequestHandler(http.server.BaseHTTPRequestHandler):
 
         ctx = self.server.beam_context
 
-        if self.headers.get("Transfer-Encoding"):
+        if self.headers.get_all("Transfer-Encoding"):
             self._send_json(400, {"ok": False, "error": "unsupported_transfer_encoding"})
             return
 
-        raw_cl = self.headers.get("Content-Length")
-        if raw_cl is None or not DIGITS_RE.match(raw_cl.strip()):
+        cl_values = self.headers.get_all("Content-Length") or []
+        if len(cl_values) != 1 or not DIGITS_RE.match(cl_values[0].strip()):
             self._send_json(400, {"ok": False, "error": "invalid_content_length"})
             return
-        content_len = int(raw_cl.strip())
+        content_len = int(cl_values[0].strip())
         if content_len <= 0:
             self._send_json(400, {"ok": False, "error": "empty_body"})
             return
@@ -493,9 +539,16 @@ class BeamRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "invalid_utf8"})
             return
 
-        ts_raw = (self.headers.get("X-Beam-Timestamp") or "").strip()
-        nonce = (self.headers.get("X-Beam-Nonce") or "").strip()
-        sig = (self.headers.get("X-Beam-Signature") or "").strip()
+        ts_values = self.headers.get_all("X-Beam-Timestamp") or []
+        nonce_values = self.headers.get_all("X-Beam-Nonce") or []
+        sig_values = self.headers.get_all("X-Beam-Signature") or []
+        if len(ts_values) != 1 or len(nonce_values) != 1 or len(sig_values) != 1:
+            ctx.record_auth_failure(client_ip)
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return
+        ts_raw = ts_values[0].strip()
+        nonce = nonce_values[0].strip()
+        sig = sig_values[0].strip()
 
         if (
             not TIMESTAMP_RE.match(ts_raw)
