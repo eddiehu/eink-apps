@@ -37,6 +37,32 @@ resolve_adb() {
   return 1
 }
 
+_is_valid_tailscale_endpoint() {
+  local ep="$1"
+  if [[ ! "$ep" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{1,5}$ ]]; then
+    return 1
+  fi
+  local ip_part="${ep%:*}"
+  local port_part="${ep#*:}"
+  if [ "${#port_part}" -gt 1 ] && [[ "$port_part" == 0* ]]; then
+    return 1
+  fi
+  if [ "$port_part" -lt 1 ] || [ "$port_part" -gt 65535 ]; then
+    return 1
+  fi
+  local IFS='.'
+  read -r o1 o2 o3 o4 <<< "$ip_part"
+  for oct in "$o1" "$o2" "$o3" "$o4"; do
+    if [ "${#oct}" -gt 1 ] && [[ "$oct" == 0* ]]; then
+      return 1
+    fi
+    if [ "$oct" -gt 255 ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 # Connects to an optional explicit target (normalizing bare IPv4 to :5555), validates authorization,
 # and exports ADB_TARGET and ADB_ARGS=(-s "$target") without falling back to unintended devices.
 connect_and_select_adb_target() {
@@ -68,7 +94,28 @@ connect_and_select_adb_target() {
   local connected_count
   connected_count="$("$adb_bin" devices | awk 'NR > 1 && $2 == "device" { count++ } END { print count + 0 }')"
   if [ "$connected_count" -eq 0 ]; then
-    echo "Error: No authorized adb device connected." >&2
+    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/epod-kompakt/adb-endpoint"
+    local beamed_unreachable=""
+    if [ -f "$cache_file" ] && [ -O "$cache_file" ] && [ ! -L "$cache_file" ]; then
+      local cached_target=""
+      IFS= read -r cached_target < "$cache_file" || true
+      cached_target="${cached_target%$'\r'}"
+      if _is_valid_tailscale_endpoint "$cached_target"; then
+        echo "Connecting to beamed Kompakt endpoint $cached_target..."
+        "$adb_bin" connect "$cached_target" >/dev/null || true
+        if "$adb_bin" devices | awk -v target="$cached_target" 'NR > 1 && $1 == target && $2 == "device" { found=1 } END { exit !found }'; then
+          ADB_TARGET="$cached_target"
+          ADB_ARGS=(-s "$cached_target")
+          return 0
+        fi
+        beamed_unreachable="$cached_target"
+      fi
+    fi
+    if [ -n "$beamed_unreachable" ]; then
+      echo "Error: No authorized adb device connected (cached beamed endpoint '$beamed_unreachable' was unreachable)." >&2
+    else
+      echo "Error: No authorized adb device connected." >&2
+    fi
     "$adb_bin" devices >&2
     exit 1
   fi

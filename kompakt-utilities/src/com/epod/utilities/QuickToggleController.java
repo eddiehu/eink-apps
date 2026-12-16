@@ -30,6 +30,8 @@ import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Controller and shared ref-counted NSD/connectivity monitor for Tailscale and Wireless Debugging toggles.
@@ -193,7 +195,21 @@ final class QuickToggleController {
         return out;
     }
 
+    static void onBeamConfigChanged() {
+        SharedMonitorCore core = WirelessAdbEndpointMonitor.getCoreOrNull();
+        if (core != null) {
+            core.onBeamConfigChanged();
+        }
+    }
+
     static final class WirelessAdbEndpointMonitor {
+        enum BeamStatus {
+            IDLE,
+            BEAMING,
+            BEAMED,
+            FAILED
+        }
+
         static final class State {
             final boolean tailscaleInstalled;
             final boolean tailscaleActive;
@@ -202,6 +218,11 @@ final class QuickToggleController {
             final boolean wifiConnected;
             final String displayIp;
             final int port;
+            final boolean beamConfigured;
+            final boolean autoBeamEnabled;
+            final BeamStatus beamStatus;
+            final String beamMessage;
+            final String lastBeamedEndpoint;
 
             State(
                     boolean tailscaleInstalled,
@@ -210,7 +231,12 @@ final class QuickToggleController {
                     boolean hasSecurePerm,
                     boolean wifiConnected,
                     String displayIp,
-                    int port) {
+                    int port,
+                    boolean beamConfigured,
+                    boolean autoBeamEnabled,
+                    BeamStatus beamStatus,
+                    String beamMessage,
+                    String lastBeamedEndpoint) {
                 this.tailscaleInstalled = tailscaleInstalled;
                 this.tailscaleActive = tailscaleActive;
                 this.adbEnabled = adbEnabled;
@@ -218,6 +244,11 @@ final class QuickToggleController {
                 this.wifiConnected = wifiConnected;
                 this.displayIp = displayIp;
                 this.port = port;
+                this.beamConfigured = beamConfigured;
+                this.autoBeamEnabled = autoBeamEnabled;
+                this.beamStatus = beamStatus != null ? beamStatus : BeamStatus.IDLE;
+                this.beamMessage = beamMessage != null ? beamMessage : "";
+                this.lastBeamedEndpoint = lastBeamedEndpoint;
             }
         }
 
@@ -240,6 +271,10 @@ final class QuickToggleController {
             if (sCore == null) {
                 sCore = new SharedMonitorCore(appContext);
             }
+            return sCore;
+        }
+
+        private static synchronized SharedMonitorCore getCoreOrNull() {
             return sCore;
         }
 
@@ -271,6 +306,13 @@ final class QuickToggleController {
                 return;
             }
             getCore(appContext).schedulePostToggleRefreshes();
+        }
+
+        void triggerManualBeam() {
+            if (!started) {
+                return;
+            }
+            getCore(appContext).triggerManualBeam();
         }
 
         private void deliverState(State state) {
@@ -323,6 +365,13 @@ final class QuickToggleController {
         private String resolvedHostIp = null;
         private int discoveredPort = 0;
 
+        private ExecutorService beamExecutor;
+        private long beamRequestSeq = 0L;
+        private String lastAutoBeamAttemptedEndpoint = null;
+        private WirelessAdbEndpointMonitor.BeamStatus beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+        private String beamMessage = "";
+        private String lastBeamedEndpoint = null;
+
         private final Runnable refreshRunnable = this::refreshNow;
         private final Runnable retryResolveRunnable = () -> {
             retryPending = false;
@@ -333,6 +382,17 @@ final class QuickToggleController {
 
         SharedMonitorCore(Context appContext) {
             this.appContext = appContext.getApplicationContext();
+        }
+
+        private ExecutorService getBeamExecutor() {
+            if (beamExecutor == null) {
+                beamExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "adb-beam-sender");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return beamExecutor;
         }
 
         void addMonitor(WirelessAdbEndpointMonitor monitor) {
@@ -348,7 +408,12 @@ final class QuickToggleController {
                     registerAdbObserver();
                 }
                 syncDiscoveryState();
-                monitor.deliverState(buildState());
+                WirelessAdbEndpointMonitor.State state = buildState();
+                if (maybeStartAutoBeam(state)) {
+                    emitStateToAll();
+                } else {
+                    monitor.deliverState(state);
+                }
             });
         }
 
@@ -376,7 +441,7 @@ final class QuickToggleController {
                     return;
                 }
                 syncDiscoveryState();
-                emitStateToAll();
+                evaluateAutoBeamAndEmit();
             });
         }
 
@@ -387,9 +452,43 @@ final class QuickToggleController {
                 }
                 mainHandler.removeCallbacks(refreshRunnable);
                 syncDiscoveryState();
-                emitStateToAll();
+                evaluateAutoBeamAndEmit();
                 mainHandler.postDelayed(refreshRunnable, 400L);
                 mainHandler.postDelayed(refreshRunnable, 1200L);
+            });
+        }
+
+        void onBeamConfigChanged() {
+            runOnMain(() -> {
+                lastAutoBeamAttemptedEndpoint = null;
+                beamRequestSeq++;
+                beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                beamMessage = "";
+                if (!coreActive) {
+                    return;
+                }
+                syncDiscoveryState();
+                evaluateAutoBeamAndEmit();
+            });
+        }
+
+        void triggerManualBeam() {
+            runOnMain(() -> {
+                if (!coreActive) {
+                    return;
+                }
+                syncDiscoveryState();
+                WirelessAdbEndpointMonitor.State state = buildState();
+                if (!state.beamConfigured
+                        || !state.adbEnabled
+                        || !state.wifiConnected
+                        || !AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive)) {
+                    return;
+                }
+                String endpoint = state.displayIp + ":" + state.port;
+                lastAutoBeamAttemptedEndpoint = endpoint;
+                startBeam(endpoint);
+                emitStateToAll();
             });
         }
 
@@ -405,6 +504,12 @@ final class QuickToggleController {
             boolean adbEnabled = isWirelessAdbEnabled(appContext);
             boolean wifiConnected = isWifiConnected(appContext);
             if (!adbEnabled || !wifiConnected) {
+                lastAutoBeamAttemptedEndpoint = null;
+                if (!adbEnabled || beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                    beamRequestSeq++;
+                    beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                    beamMessage = "";
+                }
                 stopDiscovery();
                 activeServiceName = null;
                 resolvedHostIp = null;
@@ -589,7 +694,7 @@ final class QuickToggleController {
                                         discoveredPort = port;
                                         resolvedHostIp = host.getHostAddress();
                                         activeServiceName = serviceInfo.getServiceName();
-                                        emitStateToAll();
+                                        evaluateAutoBeamAndEmit();
                                     }
                                 }
                             }
@@ -690,6 +795,8 @@ final class QuickToggleController {
             List<WirelessAdbPolicy.InterfaceAddressInfo> infos = collectInterfaceInfos();
             String displayIp = WirelessAdbPolicy.selectDisplayIp(infos, resolvedHostIp, tailscaleActive);
             int port = (adbEnabled && wifiConnected) ? discoveredPort : 0;
+            boolean beamConfigured = Prefs.isAdbBeamConfigured(appContext);
+            boolean autoBeamEnabled = Prefs.isAdbAutoBeamEnabled(appContext);
             return new WirelessAdbEndpointMonitor.State(
                     tailscaleInstalled,
                     tailscaleActive,
@@ -697,14 +804,99 @@ final class QuickToggleController {
                     hasSecurePerm,
                     wifiConnected,
                     displayIp,
-                    port);
+                    port,
+                    beamConfigured,
+                    autoBeamEnabled,
+                    beamStatus,
+                    beamMessage,
+                    lastBeamedEndpoint);
+        }
+
+        private boolean maybeStartAutoBeam(WirelessAdbEndpointMonitor.State state) {
+            if (!AdbBeamPolicy.shouldAutoBeam(
+                    state.autoBeamEnabled,
+                    state.beamConfigured,
+                    state.tailscaleActive,
+                    state.adbEnabled,
+                    state.wifiConnected,
+                    state.displayIp,
+                    state.port,
+                    lastAutoBeamAttemptedEndpoint)) {
+                return false;
+            }
+            String endpoint = state.displayIp + ":" + state.port;
+            lastAutoBeamAttemptedEndpoint = endpoint;
+            startBeam(endpoint);
+            return true;
+        }
+
+        private void evaluateAutoBeamAndEmit() {
+            if (!coreActive || activeMonitors.isEmpty()) {
+                return;
+            }
+            WirelessAdbEndpointMonitor.State state = buildState();
+            if (maybeStartAutoBeam(state)) {
+                state = buildState();
+            }
+            deliverStateToAll(state);
+        }
+
+        private void startBeam(String endpoint) {
+            final String targetHost = Prefs.getAdbBeamHost(appContext);
+            final int targetPort = Prefs.getAdbBeamPort(appContext);
+            final String token = Prefs.getAdbBeamToken(appContext);
+            if (!AdbBeamPolicy.isConfigured(targetHost, targetPort, token)) {
+                beamStatus = WirelessAdbEndpointMonitor.BeamStatus.FAILED;
+                beamMessage = "Not configured";
+                return;
+            }
+            final long reqId = ++beamRequestSeq;
+            beamStatus = WirelessAdbEndpointMonitor.BeamStatus.BEAMING;
+            beamMessage = "Beaming\u2026";
+            getBeamExecutor().execute(() -> {
+                AdbBeamClient.Result res = AdbBeamClient.sendBeam(targetHost, targetPort, token, endpoint);
+                mainHandler.post(() -> {
+                    if (reqId != beamRequestSeq) {
+                        return;
+                    }
+                    if (!isWirelessAdbEnabled(appContext)) {
+                        beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                        beamMessage = "";
+                        if (coreActive) {
+                            emitStateToAll();
+                        }
+                        return;
+                    }
+                    if (res != null && res.ok) {
+                        beamStatus = WirelessAdbEndpointMonitor.BeamStatus.BEAMED;
+                        beamMessage = res.adbConnected ? "Beamed" : "Beamed (ADB off)";
+                        lastBeamedEndpoint = endpoint;
+                    } else {
+                        beamStatus = WirelessAdbEndpointMonitor.BeamStatus.FAILED;
+                        beamMessage = shortError(res);
+                    }
+                    if (coreActive) {
+                        emitStateToAll();
+                    }
+                });
+            });
+        }
+
+        private static String shortError(AdbBeamClient.Result res) {
+            if (res == null || res.message == null || res.message.isEmpty()) {
+                return "Beam failed";
+            }
+            return res.message.length() <= 32 ? res.message : res.message.substring(0, 32);
         }
 
         private void emitStateToAll() {
             if (!coreActive || activeMonitors.isEmpty()) {
                 return;
             }
-            WirelessAdbEndpointMonitor.State state = buildState();
+            deliverStateToAll(buildState());
+        }
+
+        private void deliverStateToAll(WirelessAdbEndpointMonitor.State state) {
             List<WirelessAdbEndpointMonitor> snapshot = new ArrayList<>(activeMonitors);
             for (WirelessAdbEndpointMonitor monitor : snapshot) {
                 monitor.deliverState(state);

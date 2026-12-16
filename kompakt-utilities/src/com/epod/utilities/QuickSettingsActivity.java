@@ -1,22 +1,25 @@
 package com.epod.utilities;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.text.TextUtils;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,9 +40,15 @@ public class QuickSettingsActivity extends Activity {
     private TextView quickSettingsBtn;
     private TextView tailscaleBtn;
     private TextView wirelessAdbBtn;
-    private LinearLayout endpointRow;
     private TextView endpointView;
+    private LinearLayout endpointActionsRow;
+    private TextView beamBtn;
     private TextView copyBtn;
+
+    private TextView autoBeamBtn;
+    private TextView beamStatusView;
+    private TextView configureBeamBtn;
+    private AlertDialog beamConfigDialog;
 
     private PresetSliderRow offRow;
     private PresetSliderRow lowRow;
@@ -50,6 +59,7 @@ public class QuickSettingsActivity extends Activity {
     private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
     private boolean copiedFlashActive = false;
     private String lastCopiedEndpoint = null;
+    private String sessionBeamStatusText = null;
 
     private final Runnable copiedResetRunnable = () -> {
         copiedFlashActive = false;
@@ -87,6 +97,15 @@ public class QuickSettingsActivity extends Activity {
             monitor.stop();
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (beamConfigDialog != null) {
+            beamConfigDialog.dismiss();
+            beamConfigDialog = null;
+        }
+        super.onDestroy();
     }
 
     private View buildUi() {
@@ -145,33 +164,59 @@ public class QuickSettingsActivity extends Activity {
         wirelessAdbBtn.setOnClickListener(v -> onWirelessAdbClicked());
         root.addView(wirelessAdbBtn, UiKit.btnParams(this, 8));
 
-        endpointRow = new LinearLayout(this);
-        endpointRow.setOrientation(LinearLayout.HORIZONTAL);
-        endpointRow.setGravity(Gravity.CENTER_VERTICAL);
-        endpointRow.setBackground(UiKit.makeBorderBox(this, 6));
-        endpointRow.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
+        LinearLayout endpointBox = new LinearLayout(this);
+        endpointBox.setOrientation(LinearLayout.HORIZONTAL);
+        endpointBox.setGravity(Gravity.CENTER_VERTICAL);
+        endpointBox.setBackground(UiKit.makeBorderBox(this, 6));
+        endpointBox.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
 
-        endpointView = UiKit.makeText(this, 16, true);
-        endpointView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        endpointView = new TextView(this);
+        endpointView.setTextColor(Color.BLACK);
+        endpointView.setTypeface(Typeface.DEFAULT_BOLD);
+        endpointView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         endpointView.setFontFeatureSettings("tnum");
-        endpointView.setMaxLines(1);
-        endpointView.setEllipsize(TextUtils.TruncateAt.END);
-        endpointView.setAutoSizeTextTypeUniformWithConfiguration(10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
-        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(
+        endpointView.setMaxLines(2);
+        endpointBox.addView(endpointView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(endpointBox, UiKit.btnParams(this, 8));
+
+        endpointActionsRow = new LinearLayout(this);
+        endpointActionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        endpointActionsRow.setVisibility(View.GONE);
+
+        beamBtn = makeActionButton("Beam");
+        beamBtn.setVisibility(View.GONE);
+        beamBtn.setOnClickListener(v -> onBeamClicked());
+        LinearLayout.LayoutParams beamLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        epLp.rightMargin = UiKit.dp(this, 8);
-        endpointRow.addView(endpointView, epLp);
+        beamLp.rightMargin = UiKit.dp(this, 8);
+        endpointActionsRow.addView(beamBtn, beamLp);
 
-        copyBtn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 6);
-        copyBtn.setText("Copy");
-        copyBtn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6));
-        copyBtn.setVisibility(View.GONE);
+        copyBtn = makeActionButton("Copy");
         copyBtn.setOnClickListener(v -> onCopyClicked());
-        endpointRow.addView(copyBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        endpointActionsRow.addView(copyBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(endpointActionsRow, UiKit.btnParams(this, 8));
 
-        endpointRow.setVisibility(View.GONE);
-        root.addView(endpointRow, UiKit.btnParams(this, 8));
+        // ADB Beam (Tailscale) Section
+        root.addView(UiKit.makeSectionHeader(this, "ADB Beam (Tailscale)"));
+
+        autoBeamBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
+        autoBeamBtn.setOnClickListener(v -> {
+            Prefs.setAdbAutoBeamEnabled(this, !Prefs.isAdbAutoBeamEnabled(this));
+            QuickToggleController.onBeamConfigChanged();
+            refreshStaticControls();
+        });
+        root.addView(autoBeamBtn, UiKit.btnParams(this, 8));
+
+        beamStatusView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
+        beamStatusView.setPadding(UiKit.dp(this, 2), 0, UiKit.dp(this, 2), 0);
+        root.addView(beamStatusView, UiKit.btnParams(this, 8));
+
+        configureBeamBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
+        configureBeamBtn.setText("Configure Beam Target");
+        configureBeamBtn.setOnClickListener(v -> showBeamConfigDialog());
+        root.addView(configureBeamBtn, UiKit.btnParams(this, 10));
 
         // Brightness Presets Section
         root.addView(UiKit.makeSectionHeader(this, "Brightness Presets"));
@@ -220,6 +265,25 @@ public class QuickSettingsActivity extends Activity {
         }
     }
 
+    private TextView makeActionButton(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.BLACK);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMaxLines(1);
+        tv.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
+        tv.setBackground(UiKit.makeBorderBox(this, 6));
+        return tv;
+    }
+
+    private void onBeamClicked() {
+        if (monitor != null) {
+            monitor.triggerManualBeam();
+        }
+    }
+
     private void onCopyClicked() {
         if (latestState == null || !WirelessAdbPolicy.isCopyableEndpoint(latestState.displayIp, latestState.port)) {
             return;
@@ -236,6 +300,10 @@ public class QuickSettingsActivity extends Activity {
 
     private void onMonitorStateChanged(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
         latestState = state;
+        if (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
+                && !state.beamMessage.isEmpty()) {
+            sessionBeamStatusText = state.beamMessage;
+        }
         updateStatusAndToggles(state);
     }
 
@@ -257,6 +325,8 @@ public class QuickSettingsActivity extends Activity {
         boolean adbOn = QuickToggleController.isWirelessAdbEnabled(this);
         boolean hasPerm = QuickToggleController.hasWriteSecureSettings(this);
         boolean wifi = QuickToggleController.isWifiConnected(this);
+        boolean beamConfigured = Prefs.isAdbBeamConfigured(this);
+        boolean autoBeamEnabled = Prefs.isAdbAutoBeamEnabled(this);
         updateStatusAndToggles(new QuickToggleController.WirelessAdbEndpointMonitor.State(
                 tsInstalled,
                 tsActive,
@@ -264,7 +334,14 @@ public class QuickSettingsActivity extends Activity {
                 hasPerm,
                 wifi,
                 latestState != null ? latestState.displayIp : null,
-                latestState != null ? latestState.port : 0));
+                latestState != null ? latestState.port : 0,
+                beamConfigured,
+                autoBeamEnabled,
+                latestState != null
+                        ? latestState.beamStatus
+                        : QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE,
+                latestState != null ? latestState.beamMessage : "",
+                latestState != null ? latestState.lastBeamedEndpoint : null));
     }
 
     private void updateStatusAndToggles(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
@@ -278,27 +355,194 @@ public class QuickSettingsActivity extends Activity {
 
         UiKit.styleToggle(wirelessAdbBtn, state.adbEnabled, "Wireless ADB: ON", "Wireless ADB: OFF");
 
-        if (state.adbEnabled) {
-            endpointRow.setVisibility(View.VISIBLE);
+        if (!state.adbEnabled) {
+            endpointView.setText("IP:Port: Disabled");
+        } else {
             String formatted = WirelessAdbPolicy.formatEndpoint(
                     state.displayIp, state.port, state.wifiConnected);
-            endpointView.setText(formatted);
-            boolean copyable = WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-            if (!copyable || (copiedFlashActive && !formatted.equals(lastCopiedEndpoint))) {
+            endpointView.setText("IP:Port: " + formatted);
+        }
+
+        boolean copyable = state.adbEnabled
+                && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
+        if (copyable) {
+            String endpoint = state.displayIp + ":" + state.port;
+            endpointActionsRow.setVisibility(View.VISIBLE);
+
+            boolean beamable = state.beamConfigured
+                    && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
+            if (beamable) {
+                beamBtn.setVisibility(View.VISIBLE);
+                beamBtn.setText(formatBeamButtonLabel(state, endpoint));
+            } else {
+                beamBtn.setVisibility(View.GONE);
+            }
+
+            if (copiedFlashActive && !endpoint.equals(lastCopiedEndpoint)) {
                 mainHandler.removeCallbacks(copiedResetRunnable);
                 copiedFlashActive = false;
                 lastCopiedEndpoint = null;
             }
-            copyBtn.setVisibility(copyable ? View.VISIBLE : View.GONE);
             copyBtn.setText(copiedFlashActive ? "Copied" : "Copy");
         } else {
-            endpointRow.setVisibility(View.GONE);
+            endpointActionsRow.setVisibility(View.GONE);
+            beamBtn.setVisibility(View.GONE);
             mainHandler.removeCallbacks(copiedResetRunnable);
             copiedFlashActive = false;
             lastCopiedEndpoint = null;
-            copyBtn.setVisibility(View.GONE);
             copyBtn.setText("Copy");
         }
+
+        refreshBeamSection(state);
+    }
+
+    private void refreshBeamSection(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+        UiKit.styleToggle(autoBeamBtn, state.autoBeamEnabled,
+                "Auto-Beam over Tailscale: ON",
+                "Auto-Beam over Tailscale: OFF");
+
+        StringBuilder status = new StringBuilder();
+        if (Prefs.isAdbBeamConfigured(this)) {
+            status.append("Target: ")
+                    .append(Prefs.getAdbBeamHost(this))
+                    .append(':')
+                    .append(Prefs.getAdbBeamPort(this))
+                    .append(" (Token: ")
+                    .append(AdbBeamPolicy.maskToken(Prefs.getAdbBeamToken(this)))
+                    .append(')');
+        } else {
+            status.append("Target: Not configured");
+        }
+
+        String lastText = (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
+                && !state.beamMessage.isEmpty())
+                ? state.beamMessage
+                : sessionBeamStatusText;
+        if (lastText != null && !lastText.isEmpty()) {
+            status.append("\nLast: ").append(lastText);
+        }
+        beamStatusView.setText(status.toString());
+    }
+
+    private static String formatBeamButtonLabel(
+            QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+            return "Beaming\u2026";
+        }
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+                && endpoint.equals(state.lastBeamedEndpoint)) {
+            if (state.beamMessage != null && !state.beamMessage.isEmpty() && state.beamMessage.length() <= 16) {
+                return state.beamMessage;
+            }
+            return "Beamed";
+        }
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+            return "Retry Beam";
+        }
+        return "Beam";
+    }
+
+    private void showBeamConfigDialog() {
+        if (beamConfigDialog != null) {
+            beamConfigDialog.dismiss();
+            beamConfigDialog = null;
+        }
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiKit.dp(this, 16);
+        form.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 4));
+
+        TextView hostLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
+        hostLabel.setText("Tailscale Host IP (100.64.0.0/10)");
+        form.addView(hostLabel);
+
+        final EditText hostInput = new EditText(this);
+        hostInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        hostInput.setHint("100.x.x.x");
+        hostInput.setText(Prefs.getAdbBeamHost(this));
+        hostInput.setSingleLine(true);
+        form.addView(hostInput, UiKit.btnParams(this, 8));
+
+        TextView portLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
+        portLabel.setText("Port (1024-65535)");
+        form.addView(portLabel);
+
+        final EditText portInput = new EditText(this);
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portInput.setHint(String.valueOf(AdbBeamPolicy.DEFAULT_PORT));
+        portInput.setText(String.valueOf(Prefs.getAdbBeamPort(this)));
+        portInput.setSingleLine(true);
+        form.addView(portInput, UiKit.btnParams(this, 8));
+
+        final String existingToken = Prefs.getAdbBeamToken(this);
+        TextView tokenLabel = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
+        tokenLabel.setText("Shared Secret Token");
+        form.addView(tokenLabel);
+
+        final EditText tokenInput = new EditText(this);
+        tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tokenInput.setSingleLine(true);
+        if (AdbBeamPolicy.isValidToken(existingToken)) {
+            tokenInput.setHint("Blank keeps " + AdbBeamPolicy.maskToken(existingToken));
+        } else {
+            tokenInput.setHint("32-128 char token");
+        }
+        form.addView(tokenInput);
+
+        final AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("ADB Beam Target")
+                .setView(form)
+                .setPositiveButton("Save", null)
+                .setNeutralButton("Clear", (d, which) -> {
+                    Prefs.clearAdbBeamConfig(this);
+                    sessionBeamStatusText = null;
+                    QuickToggleController.onBeamConfigChanged();
+                    refreshStaticControls();
+                })
+                .setNegativeButton("Cancel", null)
+                .create();
+
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String host = hostInput.getText().toString().trim();
+            if (!AdbBeamPolicy.isValidTargetHost(host)) {
+                Toast.makeText(this, "Enter a valid Tailscale IP (100.64.0.0/10)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            int port;
+            try {
+                port = Integer.parseInt(portInput.getText().toString().trim());
+            } catch (NumberFormatException e) {
+                Toast.makeText(this, "Enter a valid port (1024-65535)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!AdbBeamPolicy.isValidTargetPort(port)) {
+                Toast.makeText(this, "Port must be 1024-65535", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String enteredToken = tokenInput.getText().toString().trim();
+            String effectiveToken = (enteredToken.isEmpty() && AdbBeamPolicy.isValidToken(existingToken))
+                    ? existingToken
+                    : enteredToken;
+            if (!AdbBeamPolicy.isValidToken(effectiveToken)) {
+                Toast.makeText(this, "Token must be 32-128 [A-Za-z0-9_-] chars", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            Prefs.setAdbBeamHost(this, host);
+            Prefs.setAdbBeamPort(this, port);
+            Prefs.setAdbBeamToken(this, effectiveToken);
+            QuickToggleController.onBeamConfigChanged();
+            refreshStaticControls();
+            dialog.dismiss();
+        }));
+        dialog.setOnDismissListener(d -> {
+            if (beamConfigDialog == dialog) {
+                beamConfigDialog = null;
+            }
+        });
+        beamConfigDialog = dialog;
+        dialog.show();
     }
 
     private interface IntSetter {

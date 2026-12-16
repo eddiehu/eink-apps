@@ -29,9 +29,11 @@ javac -source 11 -target 11 -d "$OUT_DIR" \
   "$SRC_DIR/WifiSleepPolicy.java" \
   "$SRC_DIR/AccessibilityBackKeyPolicy.java" \
   "$SRC_DIR/WirelessAdbPolicy.java" \
+  "$SRC_DIR/AdbBeamPolicy.java" \
+  "$SRC_DIR/AdbBeamClient.java" \
   "$TEST_DIR"/*.java
 
-for test_class in BrightnessScaleTest FileTransferCoreTest NotificationLogStoreTest ServicePolicyTest WirelessAdbPolicyTest; do
+for test_class in BrightnessScaleTest FileTransferCoreTest NotificationLogStoreTest ServicePolicyTest WirelessAdbPolicyTest AdbBeamTest; do
   echo "Running $test_class..."
   java -cp "$OUT_DIR" "com.epod.utilities.$test_class"
 done

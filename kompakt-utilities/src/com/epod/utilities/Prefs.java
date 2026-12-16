@@ -32,6 +32,11 @@ final class Prefs {
     private static final String KEY_FT_LAST_TEXT_DROP = "ft_last_text_drop";
     private static final String KEY_NOTIF_LOG_ENABLED = "notif_log_enabled";
 
+    private static final String KEY_ADB_BEAM_HOST = "adb_beam_host";
+    private static final String KEY_ADB_BEAM_PORT = "adb_beam_port";
+    private static final String KEY_ADB_BEAM_TOKEN = "adb_beam_token";
+    private static final String KEY_ADB_AUTO_BEAM = "adb_auto_beam_enabled";
+
     private static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }
@@ -233,5 +238,51 @@ final class Prefs {
 
     static void setNotificationLogEnabled(Context c, boolean enabled) {
         sp(c).edit().putBoolean(KEY_NOTIF_LOG_ENABLED, enabled).apply();
+    }
+
+    static String getAdbBeamHost(Context c) {
+        String s = sp(c).getString(KEY_ADB_BEAM_HOST, "");
+        return s != null ? s : "";
+    }
+
+    static void setAdbBeamHost(Context c, String host) {
+        sp(c).edit().putString(KEY_ADB_BEAM_HOST, host != null ? host.trim() : "").apply();
+    }
+
+    static int getAdbBeamPort(Context c) {
+        return sp(c).getInt(KEY_ADB_BEAM_PORT, AdbBeamPolicy.DEFAULT_PORT);
+    }
+
+    static void setAdbBeamPort(Context c, int port) {
+        sp(c).edit().putInt(KEY_ADB_BEAM_PORT, port).apply();
+    }
+
+    static String getAdbBeamToken(Context c) {
+        String s = sp(c).getString(KEY_ADB_BEAM_TOKEN, "");
+        return s != null ? s : "";
+    }
+
+    static void setAdbBeamToken(Context c, String token) {
+        sp(c).edit().putString(KEY_ADB_BEAM_TOKEN, token != null ? token : "").apply();
+    }
+
+    static boolean isAdbAutoBeamEnabled(Context c) {
+        return sp(c).getBoolean(KEY_ADB_AUTO_BEAM, true);
+    }
+
+    static void setAdbAutoBeamEnabled(Context c, boolean enabled) {
+        sp(c).edit().putBoolean(KEY_ADB_AUTO_BEAM, enabled).apply();
+    }
+
+    static boolean isAdbBeamConfigured(Context c) {
+        return AdbBeamPolicy.isConfigured(getAdbBeamHost(c), getAdbBeamPort(c), getAdbBeamToken(c));
+    }
+
+    static void clearAdbBeamConfig(Context c) {
+        sp(c).edit()
+                .remove(KEY_ADB_BEAM_HOST)
+                .remove(KEY_ADB_BEAM_PORT)
+                .remove(KEY_ADB_BEAM_TOKEN)
+                .apply();
     }
 }

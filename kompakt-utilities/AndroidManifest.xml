@@ -104,5 +104,9 @@
         <receiver
             android:name=".DisableWifiReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".BeamConfigReceiver"
+            android:exported="false" />
     </application>
 </manifest>

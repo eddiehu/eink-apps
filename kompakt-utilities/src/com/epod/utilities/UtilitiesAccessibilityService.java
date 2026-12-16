@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,10 +47,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
     private QuickToggleController.WirelessAdbEndpointMonitor sheetMonitor;
     private QuickToggleController.WirelessAdbEndpointMonitor.State sheetState;
-    private ToggleTile sheetTailscaleTile;
-    private ToggleTile sheetAdbTile;
-    private LinearLayout sheetEndpointRow;
+    private SegmentedToggle sheetTailscaleSeg;
+    private TextView sheetTailscaleNaBadge;
+    private SegmentedToggle sheetAdbSeg;
     private TextView sheetEndpointText;
+    private LinearLayout sheetActionsRow;
+    private TextView sheetBeamBtn;
     private TextView sheetCopyBtn;
     private boolean sheetCopiedFlashActive = false;
     private String sheetLastCopiedEndpoint = null;
@@ -399,69 +402,122 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         handleLp.bottomMargin = dp(8);
         sheet.addView(handle, handleLp);
 
-        TextView header = UiKit.makeText(this, UiKit.FONT_HEADING, true);
-        header.setText("Quick Settings");
-        header.setGravity(Gravity.CENTER);
-        header.setPadding(0, 0, 0, dp(10));
-        sheet.addView(header);
-
-        // Row 1: 4 brightness preset buttons
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(makePresetButton("Off", offVal, curVal == offVal), weightParams(0, dp(6)));
-        row1.addView(makePresetButton("Low", lowVal, curVal == lowVal), weightParams(0, dp(6)));
-        row1.addView(makePresetButton("Medium", medVal, curVal == medVal), weightParams(0, dp(6)));
-        row1.addView(makePresetButton("High", highVal, curVal == highVal), weightParams(0, 0));
-        sheet.addView(row1);
-
-        // Row 2: 2 equal-width quick toggles (Tailscale | Wireless ADB)
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
+        // Brightness section
+        TextView brightnessLabel = new TextView(this);
+        brightnessLabel.setText("Brightness");
+        brightnessLabel.setTextColor(Color.BLACK);
+        brightnessLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        brightnessLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        LinearLayout.LayoutParams brightLabelLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row2Lp.topMargin = dp(10);
+        brightLabelLp.bottomMargin = dp(6);
+        sheet.addView(brightnessLabel, brightLabelLp);
 
-        sheetTailscaleTile = makeSheetToggleTile("Tailscale");
-        sheetTailscaleTile.container.setOnClickListener(v -> onSheetTailscaleClicked());
-        row2.addView(sheetTailscaleTile.container, matchHeightWeightParams(0, dp(4)));
+        LinearLayout brightnessRow = new LinearLayout(this);
+        brightnessRow.setOrientation(LinearLayout.HORIZONTAL);
+        brightnessRow.addView(makePresetButton("Off", offVal, curVal == offVal), weightParams(0, dp(6)));
+        brightnessRow.addView(makePresetButton("Low", lowVal, curVal == lowVal), weightParams(0, dp(6)));
+        brightnessRow.addView(makePresetButton("Medium", medVal, curVal == medVal), weightParams(0, dp(6)));
+        brightnessRow.addView(makePresetButton("High", highVal, curVal == highVal), weightParams(0, 0));
+        sheet.addView(brightnessRow);
 
-        sheetAdbTile = makeSheetToggleTile("Wireless ADB");
-        sheetAdbTile.container.setOnClickListener(v -> onSheetAdbClicked());
-        row2.addView(sheetAdbTile.container, matchHeightWeightParams(dp(4), 0));
-        sheet.addView(row2, row2Lp);
+        // Tailscale row: label left + segmented [ Off | On ] (or N/A badge) right
+        LinearLayout tailscaleRow = new LinearLayout(this);
+        tailscaleRow.setOrientation(LinearLayout.HORIZONTAL);
+        tailscaleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tsRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tsRowLp.topMargin = dp(10);
 
-        // Row 3: Live Wireless ADB ip:port + Copy button (visible when Wireless ADB is ON)
-        sheetEndpointRow = new LinearLayout(this);
-        sheetEndpointRow.setOrientation(LinearLayout.HORIZONTAL);
-        sheetEndpointRow.setGravity(Gravity.CENTER_VERTICAL);
-        sheetEndpointRow.setBackground(UiKit.makeBorderBox(this, 6));
-        sheetEndpointRow.setPadding(dp(10), dp(6), dp(6), dp(6));
+        TextView tailscaleLabel = makeSheetRowLabel("Tailscale");
+        tailscaleRow.addView(tailscaleLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        sheetEndpointText = UiKit.makeText(this, 16, true);
-        sheetEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        sheetEndpointText.setFontFeatureSettings("tnum");
-        sheetEndpointText.setMaxLines(1);
-        sheetEndpointText.setEllipsize(TextUtils.TruncateAt.END);
-        sheetEndpointText.setAutoSizeTextTypeUniformWithConfiguration(
-                10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
-        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        epLp.rightMargin = dp(8);
-        sheetEndpointRow.addView(sheetEndpointText, epLp);
-
-        sheetCopyBtn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 6);
-        sheetCopyBtn.setText("Copy");
-        sheetCopyBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-        sheetCopyBtn.setVisibility(View.GONE);
-        sheetCopyBtn.setOnClickListener(v -> onSheetCopyClicked());
-        sheetEndpointRow.addView(sheetCopyBtn, new LinearLayout.LayoutParams(
+        FrameLayout tailscaleControlHolder = new FrameLayout(this);
+        sheetTailscaleSeg = makeSegmentedToggle(
+                v -> onSheetTailscaleSet(false),
+                v -> onSheetTailscaleSet(true));
+        tailscaleControlHolder.addView(sheetTailscaleSeg.container, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        sheetEndpointRow.setVisibility(View.GONE);
-        LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(
+        sheetTailscaleNaBadge = new TextView(this);
+        sheetTailscaleNaBadge.setText("N/A");
+        sheetTailscaleNaBadge.setTextColor(Color.BLACK);
+        sheetTailscaleNaBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        sheetTailscaleNaBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        sheetTailscaleNaBadge.setGravity(Gravity.CENTER);
+        sheetTailscaleNaBadge.setPadding(dp(14), dp(8), dp(14), dp(8));
+        sheetTailscaleNaBadge.setBackground(UiKit.makeBorderBox(this, 6));
+        sheetTailscaleNaBadge.setVisibility(View.GONE);
+        tailscaleControlHolder.addView(sheetTailscaleNaBadge, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        tailscaleRow.addView(tailscaleControlHolder, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.addView(tailscaleRow, tsRowLp);
+
+        // Wireless ADB row: label left + segmented [ Off | On ] right
+        LinearLayout adbRow = new LinearLayout(this);
+        adbRow.setOrientation(LinearLayout.HORIZONTAL);
+        adbRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams adbRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row3Lp.topMargin = dp(8);
-        sheet.addView(sheetEndpointRow, row3Lp);
+        adbRowLp.topMargin = dp(8);
+
+        TextView adbLabel = makeSheetRowLabel("Wireless ADB");
+        adbRow.addView(adbLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        sheetAdbSeg = makeSegmentedToggle(
+                v -> onSheetAdbSet(false),
+                v -> onSheetAdbSet(true));
+        adbRow.addView(sheetAdbSeg.container, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.addView(adbRow, adbRowLp);
+
+        // IP:Port row (always visible, full-width, no truncation)
+        LinearLayout endpointBox = new LinearLayout(this);
+        endpointBox.setOrientation(LinearLayout.HORIZONTAL);
+        endpointBox.setGravity(Gravity.CENTER_VERTICAL);
+        endpointBox.setBackground(UiKit.makeBorderBox(this, 6));
+        endpointBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        sheetEndpointText = new TextView(this);
+        sheetEndpointText.setTextColor(Color.BLACK);
+        sheetEndpointText.setTypeface(Typeface.DEFAULT_BOLD);
+        sheetEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        sheetEndpointText.setFontFeatureSettings("tnum");
+        sheetEndpointText.setMaxLines(2);
+        endpointBox.addView(sheetEndpointText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams endpointBoxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        endpointBoxLp.topMargin = dp(10);
+        sheet.addView(endpointBox, endpointBoxLp);
+
+        // Action buttons row: [ Beam ] + [ Copy ] (visible only when endpoint is copyable)
+        sheetActionsRow = new LinearLayout(this);
+        sheetActionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        sheetActionsRow.setVisibility(View.GONE);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = dp(8);
+
+        sheetBeamBtn = makeSheetActionButton("Beam");
+        sheetBeamBtn.setVisibility(View.GONE);
+        sheetBeamBtn.setOnClickListener(v -> onSheetBeamClicked());
+        LinearLayout.LayoutParams beamLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        beamLp.rightMargin = dp(8);
+        sheetActionsRow.addView(sheetBeamBtn, beamLp);
+
+        sheetCopyBtn = makeSheetActionButton("Copy");
+        sheetCopyBtn.setOnClickListener(v -> onSheetCopyClicked());
+        sheetActionsRow.addView(sheetCopyBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        sheet.addView(sheetActionsRow, actionsLp);
 
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -489,81 +545,123 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static final class ToggleTile {
+    private final class SegmentedToggle {
         final LinearLayout container;
-        final TextView title;
-        final TextView status;
+        final TextView offBtn;
+        final TextView onBtn;
+        private final float innerRadiusPx;
 
-        ToggleTile(LinearLayout container, TextView title, TextView status) {
+        SegmentedToggle(LinearLayout container, TextView offBtn, TextView onBtn, float innerRadiusPx) {
             this.container = container;
-            this.title = title;
-            this.status = status;
+            this.offBtn = offBtn;
+            this.onBtn = onBtn;
+            this.innerRadiusPx = innerRadiusPx;
         }
 
-        void bind(boolean active, String statusText) {
-            GradientDrawable bg = (GradientDrawable) container.getBackground();
-            int fg = active ? Color.WHITE : Color.BLACK;
-            bg.setColor(active ? Color.BLACK : Color.WHITE);
-            title.setTextColor(fg);
-            status.setTextColor(fg);
-            status.setText(statusText);
+        void bind(boolean on) {
+            GradientDrawable offBg = new GradientDrawable();
+            offBg.setColor(on ? Color.WHITE : Color.BLACK);
+            offBg.setCornerRadii(new float[]{
+                    innerRadiusPx, innerRadiusPx, 0f, 0f, 0f, 0f, innerRadiusPx, innerRadiusPx});
+            offBtn.setBackground(offBg);
+            offBtn.setTextColor(on ? Color.BLACK : Color.WHITE);
+
+            GradientDrawable onBg = new GradientDrawable();
+            onBg.setColor(on ? Color.BLACK : Color.WHITE);
+            onBg.setCornerRadii(new float[]{
+                    0f, 0f, innerRadiusPx, innerRadiusPx, innerRadiusPx, innerRadiusPx, 0f, 0f});
+            onBtn.setBackground(onBg);
+            onBtn.setTextColor(on ? Color.WHITE : Color.BLACK);
         }
     }
 
-    private ToggleTile makeSheetToggleTile(String titleText) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setPadding(dp(6), dp(8), dp(6), dp(8));
-        box.setBackground(UiKit.makeBorderBox(this, 6));
-
-        TextView title = UiKit.makeText(this, 16, true);
-        title.setText(titleText);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        title.setGravity(Gravity.CENTER);
-        title.setMaxLines(1);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setAutoSizeTextTypeUniformWithConfiguration(
-                10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
-        box.addView(title, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView status = UiKit.makeText(this, 13, true);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-        status.setGravity(Gravity.CENTER);
-        status.setMaxLines(1);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = dp(2);
-        box.addView(status, statusLp);
-
-        return new ToggleTile(box, title, status);
+    private TextView makeSheetRowLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.BLACK);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        tv.setMaxLines(1);
+        return tv;
     }
 
-    private LinearLayout.LayoutParams matchHeightWeightParams(int leftMargin, int rightMargin) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        lp.leftMargin = leftMargin;
-        lp.rightMargin = rightMargin;
-        return lp;
+    private TextView makeSheetActionButton(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.BLACK);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMaxLines(1);
+        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
+        tv.setBackground(UiKit.makeBorderBox(this, 6));
+        return tv;
     }
 
-    private void onSheetTailscaleClicked() {
+    private SegmentedToggle makeSegmentedToggle(
+            View.OnClickListener onOffClick,
+            View.OnClickListener onOnClick) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.HORIZONTAL);
+        container.setGravity(Gravity.CENTER_VERTICAL);
+
+        float outerRadius = dp(6);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.WHITE);
+        bg.setCornerRadius(outerRadius);
+        container.setBackground(bg);
+
+        GradientDrawable fgBorder = new GradientDrawable();
+        fgBorder.setColor(Color.TRANSPARENT);
+        fgBorder.setStroke(dp(2), Color.BLACK);
+        fgBorder.setCornerRadius(outerRadius);
+        container.setForeground(fgBorder);
+
+        TextView offBtn = new TextView(this);
+        offBtn.setText("Off");
+        offBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        offBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        offBtn.setGravity(Gravity.CENTER);
+        offBtn.setMaxLines(1);
+        offBtn.setPadding(0, dp(8), 0, dp(8));
+        offBtn.setOnClickListener(onOffClick);
+        container.addView(offBtn, new LinearLayout.LayoutParams(
+                dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.BLACK);
+        container.addView(divider, new LinearLayout.LayoutParams(
+                dp(2), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView onBtn = new TextView(this);
+        onBtn.setText("On");
+        onBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        onBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        onBtn.setGravity(Gravity.CENTER);
+        onBtn.setMaxLines(1);
+        onBtn.setPadding(0, dp(8), 0, dp(8));
+        onBtn.setOnClickListener(onOnClick);
+        container.addView(onBtn, new LinearLayout.LayoutParams(
+                dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        SegmentedToggle seg = new SegmentedToggle(container, offBtn, onBtn, dp(4));
+        seg.bind(false);
+        return seg;
+    }
+
+    private void onSheetTailscaleSet(boolean connect) {
         scheduleBacklightTimeout();
         if (!QuickToggleController.isTailscaleInstalled(this)) {
             Toast.makeText(this, "Tailscale is not installed", Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean currentlyActive = sheetState != null
-                ? sheetState.tailscaleActive
-                : QuickToggleController.isTailscaleVpnActive(this);
-        QuickToggleController.setTailscaleConnected(this, !currentlyActive);
+        QuickToggleController.setTailscaleConnected(this, connect);
         if (sheetMonitor != null) {
             sheetMonitor.schedulePostToggleRefreshes();
         }
     }
 
-    private void onSheetAdbClicked() {
+    private void onSheetAdbSet(boolean enabled) {
         scheduleBacklightTimeout();
         if (!QuickToggleController.hasWriteSecureSettings(this)) {
             Toast.makeText(
@@ -572,14 +670,18 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                     Toast.LENGTH_LONG).show();
             return;
         }
-        boolean currentlyEnabled = sheetState != null
-                ? sheetState.adbEnabled
-                : QuickToggleController.isWirelessAdbEnabled(this);
-        if (!QuickToggleController.setWirelessAdbEnabled(this, !currentlyEnabled)) {
+        if (!QuickToggleController.setWirelessAdbEnabled(this, enabled)) {
             Toast.makeText(this, "Could not toggle Wireless ADB", Toast.LENGTH_SHORT).show();
         }
         if (sheetMonitor != null) {
             sheetMonitor.schedulePostToggleRefreshes();
+        }
+    }
+
+    private void onSheetBeamClicked() {
+        scheduleBacklightTimeout();
+        if (sheetMonitor != null) {
+            sheetMonitor.triggerManualBeam();
         }
     }
 
@@ -601,52 +703,97 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     }
 
     private void applySheetState(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
-        if (popupView == null || sheetTailscaleTile == null || sheetAdbTile == null) {
+        if (popupView == null || sheetTailscaleSeg == null || sheetAdbSeg == null) {
             return;
         }
         sheetState = state;
         if (!state.tailscaleInstalled) {
-            sheetTailscaleTile.bind(false, "N/A");
+            sheetTailscaleSeg.container.setVisibility(View.GONE);
+            if (sheetTailscaleNaBadge != null) {
+                sheetTailscaleNaBadge.setVisibility(View.VISIBLE);
+            }
         } else {
-            sheetTailscaleTile.bind(state.tailscaleActive, state.tailscaleActive ? "ON" : "OFF");
+            if (sheetTailscaleNaBadge != null) {
+                sheetTailscaleNaBadge.setVisibility(View.GONE);
+            }
+            sheetTailscaleSeg.container.setVisibility(View.VISIBLE);
+            sheetTailscaleSeg.bind(state.tailscaleActive);
         }
-        sheetAdbTile.bind(state.adbEnabled, state.adbEnabled ? "ON" : "OFF");
+        sheetAdbSeg.bind(state.adbEnabled);
 
-        if (sheetEndpointRow == null || sheetEndpointText == null || sheetCopyBtn == null) {
+        if (sheetEndpointText == null || sheetActionsRow == null || sheetBeamBtn == null || sheetCopyBtn == null) {
             return;
         }
-        if (state.adbEnabled) {
-            sheetEndpointRow.setVisibility(View.VISIBLE);
+
+        if (!state.adbEnabled) {
+            sheetEndpointText.setText("IP:Port: Disabled");
+        } else {
             String formatted = WirelessAdbPolicy.formatEndpoint(
                     state.displayIp, state.port, state.wifiConnected);
-            sheetEndpointText.setText(formatted);
-            boolean copyable = WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-            if (!copyable || (sheetCopiedFlashActive && !formatted.equals(sheetLastCopiedEndpoint))) {
-                handler.removeCallbacks(sheetCopiedResetRunnable);
-                sheetCopiedFlashActive = false;
-                sheetLastCopiedEndpoint = null;
-            }
-            sheetCopyBtn.setVisibility(copyable ? View.VISIBLE : View.GONE);
-            sheetCopyBtn.setText(sheetCopiedFlashActive ? "Copied" : "Copy");
-        } else {
-            sheetEndpointRow.setVisibility(View.GONE);
+            sheetEndpointText.setText("IP:Port: " + formatted);
+        }
+
+        boolean copyable = state.adbEnabled
+                && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
+        if (!copyable) {
+            sheetActionsRow.setVisibility(View.GONE);
+            sheetBeamBtn.setVisibility(View.GONE);
             handler.removeCallbacks(sheetCopiedResetRunnable);
             sheetCopiedFlashActive = false;
             sheetLastCopiedEndpoint = null;
-            sheetCopyBtn.setVisibility(View.GONE);
             sheetCopyBtn.setText("Copy");
+            return;
         }
+
+        String endpoint = state.displayIp + ":" + state.port;
+        sheetActionsRow.setVisibility(View.VISIBLE);
+
+        boolean beamable = state.beamConfigured
+                && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
+        if (beamable) {
+            sheetBeamBtn.setVisibility(View.VISIBLE);
+            sheetBeamBtn.setText(formatBeamButtonLabel(state, endpoint));
+        } else {
+            sheetBeamBtn.setVisibility(View.GONE);
+        }
+
+        if (sheetCopiedFlashActive && !endpoint.equals(sheetLastCopiedEndpoint)) {
+            handler.removeCallbacks(sheetCopiedResetRunnable);
+            sheetCopiedFlashActive = false;
+            sheetLastCopiedEndpoint = null;
+        }
+        sheetCopyBtn.setText(sheetCopiedFlashActive ? "Copied" : "Copy");
+    }
+
+    private static String formatBeamButtonLabel(
+            QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+            return "Beaming\u2026";
+        }
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+                && endpoint.equals(state.lastBeamedEndpoint)) {
+            if (state.beamMessage != null && !state.beamMessage.isEmpty() && state.beamMessage.length() <= 16) {
+                return state.beamMessage;
+            }
+            return "Beamed";
+        }
+        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+            return "Retry Beam";
+        }
+        return "Beam";
     }
 
     private TextView makePresetButton(String label, int level, boolean selected) {
-        TextView tv = UiKit.makeText(this, UiKit.FONT_BUTTON, true);
+        TextView tv = new TextView(this);
         tv.setText(label);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
         tv.setMaxLines(1);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setAutoSizeTextTypeUniformWithConfiguration(
-                10, UiKit.FONT_BUTTON, 1, TypedValue.COMPLEX_UNIT_DIP);
+                10, 18, 1, TypedValue.COMPLEX_UNIT_DIP);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(4), dp(14), dp(4), dp(14));
+        tv.setPadding(dp(4), dp(12), dp(4), dp(12));
 
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(6));
@@ -684,10 +831,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
             sheetMonitor = null;
         }
         sheetState = null;
-        sheetTailscaleTile = null;
-        sheetAdbTile = null;
-        sheetEndpointRow = null;
+        sheetTailscaleSeg = null;
+        sheetTailscaleNaBadge = null;
+        sheetAdbSeg = null;
         sheetEndpointText = null;
+        sheetActionsRow = null;
+        sheetBeamBtn = null;
         sheetCopyBtn = null;
         if (windowManager != null && popupView != null) {
             try {
