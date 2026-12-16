@@ -46,15 +46,17 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
     private QuickToggleController.WirelessAdbEndpointMonitor sheetMonitor;
     private QuickToggleController.WirelessAdbEndpointMonitor.State sheetState;
-    private TextView sheetTailscaleBtn;
-    private TextView sheetAdbBtn;
+    private ToggleTile sheetTailscaleTile;
+    private ToggleTile sheetAdbTile;
     private LinearLayout sheetEndpointRow;
     private TextView sheetEndpointText;
     private TextView sheetCopyBtn;
     private boolean sheetCopiedFlashActive = false;
+    private String sheetLastCopiedEndpoint = null;
 
     private final Runnable sheetCopiedResetRunnable = () -> {
         sheetCopiedFlashActive = false;
+        sheetLastCopiedEndpoint = null;
         if (sheetCopyBtn != null) {
             sheetCopyBtn.setText("Copy");
         }
@@ -419,13 +421,13 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         row2Lp.topMargin = dp(10);
 
-        sheetTailscaleBtn = makeSheetToggleButton();
-        sheetTailscaleBtn.setOnClickListener(v -> onSheetTailscaleClicked());
-        row2.addView(sheetTailscaleBtn, weightParams(0, dp(4)));
+        sheetTailscaleTile = makeSheetToggleTile("Tailscale");
+        sheetTailscaleTile.container.setOnClickListener(v -> onSheetTailscaleClicked());
+        row2.addView(sheetTailscaleTile.container, matchHeightWeightParams(0, dp(4)));
 
-        sheetAdbBtn = makeSheetToggleButton();
-        sheetAdbBtn.setOnClickListener(v -> onSheetAdbClicked());
-        row2.addView(sheetAdbBtn, weightParams(dp(4), 0));
+        sheetAdbTile = makeSheetToggleTile("Wireless ADB");
+        sheetAdbTile.container.setOnClickListener(v -> onSheetAdbClicked());
+        row2.addView(sheetAdbTile.container, matchHeightWeightParams(dp(4), 0));
         sheet.addView(row2, row2Lp);
 
         // Row 3: Live Wireless ADB ip:port + Copy button (visible when Wireless ADB is ON)
@@ -435,10 +437,13 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         sheetEndpointRow.setBackground(UiKit.makeBorderBox(this, 6));
         sheetEndpointRow.setPadding(dp(10), dp(6), dp(6), dp(6));
 
-        sheetEndpointText = UiKit.makeText(this, UiKit.FONT_BODY, true);
+        sheetEndpointText = UiKit.makeText(this, 16, true);
+        sheetEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         sheetEndpointText.setFontFeatureSettings("tnum");
+        sheetEndpointText.setMaxLines(1);
         sheetEndpointText.setEllipsize(TextUtils.TruncateAt.END);
-        UiKit.enableAutoSize(sheetEndpointText, 11, UiKit.FONT_BODY);
+        sheetEndpointText.setAutoSizeTextTypeUniformWithConfiguration(
+                10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
         LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         epLp.rightMargin = dp(8);
@@ -447,6 +452,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         sheetCopyBtn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 6);
         sheetCopyBtn.setText("Copy");
         sheetCopyBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        sheetCopyBtn.setVisibility(View.GONE);
         sheetCopyBtn.setOnClickListener(v -> onSheetCopyClicked());
         sheetEndpointRow.addView(sheetCopyBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -483,13 +489,63 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
     }
 
-    private TextView makeSheetToggleButton() {
-        TextView tv = UiKit.makeText(this, UiKit.FONT_CAPTION, true);
-        tv.setGravity(Gravity.CENTER);
-        tv.setMaxLines(2);
-        tv.setPadding(dp(6), dp(10), dp(6), dp(10));
-        tv.setBackground(UiKit.makeBorderBox(this, 6));
-        return tv;
+    private static final class ToggleTile {
+        final LinearLayout container;
+        final TextView title;
+        final TextView status;
+
+        ToggleTile(LinearLayout container, TextView title, TextView status) {
+            this.container = container;
+            this.title = title;
+            this.status = status;
+        }
+
+        void bind(boolean active, String statusText) {
+            GradientDrawable bg = (GradientDrawable) container.getBackground();
+            int fg = active ? Color.WHITE : Color.BLACK;
+            bg.setColor(active ? Color.BLACK : Color.WHITE);
+            title.setTextColor(fg);
+            status.setTextColor(fg);
+            status.setText(statusText);
+        }
+    }
+
+    private ToggleTile makeSheetToggleTile(String titleText) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(6), dp(8), dp(6), dp(8));
+        box.setBackground(UiKit.makeBorderBox(this, 6));
+
+        TextView title = UiKit.makeText(this, 16, true);
+        title.setText(titleText);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+        title.setGravity(Gravity.CENTER);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setAutoSizeTextTypeUniformWithConfiguration(
+                10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
+        box.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView status = UiKit.makeText(this, 13, true);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        status.setGravity(Gravity.CENTER);
+        status.setMaxLines(1);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = dp(2);
+        box.addView(status, statusLp);
+
+        return new ToggleTile(box, title, status);
+    }
+
+    private LinearLayout.LayoutParams matchHeightWeightParams(int leftMargin, int rightMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.leftMargin = leftMargin;
+        lp.rightMargin = rightMargin;
+        return lp;
     }
 
     private void onSheetTailscaleClicked() {
@@ -536,6 +592,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         if (QuickToggleController.copyToClipboard(this, "Wireless ADB", endpoint)) {
             handler.removeCallbacks(sheetCopiedResetRunnable);
             sheetCopiedFlashActive = true;
+            sheetLastCopiedEndpoint = endpoint;
             if (sheetCopyBtn != null) {
                 sheetCopyBtn.setText("Copied");
             }
@@ -544,37 +601,39 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     }
 
     private void applySheetState(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
-        if (popupView == null || sheetTailscaleBtn == null || sheetAdbBtn == null) {
+        if (popupView == null || sheetTailscaleTile == null || sheetAdbTile == null) {
             return;
         }
         sheetState = state;
         if (!state.tailscaleInstalled) {
-            UiKit.styleToggle(sheetTailscaleBtn, false, "Tailscale\nON", "Tailscale\nN/A");
+            sheetTailscaleTile.bind(false, "N/A");
         } else {
-            UiKit.styleToggle(sheetTailscaleBtn, state.tailscaleActive, "Tailscale\nON", "Tailscale\nOFF");
+            sheetTailscaleTile.bind(state.tailscaleActive, state.tailscaleActive ? "ON" : "OFF");
         }
-        UiKit.styleToggle(sheetAdbBtn, state.adbEnabled, "Wireless ADB\nON", "Wireless ADB\nOFF");
+        sheetAdbTile.bind(state.adbEnabled, state.adbEnabled ? "ON" : "OFF");
 
         if (sheetEndpointRow == null || sheetEndpointText == null || sheetCopyBtn == null) {
             return;
         }
         if (state.adbEnabled) {
             sheetEndpointRow.setVisibility(View.VISIBLE);
-            sheetEndpointText.setText(WirelessAdbPolicy.formatEndpoint(
-                    state.displayIp, state.port, state.wifiConnected));
+            String formatted = WirelessAdbPolicy.formatEndpoint(
+                    state.displayIp, state.port, state.wifiConnected);
+            sheetEndpointText.setText(formatted);
             boolean copyable = WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-            sheetCopyBtn.setEnabled(copyable);
-            if (!copyable) {
+            if (!copyable || (sheetCopiedFlashActive && !formatted.equals(sheetLastCopiedEndpoint))) {
                 handler.removeCallbacks(sheetCopiedResetRunnable);
                 sheetCopiedFlashActive = false;
+                sheetLastCopiedEndpoint = null;
             }
-            if (!sheetCopiedFlashActive) {
-                sheetCopyBtn.setText("Copy");
-            }
+            sheetCopyBtn.setVisibility(copyable ? View.VISIBLE : View.GONE);
+            sheetCopyBtn.setText(sheetCopiedFlashActive ? "Copied" : "Copy");
         } else {
             sheetEndpointRow.setVisibility(View.GONE);
             handler.removeCallbacks(sheetCopiedResetRunnable);
             sheetCopiedFlashActive = false;
+            sheetLastCopiedEndpoint = null;
+            sheetCopyBtn.setVisibility(View.GONE);
             sheetCopyBtn.setText("Copy");
         }
     }
@@ -619,13 +678,14 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private void dismissPopup() {
         handler.removeCallbacks(sheetCopiedResetRunnable);
         sheetCopiedFlashActive = false;
+        sheetLastCopiedEndpoint = null;
         if (sheetMonitor != null) {
             sheetMonitor.stop();
             sheetMonitor = null;
         }
         sheetState = null;
-        sheetTailscaleBtn = null;
-        sheetAdbBtn = null;
+        sheetTailscaleTile = null;
+        sheetAdbTile = null;
         sheetEndpointRow = null;
         sheetEndpointText = null;
         sheetCopyBtn = null;

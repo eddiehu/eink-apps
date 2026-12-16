@@ -16,6 +16,7 @@ public final class WirelessAdbPolicyTest {
         testUsableLanIpv4();
         testMatchesLocalHostIpv4AndIpv6();
         testSelectDisplayIpPriority();
+        testFilterNonClatIpv4();
         testFormatEndpointAndCopyable();
         System.out.println("ALL " + passed + " WIRELESS ADB POLICY TESTS PASSED");
     }
@@ -111,46 +112,86 @@ public final class WirelessAdbPolicyTest {
                 "wlan0", ip4(192, 168, 1, 77), "192.168.1.77", false, false, true);
         WirelessAdbPolicy.InterfaceAddressInfo cgnatCell = info(
                 "rmnet0", ip4(100, 70, 0, 9), "100.70.0.9", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo cgnatCcmni = info(
+                "ccmni0", ip4(100, 80, 1, 2), "100.80.1.2", false, false, true);
         WirelessAdbPolicy.InterfaceAddressInfo tunTs = info(
                 "tun0", ip4(100, 101, 22, 33), "100.101.22.33", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo tailscaleIface = info(
+                "tailscale0", ip4(100, 102, 33, 44), "100.102.33.44", false, false, true);
         WirelessAdbPolicy.InterfaceAddressInfo downTun = info(
                 "tun1", ip4(100, 102, 1, 1), "100.102.1.1", false, false, false);
 
         List<WirelessAdbPolicy.InterfaceAddressInfo> all = Arrays.asList(
-                clat, ethLan, wlanLan, cgnatCell, tunTs, downTun);
+                clat, ethLan, wlanLan, cgnatCell, cgnatCcmni, tunTs, downTun);
 
         // Tailscale active: prefers tun* Tailscale IPv4 over non-tun CGNAT and LAN
         assertEquals("100.101.22.33",
                 WirelessAdbPolicy.selectDisplayIp(all, "192.168.1.77", true),
                 "tailscaleActive prefers tun* Tailscale IP");
 
+        // Tailscale active: also accepts tailscale* interface prefix
+        assertEquals("100.102.33.44",
+                WirelessAdbPolicy.selectDisplayIp(
+                        Arrays.asList(clat, cgnatCell, wlanLan, tailscaleIface),
+                        "192.168.1.77", true),
+                "tailscaleActive accepts tailscale* interface IP");
+
         // Tailscale inactive: prefers wlan* LAN IPv4 over eth0 and Tailscale
         assertEquals("192.168.1.77",
                 WirelessAdbPolicy.selectDisplayIp(all, "10.0.0.15", false),
                 "tailscale inactive prefers wlan* LAN IP");
 
-        // Tailscale active but no Tailscale interface up -> falls back to wlan* LAN IP
+        // Tailscale active but no tun/tailscale up -> ignores rmnet0/ccmni0 CGNAT and falls back to wlan* LAN IP
         assertEquals("192.168.1.77",
-                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, ethLan, wlanLan, downTun), null, true),
-                "tailscaleActive falls back to LAN when no tun up");
+                WirelessAdbPolicy.selectDisplayIp(
+                        Arrays.asList(clat, cgnatCell, cgnatCcmni, ethLan, wlanLan, downTun),
+                        null, true),
+                "tailscaleActive without tun ignores rmnet/ccmni CGNAT and falls back to LAN");
+
+        // Tailscale active with ONLY rmnet0/ccmni0 CGNAT up -> returns null (never cellular CGNAT)
+        assertEquals(null,
+                WirelessAdbPolicy.selectDisplayIp(
+                        Arrays.asList(clat, cgnatCell, cgnatCcmni, downTun),
+                        null, true),
+                "tailscaleActive with only rmnet/ccmni CGNAT returns null");
 
         // Non-wlan LAN fallback when wlan0 absent
         assertEquals("10.0.0.15",
                 WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, ethLan), null, false),
                 "falls back to eth0 LAN when wlan missing");
 
-        // Resolved host IP fallback when interfaces empty; CLAT resolved IP rejected
+        // Resolved host IP fallback when interfaces empty; CLAT/loopback/link-local resolved IP rejected
         assertEquals("192.168.1.88",
                 WirelessAdbPolicy.selectDisplayIp(Collections.singletonList(clat), "192.168.1.88", false),
                 "falls back to non-CLAT resolvedHostIp");
         assertEquals(null,
                 WirelessAdbPolicy.selectDisplayIp(Collections.singletonList(clat), "192.0.0.4", false),
                 "rejects CLAT resolvedHostIp");
+        assertEquals(null,
+                WirelessAdbPolicy.selectDisplayIp(Collections.singletonList(clat), "127.0.0.1", false),
+                "rejects loopback resolvedHostIp");
 
-        // When tailscaleActive=false and no LAN or resolvedHostIp, falls back to Tailscale IP
+        // When tailscaleActive=false and no LAN or resolvedHostIp:
+        // - cellular rmnet0/ccmni0 CGNAT is NEVER returned
+        assertEquals(null,
+                WirelessAdbPolicy.selectDisplayIp(
+                        Arrays.asList(clat, cgnatCell, cgnatCcmni), "fe80::1", false),
+                "tailscale inactive never falls back to rmnet/ccmni CGNAT");
+        // - valid tun* Tailscale IP is returned as last fallback
         assertEquals("100.101.22.33",
-                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, tunTs), "fe80::1", false),
-                "tailscale inactive falls back to Tailscale IP if no LAN or IPv4 resolvedHostIp");
+                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, cgnatCell, tunTs), "fe80::1", false),
+                "tailscale inactive falls back to tun Tailscale IP if no LAN or IPv4 resolvedHostIp");
+    }
+
+    private static void testFilterNonClatIpv4() {
+        assertEquals("192.168.1.88", WirelessAdbPolicy.filterNonClatIpv4("192.168.1.88"), "accepts LAN IPv4");
+        assertEquals("100.101.22.33", WirelessAdbPolicy.filterNonClatIpv4("100.101.22.33"), "accepts Tailscale IPv4");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("127.0.0.1"), "rejects loopback");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("0.0.0.0"), "rejects unspecified 0.0.0.0");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("169.254.10.20"), "rejects link-local");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("224.0.0.251"), "rejects multicast");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("192.0.0.4"), "rejects CLAT");
+        assertEquals(null, WirelessAdbPolicy.filterNonClatIpv4("fe80::1"), "rejects IPv6");
     }
 
     private static void testFormatEndpointAndCopyable() {

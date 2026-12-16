@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -49,9 +50,11 @@ public class QuickSettingsActivity extends Activity {
     private QuickToggleController.WirelessAdbEndpointMonitor monitor;
     private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
     private boolean copiedFlashActive = false;
+    private String lastCopiedEndpoint = null;
 
     private final Runnable copiedResetRunnable = () -> {
         copiedFlashActive = false;
+        lastCopiedEndpoint = null;
         if (copyBtn != null) {
             copyBtn.setText("Copy");
         }
@@ -77,6 +80,7 @@ public class QuickSettingsActivity extends Activity {
     protected void onPause() {
         mainHandler.removeCallbacks(copiedResetRunnable);
         copiedFlashActive = false;
+        lastCopiedEndpoint = null;
         if (copyBtn != null) {
             copyBtn.setText("Copy");
         }
@@ -154,10 +158,12 @@ public class QuickSettingsActivity extends Activity {
         endpointRow.setBackground(UiKit.makeBorderBox(this, 6));
         endpointRow.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
 
-        endpointView = UiKit.makeText(this, UiKit.FONT_BODY, true);
+        endpointView = UiKit.makeText(this, 16, true);
+        endpointView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         endpointView.setFontFeatureSettings("tnum");
+        endpointView.setMaxLines(1);
         endpointView.setEllipsize(TextUtils.TruncateAt.END);
-        UiKit.enableAutoSize(endpointView, 11, UiKit.FONT_BODY);
+        endpointView.setAutoSizeTextTypeUniformWithConfiguration(10, 16, 1, TypedValue.COMPLEX_UNIT_DIP);
         LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         epLp.rightMargin = UiKit.dp(this, 8);
@@ -166,6 +172,7 @@ public class QuickSettingsActivity extends Activity {
         copyBtn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 6);
         copyBtn.setText("Copy");
         copyBtn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6));
+        copyBtn.setVisibility(View.GONE);
         copyBtn.setOnClickListener(v -> onCopyClicked());
         endpointRow.addView(copyBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -228,6 +235,7 @@ public class QuickSettingsActivity extends Activity {
         if (QuickToggleController.copyToClipboard(this, "Wireless ADB", endpoint)) {
             mainHandler.removeCallbacks(copiedResetRunnable);
             copiedFlashActive = true;
+            lastCopiedEndpoint = endpoint;
             copyBtn.setText("Copied");
             mainHandler.postDelayed(copiedResetRunnable, COPIED_FLASH_MS);
         }
@@ -284,21 +292,23 @@ public class QuickSettingsActivity extends Activity {
 
         if (state.adbEnabled) {
             endpointRow.setVisibility(View.VISIBLE);
-            endpointView.setText(WirelessAdbPolicy.formatEndpoint(
-                    state.displayIp, state.port, state.wifiConnected));
+            String formatted = WirelessAdbPolicy.formatEndpoint(
+                    state.displayIp, state.port, state.wifiConnected);
+            endpointView.setText(formatted);
             boolean copyable = WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-            copyBtn.setEnabled(copyable);
-            if (!copyable) {
+            if (!copyable || (copiedFlashActive && !formatted.equals(lastCopiedEndpoint))) {
                 mainHandler.removeCallbacks(copiedResetRunnable);
                 copiedFlashActive = false;
+                lastCopiedEndpoint = null;
             }
-            if (!copiedFlashActive) {
-                copyBtn.setText("Copy");
-            }
+            copyBtn.setVisibility(copyable ? View.VISIBLE : View.GONE);
+            copyBtn.setText(copiedFlashActive ? "Copied" : "Copy");
         } else {
             endpointRow.setVisibility(View.GONE);
             mainHandler.removeCallbacks(copiedResetRunnable);
             copiedFlashActive = false;
+            lastCopiedEndpoint = null;
+            copyBtn.setVisibility(View.GONE);
             copyBtn.setText("Copy");
         }
     }

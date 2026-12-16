@@ -146,19 +146,16 @@ final class WirelessAdbPolicy {
         if (interfaces == null) {
             return null;
         }
-        String fallback = null;
         for (InterfaceAddressInfo info : interfaces) {
             if (!isEligibleInfo(info) || !isTailscaleIpv4(info.addrBytes)) {
                 continue;
             }
-            if (startsWithIgnoreCase(info.ifaceName, "tun")) {
+            if (startsWithIgnoreCase(info.ifaceName, "tun")
+                    || startsWithIgnoreCase(info.ifaceName, "tailscale")) {
                 return info.hostAddress;
             }
-            if (fallback == null) {
-                fallback = info.hostAddress;
-            }
         }
-        return fallback;
+        return null;
     }
 
     private static String findLanIp(List<InterfaceAddressInfo> interfaces) {
@@ -194,9 +191,9 @@ final class WirelessAdbPolicy {
         return value != null && value.toLowerCase(Locale.US).startsWith(prefix);
     }
 
-    private static String filterNonClatIpv4(String ip) {
+    static String filterNonClatIpv4(String ip) {
         byte[] bytes = parseIpv4Bytes(ip);
-        if (bytes == null || isClatIpv4(bytes)) {
+        if (bytes == null || (!isUsableLanIpv4(bytes) && !isTailscaleIpv4(bytes))) {
             return null;
         }
         return ip.trim();

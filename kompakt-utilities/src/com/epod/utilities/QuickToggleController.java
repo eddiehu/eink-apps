@@ -27,10 +27,12 @@ import java.net.SocketException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * Controller and live NSD/connectivity monitor for Tailscale and Wireless Debugging toggles.
+ * Controller and shared ref-counted NSD/connectivity monitor for Tailscale and Wireless Debugging toggles.
  */
 final class QuickToggleController {
     private static final String TAG = "QuickToggleCtrl";
@@ -223,14 +225,93 @@ final class QuickToggleController {
             void onStateChanged(State state);
         }
 
+        private static SharedMonitorCore sCore;
+
         private final Context appContext;
         private final Listener listener;
-        private final Handler mainHandler = new Handler(Looper.getMainLooper());
-        private final ArrayDeque<NsdServiceInfo> resolveQueue = new ArrayDeque<>();
-
         private boolean started = false;
+
+        WirelessAdbEndpointMonitor(Context context, Listener listener) {
+            this.appContext = context.getApplicationContext();
+            this.listener = listener;
+        }
+
+        private static synchronized SharedMonitorCore getCore(Context appContext) {
+            if (sCore == null) {
+                sCore = new SharedMonitorCore(appContext);
+            }
+            return sCore;
+        }
+
+        void start() {
+            if (started) {
+                return;
+            }
+            started = true;
+            getCore(appContext).addMonitor(this);
+        }
+
+        void stop() {
+            if (!started) {
+                return;
+            }
+            started = false;
+            getCore(appContext).removeMonitor(this);
+        }
+
+        void refreshNow() {
+            if (!started) {
+                return;
+            }
+            getCore(appContext).refreshNow();
+        }
+
+        void schedulePostToggleRefreshes() {
+            if (!started) {
+                return;
+            }
+            getCore(appContext).schedulePostToggleRefreshes();
+        }
+
+        private void deliverState(State state) {
+            if (started && listener != null) {
+                listener.onStateChanged(state);
+            }
+        }
+    }
+
+    /**
+     * Ref-counted process-wide NSD & connectivity monitor so overlapping surfaces (Activity + A11y sheet)
+     * never run concurrent NsdManager discovery/resolve calls against Android 12's single-slot resolver.
+     */
+    private static final class SharedMonitorCore {
+        private static final int MAX_RESOLVE_RETRIES = 3;
+        private static final long RESOLVE_RETRY_DELAY_MS = 250L;
+
+        private static final class PendingResolve {
+            final NsdServiceInfo info;
+            final int attempt;
+
+            PendingResolve(NsdServiceInfo info, int attempt) {
+                this.info = info;
+                this.attempt = attempt;
+            }
+        }
+
+        private final Context appContext;
+        private final Handler mainHandler = new Handler(Looper.getMainLooper());
+        private final Set<WirelessAdbEndpointMonitor> activeMonitors = new LinkedHashSet<>();
+        private final ArrayDeque<PendingResolve> resolveQueue = new ArrayDeque<>();
+
+        private boolean coreActive = false;
         private boolean discoveryActive = false;
-        private boolean resolving = false;
+        private int activeDiscoveryGen = 0;
+
+        // Monotonic resolve token guarding single-slot NsdManager.resolveService;
+        // non-zero means a platform resolve call is still in flight.
+        private long resolveTokenSeq = 0L;
+        private long inFlightResolveToken = 0L;
+        private boolean retryPending = false;
 
         private NsdManager nsdManager;
         private NsdManager.DiscoveryListener discoveryListener;
@@ -243,53 +324,81 @@ final class QuickToggleController {
         private int discoveredPort = 0;
 
         private final Runnable refreshRunnable = this::refreshNow;
+        private final Runnable retryResolveRunnable = () -> {
+            retryPending = false;
+            if (coreActive && discoveryActive) {
+                drainResolveQueue();
+            }
+        };
 
-        WirelessAdbEndpointMonitor(Context context, Listener listener) {
-            this.appContext = context.getApplicationContext();
-            this.listener = listener;
+        SharedMonitorCore(Context appContext) {
+            this.appContext = appContext.getApplicationContext();
         }
 
-        void start() {
-            if (started) {
-                return;
-            }
-            started = true;
-            registerNetworkCallback();
-            registerAdbObserver();
-            syncDiscoveryState();
-            emitState();
+        void addMonitor(WirelessAdbEndpointMonitor monitor) {
+            runOnMain(() -> {
+                if (!monitor.started) {
+                    return;
+                }
+                boolean first = activeMonitors.isEmpty();
+                activeMonitors.add(monitor);
+                if (first) {
+                    coreActive = true;
+                    registerNetworkCallback();
+                    registerAdbObserver();
+                }
+                syncDiscoveryState();
+                monitor.deliverState(buildState());
+            });
         }
 
-        void stop() {
-            if (!started) {
-                return;
-            }
-            started = false;
-            mainHandler.removeCallbacksAndMessages(null);
-            stopDiscovery();
-            unregisterNetworkCallback();
-            unregisterAdbObserver();
-            activeServiceName = null;
-            resolvedHostIp = null;
-            discoveredPort = 0;
+        void removeMonitor(WirelessAdbEndpointMonitor monitor) {
+            runOnMain(() -> {
+                activeMonitors.remove(monitor);
+                if (activeMonitors.isEmpty() && coreActive) {
+                    coreActive = false;
+                    mainHandler.removeCallbacks(refreshRunnable);
+                    mainHandler.removeCallbacks(retryResolveRunnable);
+                    retryPending = false;
+                    stopDiscovery();
+                    unregisterNetworkCallback();
+                    unregisterAdbObserver();
+                    activeServiceName = null;
+                    resolvedHostIp = null;
+                    discoveredPort = 0;
+                }
+            });
         }
 
         void refreshNow() {
-            if (!started) {
-                return;
-            }
-            syncDiscoveryState();
-            emitState();
+            runOnMain(() -> {
+                if (!coreActive) {
+                    return;
+                }
+                syncDiscoveryState();
+                emitStateToAll();
+            });
         }
 
         void schedulePostToggleRefreshes() {
-            if (!started) {
-                return;
+            runOnMain(() -> {
+                if (!coreActive) {
+                    return;
+                }
+                mainHandler.removeCallbacks(refreshRunnable);
+                syncDiscoveryState();
+                emitStateToAll();
+                mainHandler.postDelayed(refreshRunnable, 400L);
+                mainHandler.postDelayed(refreshRunnable, 1200L);
+            });
+        }
+
+        private void runOnMain(Runnable r) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                r.run();
+            } else {
+                mainHandler.post(r);
             }
-            mainHandler.removeCallbacks(refreshRunnable);
-            refreshNow();
-            mainHandler.postDelayed(refreshRunnable, 400L);
-            mainHandler.postDelayed(refreshRunnable, 1200L);
         }
 
         private void syncDiscoveryState() {
@@ -306,7 +415,7 @@ final class QuickToggleController {
         }
 
         private void startDiscoveryIfNeeded() {
-            if (!started || discoveryActive || discoveryListener != null) {
+            if (!coreActive || discoveryActive || discoveryListener != null) {
                 return;
             }
             if (nsdManager == null) {
@@ -315,11 +424,12 @@ final class QuickToggleController {
             if (nsdManager == null) {
                 return;
             }
+            final int gen = ++activeDiscoveryGen;
             final NsdManager.DiscoveryListener dl = new NsdManager.DiscoveryListener() {
                 @Override
                 public void onStartDiscoveryFailed(String serviceType, int errorCode) {
                     mainHandler.post(() -> {
-                        if (discoveryListener == this) {
+                        if (discoveryListener == this && gen == activeDiscoveryGen) {
                             discoveryActive = false;
                             discoveryListener = null;
                         }
@@ -329,7 +439,7 @@ final class QuickToggleController {
                 @Override
                 public void onStopDiscoveryFailed(String serviceType, int errorCode) {
                     mainHandler.post(() -> {
-                        if (discoveryListener == this) {
+                        if (discoveryListener == this && gen == activeDiscoveryGen) {
                             discoveryActive = false;
                             discoveryListener = null;
                         }
@@ -339,7 +449,7 @@ final class QuickToggleController {
                 @Override
                 public void onDiscoveryStarted(String serviceType) {
                     mainHandler.post(() -> {
-                        if (started && discoveryListener == this) {
+                        if (coreActive && discoveryListener == this && gen == activeDiscoveryGen) {
                             discoveryActive = true;
                         }
                     });
@@ -348,7 +458,7 @@ final class QuickToggleController {
                 @Override
                 public void onDiscoveryStopped(String serviceType) {
                     mainHandler.post(() -> {
-                        if (discoveryListener == this) {
+                        if (discoveryListener == this && gen == activeDiscoveryGen) {
                             discoveryActive = false;
                             discoveryListener = null;
                         }
@@ -364,10 +474,10 @@ final class QuickToggleController {
                     }
                     final NsdManager.DiscoveryListener expected = this;
                     mainHandler.post(() -> {
-                        if (!started || discoveryListener != expected) {
+                        if (!coreActive || discoveryListener != expected || gen != activeDiscoveryGen) {
                             return;
                         }
-                        resolveQueue.addLast(serviceInfo);
+                        resolveQueue.addLast(new PendingResolve(serviceInfo, 0));
                         drainResolveQueue();
                     });
                 }
@@ -378,14 +488,14 @@ final class QuickToggleController {
                     final String lostName = serviceInfo.getServiceName();
                     final NsdManager.DiscoveryListener expected = this;
                     mainHandler.post(() -> {
-                        if (!started || discoveryListener != expected) {
+                        if (!coreActive || discoveryListener != expected || gen != activeDiscoveryGen) {
                             return;
                         }
                         if (lostName != null && lostName.equals(activeServiceName)) {
                             activeServiceName = null;
                             resolvedHostIp = null;
                             discoveredPort = 0;
-                            emitState();
+                            emitStateToAll();
                         }
                     });
                 }
@@ -402,8 +512,12 @@ final class QuickToggleController {
         }
 
         private void stopDiscovery() {
+            // Do NOT clear inFlightResolveToken here; wait for the matching platform resolve callback
+            // so a new discovery session never overlaps an in-flight platform resolveService call.
+            activeDiscoveryGen++;
             resolveQueue.clear();
-            resolving = false;
+            mainHandler.removeCallbacks(retryResolveRunnable);
+            retryPending = false;
             discoveryActive = false;
             NsdManager.DiscoveryListener dl = discoveryListener;
             discoveryListener = null;
@@ -416,35 +530,57 @@ final class QuickToggleController {
         }
 
         private void drainResolveQueue() {
-            if (!started || !discoveryActive || resolving || resolveQueue.isEmpty() || nsdManager == null) {
+            if (!coreActive
+                    || !discoveryActive
+                    || inFlightResolveToken != 0L
+                    || retryPending
+                    || resolveQueue.isEmpty()
+                    || nsdManager == null) {
                 return;
             }
-            final NsdServiceInfo next = resolveQueue.pollFirst();
+            final PendingResolve next = resolveQueue.pollFirst();
             if (next == null) {
                 return;
             }
-            resolving = true;
-            final NsdManager.DiscoveryListener expectedDiscovery = discoveryListener;
+            final long token = ++resolveTokenSeq;
+            inFlightResolveToken = token;
+            final int gen = activeDiscoveryGen;
             try {
-                nsdManager.resolveService(next, new NsdManager.ResolveListener() {
+                nsdManager.resolveService(next.info, new NsdManager.ResolveListener() {
                     @Override
                     public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
                         mainHandler.post(() -> {
-                            resolving = false;
-                            if (started && discoveryActive && discoveryListener == expectedDiscovery) {
-                                drainResolveQueue();
+                            if (token != inFlightResolveToken) {
+                                return;
                             }
+                            inFlightResolveToken = 0L;
+                            if (!coreActive || !discoveryActive) {
+                                return;
+                            }
+                            if (gen == activeDiscoveryGen
+                                    && errorCode == NsdManager.FAILURE_ALREADY_ACTIVE
+                                    && next.attempt < MAX_RESOLVE_RETRIES) {
+                                resolveQueue.addFirst(new PendingResolve(next.info, next.attempt + 1));
+                                retryPending = true;
+                                mainHandler.removeCallbacks(retryResolveRunnable);
+                                mainHandler.postDelayed(retryResolveRunnable, RESOLVE_RETRY_DELAY_MS);
+                                return;
+                            }
+                            drainResolveQueue();
                         });
                     }
 
                     @Override
                     public void onServiceResolved(NsdServiceInfo serviceInfo) {
                         mainHandler.post(() -> {
-                            resolving = false;
-                            if (!started || !discoveryActive || discoveryListener != expectedDiscovery) {
+                            if (token != inFlightResolveToken) {
                                 return;
                             }
-                            if (serviceInfo != null) {
+                            inFlightResolveToken = 0L;
+                            if (!coreActive || !discoveryActive) {
+                                return;
+                            }
+                            if (gen == activeDiscoveryGen && serviceInfo != null) {
                                 InetAddress host = serviceInfo.getHost();
                                 int port = serviceInfo.getPort();
                                 if (host != null && port > 0) {
@@ -453,7 +589,7 @@ final class QuickToggleController {
                                         discoveredPort = port;
                                         resolvedHostIp = host.getHostAddress();
                                         activeServiceName = serviceInfo.getServiceName();
-                                        emitState();
+                                        emitStateToAll();
                                     }
                                 }
                             }
@@ -463,7 +599,9 @@ final class QuickToggleController {
                 });
             } catch (RuntimeException e) {
                 Log.w(TAG, "NSD resolveService failed", e);
-                resolving = false;
+                if (inFlightResolveToken == token) {
+                    inFlightResolveToken = 0L;
+                }
                 drainResolveQueue();
             }
         }
@@ -476,22 +614,22 @@ final class QuickToggleController {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    mainHandler.post(WirelessAdbEndpointMonitor.this::refreshNow);
+                    mainHandler.post(SharedMonitorCore.this::refreshNow);
                 }
 
                 @Override
                 public void onLost(Network network) {
-                    mainHandler.post(WirelessAdbEndpointMonitor.this::refreshNow);
+                    mainHandler.post(SharedMonitorCore.this::refreshNow);
                 }
 
                 @Override
                 public void onCapabilitiesChanged(Network network, NetworkCapabilities networkCapabilities) {
-                    mainHandler.post(WirelessAdbEndpointMonitor.this::refreshNow);
+                    mainHandler.post(SharedMonitorCore.this::refreshNow);
                 }
 
                 @Override
                 public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
-                    mainHandler.post(WirelessAdbEndpointMonitor.this::refreshNow);
+                    mainHandler.post(SharedMonitorCore.this::refreshNow);
                 }
             };
             NetworkRequest req = new NetworkRequest.Builder()
@@ -543,10 +681,7 @@ final class QuickToggleController {
             }
         }
 
-        private void emitState() {
-            if (!started || listener == null) {
-                return;
-            }
+        private WirelessAdbEndpointMonitor.State buildState() {
             boolean tailscaleInstalled = isTailscaleInstalled(appContext);
             boolean tailscaleActive = tailscaleInstalled && isTailscaleVpnActive(appContext);
             boolean adbEnabled = isWirelessAdbEnabled(appContext);
@@ -555,14 +690,25 @@ final class QuickToggleController {
             List<WirelessAdbPolicy.InterfaceAddressInfo> infos = collectInterfaceInfos();
             String displayIp = WirelessAdbPolicy.selectDisplayIp(infos, resolvedHostIp, tailscaleActive);
             int port = (adbEnabled && wifiConnected) ? discoveredPort : 0;
-            listener.onStateChanged(new State(
+            return new WirelessAdbEndpointMonitor.State(
                     tailscaleInstalled,
                     tailscaleActive,
                     adbEnabled,
                     hasSecurePerm,
                     wifiConnected,
                     displayIp,
-                    port));
+                    port);
+        }
+
+        private void emitStateToAll() {
+            if (!coreActive || activeMonitors.isEmpty()) {
+                return;
+            }
+            WirelessAdbEndpointMonitor.State state = buildState();
+            List<WirelessAdbEndpointMonitor> snapshot = new ArrayList<>(activeMonitors);
+            for (WirelessAdbEndpointMonitor monitor : snapshot) {
+                monitor.deliverState(state);
+            }
         }
     }
 }
