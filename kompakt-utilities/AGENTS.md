@@ -19,7 +19,7 @@
 - `UtilitiesNotificationListener.java`, `NotificationLogStore.java`: `NotificationListenerService` (`syncActiveIntoLog` on connect/`Logging: ON`, async TSV persistence) & pure Java 11 100-entry ring buffer.
 - `kompakt-utilities/test/com/epod/utilities/`: Pure-JVM tests (`FileTransferCoreTest.java`, `BrightnessScaleTest.java`, `NotificationLogStoreTest.java`, `ServicePolicyTest.java`, `WirelessAdbPolicyTest.java`, `AdbBeamTest.java`).
 - `UtilitiesAccessibilityService.java`, `AccessibilityBackKeyPolicy.java`: Long-press `KEYCODE_BACK` (350 ms) **Quick Settings** sheet (`Brightness` 4 presets + `Tailscale`/`Wireless ADB` segmented `[ Off | On ]` rows + always-visible split 2-zone `IP:Port` box (copy LHS / beam RHS), stopping `WirelessAdbEndpointMonitor` on dismiss/screen-off/interrupt/destroy); `FLAG_WATCH_OUTSIDE_TOUCH` + **Screen Sleep** touch shield & `ic_lock` popup.
-- `kompakt-utilities/res/drawable/`: Pure `#000000` 24×24dp vectors (`ic_file_transfer.xml`, `ic_quick_settings.xml`, `ic_screen_sleep.xml`, `ic_wifi_sleep.xml`, `ic_notifications.xml`, `ic_lock.xml`).
+- `kompakt-utilities/res/drawable/`: Pure `#000000` vectors (`ic_file_transfer.xml`, `ic_quick_settings.xml`, `ic_screen_sleep.xml`, `ic_wifi_sleep.xml`, `ic_notifications.xml`, `ic_lock.xml`, `ic_beam_ready.xml`, `ic_beam_beaming.xml`, `ic_beam_beamed.xml`, `ic_beam_error.xml`).
 - `WifiSleepService.java`, `WifiSleepPolicy.java`, `BrightnessHelper.java`, `Prefs.java`, `BootReceiver.java`, `DisableWifiReceiver.java`: Screen-off Wi-Fi alarm, `1..255` brightness helper (`1` = off on MuditaOS K), SharedPreferences, boot/alarm receivers.
 
 ## Non-Negotiable Invariants

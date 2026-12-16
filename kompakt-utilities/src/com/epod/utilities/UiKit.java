@@ -13,6 +13,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -206,8 +207,7 @@ final class UiKit {
         private final Handler handler;
         private final TextView labelView;
         private final TextView valueView;
-        private final View divider;
-        private final TextView beamView;
+        private final ImageView beamView;
         private final Runnable onInteraction;
         private final Runnable onBeamClick;
 
@@ -238,8 +238,14 @@ final class UiKit {
 
             container = new LinearLayout(context);
             container.setOrientation(LinearLayout.HORIZONTAL);
+            container.setGravity(Gravity.CENTER_VERTICAL);
             container.setBackground(makeBorderBox(context, 6));
             container.setPadding(0, 0, 0, 0);
+            GradientDrawable dividerDrawable = new GradientDrawable();
+            dividerDrawable.setColor(Color.BLACK);
+            dividerDrawable.setSize(dp(context, 2), 0);
+            container.setDividerDrawable(dividerDrawable);
+            container.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
 
             LinearLayout copyZone = new LinearLayout(context);
             copyZone.setOrientation(LinearLayout.VERTICAL);
@@ -266,29 +272,18 @@ final class UiKit {
 
             copyZone.setOnClickListener(v -> onCopyClicked());
             container.addView(copyZone, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            divider = new View(context);
-            divider.setBackgroundColor(Color.BLACK);
-            divider.setVisibility(View.GONE);
-            container.addView(divider, new LinearLayout.LayoutParams(
-                    dp(context, 2), ViewGroup.LayoutParams.MATCH_PARENT));
-
-            beamView = new TextView(context);
-            beamView.setText("Beam");
-            beamView.setTextColor(Color.BLACK);
+            beamView = new ImageView(context);
+            beamView.setImageResource(R.drawable.ic_beam_ready);
+            beamView.setScaleType(ImageView.ScaleType.CENTER);
             beamView.setBackgroundColor(Color.TRANSPARENT);
-            beamView.setTypeface(Typeface.DEFAULT_BOLD);
-            beamView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            beamView.setGravity(Gravity.CENTER);
-            beamView.setMaxLines(1);
-            beamView.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_DIP);
-            beamView.setMinWidth(dp(context, 76));
-            beamView.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8));
+            beamView.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6));
+            beamView.setContentDescription("Beam IP and port");
             beamView.setVisibility(View.GONE);
             beamView.setOnClickListener(v -> onBeamClicked());
             container.addView(beamView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    dp(context, 52), ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
         void bind(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
@@ -304,7 +299,6 @@ final class UiKit {
                             state.displayIp, state.port, state.wifiConnected);
                     valueView.setText("IP:Port: " + formatted);
                 }
-                divider.setVisibility(View.GONE);
                 beamView.setVisibility(View.GONE);
                 return;
             }
@@ -321,11 +315,10 @@ final class UiKit {
                     && state.beamConfigured
                     && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
             if (showBeam) {
-                divider.setVisibility(View.VISIBLE);
                 beamView.setVisibility(View.VISIBLE);
-                beamView.setText(formatBeamStatusLabel(state, endpoint));
+                beamView.setImageResource(resolveBeamIconRes(state, endpoint));
+                beamView.setContentDescription(resolveBeamContentDescription(state, endpoint));
             } else {
-                divider.setVisibility(View.GONE);
                 beamView.setVisibility(View.GONE);
             }
         }
@@ -372,22 +365,40 @@ final class UiKit {
                     && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
         }
 
-        private static String formatBeamStatusLabel(
+        private static int resolveBeamIconRes(
                 QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
             if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
-                return "Beaming";
+                return R.drawable.ic_beam_beaming;
             }
             if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
                     && endpoint.equals(state.lastBeamedEndpoint)) {
                 if ("Beamed (ADB off)".equals(state.beamMessage)) {
-                    return "ADB off";
+                    return R.drawable.ic_beam_error;
                 }
-                return "Beamed";
+                return R.drawable.ic_beam_beamed;
             }
             if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
-                return "Retry";
+                return R.drawable.ic_beam_error;
             }
-            return "Beam";
+            return R.drawable.ic_beam_ready;
+        }
+
+        private static String resolveBeamContentDescription(
+                QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                return "Beaming IP and port";
+            }
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+                    && endpoint.equals(state.lastBeamedEndpoint)) {
+                if ("Beamed (ADB off)".equals(state.beamMessage)) {
+                    return "Beamed, ADB auto-connect failed. Tap to retry";
+                }
+                return "Beamed. Tap to beam again";
+            }
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+                return "Beam failed. Tap to retry";
+            }
+            return "Beam IP and port";
         }
     }
 }
