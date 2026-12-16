@@ -76,12 +76,20 @@ final class Prefs {
         sp(c).edit().putString(KEY_LAST_EVENT, msg).apply();
     }
 
-    static boolean isQuickBrightnessEnabled(Context c) {
+    static boolean isQuickSettingsEnabled(Context c) {
         return sp(c).getBoolean(KEY_QUICK_BRIGHTNESS_ENABLED, true);
     }
 
-    static void setQuickBrightnessEnabled(Context c, boolean enabled) {
+    static void setQuickSettingsEnabled(Context c, boolean enabled) {
         sp(c).edit().putBoolean(KEY_QUICK_BRIGHTNESS_ENABLED, enabled).apply();
+    }
+
+    static boolean isQuickBrightnessEnabled(Context c) {
+        return isQuickSettingsEnabled(c);
+    }
+
+    static void setQuickBrightnessEnabled(Context c, boolean enabled) {
+        setQuickSettingsEnabled(c, enabled);
     }
 
     static int clampBrightness(int v) {

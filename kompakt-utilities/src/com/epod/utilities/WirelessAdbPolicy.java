@@ -1,0 +1,238 @@
+package com.epod.utilities;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Pure Java 11 policy for Wireless ADB host verification, Tailscale/LAN IP selection, and endpoint formatting.
+ */
+final class WirelessAdbPolicy {
+    private WirelessAdbPolicy() {}
+
+    static final class InterfaceAddressInfo {
+        final String ifaceName;
+        final byte[] addrBytes;
+        final String hostAddress;
+        final boolean loopback;
+        final boolean linkLocal;
+        final boolean up;
+
+        InterfaceAddressInfo(
+                String ifaceName,
+                byte[] addrBytes,
+                String hostAddress,
+                boolean loopback,
+                boolean linkLocal,
+                boolean up) {
+            this.ifaceName = ifaceName;
+            this.addrBytes = addrBytes != null ? addrBytes.clone() : null;
+            this.hostAddress = hostAddress;
+            this.loopback = loopback;
+            this.linkLocal = linkLocal;
+            this.up = up;
+        }
+    }
+
+    /**
+     * Returns true if {@code addr} is an IPv4 address in Tailscale's CGNAT range {@code 100.64.0.0/10}.
+     */
+    static boolean isTailscaleIpv4(byte[] addr) {
+        if (addr == null || addr.length != 4) {
+            return false;
+        }
+        int b0 = addr[0] & 0xFF;
+        int b1 = addr[1] & 0xFF;
+        return b0 == 100 && (b1 & 0xC0) == 0x40;
+    }
+
+    /**
+     * Returns true if {@code addr} is an IPv4 address in RFC 7335 CLAT range {@code 192.0.0.0/29}.
+     */
+    static boolean isClatIpv4(byte[] addr) {
+        if (addr == null || addr.length != 4) {
+            return false;
+        }
+        int b0 = addr[0] & 0xFF;
+        int b1 = addr[1] & 0xFF;
+        int b2 = addr[2] & 0xFF;
+        int b3 = addr[3] & 0xFF;
+        return b0 == 192 && b1 == 0 && b2 == 0 && (b3 & 0xF8) == 0;
+    }
+
+    /**
+     * Returns true if {@code addr} is a usable non-loopback, non-link-local, non-multicast,
+     * non-CLAT, non-Tailscale IPv4 address.
+     */
+    static boolean isUsableLanIpv4(byte[] addr) {
+        if (addr == null || addr.length != 4) {
+            return false;
+        }
+        int b0 = addr[0] & 0xFF;
+        int b1 = addr[1] & 0xFF;
+        // 0.0.0.0/8 (unspecified / "this network") and 127.0.0.0/8 (loopback)
+        if (b0 == 0 || b0 == 127) {
+            return false;
+        }
+        // 169.254.0.0/16 (link-local)
+        if (b0 == 169 && b1 == 254) {
+            return false;
+        }
+        // 224.0.0.0/4 (multicast)
+        if ((b0 & 0xF0) == 0xE0) {
+            return false;
+        }
+        if (isClatIpv4(addr) || isTailscaleIpv4(addr)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Exact byte comparison for IPv4 (4 bytes) or IPv6 (16 bytes) against this device's local addresses.
+     */
+    static boolean matchesLocalHost(byte[] candidateAddr, List<byte[]> localAddrs) {
+        if (candidateAddr == null || localAddrs == null || localAddrs.isEmpty()) {
+            return false;
+        }
+        for (byte[] local : localAddrs) {
+            if (local != null && Arrays.equals(candidateAddr, local)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String selectDisplayIp(
+            List<InterfaceAddressInfo> interfaces,
+            String resolvedHostIp,
+            boolean tailscaleActive) {
+        String tailscaleIp = findTailscaleIp(interfaces);
+        String lanIp = findLanIp(interfaces);
+        String resolvedIpv4 = filterNonClatIpv4(resolvedHostIp);
+
+        if (tailscaleActive) {
+            if (tailscaleIp != null) return tailscaleIp;
+            if (lanIp != null) return lanIp;
+            return resolvedIpv4;
+        }
+        if (lanIp != null) return lanIp;
+        if (resolvedIpv4 != null) return resolvedIpv4;
+        return tailscaleIp;
+    }
+
+    static String formatEndpoint(String ip, int port, boolean wifiConnected) {
+        if (!wifiConnected) {
+            return "Connect Wi-Fi";
+        }
+        boolean hasIp = ip != null && !ip.isEmpty();
+        if (hasIp && port > 0) {
+            return ip + ":" + port;
+        }
+        if (hasIp) {
+            return ip + ":\u2026";
+        }
+        if (port > 0) {
+            return ":" + port;
+        }
+        return "Resolving\u2026";
+    }
+
+    static boolean isCopyableEndpoint(String ip, int port) {
+        return ip != null && !ip.isEmpty() && port > 0;
+    }
+
+    private static String findTailscaleIp(List<InterfaceAddressInfo> interfaces) {
+        if (interfaces == null) {
+            return null;
+        }
+        String fallback = null;
+        for (InterfaceAddressInfo info : interfaces) {
+            if (!isEligibleInfo(info) || !isTailscaleIpv4(info.addrBytes)) {
+                continue;
+            }
+            if (startsWithIgnoreCase(info.ifaceName, "tun")) {
+                return info.hostAddress;
+            }
+            if (fallback == null) {
+                fallback = info.hostAddress;
+            }
+        }
+        return fallback;
+    }
+
+    private static String findLanIp(List<InterfaceAddressInfo> interfaces) {
+        if (interfaces == null) {
+            return null;
+        }
+        String fallback = null;
+        for (InterfaceAddressInfo info : interfaces) {
+            if (!isEligibleInfo(info) || !isUsableLanIpv4(info.addrBytes)) {
+                continue;
+            }
+            if (startsWithIgnoreCase(info.ifaceName, "wlan")) {
+                return info.hostAddress;
+            }
+            if (fallback == null) {
+                fallback = info.hostAddress;
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean isEligibleInfo(InterfaceAddressInfo info) {
+        return info != null
+                && info.up
+                && !info.loopback
+                && !info.linkLocal
+                && info.addrBytes != null
+                && info.hostAddress != null
+                && !info.hostAddress.isEmpty();
+    }
+
+    private static boolean startsWithIgnoreCase(String value, String prefix) {
+        return value != null && value.toLowerCase(Locale.US).startsWith(prefix);
+    }
+
+    private static String filterNonClatIpv4(String ip) {
+        byte[] bytes = parseIpv4Bytes(ip);
+        if (bytes == null || isClatIpv4(bytes)) {
+            return null;
+        }
+        return ip.trim();
+    }
+
+    private static byte[] parseIpv4Bytes(String ip) {
+        if (ip == null) {
+            return null;
+        }
+        String trimmed = ip.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        String[] parts = trimmed.split("\\.", -1);
+        if (parts.length != 4) {
+            return null;
+        }
+        byte[] out = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            String p = parts[i];
+            if (p.isEmpty() || p.length() > 3) {
+                return null;
+            }
+            int val = 0;
+            for (int j = 0; j < p.length(); j++) {
+                char c = p.charAt(j);
+                if (c < '0' || c > '9') {
+                    return null;
+                }
+                val = val * 10 + (c - '0');
+            }
+            if (val > 255) {
+                return null;
+            }
+            out[i] = (byte) val;
+        }
+        return out;
+    }
+}

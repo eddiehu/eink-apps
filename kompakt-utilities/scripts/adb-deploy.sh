@@ -34,9 +34,10 @@ APK="$APP_DIR/build/utilities.apk"
 echo "Installing $APK on ${ADB_TARGET:-default device}..."
 "$ADB_BIN" "${ADB_ARGS[@]}" install -r "$APK"
 
-echo "Granting WRITE_SETTINGS and enabling UtilitiesAccessibilityService..."
+echo "Granting WRITE_SETTINGS, WRITE_SECURE_SETTINGS, and enabling UtilitiesAccessibilityService..."
 "$ADB_BIN" "${ADB_ARGS[@]}" shell '
   appops set com.epod.utilities WRITE_SETTINGS allow
+  pm grant com.epod.utilities android.permission.WRITE_SECURE_SETTINGS || true
   CUR=$(settings get secure enabled_accessibility_services)
   SVC="com.epod.utilities/com.epod.utilities.UtilitiesAccessibilityService"
   if [ -z "$CUR" ] || [ "$CUR" = "null" ]; then

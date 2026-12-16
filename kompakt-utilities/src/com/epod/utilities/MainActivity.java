@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private TextView permA11yBtn;
 
     private SquareTileLayout fileTransferTile;
-    private SquareTileLayout quickBrightnessTile;
+    private SquareTileLayout quickSettingsTile;
     private SquareTileLayout screenSleepTile;
     private SquareTileLayout wifiSleepTile;
     private TextView notifLogSubtitle;
@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
 
         int gap = UiKit.dp(this, 12);
 
-        // Row 1: File Transfer | Quick Brightness
+        // Row 1: File Transfer | Quick Settings
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -95,10 +95,10 @@ public class MainActivity extends Activity {
         t1Lp.rightMargin = gap;
         row1.addView(fileTransferTile, t1Lp);
 
-        quickBrightnessTile = new SquareTileLayout(this, R.drawable.ic_brightness, "Quick Brightness");
-        quickBrightnessTile.setOnClickListener(v ->
-                startActivity(new Intent(this, QuickBrightnessActivity.class)));
-        row1.addView(quickBrightnessTile, new LinearLayout.LayoutParams(
+        quickSettingsTile = new SquareTileLayout(this, R.drawable.ic_quick_settings, "Quick Settings");
+        quickSettingsTile.setOnClickListener(v ->
+                startActivity(new Intent(this, QuickSettingsActivity.class)));
+        row1.addView(quickSettingsTile, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(
@@ -192,7 +192,7 @@ public class MainActivity extends Activity {
             fileTransferTile.icon.clearColorFilter();
         }
 
-        quickBrightnessTile.subtitle.setText(Prefs.isQuickBrightnessEnabled(this) ? "ON" : "OFF");
+        quickSettingsTile.subtitle.setText(Prefs.isQuickSettingsEnabled(this) ? "ON" : "OFF");
         screenSleepTile.subtitle.setText(Prefs.isBacklightTimeoutEnabled(this) ? "ON" : "OFF");
         wifiSleepTile.subtitle.setText(Prefs.isEnabled(this) ? "ON" : "OFF");
 

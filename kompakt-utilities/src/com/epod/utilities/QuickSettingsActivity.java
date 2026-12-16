@@ -2,10 +2,15 @@ package com.epod.utilities;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -14,32 +19,71 @@ import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
- * Stage 2 config screen for Quick Brightness (Off / Low / Medium / High sliders).
+ * Stage 2 config screen for Quick Settings (Quick Toggles + Brightness Presets).
  */
-public class QuickBrightnessActivity extends Activity {
+public class QuickSettingsActivity extends Activity {
     private static final int MAX_PROGRESS = 100;
+    private static final long COPIED_FLASH_MS = 1500L;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private TextView statusView;
     private TextView permWriteBtn;
     private TextView permA11yBtn;
-    private TextView quickBrightnessBtn;
+    private TextView permSecureBtn;
+    private TextView quickSettingsBtn;
+    private TextView tailscaleBtn;
+    private TextView wirelessAdbBtn;
+    private LinearLayout endpointRow;
+    private TextView endpointView;
+    private TextView copyBtn;
+
     private PresetSliderRow offRow;
     private PresetSliderRow lowRow;
     private PresetSliderRow medRow;
     private PresetSliderRow highRow;
 
+    private QuickToggleController.WirelessAdbEndpointMonitor monitor;
+    private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
+    private boolean copiedFlashActive = false;
+
+    private final Runnable copiedResetRunnable = () -> {
+        copiedFlashActive = false;
+        if (copyBtn != null) {
+            copyBtn.setText("Copy");
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(buildUi());
+        monitor = new QuickToggleController.WirelessAdbEndpointMonitor(this, this::onMonitorStateChanged);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refresh();
+        refreshStaticControls();
+        if (monitor != null) {
+            monitor.start();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        mainHandler.removeCallbacks(copiedResetRunnable);
+        copiedFlashActive = false;
+        if (copyBtn != null) {
+            copyBtn.setText("Copy");
+        }
+        if (monitor != null) {
+            monitor.stop();
+        }
+        super.onPause();
     }
 
     private View buildUi() {
@@ -53,14 +97,15 @@ public class QuickBrightnessActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
         root.setPadding(pad, UiKit.dp(this, 14), pad, UiKit.dp(this, 16));
 
-        root.addView(UiKit.makeTopBar(this, "Quick Brightness"));
+        root.addView(UiKit.makeTopBar(this, "Quick Settings"));
 
         statusView = UiKit.makeText(this, UiKit.FONT_BODY, false);
+        statusView.setFontFeatureSettings("tnum");
         statusView.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
         root.addView(statusView);
 
         TextView hintView = UiKit.makeText(this, UiKit.FONT_BODY, false);
-        hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Off / Low / Medium / High brightness sheet.");
+        hintView.setText("Long-press physical Back (~350 ms) anywhere to open the Quick Settings sheet (brightness, Tailscale, Wireless ADB).");
         hintView.setPadding(0, 0, 0, UiKit.dp(this, 10));
         root.addView(hintView);
 
@@ -68,15 +113,68 @@ public class QuickBrightnessActivity extends Activity {
         root.addView(permWriteBtn, UiKit.btnParams(this, 8));
 
         permA11yBtn = UiKit.makeA11ySettingsButton(this);
-        root.addView(permA11yBtn, UiKit.btnParams(this, 10));
+        root.addView(permA11yBtn, UiKit.btnParams(this, 8));
 
-        quickBrightnessBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
-        quickBrightnessBtn.setOnClickListener(v -> {
-            Prefs.setQuickBrightnessEnabled(this, !Prefs.isQuickBrightnessEnabled(this));
-            UtilitiesAccessibilityService.onSettingsChanged(this);
-            refresh();
+        permSecureBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
+        permSecureBtn.setText("Grant Wireless ADB Permission");
+        permSecureBtn.setOnClickListener(v -> {
+            Toast.makeText(
+                    this,
+                    "Run: adb shell pm grant com.epod.utilities android.permission.WRITE_SECURE_SETTINGS",
+                    Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            } catch (RuntimeException ignored) {
+            }
         });
-        root.addView(quickBrightnessBtn, UiKit.btnParams(this, 10));
+        root.addView(permSecureBtn, UiKit.btnParams(this, 10));
+
+        quickSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
+        quickSettingsBtn.setOnClickListener(v -> {
+            Prefs.setQuickSettingsEnabled(this, !Prefs.isQuickSettingsEnabled(this));
+            UtilitiesAccessibilityService.onSettingsChanged(this);
+            refreshStaticControls();
+        });
+        root.addView(quickSettingsBtn, UiKit.btnParams(this, 8));
+
+        // Quick Toggles Section
+        root.addView(UiKit.makeSectionHeader(this, "Quick Toggles"));
+
+        tailscaleBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
+        tailscaleBtn.setOnClickListener(v -> onTailscaleClicked());
+        root.addView(tailscaleBtn, UiKit.btnParams(this, 8));
+
+        wirelessAdbBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 10);
+        wirelessAdbBtn.setOnClickListener(v -> onWirelessAdbClicked());
+        root.addView(wirelessAdbBtn, UiKit.btnParams(this, 8));
+
+        endpointRow = new LinearLayout(this);
+        endpointRow.setOrientation(LinearLayout.HORIZONTAL);
+        endpointRow.setGravity(Gravity.CENTER_VERTICAL);
+        endpointRow.setBackground(UiKit.makeBorderBox(this, 6));
+        endpointRow.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
+
+        endpointView = UiKit.makeText(this, UiKit.FONT_BODY, true);
+        endpointView.setFontFeatureSettings("tnum");
+        endpointView.setEllipsize(TextUtils.TruncateAt.END);
+        UiKit.enableAutoSize(endpointView, 11, UiKit.FONT_BODY);
+        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        epLp.rightMargin = UiKit.dp(this, 8);
+        endpointRow.addView(endpointView, epLp);
+
+        copyBtn = UiKit.makeButton(this, UiKit.FONT_CAPTION, 6);
+        copyBtn.setText("Copy");
+        copyBtn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6));
+        copyBtn.setOnClickListener(v -> onCopyClicked());
+        endpointRow.addView(copyBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        endpointRow.setVisibility(View.GONE);
+        root.addView(endpointRow, UiKit.btnParams(this, 8));
+
+        // Brightness Presets Section
+        root.addView(UiKit.makeSectionHeader(this, "Brightness Presets"));
 
         offRow = addPresetRow(root, "Off", v -> Prefs.setBrightOff(this, v));
         lowRow = addPresetRow(root, "Low", v -> Prefs.setBrightLow(this, v));
@@ -85,6 +183,124 @@ public class QuickBrightnessActivity extends Activity {
 
         scroll.addView(root);
         return scroll;
+    }
+
+    private void onTailscaleClicked() {
+        boolean installed = QuickToggleController.isTailscaleInstalled(this);
+        if (!installed) {
+            Toast.makeText(this, "Tailscale is not installed", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean currentlyActive = latestState != null
+                ? latestState.tailscaleActive
+                : QuickToggleController.isTailscaleVpnActive(this);
+        QuickToggleController.setTailscaleConnected(this, !currentlyActive);
+        if (monitor != null) {
+            monitor.schedulePostToggleRefreshes();
+        }
+    }
+
+    private void onWirelessAdbClicked() {
+        if (!QuickToggleController.hasWriteSecureSettings(this)) {
+            Toast.makeText(
+                    this,
+                    "Run: adb shell pm grant com.epod.utilities android.permission.WRITE_SECURE_SETTINGS",
+                    Toast.LENGTH_LONG).show();
+            refreshStaticControls();
+            return;
+        }
+        boolean currentlyEnabled = latestState != null
+                ? latestState.adbEnabled
+                : QuickToggleController.isWirelessAdbEnabled(this);
+        if (!QuickToggleController.setWirelessAdbEnabled(this, !currentlyEnabled)) {
+            Toast.makeText(this, "Could not toggle Wireless ADB", Toast.LENGTH_SHORT).show();
+        }
+        if (monitor != null) {
+            monitor.schedulePostToggleRefreshes();
+        }
+    }
+
+    private void onCopyClicked() {
+        if (latestState == null || !WirelessAdbPolicy.isCopyableEndpoint(latestState.displayIp, latestState.port)) {
+            return;
+        }
+        String endpoint = latestState.displayIp + ":" + latestState.port;
+        if (QuickToggleController.copyToClipboard(this, "Wireless ADB", endpoint)) {
+            mainHandler.removeCallbacks(copiedResetRunnable);
+            copiedFlashActive = true;
+            copyBtn.setText("Copied");
+            mainHandler.postDelayed(copiedResetRunnable, COPIED_FLASH_MS);
+        }
+    }
+
+    private void onMonitorStateChanged(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+        latestState = state;
+        updateStatusAndToggles(state);
+    }
+
+    private void refreshStaticControls() {
+        UiKit.refreshPermissionButtons(this, permWriteBtn, permA11yBtn);
+        permSecureBtn.setVisibility(QuickToggleController.hasWriteSecureSettings(this) ? View.GONE : View.VISIBLE);
+
+        UiKit.styleToggle(quickSettingsBtn, Prefs.isQuickSettingsEnabled(this),
+                "Quick Settings Sheet: ON",
+                "Quick Settings Sheet: OFF");
+
+        offRow.bind(Prefs.getBrightOff(this));
+        lowRow.bind(Prefs.getBrightLow(this));
+        medRow.bind(Prefs.getBrightMed(this));
+        highRow.bind(Prefs.getBrightHigh(this));
+
+        boolean tsInstalled = QuickToggleController.isTailscaleInstalled(this);
+        boolean tsActive = tsInstalled && QuickToggleController.isTailscaleVpnActive(this);
+        boolean adbOn = QuickToggleController.isWirelessAdbEnabled(this);
+        boolean hasPerm = QuickToggleController.hasWriteSecureSettings(this);
+        boolean wifi = QuickToggleController.isWifiConnected(this);
+        updateStatusAndToggles(new QuickToggleController.WirelessAdbEndpointMonitor.State(
+                tsInstalled,
+                tsActive,
+                adbOn,
+                hasPerm,
+                wifi,
+                latestState != null ? latestState.displayIp : null,
+                latestState != null ? latestState.port : 0));
+    }
+
+    private void updateStatusAndToggles(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+        int curBright = BrightnessHelper.get(this);
+        statusView.setText("Brightness: " + curBright + "/255"
+                + " • Tailscale: " + (state.tailscaleActive ? "ON" : "OFF")
+                + " • ADB: " + (state.adbEnabled ? "ON" : "OFF"));
+
+        permSecureBtn.setVisibility(state.hasSecurePerm ? View.GONE : View.VISIBLE);
+
+        if (!state.tailscaleInstalled) {
+            UiKit.styleToggle(tailscaleBtn, false, "Tailscale: ON", "Tailscale: Not Installed");
+        } else {
+            UiKit.styleToggle(tailscaleBtn, state.tailscaleActive, "Tailscale: ON", "Tailscale: OFF");
+        }
+
+        UiKit.styleToggle(wirelessAdbBtn, state.adbEnabled, "Wireless ADB: ON", "Wireless ADB: OFF");
+
+        if (state.adbEnabled) {
+            endpointRow.setVisibility(View.VISIBLE);
+            endpointView.setText(WirelessAdbPolicy.formatEndpoint(
+                    state.displayIp, state.port, state.wifiConnected));
+            boolean copyable = WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
+            copyBtn.setEnabled(copyable);
+            if (!copyable) {
+                mainHandler.removeCallbacks(copiedResetRunnable);
+                copiedFlashActive = false;
+            }
+            if (!copiedFlashActive) {
+                copyBtn.setText("Copy");
+            }
+        } else {
+            endpointRow.setVisibility(View.GONE);
+            mainHandler.removeCallbacks(copiedResetRunnable);
+            copiedFlashActive = false;
+            copyBtn.setText("Copy");
+        }
     }
 
     private interface IntSetter {
@@ -128,21 +344,6 @@ public class QuickBrightnessActivity extends Activity {
         parent.addView(row, rowLp);
 
         return new PresetSliderRow(valueView, slider);
-    }
-
-    private void refresh() {
-        int curBright = BrightnessHelper.get(this);
-        statusView.setText("Current brightness: " + curBright + "/255");
-
-        UiKit.refreshPermissionButtons(this, permWriteBtn, permA11yBtn);
-        UiKit.styleToggle(quickBrightnessBtn, Prefs.isQuickBrightnessEnabled(this),
-                "Quick Brightness: ON",
-                "Quick Brightness: OFF");
-
-        offRow.bind(Prefs.getBrightOff(this));
-        lowRow.bind(Prefs.getBrightLow(this));
-        medRow.bind(Prefs.getBrightMed(this));
-        highRow.bind(Prefs.getBrightHigh(this));
     }
 
     private static final class PresetSliderRow {

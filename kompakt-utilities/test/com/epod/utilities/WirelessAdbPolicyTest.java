@@ -1,0 +1,192 @@
+package com.epod.utilities;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Pure Java 11 zero-dependency tests for WirelessAdbPolicy.
+ */
+public final class WirelessAdbPolicyTest {
+    private static int passed = 0;
+
+    public static void main(String[] args) {
+        testTailscaleIpv4Range();
+        testClatIpv4Range();
+        testUsableLanIpv4();
+        testMatchesLocalHostIpv4AndIpv6();
+        testSelectDisplayIpPriority();
+        testFormatEndpointAndCopyable();
+        System.out.println("ALL " + passed + " WIRELESS ADB POLICY TESTS PASSED");
+    }
+
+    private static byte[] ip4(int a, int b, int c, int d) {
+        return new byte[]{(byte) a, (byte) b, (byte) c, (byte) d};
+    }
+
+    private static byte[] ip6(int... ints) {
+        byte[] out = new byte[16];
+        for (int i = 0; i < 16 && i < ints.length; i++) {
+            out[i] = (byte) ints[i];
+        }
+        return out;
+    }
+
+    private static WirelessAdbPolicy.InterfaceAddressInfo info(
+            String iface, byte[] addr, String host, boolean loopback, boolean linkLocal, boolean up) {
+        return new WirelessAdbPolicy.InterfaceAddressInfo(iface, addr, host, loopback, linkLocal, up);
+    }
+
+    private static void testTailscaleIpv4Range() {
+        assertTrue(WirelessAdbPolicy.isTailscaleIpv4(ip4(100, 64, 0, 1)), "100.64.0.1 is Tailscale CGNAT");
+        assertTrue(WirelessAdbPolicy.isTailscaleIpv4(ip4(100, 100, 42, 7)), "100.100.42.7 is Tailscale CGNAT");
+        assertTrue(WirelessAdbPolicy.isTailscaleIpv4(ip4(100, 127, 255, 254)), "100.127.255.254 is Tailscale CGNAT");
+
+        assertTrue(!WirelessAdbPolicy.isTailscaleIpv4(ip4(100, 63, 255, 255)), "100.63.255.255 below 100.64/10");
+        assertTrue(!WirelessAdbPolicy.isTailscaleIpv4(ip4(100, 128, 0, 0)), "100.128.0.0 above 100.64/10");
+        assertTrue(!WirelessAdbPolicy.isTailscaleIpv4(ip4(192, 168, 1, 10)), "192.168.1.10 is not Tailscale");
+        assertTrue(!WirelessAdbPolicy.isTailscaleIpv4(null), "null not Tailscale");
+        assertTrue(!WirelessAdbPolicy.isTailscaleIpv4(ip6(0xfd, 0x7a)), "IPv6 not Tailscale IPv4");
+    }
+
+    private static void testClatIpv4Range() {
+        assertTrue(WirelessAdbPolicy.isClatIpv4(ip4(192, 0, 0, 0)), "192.0.0.0 is CLAT");
+        assertTrue(WirelessAdbPolicy.isClatIpv4(ip4(192, 0, 0, 4)), "192.0.0.4 is CLAT");
+        assertTrue(WirelessAdbPolicy.isClatIpv4(ip4(192, 0, 0, 7)), "192.0.0.7 is CLAT");
+
+        assertTrue(!WirelessAdbPolicy.isClatIpv4(ip4(192, 0, 0, 8)), "192.0.0.8 outside 192.0.0.0/29");
+        assertTrue(!WirelessAdbPolicy.isClatIpv4(ip4(192, 168, 1, 4)), "192.168.1.4 not CLAT");
+        assertTrue(!WirelessAdbPolicy.isClatIpv4(null), "null not CLAT");
+        assertTrue(!WirelessAdbPolicy.isClatIpv4(new byte[]{1, 2, 3}), "short array not CLAT");
+    }
+
+    private static void testUsableLanIpv4() {
+        assertTrue(WirelessAdbPolicy.isUsableLanIpv4(ip4(192, 168, 1, 55)), "192.168.1.55 usable LAN");
+        assertTrue(WirelessAdbPolicy.isUsableLanIpv4(ip4(10, 0, 0, 42)), "10.0.0.42 usable LAN");
+        assertTrue(WirelessAdbPolicy.isUsableLanIpv4(ip4(172, 16, 5, 10)), "172.16.5.10 usable LAN");
+        assertTrue(WirelessAdbPolicy.isUsableLanIpv4(ip4(192, 0, 0, 8)), "192.0.0.8 non-CLAT usable");
+
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(127, 0, 0, 1)), "loopback rejected");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(0, 0, 0, 0)), "0.0.0.0 rejected");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(169, 254, 12, 34)), "link-local rejected");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(224, 0, 0, 251)), "multicast 224/4 rejected");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(239, 255, 255, 250)), "multicast 239/8 rejected");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(192, 0, 0, 4)), "CLAT rejected from LAN");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip4(100, 80, 1, 2)), "Tailscale CGNAT rejected from LAN");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(ip6(0xfe, 0x80)), "IPv6 rejected from LAN IPv4");
+        assertTrue(!WirelessAdbPolicy.isUsableLanIpv4(null), "null rejected");
+    }
+
+    private static void testMatchesLocalHostIpv4AndIpv6() {
+        byte[] localV4 = ip4(192, 168, 1, 50);
+        byte[] localTs = ip4(100, 90, 10, 20);
+        byte[] localV6 = ip6(0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0);
+        List<byte[]> localAddrs = Arrays.asList(localV4, localTs, localV6);
+
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(ip4(192, 168, 1, 50), localAddrs),
+                "matches local IPv4");
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(ip4(100, 90, 10, 20), localAddrs),
+                "matches local Tailscale IPv4");
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(
+                ip6(0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0),
+                localAddrs),
+                "matches local IPv6");
+
+        assertTrue(!WirelessAdbPolicy.matchesLocalHost(ip4(192, 168, 1, 51), localAddrs),
+                "rejects foreign IPv4 on shared Wi-Fi");
+        assertTrue(!WirelessAdbPolicy.matchesLocalHost(
+                ip6(0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf1),
+                localAddrs),
+                "rejects foreign IPv6 on shared Wi-Fi");
+        assertTrue(!WirelessAdbPolicy.matchesLocalHost(null, localAddrs), "rejects null candidate");
+        assertTrue(!WirelessAdbPolicy.matchesLocalHost(localV4, Collections.emptyList()), "rejects empty locals");
+    }
+
+    private static void testSelectDisplayIpPriority() {
+        WirelessAdbPolicy.InterfaceAddressInfo clat = info(
+                "v4-rmnet0", ip4(192, 0, 0, 4), "192.0.0.4", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo ethLan = info(
+                "eth0", ip4(10, 0, 0, 15), "10.0.0.15", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo wlanLan = info(
+                "wlan0", ip4(192, 168, 1, 77), "192.168.1.77", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo cgnatCell = info(
+                "rmnet0", ip4(100, 70, 0, 9), "100.70.0.9", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo tunTs = info(
+                "tun0", ip4(100, 101, 22, 33), "100.101.22.33", false, false, true);
+        WirelessAdbPolicy.InterfaceAddressInfo downTun = info(
+                "tun1", ip4(100, 102, 1, 1), "100.102.1.1", false, false, false);
+
+        List<WirelessAdbPolicy.InterfaceAddressInfo> all = Arrays.asList(
+                clat, ethLan, wlanLan, cgnatCell, tunTs, downTun);
+
+        // Tailscale active: prefers tun* Tailscale IPv4 over non-tun CGNAT and LAN
+        assertEquals("100.101.22.33",
+                WirelessAdbPolicy.selectDisplayIp(all, "192.168.1.77", true),
+                "tailscaleActive prefers tun* Tailscale IP");
+
+        // Tailscale inactive: prefers wlan* LAN IPv4 over eth0 and Tailscale
+        assertEquals("192.168.1.77",
+                WirelessAdbPolicy.selectDisplayIp(all, "10.0.0.15", false),
+                "tailscale inactive prefers wlan* LAN IP");
+
+        // Tailscale active but no Tailscale interface up -> falls back to wlan* LAN IP
+        assertEquals("192.168.1.77",
+                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, ethLan, wlanLan, downTun), null, true),
+                "tailscaleActive falls back to LAN when no tun up");
+
+        // Non-wlan LAN fallback when wlan0 absent
+        assertEquals("10.0.0.15",
+                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, ethLan), null, false),
+                "falls back to eth0 LAN when wlan missing");
+
+        // Resolved host IP fallback when interfaces empty; CLAT resolved IP rejected
+        assertEquals("192.168.1.88",
+                WirelessAdbPolicy.selectDisplayIp(Collections.singletonList(clat), "192.168.1.88", false),
+                "falls back to non-CLAT resolvedHostIp");
+        assertEquals(null,
+                WirelessAdbPolicy.selectDisplayIp(Collections.singletonList(clat), "192.0.0.4", false),
+                "rejects CLAT resolvedHostIp");
+
+        // When tailscaleActive=false and no LAN or resolvedHostIp, falls back to Tailscale IP
+        assertEquals("100.101.22.33",
+                WirelessAdbPolicy.selectDisplayIp(Arrays.asList(clat, tunTs), "fe80::1", false),
+                "tailscale inactive falls back to Tailscale IP if no LAN or IPv4 resolvedHostIp");
+    }
+
+    private static void testFormatEndpointAndCopyable() {
+        assertEquals("Connect Wi-Fi",
+                WirelessAdbPolicy.formatEndpoint("192.168.1.50", 37455, false),
+                "disconnected Wi-Fi shows Connect Wi-Fi");
+        assertEquals("192.168.1.50:37455",
+                WirelessAdbPolicy.formatEndpoint("192.168.1.50", 37455, true),
+                "ip and port formatted");
+        assertEquals("100.101.22.33:\u2026",
+                WirelessAdbPolicy.formatEndpoint("100.101.22.33", 0, true),
+                "ip without port formatted with ellipsis");
+        assertEquals(":37455",
+                WirelessAdbPolicy.formatEndpoint(null, 37455, true),
+                "port without ip formatted");
+        assertEquals("Resolving\u2026",
+                WirelessAdbPolicy.formatEndpoint(null, 0, true),
+                "missing ip and port shows Resolving");
+
+        assertTrue(WirelessAdbPolicy.isCopyableEndpoint("192.168.1.50", 37455), "valid endpoint copyable");
+        assertTrue(!WirelessAdbPolicy.isCopyableEndpoint("192.168.1.50", 0), "port 0 not copyable");
+        assertTrue(!WirelessAdbPolicy.isCopyableEndpoint("", 37455), "empty ip not copyable");
+        assertTrue(!WirelessAdbPolicy.isCopyableEndpoint(null, 37455), "null ip not copyable");
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError("Assertion failed: " + msg);
+        }
+        passed++;
+    }
+
+    private static void assertEquals(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError("Assertion failed (" + msg + "): expected=" + expected + " actual=" + actual);
+        }
+        passed++;
+    }
+}
