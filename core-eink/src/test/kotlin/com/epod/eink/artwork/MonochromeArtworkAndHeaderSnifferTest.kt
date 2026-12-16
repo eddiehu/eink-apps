@@ -286,4 +286,77 @@ class MonochromeArtworkAndHeaderSnifferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `MonochromeArtworkCache isPreview isolates thumb memory keys, sm files, key locks, and removeModeEntry`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = Files.createTempDirectory("artwork_cache_preview_test").toFile()
+        try {
+            var isColor = false
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                colorModeProvider = { isColor },
+                bitmapDecoder = { null },
+            )
+
+            assertEquals("mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = false))
+            assertEquals("color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = false))
+            assertEquals("thumb:mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = true))
+            assertEquals("thumb:color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = true))
+
+            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).name.endsWith(".sm.v2.png"))
+            assertTrue(cache.cachedFileFor("pod-1", colorMode = true, isPreview = true).name.endsWith(".sm.color.png"))
+
+            // Full-res and preview fetches for the SAME cacheKey use distinct key locks ("stem" vs "sm:stem") and run concurrently
+            val fullEntered = CompletableDeferred<Unit>()
+            val previewEntered = CompletableDeferred<Unit>()
+            val releaseBoth = CompletableDeferred<Unit>()
+
+            val fullJob = async {
+                cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = false) { _, _ ->
+                    fullEntered.complete(Unit)
+                    releaseBoth.await()
+                    byteArrayOf(1, 1, 1)
+                }
+            }
+            val previewJob = async {
+                cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = true) { _, _ ->
+                    previewEntered.complete(Unit)
+                    releaseBoth.await()
+                    byteArrayOf(2, 2, 2)
+                }
+            }
+            testScheduler.runCurrent()
+            assertTrue("Full fetch should enter concurrently with preview fetch", fullEntered.isCompleted)
+            assertTrue("Preview fetch should enter concurrently without waiting for full fetch", previewEntered.isCompleted)
+            releaseBoth.complete(Unit)
+
+            assertArrayEquals(byteArrayOf(1, 1, 1), fullJob.await()?.first)
+            assertArrayEquals(byteArrayOf(2, 2, 2), previewJob.await()?.first)
+            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
+            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
+
+            // getOrFetchFile(isPreview = true) reads .sm.v2.png directly and offline color fallback serves .sm.v2.png
+            val previewFile = cache.getOrFetchFile("pod-1", colorMode = false, isPreview = true) { _, _ ->
+                error("Should hit disk preview file")
+            }
+            assertEquals(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true), previewFile)
+
+            val offlineColorFallback = cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = true, isPreview = true) { _, _ ->
+                null
+            }
+            assertArrayEquals(byteArrayOf(2, 2, 2), offlineColorFallback?.first)
+            assertEquals(false, offlineColorFallback?.second)
+
+            // removeModeEntry(isPreview = true) removes only the preview file and preserves the full-res file
+            val removedKeys = mutableListOf<String>()
+            cache.removeModeEntry("pod-1", colorMode = false, isPreview = true) { removedKeys += it }
+            assertEquals(listOf("thumb:mono:pod-1"), removedKeys)
+            assertFalse(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
+            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

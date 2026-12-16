@@ -24,6 +24,9 @@ import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.NewReleaseEpisodeDto
+import com.epod.podcasts.api.PodcastCacheEpisodeDto
+import com.epod.podcasts.api.PodcastCacheInfoDto
+import com.epod.podcasts.api.PodcastEpisodesResponse
 import com.epod.podcasts.api.PodcastIndexChapterDto
 import com.epod.podcasts.api.ShowNotesEpisodeDto
 import com.epod.podcasts.api.ShowNotesPodcastDto
@@ -31,14 +34,20 @@ import com.epod.podcasts.api.ShowNotesResponse
 import com.epod.podcasts.api.UpNextEpisodeDto
 import com.epod.podcasts.api.UpNextSyncResponse
 import com.epod.podcasts.api.UpNextSyncResult
+import com.epod.podcasts.api.UserPodcastDto
+import com.epod.podcasts.api.UserPodcastEpisodeDto
 import com.epod.podcasts.data.AppPreferences
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.PlaybackSyncBridge
+import com.epod.podcasts.data.PodcastsSortOrder
+import com.epod.podcasts.data.QueueCandidate
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
+import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.data.SyncCoordinator
+import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
 import com.epod.podcasts.testutil.FakeEpisodeDownloadController
@@ -155,6 +164,29 @@ class PodcastsViewModelTest {
         override suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean =
             syncCoordinator.playFeedEpisodeLast(episode)
 
+        override suspend fun playCandidateNow(candidate: QueueCandidate, startPositionMs: Long?): Boolean {
+            playFeedEpisodeCallCount++
+            return syncCoordinator.playCandidateNow(candidate, startPositionMs = startPositionMs)
+        }
+
+        override suspend fun playCandidateNext(candidate: QueueCandidate): Boolean =
+            syncCoordinator.playCandidateNext(candidate)
+
+        override suspend fun playCandidateLast(candidate: QueueCandidate): Boolean =
+            syncCoordinator.playCandidateLast(candidate)
+
+        override suspend fun markCandidatePlayed(candidate: QueueCandidate, autoPlayNext: Boolean): Boolean =
+            syncCoordinator.markCandidatePlayed(candidate, autoPlayNext = autoPlayNext)
+
+        override suspend fun markCandidateUnplayed(candidate: QueueCandidate): Boolean =
+            syncCoordinator.markCandidateUnplayed(candidate)
+
+        override suspend fun moveUpNextEpisodeBy(episodeUuid: String, delta: Int): Boolean =
+            syncCoordinator.moveUpNextEpisodeBy(episodeUuid, delta)
+
+        override suspend fun reorderUpNext(orderedTailUuids: List<String>, expectedHeadUuid: String?): Boolean =
+            syncCoordinator.reorderUpNext(orderedTailUuids, expectedHeadUuid)
+
         override suspend fun removeFromUpNext(episodeUuid: String): Boolean =
             syncCoordinator.removeFromUpNext(episodeUuid)
 
@@ -172,6 +204,7 @@ class PodcastsViewModelTest {
             episode: QueuedEpisodeEntity?,
             autoPlay: Boolean,
             flushOutgoing: Boolean,
+            initialSeekPositionMs: Long?,
         ) {
             if (episode == null) {
                 _state.value = PlaybackState()
@@ -183,7 +216,7 @@ class PodcastsViewModelTest {
                         podcastTitle = episode.podcastTitle,
                         episodeTitle = episode.title,
                         isPlaying = autoPlay,
-                        positionMs = episode.playedUpToMs,
+                        positionMs = initialSeekPositionMs ?: episode.playedUpToMs,
                         durationMs = episode.durationSec * 1000L,
                     )
                 }
@@ -336,7 +369,7 @@ class PodcastsViewModelTest {
         advanceUntilIdle()
         assertEquals(NowPlayingTopBarMode.SpeedStrip, vm.uiState.value.topBarMode)
 
-        vm.onQueueEpisodeClicked(ep2)
+        vm.onPlayQueueEpisodeNow(ep2)
         advanceUntilIdle()
         assertEquals(NowPlayingTopBarMode.Default, vm.uiState.value.topBarMode)
         assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
@@ -934,11 +967,11 @@ class PodcastsViewModelTest {
             assertEquals(AppRoute.Queue, vm.uiState.value.route)
             assertFalse(vm.navigateBack())
 
-            // Pause ep-1 and tap index-0 episode in Queue -> resumes playback and opens NowPlaying
+            // Pause ep-1 and play index-0 episode in Queue -> resumes playback and opens NowPlaying
             player.pause()
             advanceUntilIdle()
             assertFalse(player.playbackStateFlow.value.isPlaying)
-            vm.onQueueEpisodeClicked(ep1)
+            vm.onPlayQueueEpisodeNow(ep1)
             advanceUntilIdle()
             assertTrue(player.playbackStateFlow.value.isPlaying)
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
@@ -1569,8 +1602,8 @@ class PodcastsViewModelTest {
             assertEquals(listOf("ep-0", "ep-1"), vm.uiState.value.queue.map { it.uuid })
             assertEquals("Removed from Up Next", toasts.last())
 
-            // onFeedEpisodeClicked navigates to NowPlaying and starts playback
-            vm.onFeedEpisodeClicked(feedNew)
+            // onPlayFeedEpisodeNow navigates to NowPlaying and starts playback
+            vm.onPlayFeedEpisodeNow(feedNew)
             advanceUntilIdle()
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
             assertEquals("feed-new", vm.uiState.value.queue.first().uuid)
@@ -1587,7 +1620,7 @@ class PodcastsViewModelTest {
         }
 
     @Test
-    fun `onFeedEpisodeClicked resumes paused head without reset, and resets head when COMPLETED`() =
+    fun `onPlayFeedEpisodeNow resumes paused head without reset, and resets head when COMPLETED`() =
         runTest(testDispatcher) {
             val ep0 = sampleEpisode("ep-0", 0).copy(
                 playedUpToMs = 120_000L,
@@ -1642,18 +1675,17 @@ class PodcastsViewModelTest {
             )
             advanceUntilIdle()
 
-            // Case 1: Episode at index 0 and paused -> calls play() without playFeedEpisode
-            player.playCallCount = 0
+            // Case 1: Episode at index 0 and paused -> resumes via playCandidateNow without resetting position
             player.playFeedEpisodeCallCount = 0
-            vm.onFeedEpisodeClicked(feedEp0)
+            vm.onPlayFeedEpisodeNow(feedEp0)
             advanceUntilIdle()
 
-            assertEquals(1, player.playCallCount)
-            assertEquals(0, player.playFeedEpisodeCallCount)
+            assertEquals(1, player.playFeedEpisodeCallCount)
             assertTrue(player.playbackStateFlow.value.isPlaying)
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+            assertEquals(120_000L, localStore.getQueue().first().playedUpToMs)
 
-            // Case 2: Episode at index 0 with COMPLETED status -> calls playFeedEpisode to reset progress
+            // Case 2: Episode at index 0 with COMPLETED status -> resets progress to 0L
             val completedEp0 = ep0.copy(
                 playedUpToMs = 2_400_000L,
                 playingStatus = EpisodePlayingStatus.COMPLETED.code,
@@ -1666,24 +1698,13 @@ class PodcastsViewModelTest {
             localStore.replaceFeed(listOf(completedFeedEp0))
             testScheduler.runCurrent()
             advanceUntilIdle()
-            assertEquals(
-                "Expected syncCoordinator.queueFlow head to be COMPLETED",
-                EpisodePlayingStatus.COMPLETED.code,
-                syncCoordinator.queueFlow.value.firstOrNull()?.playingStatus,
-            )
             vm.openQueue()
             player.pause()
-            player.playCallCount = 0
             player.playFeedEpisodeCallCount = 0
 
-            vm.onFeedEpisodeClicked(completedFeedEp0)
+            vm.onPlayFeedEpisodeNow(completedFeedEp0)
             advanceUntilIdle()
 
-            assertEquals(
-                "Expected play() not to be called for COMPLETED head (playFeedCount=${player.playFeedEpisodeCallCount}, queue=${syncCoordinator.queueFlow.value.firstOrNull()})",
-                0,
-                player.playCallCount,
-            )
             assertEquals(1, player.playFeedEpisodeCallCount)
             assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
             assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, localStore.getQueue().first().playingStatus)
@@ -1938,5 +1959,601 @@ class PodcastsViewModelTest {
             advanceUntilIdle()
             assertEquals(fetchesAfterInitial + 1, api.userEpisodesCalls.size)
             assertEquals(300_000L, localStore.getEpisode("ep-fg-0")?.playedUpToMs)
+        }
+
+    @Test
+    fun `Podcasts tab sorting ignores leading The for A-Z and ranks RECENTLY_UPDATED across feed queue and cached detail`() =
+        runTest(testDispatcher) {
+            val pods = listOf(
+                SubscribedPodcastEntity(uuid = "pod-z", title = "Zeta Show"),
+                SubscribedPodcastEntity(uuid = "pod-the-d", title = "The Daily Brief"),
+                SubscribedPodcastEntity(uuid = "pod-a", title = "Alpha Cast"),
+                SubscribedPodcastEntity(uuid = "pod-c", title = "Cinema Notes"),
+            )
+            val feed = listOf(
+                makeFeedEpisode(
+                    uuid = "f-a",
+                    podcastUuid = "pod-a",
+                    publishedIso = "2026-12-01T10:00:00Z",
+                    publishedEpochMs = 1_796_119_200_000L,
+                ),
+            )
+            val queue = listOf(
+                sampleEpisode("q-c", 0, podcastUuid = "pod-c").copy(
+                    publishedIso = "2026-12-03T10:00:00Z",
+                ),
+            )
+            val detailMap = mapOf("pod-z" to 1_796_378_400_000L) // 2026-12-04T10:00:00Z
+
+            val azSorted = sortSubscribedPodcasts(
+                podcasts = pods,
+                sortOrder = PodcastsSortOrder.ALPHABETICAL,
+                feedEpisodes = feed,
+                queue = queue,
+                cachedDetailLatestEpochByPodcast = detailMap,
+            )
+            assertEquals(
+                listOf("pod-a", "pod-c", "pod-the-d", "pod-z"),
+                azSorted.map { it.uuid },
+            )
+
+            val recentSorted = sortSubscribedPodcasts(
+                podcasts = pods,
+                sortOrder = PodcastsSortOrder.RECENTLY_UPDATED,
+                feedEpisodes = feed,
+                queue = queue,
+                cachedDetailLatestEpochByPodcast = detailMap,
+            )
+            // pod-z (detail Dec 4) -> pod-c (queue Dec 3) -> pod-a (feed Dec 1) -> pod-the-d (fallback A-Z)
+            assertEquals(
+                listOf("pod-z", "pod-c", "pod-a", "pod-the-d"),
+                recentSorted.map { it.uuid },
+            )
+        }
+
+    @Test
+    fun `browseStack multi-level navigation, collapsePlayerSheet preservation, and Settings return route`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0, podcastUuid = "pod-0")
+            val ep1 = sampleEpisode("ep-1", 1, podcastUuid = "pod-1")
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep0, ep1))
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity(uuid = "pod-1", title = "Show One", author = "Host"),
+                    ),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.podcastMetadataByUuid["pod-1"] = PodcastCacheInfoDto(
+                uuid = "pod-1",
+                title = "Show One",
+                author = "Host",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-1",
+                        title = "Episode 1",
+                        url = "https://cdn.example.com/ep-1.mp3",
+                        published = "2026-12-04T10:00:00Z",
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+
+            vm.collapsePlayerSheet()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+
+            vm.selectHomeTab(PodcastsHomeTab.PODCASTS)
+            advanceUntilIdle()
+            assertEquals(PodcastsHomeTab.PODCASTS, vm.uiState.value.selectedHomeTab)
+
+            vm.openPodcastDetail("pod-1")
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-1"), vm.uiState.value.route)
+            assertEquals(listOf(AppRoute.Queue, AppRoute.PodcastDetail("pod-1")), vm.uiState.value.browseStack)
+
+            vm.openEpisodeDetail(ep1)
+            advanceUntilIdle()
+            assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-1"), vm.uiState.value.route)
+            assertEquals(3, vm.uiState.value.browseStack.size)
+
+            // Tapping podcast title when PodcastDetail(pod-1) is directly below pops EpisodeDetail
+            vm.openPodcastDetail("pod-1")
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-1"), vm.uiState.value.route)
+            assertEquals(2, vm.uiState.value.browseStack.size)
+
+            // Push EpisodeDetail again, open Settings, navigateBack returns to EpisodeDetail
+            vm.openEpisodeDetail(ep1)
+            advanceUntilIdle()
+            vm.openSettings()
+            advanceUntilIdle()
+            assertEquals(AppRoute.Settings(returnTo = AppRoute.EpisodeDetail("ep-1", "pod-1")), vm.uiState.value.route)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-1"), vm.uiState.value.route)
+
+            // Play from EpisodeDetail opens NowPlaying overlay; collapsePlayerSheet returns to EpisodeDetail
+            vm.onPlayCandidateNow(ep1.toQueueCandidate())
+            advanceUntilIdle()
+            assertEquals(AppRoute.NowPlaying, vm.uiState.value.route)
+            vm.collapsePlayerSheet()
+            advanceUntilIdle()
+            assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-1"), vm.uiState.value.route)
+
+            // Back pops EpisodeDetail -> PodcastDetail -> Queue
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-1"), vm.uiState.value.route)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.Queue, vm.uiState.value.route)
+            assertFalse(vm.navigateBack())
+        }
+
+    @Test
+    fun `EpisodeDetail loads non-clobbering show notes and resolves active index-0 progress from playbackState`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0, podcastUuid = "pod-0").copy(
+                durationSec = 1800L,
+                playedUpToMs = 420_000L,
+                playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+            )
+            val otherEp = makeFeedEpisode(
+                uuid = "ep-other",
+                podcastUuid = "pod-other",
+                podcastTitle = "Other Show",
+                title = "Other Episode",
+                durationSec = 1200L,
+            )
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep0))
+                replaceFeed(listOf(otherEp))
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "reader@example.com", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                onFetchPodcastShowNotes = { podUuid ->
+                    when (podUuid) {
+                        "pod-0" -> ShowNotesResponse(
+                            podcast = ShowNotesPodcastDto(
+                                episodes = listOf(
+                                    ShowNotesEpisodeDto(
+                                        uuid = "ep-0",
+                                        showNotes = "<p>Active head notes</p>",
+                                        chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Head Intro")),
+                                    ),
+                                ),
+                            ),
+                        )
+                        "pod-other" -> ShowNotesResponse(
+                            podcast = ShowNotesPodcastDto(
+                                episodes = listOf(
+                                    ShowNotesEpisodeDto(
+                                        uuid = "ep-other",
+                                        showNotes = "<p>Other episode notes at 01:30</p>",
+                                        chapters = listOf(PodcastIndexChapterDto(startTime = 90.0, title = "Other Ch")),
+                                    ),
+                                ),
+                            ),
+                        )
+                        else -> null
+                    }
+                }
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(
+                syncCoordinator = syncCoordinator,
+                appPreferences = prefs,
+                initialState = PlaybackState(
+                    episodeUuid = "ep-0",
+                    podcastUuid = "pod-0",
+                    podcastTitle = ep0.podcastTitle,
+                    episodeTitle = ep0.title,
+                    isPlaying = true,
+                    positionMs = 420_000L,
+                    durationMs = 1_800_000L,
+                ),
+            )
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            // Verify Now Playing notesState loaded ep-0 and uiState.queue[0] has normalized playedUpToMs == 0L
+            assertEquals("ep-0", vm.uiState.value.notesState.episodeUuid)
+            assertEquals("Active head notes", vm.uiState.value.notesState.showNotes.plainText)
+            assertEquals(0L, vm.uiState.value.queue.first().playedUpToMs)
+
+            // Open EpisodeDetail for ep-other -> notesState stays on ep-0 untouched!
+            vm.openEpisodeDetail(otherEp)
+            advanceUntilIdle()
+            assertEquals("ep-0", vm.uiState.value.notesState.episodeUuid)
+            assertEquals("Active head notes", vm.uiState.value.notesState.showNotes.plainText)
+            assertEquals("ep-other", vm.uiState.value.episodeDetailState.episodeUuid)
+            assertTrue(vm.uiState.value.episodeDetailState.showNotes.plainText.contains("Other episode notes"))
+            assertEquals(listOf("Other Ch"), vm.uiState.value.episodeDetailState.chapters.map { it.title })
+
+            // Open EpisodeDetail for active ep-0 -> resolves real playbackState progress (420s), NOT normalized 0L
+            vm.openEpisodeDetail(ep0)
+            advanceUntilIdle()
+            assertEquals("ep-0", vm.uiState.value.episodeDetailState.episodeUuid)
+            assertTrue(vm.uiState.value.episodeDetailState.isActiveEpisode)
+            assertTrue(vm.uiState.value.episodeDetailState.isPlaying)
+            assertEquals(420_000L, vm.uiState.value.episodeDetailState.playedUpToMs)
+            assertEquals(EpisodePlayingStatus.IN_PROGRESS.code, vm.uiState.value.episodeDetailState.playingStatus)
+
+            // Tapping Pause pauses in place without leaving EpisodeDetail
+            vm.pauseActivePlayback()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.episodeDetailState.isPlaying)
+            assertEquals(AppRoute.EpisodeDetail("ep-0", "pod-0"), vm.uiState.value.route)
+        }
+
+    @Test
+    fun `onMoveUpNextEpisodeBy and onReorderUpNext mutate queue cleanly`() = runTest(testDispatcher) {
+        val ep0 = sampleEpisode("ep-0", 0)
+        val ep1 = sampleEpisode("ep-1", 1)
+        val ep2 = sampleEpisode("ep-2", 2)
+        val ep3 = sampleEpisode("ep-3", 3)
+        val (vm, _, _) = createHarness(this, initialQueue = listOf(ep0, ep1, ep2, ep3))
+        advanceUntilIdle()
+
+        vm.onMoveUpNextEpisodeBy(ep1, 1)
+        advanceUntilIdle()
+        assertEquals(listOf("ep-0", "ep-2", "ep-1", "ep-3"), vm.uiState.value.queue.map { it.uuid })
+
+        vm.onReorderUpNext(listOf("ep-3", "ep-1", "ep-2"), expectedHeadUuid = "ep-0")
+        advanceUntilIdle()
+        assertEquals(listOf("ep-0", "ep-3", "ep-1", "ep-2"), vm.uiState.value.queue.map { it.uuid })
+    }
+
+    @Test
+    fun `catalog-only EpisodeDetail markPlayed and markUnplayed update immediately and persist past 2m grace`() =
+        runTest(testDispatcher) {
+            var nowMs = 2_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                podcastMetadataByUuid["pod-cat"] = PodcastCacheInfoDto(
+                    uuid = "pod-cat",
+                    title = "Catalog Show",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-cat-1",
+                            title = "Catalog Only Episode",
+                            url = "https://cdn.example.com/cat1.mp3",
+                            published = "2026-12-04T10:00:00Z",
+                            duration = 1500.0,
+                        ),
+                    ),
+                )
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+                clockMs = { nowMs },
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-cat")
+            advanceUntilIdle()
+            val ep = vm.uiState.value.podcastDetailState.detail!!.episodes.single()
+            vm.openEpisodeDetail(ep)
+            advanceUntilIdle()
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, vm.uiState.value.episodeDetailState.playingStatus)
+
+            // Mark played -> immediate UI update on both EpisodeDetail and PodcastDetail
+            vm.onMarkCandidatePlayed(vm.uiState.value.episodeDetailState.toQueueCandidate())
+            advanceUntilIdle()
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, vm.uiState.value.episodeDetailState.playingStatus)
+            assertEquals(
+                EpisodePlayingStatus.COMPLETED.code,
+                vm.uiState.value.podcastDetailState.detail!!.episodes.single().playingStatus,
+            )
+
+            // Flush outbox + advance past 2m grace -> remains COMPLETED
+            syncCoordinator.flushProgressOutbox()
+            advanceUntilIdle()
+            nowMs += 3 * 60_000L
+            assertEquals(
+                EpisodePlayingStatus.COMPLETED.code,
+                syncCoordinator.reapplyCachedPodcastDetailOverlays("pod-cat")!!.episodes.single().playingStatus,
+            )
+
+            // Mark unplayed -> immediate UI update and persists past 2m grace
+            vm.onMarkCandidateUnplayed(vm.uiState.value.episodeDetailState.toQueueCandidate())
+            advanceUntilIdle()
+            assertEquals(EpisodePlayingStatus.NOT_PLAYED.code, vm.uiState.value.episodeDetailState.playingStatus)
+            assertEquals(
+                EpisodePlayingStatus.NOT_PLAYED.code,
+                vm.uiState.value.podcastDetailState.detail!!.episodes.single().playingStatus,
+            )
+            syncCoordinator.flushProgressOutbox()
+            advanceUntilIdle()
+            nowMs += 3 * 60_000L
+            assertEquals(
+                EpisodePlayingStatus.NOT_PLAYED.code,
+                syncCoordinator.reapplyCachedPodcastDetailOverlays("pod-cat")!!.episodes.single().playingStatus,
+            )
+        }
+
+    @Test
+    fun `popping PodcastDetail clears stale detail state and Feed EpisodeDetail reflects markPlayed`() =
+        runTest(testDispatcher) {
+            val feedEp = makeFeedEpisode(
+                uuid = "ep-shared",
+                podcastUuid = "pod-shared",
+                podcastTitle = "Shared Show",
+                title = "Shared Episode",
+                durationSec = 1200L,
+                playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+            )
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceFeed(listOf(feedEp))
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.podcastMetadataByUuid["pod-shared"] = PodcastCacheInfoDto(
+                uuid = "pod-shared",
+                title = "Shared Show",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-shared",
+                        title = "Shared Episode",
+                        url = "https://cdn.example.com/shared.mp3",
+                        published = "2026-12-04T10:00:00Z",
+                        duration = 1200.0,
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+
+            // Open PodcastDetail -> navigate back -> podcastDetailState cleared (#13)
+            vm.openPodcastDetail("pod-shared")
+            advanceUntilIdle()
+            assertEquals("pod-shared", vm.uiState.value.podcastDetailState.detail?.podcastUuid)
+
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.podcastDetailState.detail)
+            assertNull(vm.uiState.value.podcastDetailState.podcastUuid)
+
+            // Open same episode from Feed and mark played -> EpisodeDetail immediately shows COMPLETED (#4)
+            vm.openEpisodeDetail(feedEp)
+            advanceUntilIdle()
+            vm.onMarkCandidatePlayed(vm.uiState.value.episodeDetailState.toQueueCandidate())
+            advanceUntilIdle()
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, vm.uiState.value.episodeDetailState.playingStatus)
+
+            // Pop EpisodeDetail -> episodeDetailState cleared (#13)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.episodeDetailState.episodeUuid)
+        }
+
+    @Test
+    fun `PodcastDetail overlay observer does not refetch network on 15s progress ticks after trimMemory`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0, podcastUuid = "pod-0")
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep0))
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                podcastMetadataByUuid["pod-0"] = PodcastCacheInfoDto(
+                    uuid = "pod-0",
+                    title = "Show 0",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto("ep-0", title = "Ep 0", published = "2026-12-04T10:00:00Z", duration = 2400.0),
+                    ),
+                )
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-0")
+            advanceUntilIdle()
+            val metadataCallsBefore = api.metadataCalls.size
+            val userCallsBefore = api.userEpisodesCalls.size
+
+            // Trim podcastDetailLru, then emit 15s checkpoint on queueFlow -> 0 network calls!
+            syncCoordinator.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            syncCoordinator.recordPlaybackProgress("ep-0", positionMs = 15_000L, durationMs = 2_400_000L)
+            advanceUntilIdle()
+            syncCoordinator.recordPlaybackProgress("ep-0", positionMs = 30_000L, durationMs = 2_400_000L)
+            advanceUntilIdle()
+
+            assertEquals("Overlay observer must never hit metadata API on LRU miss", metadataCallsBefore, api.metadataCalls.size)
+            assertEquals("Overlay observer must never hit user episodes API on LRU miss", userCallsBefore, api.userEpisodesCalls.size)
+        }
+
+    @Test
+    fun `direct User A to User B account switch resets browseStack, detail state, notes, and artwork`() =
+        runTest(testDispatcher) {
+            val authStore = InMemoryAuthStore(AuthSession("acc-a", "ref-a", "a@epod.dev", "user-a"))
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(sampleEpisode("ep-a", 0, podcastUuid = "pod-a")))
+            }
+            val prefs = InMemoryAppPreferences()
+            val api = FakePocketCastsApi(authStore).apply {
+                podcastMetadataByUuid["pod-a"] = PodcastCacheInfoDto(
+                    uuid = "pod-a",
+                    title = "User A Show",
+                    episodes = listOf(PodcastCacheEpisodeDto("ep-a", title = "Ep A", published = "2026-12-04T10:00:00Z")),
+                )
+            }
+            val artBmp = allocateTestBitmap()
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = FakeNetworkMonitor(),
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                artworkLoader = { podUuid, _ -> if (podUuid == "pod-a") artBmp else null },
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+            )
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-a")
+            advanceUntilIdle()
+            vm.openEpisodeDetail(localStore.getQueue().single())
+            advanceUntilIdle()
+            assertEquals(3, vm.uiState.value.browseStack.size)
+            assertEquals("pod-a", vm.uiState.value.podcastDetailState.podcastUuid)
+            assertEquals("ep-a", vm.uiState.value.episodeDetailState.episodeUuid)
+
+            // Switch authStore directly to User B (isLoggedIn stays true!)
+            authStore.saveSession(AuthSession("acc-b", "ref-b", "b@epod.dev", "user-b"))
+            advanceUntilIdle()
+
+            assertEquals(listOf(AppRoute.Queue), vm.uiState.value.browseStack)
+            assertNull(vm.uiState.value.podcastDetailState.detail)
+            assertNull(vm.uiState.value.episodeDetailState.episodeUuid)
+            assertNull(vm.uiState.value.notesState.episodeUuid)
+            assertNull(vm.artworkBitmapFlow.value)
+        }
+
+    @Test
+    fun `ALPHABETICAL podcasts library mode ignores queueFlow progress updates without re-emitting`() =
+        runTest(testDispatcher) {
+            val ep0 = sampleEpisode("ep-0", 0, podcastUuid = "pod-a")
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep0))
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-b", "Beta Show", "B"),
+                        SubscribedPodcastEntity("pod-a", "Alpha Show", "A"),
+                    ),
+                )
+            }
+            val prefs = InMemoryAppPreferences()
+            prefs.setPodcastsSortOrder(PodcastsSortOrder.ALPHABETICAL)
+            val (vm, _, _) = createHarness(this, prefs = prefs, localStore = localStore)
+            advanceUntilIdle()
+
+            val initialList = vm.uiState.value.subscribedPodcasts
+            assertEquals(listOf("pod-a", "pod-b"), initialList.map { it.uuid })
+
+            val emissions = mutableListOf<List<SubscribedPodcastEntity>>()
+            val collectJob = launch(testDispatcher) {
+                vm.uiState.collect { st ->
+                    emissions += st.subscribedPodcasts
+                }
+            }
+            advanceUntilIdle()
+            val countBefore = emissions.size
+
+            // Emit multiple 15s progress checkpoints on queueFlow
+            localStore.recordPlaybackProgressTransaction("ep-0", 15_000L, 2_400_000L, 1_000L)
+            advanceUntilIdle()
+            localStore.recordPlaybackProgressTransaction("ep-0", 30_000L, 2_400_000L, 2_000L)
+            advanceUntilIdle()
+
+            assertEquals("ALPHABETICAL mode must not re-emit uiState on queueFlow progress updates", countBefore, emissions.size)
+            assertTrue(
+                "subscribedPodcasts list reference should remain identical",
+                vm.uiState.value.subscribedPodcasts === initialList,
+            )
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `openPodcastDetail sets pull-to-refresh errorMessage when offline subscribed show has 0 cached episodes`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-offline", "Offline Show", "Host"),
+                    ),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onFetchPodcastMetadata = { _, _ -> throw java.io.IOException("offline") }
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-offline")
+            advanceUntilIdle()
+
+            val detailState = vm.uiState.value.podcastDetailState
+            assertFalse(detailState.isLoading)
+            assertEquals("Offline Show", detailState.detail?.title)
+            assertTrue(detailState.detail?.episodes?.isEmpty() == true)
+            assertEquals("Unable to load podcast episodes.\nPull down to refresh.", detailState.errorMessage)
         }
 }

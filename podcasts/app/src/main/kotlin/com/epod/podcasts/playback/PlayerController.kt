@@ -25,6 +25,7 @@ import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.MonochromeArtworkRepository
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastLocalStore
+import com.epod.podcasts.data.QueueCandidate
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.SyncCoordinator
 import java.io.File
@@ -78,6 +79,13 @@ interface PlayerController {
     suspend fun playFeedEpisodeNext(episode: FeedEpisodeEntity): Boolean
     suspend fun playLast(episode: QueuedEpisodeEntity): Boolean
     suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean
+    suspend fun playCandidateNow(candidate: QueueCandidate, startPositionMs: Long? = null): Boolean = false
+    suspend fun playCandidateNext(candidate: QueueCandidate): Boolean = false
+    suspend fun playCandidateLast(candidate: QueueCandidate): Boolean = false
+    suspend fun markCandidatePlayed(candidate: QueueCandidate, autoPlayNext: Boolean = true): Boolean = false
+    suspend fun markCandidateUnplayed(candidate: QueueCandidate): Boolean = false
+    suspend fun moveUpNextEpisodeBy(episodeUuid: String, delta: Int): Boolean = false
+    suspend fun reorderUpNext(orderedTailUuids: List<String>, expectedHeadUuid: String? = null): Boolean = false
     suspend fun removeFromUpNext(episodeUuid: String): Boolean
     suspend fun markCurrentPlayed(autoPlayNext: Boolean = true)
     fun onEpisodeDownloaded(episodeUuid: String) {}
@@ -907,6 +915,27 @@ class AudioPlayerController internal constructor(
     override suspend fun playFeedEpisodeLast(episode: FeedEpisodeEntity): Boolean =
         syncCoordinator.playFeedEpisodeLast(episode)
 
+    override suspend fun playCandidateNow(candidate: QueueCandidate, startPositionMs: Long?): Boolean =
+        syncCoordinator.playCandidateNow(candidate, startPositionMs = startPositionMs)
+
+    override suspend fun playCandidateNext(candidate: QueueCandidate): Boolean =
+        syncCoordinator.playCandidateNext(candidate)
+
+    override suspend fun playCandidateLast(candidate: QueueCandidate): Boolean =
+        syncCoordinator.playCandidateLast(candidate)
+
+    override suspend fun markCandidatePlayed(candidate: QueueCandidate, autoPlayNext: Boolean): Boolean =
+        syncCoordinator.markCandidatePlayed(candidate, autoPlayNext = autoPlayNext)
+
+    override suspend fun markCandidateUnplayed(candidate: QueueCandidate): Boolean =
+        syncCoordinator.markCandidateUnplayed(candidate)
+
+    override suspend fun moveUpNextEpisodeBy(episodeUuid: String, delta: Int): Boolean =
+        syncCoordinator.moveUpNextEpisodeBy(episodeUuid, delta)
+
+    override suspend fun reorderUpNext(orderedTailUuids: List<String>, expectedHeadUuid: String?): Boolean =
+        syncCoordinator.reorderUpNext(orderedTailUuids, expectedHeadUuid)
+
     override suspend fun removeFromUpNext(episodeUuid: String): Boolean =
         syncCoordinator.removeFromUpNext(episodeUuid)
 
@@ -968,6 +997,7 @@ class AudioPlayerController internal constructor(
         episode: QueuedEpisodeEntity?,
         autoPlay: Boolean,
         flushOutgoing: Boolean,
+        initialSeekPositionMs: Long?,
     ) {
         withContext(mainDispatcher) {
             playActionGeneration++
@@ -996,7 +1026,12 @@ class AudioPlayerController internal constructor(
                 return@withContext
             }
             if (!isLoggedInProvider()) return@withContext
-            startEpisodePrepareOnMain(episode, autoPlay = autoPlay, flushOutgoing = flushOutgoing)
+            startEpisodePrepareOnMain(
+                episode = episode,
+                autoPlay = autoPlay,
+                initialSeekPositionMs = initialSeekPositionMs,
+                flushOutgoing = flushOutgoing,
+            )
         }
     }
 

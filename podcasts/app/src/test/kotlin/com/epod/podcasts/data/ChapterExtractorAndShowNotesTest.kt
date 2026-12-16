@@ -20,6 +20,10 @@ import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1461,6 +1465,213 @@ class ChapterExtractorAndShowNotesTest {
         assertEquals("Newly published notes", populatedRes.showNotes.plainText)
         assertEquals("<p>Newly published notes</p>", localStore.getShowNotes("ep-absent"))
     }
+
+    @Test
+    fun `loadNotesAndChapters supports non-queued EpisodeNotesTarget and bounded show-notes LRU with cap, eviction, forceRefresh, and generation guard`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore()
+            val showNotesByPodcast = mutableMapOf(
+                "pod-1" to ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-1",
+                        episodes = listOf(
+                            ShowNotesEpisodeDto(
+                                uuid = "nq-1a",
+                                showNotes = "<p>Non-queued 1A notes 01:30</p>",
+                                chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Start 1A")),
+                            ),
+                            ShowNotesEpisodeDto(
+                                uuid = "nq-1b",
+                                showNotes = "<p>Non-queued 1B notes</p>",
+                            ),
+                        ),
+                    ),
+                ),
+                "pod-2" to ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-2",
+                        episodes = listOf(ShowNotesEpisodeDto(uuid = "nq-2", showNotes = "<p>Pod 2</p>")),
+                    ),
+                ),
+                "pod-3" to ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-3",
+                        episodes = listOf(ShowNotesEpisodeDto(uuid = "nq-3", showNotes = "<p>Pod 3</p>")),
+                    ),
+                ),
+                "pod-4" to ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-4",
+                        episodes = listOf(ShowNotesEpisodeDto(uuid = "nq-4", showNotes = "<p>Pod 4</p>")),
+                    ),
+                ),
+                "pod-huge" to ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-huge",
+                        episodes = listOf(ShowNotesEpisodeDto(uuid = "nq-huge", showNotes = "X".repeat(20_000))),
+                    ),
+                ),
+            )
+            val fetchEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val fetchGate = kotlinx.coroutines.CompletableDeferred<ShowNotesResponse?>()
+            var gatePod: String? = null
+            val fetchedPodcasts = mutableListOf<String>()
+            val fakeApi = FakePocketCastsApi().apply {
+                onFetchPodcastShowNotes = { podUuid ->
+                    fetchedPodcasts.add(podUuid)
+                    if (podUuid == gatePod) {
+                        fetchEntered.complete(Unit)
+                        fetchGate.await()
+                    } else {
+                        showNotesByPodcast[podUuid]
+                    }
+                }
+            }
+
+            // Small byte cap (8 KB) & 3-podcast entry cap to exercise both bounds deterministically
+            val extractor = ChapterExtractor(
+                api = fakeApi,
+                localStore = localStore,
+                maxShowNotesLruEntries = 3,
+                maxShowNotesLruBytes = 8 * 1024,
+            )
+
+            // 1. Non-queued EpisodeNotesTarget works cleanly even with empty queue
+            val res1a = extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-1a", "pod-1"))
+            assertEquals("Non-queued 1A notes 01:30", res1a.showNotes.plainText)
+            assertEquals(1, res1a.chapters.size)
+            assertEquals(listOf("pod-1"), fetchedPodcasts)
+
+            // 2. Second non-queued episode in same podcast hits in-memory show-notes LRU (0 extra network calls!)
+            val res1b = extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-1b", "pod-1"))
+            assertEquals("Non-queued 1B notes", res1b.showNotes.plainText)
+            assertEquals(listOf("pod-1"), fetchedPodcasts)
+
+            // 3. forceRefreshRemote = true bypasses LRU and fetches fresh remote payload
+            val refreshed1b = extractor.loadNotesAndChapters(
+                EpisodeNotesTarget("nq-1b", "pod-1"),
+                forceRefreshRemote = true,
+            )
+            assertEquals("Non-queued 1B notes", refreshed1b.showNotes.plainText)
+            assertEquals(listOf("pod-1", "pod-1"), fetchedPodcasts)
+
+            // 4. Entry cap (3 podcasts): populate pod-2, pod-3, touch pod-1, then add pod-4 -> evicts pod-2 (LRU)
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-2", "pod-2"))
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-3", "pod-3"))
+            assertEquals(3, extractor.cachedShowNotesPodcastCount())
+            // Touch pod-1 via new episode nq-1b after pruning SQLite so it reads from LRU
+            localStore.pruneOrphanedMetadata(emptySet())
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-1b", "pod-1"))
+            assertEquals("Touching pod-1 must hit LRU", 4, fetchedPodcasts.size)
+
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-4", "pod-4"))
+            assertEquals(3, extractor.cachedShowNotesPodcastCount())
+            assertEquals(5, fetchedPodcasts.size)
+
+            // pod-2 was evicted (re-fetches), whereas pod-1 survived (0 extra network)
+            localStore.pruneOrphanedMetadata(emptySet())
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-1a", "pod-1"))
+            assertEquals("pod-1 should still be in LRU", 5, fetchedPodcasts.size)
+            extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-2", "pod-2"))
+            assertEquals("Evicted pod-2 must re-fetch", 6, fetchedPodcasts.size)
+
+            // 5. Oversized podcast (> 8 KB byte cap) is skipped without evicting valid entries
+            val countBeforeHuge = extractor.cachedShowNotesPodcastCount()
+            val hugeRes = extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-huge", "pod-huge"))
+            assertTrue(hugeRes.showNotes.plainText.isNotEmpty())
+            assertEquals(countBeforeHuge, extractor.cachedShowNotesPodcastCount())
+
+            // 6. Generation guard: clearCache() while fetch is in-flight prevents both LRU insert and SQLite write!
+            localStore.pruneOrphanedMetadata(emptySet())
+            gatePod = "pod-race"
+            val inFlight = async {
+                extractor.loadNotesAndChapters(EpisodeNotesTarget("nq-race", "pod-race"))
+            }
+            fetchEntered.await()
+            extractor.clearCache()
+            fetchGate.complete(
+                ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-race",
+                        episodes = listOf(
+                            ShowNotesEpisodeDto(
+                                uuid = "nq-race",
+                                showNotes = "<p>Stale notes</p>",
+                                chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Stale Ch")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            inFlight.await()
+            assertEquals(0, extractor.cachedShowNotesPodcastCount())
+            assertNull("Generation guard must prevent stale SQLite show-notes write", localStore.getShowNotes("nq-race"))
+            assertTrue("Generation guard must prevent stale SQLite chapter write", localStore.getChapters("nq-race").isEmpty())
+        }
+
+    @Test
+    fun `ChapterExtractor returns empty when logged out and synchronizes Room writes with persistenceMutex on clearCache`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore()
+            val persistenceMutex = Mutex()
+            var loggedIn = false
+            var fetchCalls = 0
+            val fetchEntered = CompletableDeferred<Unit>()
+            val fetchGate = CompletableDeferred<ShowNotesResponse?>()
+            val fakeApi = FakePocketCastsApi().apply {
+                onFetchPodcastShowNotes = {
+                    fetchCalls++
+                    fetchEntered.complete(Unit)
+                    fetchGate.await()
+                }
+            }
+            val extractor = ChapterExtractor(
+                api = fakeApi,
+                localStore = localStore,
+                isLoggedInProvider = { loggedIn },
+                persistenceMutex = persistenceMutex,
+            )
+
+            // 1. Logged-out call must short-circuit with zero network or DB reads/writes
+            val loggedOutRes = extractor.loadNotesAndChapters(EpisodeNotesTarget("ep-out", "pod-out"))
+            assertEquals("", loggedOutRes.showNotes.plainText)
+            assertTrue(loggedOutRes.chapters.isEmpty())
+            assertFalse(loggedOutRes.hasTransientFailure)
+            assertEquals(0, fetchCalls)
+            assertNull(localStore.getShowNotes("ep-out"))
+
+            // 2. Concurrent sign-out + persistenceMutex wipe prevents Room resurrection
+            loggedIn = true
+            val inFlight = async {
+                extractor.loadNotesAndChapters(EpisodeNotesTarget("ep-sync-wipe", "pod-sync-wipe"))
+            }
+            fetchEntered.await()
+            persistenceMutex.withLock {
+                loggedIn = false
+                extractor.clearCache()
+                localStore.clearAllUserData()
+            }
+            fetchGate.complete(
+                ShowNotesResponse(
+                    podcast = ShowNotesPodcastDto(
+                        uuid = "pod-sync-wipe",
+                        episodes = listOf(
+                            ShowNotesEpisodeDto(
+                                uuid = "ep-sync-wipe",
+                                showNotes = "<p>Should not resurrect</p>",
+                                chapters = listOf(PodcastIndexChapterDto(startTime = 0.0, title = "Ghost Chapter")),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            val raceResult = inFlight.await()
+            assertEquals("", raceResult.showNotes.plainText)
+            assertTrue(raceResult.chapters.isEmpty())
+            assertEquals(0, extractor.cachedShowNotesPodcastCount())
+            assertNull(localStore.getShowNotes("ep-sync-wipe"))
+            assertTrue(localStore.getChapters("ep-sync-wipe").isEmpty())
+        }
 
     private fun id3v23FrameWithFlags(id: String, flags: Int, payload: ByteArray): ByteArray {
         return ByteArrayOutputStream().apply {

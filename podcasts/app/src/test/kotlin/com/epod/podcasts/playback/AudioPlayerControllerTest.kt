@@ -1606,4 +1606,37 @@ class AudioPlayerControllerTest {
             h.controller.pause()
             runCurrent()
         }
+
+    @Test
+    fun `playCandidateNow with startPositionMs forwards initialSeekPositionMs to MediaPlayerAdapter and updates playbackState`() =
+        runTest {
+            val h = createPlayerHarness(initialQueue = emptyList())
+            val candidate = com.epod.podcasts.data.QueueCandidate(
+                uuid = "ep-seek-start",
+                podcastUuid = "pod-1",
+                podcastTitle = "Show One",
+                title = "Chapter Target Episode",
+                enclosureUrl = "https://cdn.example.com/ep-seek-start.mp3",
+                durationSec = 1800L,
+                playedUpToMs = 0L,
+            )
+
+            assertTrue(h.controller.playCandidateNow(candidate, startPositionMs = 245_000L))
+            drainTasks()
+
+            assertEquals("ep-seek-start", h.adapter.currentItem?.mediaId)
+            assertEquals(245_000L, h.adapter.currentPositionMs)
+            assertEquals(245_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            // Seeking the already-active index-0 episode via playCandidateNow(startPositionMs) also updates player position cleanly
+            assertTrue(h.controller.playCandidateNow(candidate, startPositionMs = 600_000L))
+            drainTasks()
+            assertEquals(600_000L, h.adapter.currentPositionMs)
+            assertEquals(600_000L, h.controller.playbackStateFlow.value.positionMs)
+            assertTrue(h.controller.playbackStateFlow.value.isPlaying)
+
+            h.controller.pause()
+            runCurrent()
+        }
 }

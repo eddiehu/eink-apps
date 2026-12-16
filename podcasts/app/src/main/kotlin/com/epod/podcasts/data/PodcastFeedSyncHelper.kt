@@ -21,19 +21,19 @@ internal class PodcastFeedSyncHelper(
     private val isFeedSyncingFlow: MutableStateFlow<Boolean>,
     private val clockMs: () -> Long,
     private val cachedPodcastMetadataTitle: (podcastUuid: String) -> String?,
+    private val cachedSubscribedPodcastTitle: (podcastUuid: String) -> String?,
+    private val syncSubscribedPodcastsIfStaleLocked: suspend () -> Unit,
     private val playbackBridgeProvider: () -> PlaybackSyncBridge?,
     private val activeRecentlyCompleted: (uuid: String, referenceMs: Long) -> Pair<Long, Long>?,
     private val clearRecentlyCompleted: (uuid: String) -> Unit,
     private val isWithinReplayGrace: (uuid: String, referenceMs: Long) -> Boolean,
+    private val clearReplayGrace: (uuid: String) -> Unit,
+    private val currentSessionEpoch: () -> Long = { 0L },
 ) {
     private var lastFeedSyncEpochMs: Long = 0L
-    private var lastPodcastListFetchEpochMs: Long = 0L
-    private val subscribedPodcastTitlesCache = mutableMapOf<String, String>()
 
     fun resetCaches() {
         lastFeedSyncEpochMs = 0L
-        lastPodcastListFetchEpochMs = 0L
-        subscribedPodcastTitlesCache.clear()
     }
 
     fun isFeedStale(nowMs: Long): Boolean =
@@ -44,12 +44,22 @@ internal class PodcastFeedSyncHelper(
         force: Boolean,
         flushedOutbox: FlushedOutboxSnapshot = FlushedOutboxSnapshot(),
     ) {
+        val initialSession = authStore.currentSession
+        if (!authStore.isLoggedIn || initialSession == null) return
+        val expectedSessionEpoch = currentSessionEpoch()
+        val expectedSessionUuid = initialSession.uuid
+        fun isSessionCurrent(): Boolean =
+            authStore.isLoggedIn &&
+                currentSessionEpoch() == expectedSessionEpoch &&
+                authStore.currentSession?.uuid == expectedSessionUuid
+
         val nowMs = clockMs()
         if (!force && !isFeedStale(nowMs)) return
 
         isFeedSyncingFlow.value = true
         try {
             val rawReleases = api.fetchNewReleases()
+            if (!isSessionCurrent()) return
             val validReleases = rawReleases
                 .filter { it.uuid.isNotBlank() && it.isDeleted != true }
                 .distinctBy { it.uuid }
@@ -63,7 +73,7 @@ internal class PodcastFeedSyncHelper(
 
             fun resolveTitle(dto: NewReleaseEpisodeDto, podcastUuid: String): String {
                 return dto.podcastTitle?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: subscribedPodcastTitlesCache[podcastUuid]
+                    ?: cachedSubscribedPodcastTitle(podcastUuid)
                     ?: queueTitlesByPodcast[podcastUuid]
                     ?: cachedPodcastMetadataTitle(podcastUuid)
                     ?: ""
@@ -73,37 +83,24 @@ internal class PodcastFeedSyncHelper(
                 val podUuid = dto.resolvedPodcastUuid
                 podUuid.isNotBlank() && resolveTitle(dto, podUuid).isBlank()
             }
-            val listCheckMs = clockMs()
-            if (needsSubscribedPodcastList &&
-                (lastPodcastListFetchEpochMs <= 0L || (listCheckMs - lastPodcastListFetchEpochMs) >= SyncCoordinator.FEED_SYNC_TTL_MS)
-            ) {
-                val podcasts = runCatching { api.fetchSubscribedPodcasts() }
-                    .onFailure { err ->
-                        if (err is CancellationException) throw err
-                        if (!authStore.isLoggedIn) throw err
-                    }
-                    .getOrNull()
-                if (podcasts != null) {
-                    lastPodcastListFetchEpochMs = listCheckMs
-                    for (pod in podcasts) {
-                        val pUuid = pod.uuid.trim()
-                        val pTitle = pod.title?.trim().orEmpty()
-                        if (pUuid.isNotEmpty() && pTitle.isNotEmpty()) {
-                            subscribedPodcastTitlesCache[pUuid] = pTitle
-                        }
-                    }
-                }
+            if (needsSubscribedPodcastList) {
+                syncSubscribedPodcastsIfStaleLocked()
+                if (!isSessionCurrent()) return
             }
 
             val playbackBridge = playbackBridgeProvider()
-            localMutationMutex.withLock {
+            val committed = localMutationMutex.withLock {
+                if (!isSessionCurrent()) return@withLock false
                 val liveQueueByUuid = localStore.getQueue().associateBy { it.uuid }
                 val outbox = localStore.getOutboxEntries()
                 val pendingMarkPlayedByUuid = outbox
                     .filter { it.type == OutboxActionType.EPISODE_MARK_PLAYED }
                     .associateBy { it.episodeUuid }
                 val pendingProgressByUuid = outbox
-                    .filter { it.type == OutboxActionType.EPISODE_PROGRESS }
+                    .filter {
+                        it.type == OutboxActionType.EPISODE_PROGRESS ||
+                            it.type == OutboxActionType.EPISODE_MARK_UNPLAYED
+                    }
                     .associateBy { it.episodeUuid }
 
                 val entities = validReleases.map { dto ->
@@ -129,6 +126,8 @@ internal class PodcastFeedSyncHelper(
 
                     if (dtoPlayingStatus == EpisodePlayingStatus.COMPLETED.code) {
                         clearRecentlyCompleted(dto.uuid)
+                    } else {
+                        clearReplayGrace(dto.uuid)
                     }
 
                     val finalDurationSec = listOf(
@@ -173,6 +172,15 @@ internal class PodcastFeedSyncHelper(
                                 ) -> {
                             liveQueued.playedUpToMs to liveQueued.playingStatus
                         }
+                        dtoPlayingStatus == EpisodePlayingStatus.COMPLETED.code &&
+                            isWithinReplayGrace(dto.uuid, syncStartedMs) -> {
+                            val existingFeed = existingFeedByUuid[dto.uuid]
+                            if (existingFeed != null && existingFeed.playingStatus != EpisodePlayingStatus.COMPLETED.code) {
+                                existingFeed.playedUpToMs to existingFeed.playingStatus
+                            } else {
+                                0L to EpisodePlayingStatus.NOT_PLAYED.code
+                            }
+                        }
                         else -> dtoPlayedUpToMs to dtoPlayingStatus
                     }
 
@@ -196,8 +204,11 @@ internal class PodcastFeedSyncHelper(
                     .take(SyncCoordinator.MAX_FEED_EPISODES)
 
                 localStore.replaceFeed(entities)
+                true
             }
-            lastFeedSyncEpochMs = clockMs()
+            if (committed && isSessionCurrent()) {
+                lastFeedSyncEpochMs = clockMs()
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

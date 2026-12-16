@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
@@ -402,5 +403,139 @@ class EInkSwipeActionRowTest {
         composeRule.waitForIdle()
         assertEquals(0, removeCount)
         composeRule.onNodeWithText("Remove").assertDoesNotExist()
+    }
+
+    @Test
+    fun `onLongClick arbitrates strictly against mid-swipe pause and post-long-press drag`() {
+        val haptics = mutableListOf<HapticFeedbackType>()
+        val recordingHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                haptics += hapticFeedbackType
+            }
+        }
+        var longClickCount = 0
+        var clickCount = 0
+        var nextCount = 0
+        var removeCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                CompositionLocalProvider(LocalHapticFeedback provides recordingHaptic) {
+                    EInkSwipeActionRow(
+                        actions = EInkSwipeActionSpec(
+                            startPrimary = EInkInlineAction("next", "Play Next") { nextCount++ },
+                            endPrimary = EInkInlineAction("rm", "Remove", tone = EInkButtonTone.DESTRUCTIVE) { removeCount++ },
+                        ),
+                        onClick = { clickCount++ },
+                        onLongClick = { longClickCount++ },
+                        onLongClickLabel = "Play now",
+                        contentDescription = "Swipeable Episode",
+                        modifier = Modifier.fillMaxWidth().testTag("arb-swipe-row"),
+                    ) {
+                        BasicText("Arbitrated Episode", modifier = Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Stationary long-press fires onLongClick with haptic and exposes TalkBack OnLongClick without firing onClick
+        val node = composeRule.onNodeWithContentDescription("Swipeable Episode")
+        val onLongClickAction = node.fetchSemanticsNode().config[SemanticsActions.OnLongClick]
+        assertEquals("Play now", onLongClickAction.label)
+
+        composeRule.onNodeWithTag("arb-swipe-row").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(1, longClickCount)
+        assertEquals(0, clickCount)
+        assertEquals(0, nextCount)
+        assertEquals(0, removeCount)
+        assertTrue(haptics.contains(HapticFeedbackType.LongPress))
+
+        // 2. Mid-swipe pause: crossing touchSlop cancels long-press even if finger holds past longPressTimeout
+        haptics.clear()
+        composeRule.onNodeWithTag("arb-swipe-row").performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(180f, centerY))
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 300L)
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Mid-swipe pause must NOT fire onLongClick", 1, longClickCount)
+        assertEquals("Swipe should commit cleanly after pause", 1, nextCount)
+        assertEquals(0, clickCount)
+
+        // 3. Post-onLongClick drag: firing long-press aborts swipe tracking for the rest of the gesture
+        composeRule.onNodeWithTag("arb-swipe-row").performTouchInput {
+            down(Offset(20f, centerY))
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100L)
+            moveTo(Offset(220f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, longClickCount)
+        assertEquals("Drag after long-press must NOT commit swipe", 1, nextCount)
+        assertEquals(0, removeCount)
+        assertEquals(0, clickCount)
+
+        // 4. Subsequent normal tap AND semantic OnClick (TalkBack/keyboard) still fire onClick cleanly
+        composeRule.onNodeWithContentDescription("Swipeable Episode")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("Semantic OnClick after long-press must fire onClick", 1, clickCount)
+        assertEquals(2, longClickCount)
+
+        // 5. Swipe followed immediately by semantic OnClick (no pointer-down) must also fire onClick
+        composeRule.onNodeWithTag("arb-swipe-row").performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(180f, centerY))
+            up()
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, nextCount)
+        assertEquals(1, clickCount)
+
+        composeRule.onNodeWithContentDescription("Swipeable Episode")
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals("Semantic OnClick after swipe must fire onClick", 2, clickCount)
+
+        composeRule.onNodeWithText("Arbitrated Episode").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, clickCount)
+        assertEquals(2, longClickCount)
+    }
+
+    @Test
+    fun `EInkScrollableList itemModifier and suppressItemAnimationForKey customize dragged item safely`() {
+        var draggedKey by mutableStateOf<Any?>("Two")
+        var items by mutableStateOf(listOf("One", "Two", "Three"))
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkScrollableList(
+                        items = items,
+                        animateItems = true,
+                        key = { _, item -> item },
+                        itemModifier = { _, item ->
+                            if (item == draggedKey) Modifier.testTag("dragged-item") else Modifier
+                        },
+                        suppressItemAnimationForKey = { it == draggedKey },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { _, item ->
+                        BasicText(item, modifier = Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dragged-item").assertIsDisplayed()
+
+        items = listOf("Two", "One", "Three")
+        draggedKey = null
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dragged-item").assertDoesNotExist()
+        composeRule.onNodeWithText("Two").assertIsDisplayed()
     }
 }

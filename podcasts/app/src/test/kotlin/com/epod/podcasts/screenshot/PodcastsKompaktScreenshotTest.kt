@@ -16,8 +16,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.LauncherIconStyle
@@ -27,27 +29,37 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.api.EpisodePlayingStatus
+import com.epod.podcasts.api.PodcastEpisodesSortOrder
 import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterSource
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.ParsedShowNotes
+import com.epod.podcasts.data.PodcastDetailData
+import com.epod.podcasts.data.PodcastDetailEpisode
+import com.epod.podcasts.data.PodcastsLayoutMode
+import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.ShowNotesBlock
+import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.data.TimestampSpan
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.ui.AppRoute
+import com.epod.podcasts.ui.EpisodeDetailUiState
 import com.epod.podcasts.ui.LoginUiState
 import com.epod.podcasts.ui.NotesChaptersUiState
 import com.epod.podcasts.ui.NowPlayingTopBarMode
+import com.epod.podcasts.ui.PodcastDetailUiState
 import com.epod.podcasts.ui.PodcastsHomeTab
 import com.epod.podcasts.ui.screens.ChaptersScreen
 import com.epod.podcasts.ui.screens.DescriptionScreen
 import com.epod.podcasts.ui.screens.EInkPlayerHost
+import com.epod.podcasts.ui.screens.EpisodeDetailScreen
 import com.epod.podcasts.ui.screens.LoginScreen
 import com.epod.podcasts.ui.screens.NowPlayingScreen
 import com.epod.podcasts.ui.screens.PLAYER_PAGE_NOW_PLAYING
 import com.epod.podcasts.ui.screens.PlayerSheetPagerPill
+import com.epod.podcasts.ui.screens.PodcastDetailScreen
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
 import com.epod.podcasts.ui.screens.computeNowPlayingLayoutMetrics
@@ -523,8 +535,8 @@ class PodcastsKompaktScreenshotTest {
         }
         composeRule.onNodeWithText("Why Deterministic State Machines Age Well")
             .performTouchInput {
-                down(Offset(width * 0.85f, centerY))
-                moveTo(Offset(width * 0.30f, centerY))
+                down(Offset(width * 0.65f, centerY))
+                moveTo(Offset(width * 0.10f, centerY))
             }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Remove").assertIsDisplayed()
@@ -1770,4 +1782,506 @@ class PodcastsKompaktScreenshotTest {
                 )
             }
         }
+
+    private fun sampleSubscribedPodcasts(): List<SubscribedPodcastEntity> = listOf(
+        SubscribedPodcastEntity("pod-1", "The E-Ink Dispatch", "Waveform Labs"),
+        SubscribedPodcastEntity("pod-2", "Systems & Silicon", "Hardware Guild"),
+        SubscribedPodcastEntity("pod-3", "Embedded Daily", "Kernel Press"),
+        SubscribedPodcastEntity("pod-4", "Typography Journal", "Type Foundry"),
+        SubscribedPodcastEntity("pod-5", "Field Notes", "Studio North"),
+        SubscribedPodcastEntity("pod-6", "Calm Software", "Minimalist Audio"),
+        SubscribedPodcastEntity("pod-7", "Carta Stories", "E-Paper Weekly"),
+        SubscribedPodcastEntity("pod-8", "Offline Sync", "Local-First FM"),
+        SubscribedPodcastEntity("pod-9", "Pocket Sound", "Audio Craft"),
+    )
+
+    private fun sampleThumbnailMap(): Map<String, Bitmap> = mapOf(
+        "pod-1" to createDeterministicArtworkBitmap(),
+        "pod-2" to createColoredArtworkBitmap(Color.rgb(20, 110, 120), Color.WHITE),
+        "pod-3" to createColoredArtworkBitmap(Color.rgb(160, 50, 40), Color.WHITE),
+        "pod-4" to createDeterministicArtworkBitmap(),
+        "pod-5" to createColoredArtworkBitmap(Color.rgb(40, 90, 60), Color.WHITE),
+        "pod-6" to createColoredArtworkBitmap(Color.rgb(60, 50, 130), Color.WHITE),
+    )
+
+    private fun samplePodcastDetailData(): PodcastDetailData = PodcastDetailData(
+        podcastUuid = "pod-1",
+        title = "The E-Ink Dispatch",
+        author = "Waveform Labs",
+        description = "Deep dives into calm pocket software, Carta 1300 display physics, and deterministic offline playback.",
+        artworkUrl = null,
+        sortOrder = PodcastEpisodesSortOrder.DATE_NEWEST,
+        episodes = listOf(
+            PodcastDetailEpisode(
+                uuid = "ep-1",
+                podcastUuid = "pod-1",
+                podcastTitle = "The E-Ink Dispatch",
+                title = "Designing Calm Pocket Software",
+                enclosureUrl = "",
+                publishedIso = "2026-12-04T10:00:00Z",
+                publishedEpochMs = Instant.parse("2026-12-04T10:00:00Z").toEpochMilli(),
+                durationSec = 47 * 60L,
+                playedUpToMs = 18 * 60_000L,
+                playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+            ),
+            PodcastDetailEpisode(
+                uuid = "ep-2",
+                podcastUuid = "pod-1",
+                podcastTitle = "The E-Ink Dispatch",
+                title = "Why Deterministic State Machines Age Well",
+                enclosureUrl = "",
+                publishedIso = "2026-12-02T10:00:00Z",
+                publishedEpochMs = Instant.parse("2026-12-02T10:00:00Z").toEpochMilli(),
+                durationSec = 38 * 60L,
+                playedUpToMs = 0L,
+                playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+            ),
+            PodcastDetailEpisode(
+                uuid = "ep-3",
+                podcastUuid = "pod-1",
+                podcastTitle = "The E-Ink Dispatch",
+                title = "Zero-Hz Screen-Off Discipline",
+                enclosureUrl = "",
+                publishedIso = "2026-11-28T10:00:00Z",
+                publishedEpochMs = Instant.parse("2026-11-28T10:00:00Z").toEpochMilli(),
+                durationSec = 31 * 60L,
+                playedUpToMs = 31 * 60_000L,
+                playingStatus = EpisodePlayingStatus.COMPLETED.code,
+            ),
+        ),
+    )
+
+    private fun sampleEpisodeDetailState(): EpisodeDetailUiState {
+        val blocks = listOf(
+            ShowNotesBlock(text = "Overview", isHeading = true),
+            ShowNotesBlock(
+                text = "At 04:15 we examine waveform tuning for Carta 1300 panels and why zero-animation transitions avoid ghosting.",
+                timestamps = listOf(TimestampSpan(3, 8, "04:15", 255_000L)),
+            ),
+        )
+        return EpisodeDetailUiState(
+            episodeUuid = "ep-1",
+            podcastUuid = "pod-1",
+            podcastTitle = "The E-Ink Dispatch",
+            episodeTitle = "Designing Calm Pocket Software",
+            publishedIso = "2026-12-04T10:00:00Z",
+            publishedEpochMs = Instant.parse("2026-12-04T10:00:00Z").toEpochMilli(),
+            durationSec = 47 * 60L,
+            playedUpToMs = 18 * 60_000L,
+            playingStatus = EpisodePlayingStatus.IN_PROGRESS.code,
+            isQueued = true,
+            isActiveEpisode = true,
+            isPlaying = false,
+            showNotes = ParsedShowNotes(plainText = "Overview", blocks = blocks),
+            chapters = sampleChapters(),
+        )
+    }
+
+    @Test
+    fun podcastsTab_grid3_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsTab_grid3_einkNight() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsTab_grid3_noTitles_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsShowTitles = false,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsTab_grid2_140Scale_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_2,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsTab_list_nonEInkTonal() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        val headArt = createColoredArtworkBitmap(Color.rgb(20, 110, 120), Color.WHITE)
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true, lightColorTheme = LightColorTheme.SEPIA) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = true,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.LIST,
+                    podcastsShowTitles = true,
+                    nonEInkMode = true,
+                    artworkBitmap = headArt,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsSortAndViewSheet_140Scale_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsSortOrder = PodcastsSortOrder.RECENTLY_UPDATED,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Podcasts View & Sort").performClick()
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastsSortAndViewSheet_125Scale_einkDay() {
+        val queue = sampleQueue()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 125) {
+                QueueScreen(
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = sampleSubscribedPodcasts(),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    podcastsSortOrder = PodcastsSortOrder.RECENTLY_UPDATED,
+                    podcastsShowTitles = true,
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Podcasts View & Sort").performClick()
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastDetailScreen_einkDay() {
+        val queue = sampleQueue()
+        val detail = samplePodcastDetailData()
+        val thumbs = sampleThumbnailMap()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                PodcastDetailScreen(
+                    podcastUuid = detail.podcastUuid,
+                    detailState = PodcastDetailUiState(podcastUuid = detail.podcastUuid, detail = detail),
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = true,
+                    nonEInkMode = false,
+                    artworkBitmap = thumbs[detail.podcastUuid],
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onRefresh = {},
+                    onEpisodeClicked = {},
+                    onPlayEpisodeNow = {},
+                    onPlayEpisodeNext = {},
+                    onPlayEpisodeLast = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedThumbnailLookup = { thumbs[it] },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun podcastDetailScreen_nonEInkTonal() {
+        val queue = sampleQueue()
+        val detail = samplePodcastDetailData()
+        val headArt = createColoredArtworkBitmap(Color.rgb(20, 110, 120), Color.WHITE)
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true, lightColorTheme = LightColorTheme.LIGHT_GRAY) {
+                PodcastDetailScreen(
+                    podcastUuid = detail.podcastUuid,
+                    detailState = PodcastDetailUiState(podcastUuid = detail.podcastUuid, detail = detail),
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = true,
+                    nonEInkMode = true,
+                    artworkBitmap = headArt,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onRefresh = {},
+                    onEpisodeClicked = {},
+                    onPlayEpisodeNow = {},
+                    onPlayEpisodeNext = {},
+                    onPlayEpisodeLast = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    cachedThumbnailLookup = { headArt },
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun episodeDetailScreen_showNotes_einkDay() {
+        val queue = sampleQueue()
+        val epState = sampleEpisodeDetailState()
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EpisodeDetailScreen(
+                    episodeState = epState,
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    artworkBitmap = null,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenPodcast = {},
+                    onPlay = {},
+                    onPause = {},
+                    onPlayNext = {},
+                    onPlayLast = {},
+                    onRemoveFromUpNext = {},
+                    onMarkPlayed = {},
+                    onMarkUnplayed = {},
+                    onChapterOrTimestampClick = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Overview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun episodeDetailScreen_chapters_140Scale_einkDay() {
+        val queue = sampleQueue()
+        val epState = sampleEpisodeDetailState()
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                EpisodeDetailScreen(
+                    episodeState = epState,
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = false,
+                    nonEInkMode = false,
+                    artworkBitmap = null,
+                    playbackPositionMs = 300_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenPodcast = {},
+                    onPlay = {},
+                    onPause = {},
+                    onPlayNext = {},
+                    onPlayLast = {},
+                    onRemoveFromUpNext = {},
+                    onMarkPlayed = {},
+                    onMarkUnplayed = {},
+                    onChapterOrTimestampClick = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.onNodeWithText("Chapters (5)").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Introduction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun episodeDetailScreen_nonEInkTonal() {
+        val queue = sampleQueue()
+        val epState = sampleEpisodeDetailState().copy(isPlaying = true)
+        val headArt = createColoredArtworkBitmap(Color.rgb(20, 110, 120), Color.WHITE)
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true, lightColorTheme = LightColorTheme.SEPIA) {
+                EpisodeDetailScreen(
+                    episodeState = epState,
+                    queue = queue,
+                    nowPlayingTitle = queue.first().title,
+                    nowPlayingPodcastTitle = queue.first().podcastTitle,
+                    isPlaying = true,
+                    nonEInkMode = true,
+                    artworkBitmap = headArt,
+                    playbackPositionMs = 18 * 60_000L,
+                    playbackDurationMs = 47 * 60_000L,
+                    onBack = {},
+                    onOpenSettings = {},
+                    onOpenPodcast = {},
+                    onPlay = {},
+                    onPause = {},
+                    onPlayNext = {},
+                    onPlayLast = {},
+                    onRemoveFromUpNext = {},
+                    onMarkPlayed = {},
+                    onMarkUnplayed = {},
+                    onChapterOrTimestampClick = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                    nowEpochMsOverride = SAMPLE_NOW_EPOCH_MS,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
 }

@@ -540,6 +540,8 @@ fun <T> EInkScrollableList(
     showDividers: Boolean = true,
     animateItems: Boolean = false,
     key: ((index: Int, item: T) -> Any)? = null,
+    itemModifier: ((index: Int, item: T) -> Modifier)? = null,
+    suppressItemAnimationForKey: ((Any) -> Boolean)? = null,
     onPullToRefresh: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
     refreshBarTopOffsetPx: () -> Int = { 0 },
@@ -574,10 +576,15 @@ fun <T> EInkScrollableList(
                 items = items,
                 key = key,
             ) { index, item ->
+                val itemKey = key?.invoke(index, item)
+                val animateThisItem = shouldAnimateItems &&
+                    (itemKey == null || suppressItemAnimationForKey?.invoke(itemKey) != true)
+                val extraItemModifier = itemModifier?.invoke(index, item) ?: Modifier
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (shouldAnimateItems) Modifier.animateItem() else Modifier),
+                        .then(if (animateThisItem) Modifier.animateItem() else Modifier)
+                        .then(extraItemModifier),
                 ) {
                     if (showDividers && index > 0) {
                         EInkDivider(thickness = 1.dp)

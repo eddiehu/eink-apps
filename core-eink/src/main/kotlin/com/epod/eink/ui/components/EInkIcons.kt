@@ -573,3 +573,156 @@ fun UpNextQueueGlyph(
         )
     }
 }
+
+@Composable
+fun PodcastsGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val strokeStyle = Stroke(
+            width = stroke,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val cx = size.width * 0.50f
+        val cy = size.height * 0.44f
+        val d = size.minDimension
+
+        // Center broadcast dot
+        drawCircle(
+            color = color,
+            radius = (stroke * 0.95f).coerceAtLeast(1.6.dp.toPx()),
+            center = Offset(cx, cy),
+        )
+
+        // Inner left & right broadcast arcs
+        val innerR = d * 0.22f
+        drawArc(
+            color = color,
+            startAngle = 140f,
+            sweepAngle = 80f,
+            useCenter = false,
+            topLeft = Offset(cx - innerR, cy - innerR),
+            size = Size(innerR * 2f, innerR * 2f),
+            style = strokeStyle,
+        )
+        drawArc(
+            color = color,
+            startAngle = -40f,
+            sweepAngle = 80f,
+            useCenter = false,
+            topLeft = Offset(cx - innerR, cy - innerR),
+            size = Size(innerR * 2f, innerR * 2f),
+            style = strokeStyle,
+        )
+
+        // Outer left & right broadcast arcs
+        val outerR = d * 0.39f
+        drawArc(
+            color = color,
+            startAngle = 135f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(cx - outerR, cy - outerR),
+            size = Size(outerR * 2f, outerR * 2f),
+            style = strokeStyle,
+        )
+        drawArc(
+            color = color,
+            startAngle = -45f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(cx - outerR, cy - outerR),
+            size = Size(outerR * 2f, outerR * 2f),
+            style = strokeStyle,
+        )
+
+        // Stem beneath center dot
+        drawLine(
+            color = color,
+            start = Offset(cx, cy + d * 0.14f),
+            end = Offset(cx, size.height * 0.86f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx - d * 0.14f, size.height * 0.86f),
+            end = Offset(cx + d * 0.14f, size.height * 0.86f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun SlidersGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(20.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val knobR = (size.minDimension * 0.095f).coerceAtLeast(1.8.dp.toPx())
+        val leftX = w * 0.15f
+        val rightX = w * 0.85f
+        val rows = arrayOf(
+            0.25f to 0.34f,
+            0.50f to 0.66f,
+            0.75f to 0.42f,
+        )
+        for ((yFrac, knobXFrac) in rows) {
+            val y = h * yFrac
+            val kx = w * knobXFrac
+            if (kx - knobR > leftX) {
+                drawLine(
+                    color = color,
+                    start = Offset(leftX, y),
+                    end = Offset(kx - knobR, y),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+            if (kx + knobR < rightX) {
+                drawLine(
+                    color = color,
+                    start = Offset(kx + knobR, y),
+                    end = Offset(rightX, y),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+            drawCircle(
+                color = color,
+                radius = knobR,
+                center = Offset(kx, y),
+                style = Stroke(width = stroke),
+            )
+        }
+    }
+}
+
+@Composable
+fun DragHandleGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(18.dp) else modifier) {
+        val stroke = 1.8.dp.toPx()
+        val startX = size.width * 0.18f
+        val endX = size.width * 0.82f
+        for (yFrac in floatArrayOf(0.28f, 0.50f, 0.72f)) {
+            val y = size.height * yFrac
+            drawLine(
+                color = color,
+                start = Offset(startX, y),
+                end = Offset(endX, y),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}

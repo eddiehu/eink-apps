@@ -57,6 +57,7 @@ import com.epod.eink.ui.font.formatUiFontSelectionSummary
 import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
+import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.ui.AppRoute
 import com.epod.podcasts.ui.PodcastsUiState
 import com.epod.podcasts.ui.PodcastsViewModel
@@ -65,10 +66,14 @@ import com.epod.podcasts.ui.isPodcastsRootRoute
 import com.epod.podcasts.ui.resolvePodcastsPushParent
 import com.epod.podcasts.ui.sanitizePodcastsReturnRoute
 import com.epod.podcasts.ui.screens.EInkPlayerHost
+import com.epod.podcasts.ui.screens.EpisodeDetailScreen
 import com.epod.podcasts.ui.screens.LoginScreen
+import com.epod.podcasts.ui.screens.PodcastDetailScreen
 import com.epod.podcasts.ui.screens.PodcastPlayerSheetHost
 import com.epod.podcasts.ui.screens.QueueScreen
 import com.epod.podcasts.ui.screens.SettingsScreen
+import com.epod.podcasts.ui.screens.isPlayerSheetRoute
+import com.epod.podcasts.ui.screens.resolveEffectivePlayerRoute
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -322,6 +327,11 @@ private fun PodcastsAppShell(
                     ) { activeShellRoute ->
                         when (activeShellRoute) {
                             PodcastsAnimatedShellRoute.Main -> {
+                                val isPlayerExpanded = isPlayerSheetRoute(resolveEffectivePlayerRoute(state.route))
+                                var frozenBrowseStack by remember { mutableStateOf(state.browseStack) }
+                                if (!isPlayerExpanded) {
+                                    frozenBrowseStack = state.browseStack
+                                }
                                 PodcastPlayerSheetHost(
                                     route = state.route,
                                     playbackState = state.playbackState,
@@ -332,7 +342,7 @@ private fun PodcastsAppShell(
                                     topBarMode = state.topBarMode,
                                     artworkBitmap = artworkBitmap,
                                     onExpandToNowPlaying = viewModel::openNowPlaying,
-                                    onCollapseToQueue = viewModel::openQueue,
+                                    onCollapseToQueue = viewModel::collapsePlayerSheet,
                                     onOpenChapters = viewModel::openChapters,
                                     onOpenDescription = viewModel::openDescription,
                                     onPreloadNotesAndChapters = viewModel::preloadNotesAndChaptersForActiveEpisode,
@@ -352,13 +362,47 @@ private fun PodcastsAppShell(
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                     nonEInkMode = state.nonEInkMode,
                                 ) { miniPlayerDragModifier ->
-                                    PodcastsQueueContent(
-                                        state = state,
-                                        viewModel = viewModel,
-                                        artworkBitmap = artworkBitmap,
-                                        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                        pinnedBarModifier = miniPlayerDragModifier,
-                                    )
+                                    EInkPushNavigationHost(
+                                        currentKey = frozenBrowseStack,
+                                        parentKey = { stack -> if (stack.size > 1) stack.dropLast(1) else null },
+                                        isRootKey = { it.size <= 1 },
+                                        onBack = { viewModel.navigateBack() },
+                                        swipeBackEnabled = !isPlayerExpanded,
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) { stack ->
+                                        when (val browseRoute = stack.lastOrNull() ?: AppRoute.Queue) {
+                                            AppRoute.Queue -> {
+                                                PodcastsQueueContent(
+                                                    state = state,
+                                                    viewModel = viewModel,
+                                                    artworkBitmap = artworkBitmap,
+                                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                                    pinnedBarModifier = miniPlayerDragModifier,
+                                                )
+                                            }
+
+                                            is AppRoute.PodcastDetail -> {
+                                                PodcastsPodcastDetailContent(
+                                                    podcastUuid = browseRoute.podcastUuid,
+                                                    state = state,
+                                                    viewModel = viewModel,
+                                                    artworkBitmap = artworkBitmap,
+                                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                                    pinnedBarModifier = miniPlayerDragModifier,
+                                                )
+                                            }
+
+                                            is AppRoute.EpisodeDetail -> {
+                                                PodcastsEpisodeDetailContent(
+                                                    state = state,
+                                                    viewModel = viewModel,
+                                                    artworkBitmap = artworkBitmap,
+                                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                                    pinnedBarModifier = miniPlayerDragModifier,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -411,7 +455,7 @@ private fun PodcastsAppShell(
                             playbackSpeed = state.playbackSpeed,
                             topBarMode = state.topBarMode,
                             artworkBitmap = artworkBitmap,
-                            onOpenQueue = viewModel::openQueue,
+                            onOpenQueue = viewModel::collapsePlayerSheet,
                             onOpenNowPlaying = viewModel::openNowPlaying,
                             onOpenChapters = viewModel::openChapters,
                             onOpenDescription = viewModel::openDescription,
@@ -434,6 +478,25 @@ private fun PodcastsAppShell(
 
                     AppRoute.Queue -> {
                         PodcastsQueueContent(
+                            state = state,
+                            viewModel = viewModel,
+                            artworkBitmap = artworkBitmap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
+                    is AppRoute.PodcastDetail -> {
+                        PodcastsPodcastDetailContent(
+                            podcastUuid = route.podcastUuid,
+                            state = state,
+                            viewModel = viewModel,
+                            artworkBitmap = artworkBitmap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
+                    is AppRoute.EpisodeDetail -> {
+                        PodcastsEpisodeDetailContent(
                             state = state,
                             viewModel = viewModel,
                             artworkBitmap = artworkBitmap,
@@ -493,6 +556,11 @@ private fun PodcastsQueueContent(
         selectedTab = state.selectedHomeTab,
         feedEpisodes = state.feedEpisodes,
         isFeedLoading = state.isFeedLoading,
+        subscribedPodcasts = state.subscribedPodcasts,
+        isPodcastsSyncing = state.isSubscribedPodcastsSyncing,
+        podcastsLayoutMode = state.podcastsLayoutMode,
+        podcastsSortOrder = state.podcastsSortOrder,
+        podcastsShowTitles = state.podcastsShowTitles,
         nonEInkMode = state.nonEInkMode,
         isSyncing = state.isSyncing,
         artworkBitmap = artworkBitmap,
@@ -500,18 +568,125 @@ private fun PodcastsQueueContent(
         playbackPositionMs = state.playbackState.positionMs,
         playbackDurationMs = playbackDurationMs,
         actionToastEvents = viewModel.actionToastEvents,
+        cachedThumbnailLookup = viewModel::peekCachedThumbnailOrNull,
+        thumbnailLoader = viewModel::loadThumbnailBitmap,
         onSelectTab = viewModel::selectHomeTab,
         onSyncNow = viewModel::syncNow,
         onOpenSettings = viewModel::openSettings,
+        onPodcastClicked = { pod ->
+            viewModel.openPodcastDetail(pod.uuid, pod.title, pod.author)
+        },
+        onSetPodcastsLayoutMode = viewModel::setPodcastsLayoutMode,
+        onSetPodcastsSortOrder = viewModel::setPodcastsSortOrder,
+        onSetPodcastsShowTitles = viewModel::setPodcastsShowTitles,
         onEpisodeClicked = viewModel::onQueueEpisodeClicked,
         onFeedEpisodeClicked = viewModel::onFeedEpisodeClicked,
+        onPlayQueueEpisodeNow = viewModel::onPlayQueueEpisodeNow,
+        onPlayFeedEpisodeNow = viewModel::onPlayFeedEpisodeNow,
         onPlayFeedNext = viewModel::onPlayFeedNext,
         onPlayFeedLast = viewModel::onPlayFeedLast,
         onPlayUpNextNext = viewModel::onPlayUpNextNext,
         onPlayUpNextLast = viewModel::onPlayUpNextLast,
         onRemoveFromUpNext = viewModel::onRemoveFromUpNext,
+        onMoveUpNextEpisodeBy = viewModel::onMoveUpNextEpisodeBy,
+        onReorderUpNext = viewModel::onReorderUpNext,
         onOpenNowPlaying = viewModel::openNowPlaying,
         onTogglePlayPause = viewModel::togglePlayPause,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        pinnedBarModifier = pinnedBarModifier,
+    )
+}
+
+@Composable
+private fun PodcastsPodcastDetailContent(
+    podcastUuid: String,
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    artworkBitmap: Bitmap?,
+    appliedHorizontalCutoutDp: Dp,
+    pinnedBarModifier: Modifier = Modifier,
+) {
+    val nowPlayingPodcastTitle = state.playbackState.podcastTitle
+        .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
+    val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
+        ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
+    val queuedUuids = remember(state.queue) { state.queue.mapTo(HashSet(state.queue.size)) { it.uuid } }
+
+    PodcastDetailScreen(
+        podcastUuid = podcastUuid,
+        detailState = state.podcastDetailState,
+        queue = state.queue,
+        nowPlayingTitle = state.playbackState.episodeTitle,
+        nowPlayingPodcastTitle = nowPlayingPodcastTitle,
+        isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
+        nonEInkMode = state.nonEInkMode,
+        artworkBitmap = artworkBitmap,
+        playbackPositionMs = state.playbackState.positionMs,
+        playbackDurationMs = playbackDurationMs,
+        onBack = { viewModel.navigateBack() },
+        onOpenSettings = viewModel::openSettings,
+        onRefresh = { viewModel.refreshPodcastDetail(podcastUuid) },
+        onEpisodeClicked = viewModel::openEpisodeDetail,
+        onPlayEpisodeNow = { ep -> viewModel.onPlayCandidateNow(ep.toQueueCandidate()) },
+        onPlayEpisodeNext = { ep ->
+            viewModel.onPlayCandidateNext(ep.toQueueCandidate(), alreadyQueued = ep.uuid in queuedUuids)
+        },
+        onPlayEpisodeLast = { ep ->
+            viewModel.onPlayCandidateLast(ep.toQueueCandidate(), alreadyQueued = ep.uuid in queuedUuids)
+        },
+        onOpenNowPlaying = viewModel::openNowPlaying,
+        onTogglePlayPause = viewModel::togglePlayPause,
+        cachedThumbnailLookup = viewModel::peekCachedArtworkOrThumbnailOrNull,
+        thumbnailLoader = viewModel::loadThumbnailBitmap,
+        actionToastEvents = viewModel.actionToastEvents,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+        pinnedBarModifier = pinnedBarModifier,
+    )
+}
+
+@Composable
+private fun PodcastsEpisodeDetailContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    artworkBitmap: Bitmap?,
+    appliedHorizontalCutoutDp: Dp,
+    pinnedBarModifier: Modifier = Modifier,
+) {
+    val epState = state.episodeDetailState
+    val candidate = epState.toQueueCandidate()
+    val nowPlayingPodcastTitle = state.playbackState.podcastTitle
+        .ifBlank { state.nowPlayingEpisode?.podcastTitle.orEmpty() }
+    val playbackDurationMs = state.playbackState.durationMs.takeIf { it > 0L }
+        ?: ((state.nowPlayingEpisode?.durationSec ?: 0L) * 1000L)
+
+    EpisodeDetailScreen(
+        episodeState = epState,
+        queue = state.queue,
+        nowPlayingTitle = state.playbackState.episodeTitle,
+        nowPlayingPodcastTitle = nowPlayingPodcastTitle,
+        isPlaying = state.playbackState.isPlaying || state.playbackState.isBuffering,
+        nonEInkMode = state.nonEInkMode,
+        artworkBitmap = artworkBitmap,
+        playbackPositionMs = state.playbackState.positionMs,
+        playbackDurationMs = playbackDurationMs,
+        onBack = { viewModel.navigateBack() },
+        onOpenSettings = viewModel::openSettings,
+        onOpenPodcast = { podUuid ->
+            viewModel.openPodcastDetail(podUuid, fallbackTitle = epState.podcastTitle)
+        },
+        onPlay = { viewModel.onPlayCandidateNow(candidate) },
+        onPause = viewModel::pauseActivePlayback,
+        onPlayNext = { viewModel.onPlayCandidateNext(candidate, alreadyQueued = epState.isQueued) },
+        onPlayLast = { viewModel.onPlayCandidateLast(candidate, alreadyQueued = epState.isQueued) },
+        onRemoveFromUpNext = { viewModel.onRemoveCandidateFromUpNext(candidate.uuid) },
+        onMarkPlayed = { viewModel.onMarkCandidatePlayed(candidate) },
+        onMarkUnplayed = { viewModel.onMarkCandidateUnplayed(candidate) },
+        onChapterOrTimestampClick = { posMs ->
+            viewModel.onPlayCandidateNow(candidate, startPositionMs = posMs)
+        },
+        onOpenNowPlaying = viewModel::openNowPlaying,
+        onTogglePlayPause = viewModel::togglePlayPause,
+        actionToastEvents = viewModel.actionToastEvents,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         pinnedBarModifier = pinnedBarModifier,
     )
@@ -617,6 +792,8 @@ internal fun toAnimatedShellRoute(route: AppRoute): PodcastsAnimatedShellRoute =
     is AppRoute.DevSettings -> PodcastsAnimatedShellRoute.DevSettings(sanitizePodcastsReturnRoute(route.returnTo))
     AppRoute.Login,
     AppRoute.Queue,
+    is AppRoute.PodcastDetail,
+    is AppRoute.EpisodeDetail,
     AppRoute.NowPlaying,
     is AppRoute.Chapters,
     is AppRoute.Description -> PodcastsAnimatedShellRoute.Main

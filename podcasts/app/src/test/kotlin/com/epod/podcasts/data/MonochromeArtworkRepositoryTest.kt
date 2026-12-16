@@ -6,7 +6,10 @@ import com.epod.podcasts.testutil.allocateTestBitmap
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -422,5 +425,149 @@ class MonochromeArtworkRepositoryTest {
             repo.clearFailureCooldowns()
             assertFalse(repo.isInFailureCooldown("pod-404"))
             assertNotNull(repo.getArtworkPngBytes("pod-404"))
+        }
+
+    @Test
+    fun `getThumbnailBitmap caches 200px sm files separately from full-res and pruneOrphanedArtwork preserves active thumb keys`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var colorMode = false
+            val requestedUrls = mutableListOf<String>()
+            val fullBmp = allocateTestBitmap()
+            val thumbMonoBmp = allocateTestBitmap()
+            val thumbColorBmp = allocateTestBitmap()
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    requestedUrls.add(url)
+                    byteArrayOf(4, 5, 6)
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                colorModeProvider = { colorMode },
+                imageTranscoder = { raw -> raw + byteArrayOf(10) },
+                colorImageTranscoder = { raw -> raw + byteArrayOf(11) },
+                bitmapDecoder = { fullBmp },
+                thumbnailImageTranscoder = { raw -> raw + byteArrayOf(20) },
+                thumbnailColorImageTranscoder = { raw -> raw + byteArrayOf(21) },
+                thumbnailBitmapDecoder = { bytes ->
+                    if (bytes.lastOrNull() == 21.toByte()) thumbColorBmp else thumbMonoBmp
+                },
+            )
+
+            // 1. Thumbnail fetch requests 200px URL first and writes .sm.v2.png without touching full-res cache
+            assertFalse(repo.hasCachedThumbnailForCurrentMode("pod-keep"))
+            assertSame(thumbMonoBmp, repo.getThumbnailBitmap("pod-keep"))
+            assertEquals(
+                listOf("https://static.pocketcasts.com/discover/images/webp/200/pod-keep.webp"),
+                requestedUrls,
+            )
+            assertTrue(repo.hasCachedThumbnailForCurrentMode("pod-keep"))
+            assertFalse(repo.hasCachedArtworkForCurrentMode("pod-keep"))
+            assertSame(thumbMonoBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            assertNull(repo.peekCachedBitmapOrNull("pod-keep"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = true).name.endsWith(".sm.v2.png"))
+
+            // 2. Also populate full-res for pod-keep and thumbnail for pod-orphan
+            assertSame(fullBmp, repo.getArtworkBitmap("pod-keep"))
+            assertSame(thumbMonoBmp, repo.getThumbnailBitmap("pod-orphan"))
+            colorMode = true
+            assertSame(thumbColorBmp, repo.getThumbnailBitmap("pod-keep"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = true, isPreview = true).exists())
+
+            // 3. pruneOrphanedArtwork retains active full + .sm.* disk files AND "thumb:" RAM keys, drops orphan
+            repo.pruneOrphanedArtwork(setOf("pod-keep"))
+            assertSame(thumbColorBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            colorMode = false
+            assertSame(thumbMonoBmp, repo.peekCachedThumbnailOrNull("pod-keep"))
+            assertSame(fullBmp, repo.peekCachedBitmapOrNull("pod-keep"))
+            assertNull(repo.peekCachedThumbnailOrNull("pod-orphan"))
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = true).exists())
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = true, isPreview = true).exists())
+            assertTrue(repo.cachedFileFor("pod-keep", colorMode = false, isPreview = false).exists())
+            assertFalse(repo.cachedFileFor("pod-orphan", colorMode = false, isPreview = true).exists())
+        }
+
+    @Test
+    fun `thumbnail semaphore bounds concurrent fetches and sign-out or clearCache blocks artwork resurrection`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val bmp = allocateTestBitmap()
+            val inFlight = AtomicInteger(0)
+            val maxConcurrent = AtomicInteger(0)
+            val firstWaveEntered = CompletableDeferred<Unit>()
+            val releaseGate = CompletableDeferred<Unit>()
+            var loggedIn = true
+            var fetchCount = 0
+
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytes = { url ->
+                    fetchCount++
+                    val now = inFlight.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(now, ::maxOf)
+                    if (now >= MonochromeArtworkRepository.MAX_CONCURRENT_THUMBNAIL_LOADS) {
+                        firstWaveEntered.complete(Unit)
+                    }
+                    try {
+                        releaseGate.await()
+                        byteArrayOf(1, 2, 3, url.length.toByte())
+                    } finally {
+                        inFlight.decrementAndGet()
+                    }
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                isLoggedInProvider = { loggedIn },
+                thumbnailImageTranscoder = { raw -> raw },
+                thumbnailBitmapDecoder = { bmp },
+                imageTranscoder = { raw -> raw },
+                bitmapDecoder = { bmp },
+            )
+
+            // 1. 10 concurrent thumbnail fetches must be bounded by MAX_CONCURRENT_THUMBNAIL_LOADS (4)
+            val jobs = (1..10).map { idx ->
+                async(dispatcher) {
+                    repo.getThumbnailBitmap("pod-sem-$idx")
+                }
+            }
+            firstWaveEntered.await()
+            assertEquals(MonochromeArtworkRepository.MAX_CONCURRENT_THUMBNAIL_LOADS, maxConcurrent.get())
+            assertEquals(MonochromeArtworkRepository.MAX_CONCURRENT_THUMBNAIL_LOADS, inFlight.get())
+            releaseGate.complete(Unit)
+            val results = jobs.awaitAll()
+            assertTrue(results.all { it === bmp })
+            assertTrue(maxConcurrent.get() <= MonochromeArtworkRepository.MAX_CONCURRENT_THUMBNAIL_LOADS)
+
+            // 2. Logged-out calls return null with zero network calls
+            loggedIn = false
+            val callsBeforeLoggedOut = fetchCount
+            assertNull(repo.getThumbnailBitmap("pod-logged-out"))
+            assertNull(repo.getArtworkBitmap("pod-logged-out"))
+            assertNull(repo.getArtworkPngBytes("pod-logged-out"))
+            assertEquals(callsBeforeLoggedOut, fetchCount)
+
+            // 3. Concurrent clearCache() during in-flight fetch blocks both disk and RAM resurrection
+            loggedIn = true
+            val raceEntered = CompletableDeferred<Unit>()
+            val raceRelease = CompletableDeferred<Unit>()
+            api.onFetchRawBytes = {
+                raceEntered.complete(Unit)
+                raceRelease.await()
+                byteArrayOf(9, 8, 7)
+            }
+            val inFlightThumb = async(dispatcher) {
+                repo.getThumbnailBitmap("pod-race-clear")
+            }
+            raceEntered.await()
+            repo.clearCache()
+            raceRelease.complete(Unit)
+            assertNull(inFlightThumb.await())
+            assertNull(repo.peekCachedThumbnailOrNull("pod-race-clear"))
+            assertFalse(repo.cachedFileFor("pod-race-clear", colorMode = false, isPreview = true).exists())
         }
 }

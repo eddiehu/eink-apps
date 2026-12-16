@@ -239,7 +239,7 @@ class PodcastsDatabaseSqliteTest {
                 }
             }
 
-            // 2. Open PodcastsDatabase v3 STRICTLY with MIGRATION_2_3 (no fallbackToDestructiveMigration!)
+            // 2. Open PodcastsDatabase v4 STRICTLY with MIGRATION_2_3 + MIGRATION_3_4 (no fallbackToDestructiveMigration!)
             val executor = Executors.newSingleThreadExecutor()
             val db = Room.databaseBuilder(
                 JdbcTestContext("com.epod.podcasts.test"),
@@ -247,7 +247,7 @@ class PodcastsDatabaseSqliteTest {
                 dbFile.absolutePath,
             )
                 .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
-                .addMigrations(PodcastsDatabase.MIGRATION_2_3)
+                .addMigrations(PodcastsDatabase.MIGRATION_2_3, PodcastsDatabase.MIGRATION_3_4)
                 .setQueryExecutor(executor)
                 .setTransactionExecutor(executor)
                 .allowMainThreadQueries()
@@ -327,11 +327,234 @@ class PodcastsDatabaseSqliteTest {
                 )
                 assertEquals(outboxBeforeNoOp, store.getOutboxEntries().size)
 
-                // clearAllUserData wipes feed_episodes as well
+                // clearAllUserData wipes feed_episodes and subscribed_podcasts as well
+                store.replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-v2", "Legacy Show", "Host", syncedAtMs = 100L)),
+                )
+                assertEquals(1, store.getSubscribedPodcasts().size)
                 store.clearAllUserData()
                 assertTrue(store.getFeed().isEmpty())
                 assertTrue(store.getQueue().isEmpty())
                 assertTrue(store.getOutboxEntries().isEmpty())
+                assertTrue(store.getSubscribedPodcasts().isEmpty())
+            } finally {
+                db.close()
+                executor.shutdownNow()
+            }
+        }
+
+    @Test
+    fun `PodcastsDatabase MIGRATION_3_4 upgrades v3 SQLite schema with subscribed_podcasts, sync_outbox payloadJson, and outbox type cleanup`() =
+        runBlocking {
+            val dbFile = File(tempDir, "podcasts_v3.db")
+            // 1. Create authentic v3 schema directly via JDBC DriverManager and populate v3 rows
+            DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute(
+                        """
+                        CREATE TABLE `queued_episodes` (
+                            `uuid` TEXT NOT NULL,
+                            `queuePosition` INTEGER NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `podcastTitle` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `enclosureUrl` TEXT NOT NULL,
+                            `publishedIso` TEXT NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playedUpToMs` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `localModifiedAtMs` INTEGER NOT NULL,
+                            `downloadStatus` TEXT NOT NULL,
+                            `downloadProgressPct` INTEGER NOT NULL,
+                            `localAudioPath` TEXT,
+                            `artworkUrl` TEXT,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_queued_episodes_queuePosition` ON `queued_episodes` (`queuePosition`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_show_notes` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `html` TEXT NOT NULL,
+                            `fetchedAtMs` INTEGER NOT NULL,
+                            PRIMARY KEY(`episodeUuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE `sync_outbox` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `type` TEXT NOT NULL,
+                            `episodeUuid` TEXT NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `title` TEXT,
+                            `enclosureUrl` TEXT,
+                            `publishedIso` TEXT,
+                            `positionSec` INTEGER NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `clientModifiedMs` INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute("CREATE INDEX `index_sync_outbox_episodeUuid` ON `sync_outbox` (`episodeUuid`)")
+                    st.execute("CREATE INDEX `index_sync_outbox_clientModifiedMs` ON `sync_outbox` (`clientModifiedMs`)")
+                    st.execute(
+                        """
+                        CREATE TABLE `episode_chapters` (
+                            `episodeUuid` TEXT NOT NULL,
+                            `chapterIndex` INTEGER NOT NULL,
+                            `startTimeMs` INTEGER NOT NULL,
+                            `endTimeMs` INTEGER,
+                            `title` TEXT NOT NULL,
+                            `url` TEXT,
+                            `source` TEXT NOT NULL,
+                            PRIMARY KEY(`episodeUuid`, `chapterIndex`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        CREATE TABLE `feed_episodes` (
+                            `uuid` TEXT NOT NULL,
+                            `podcastUuid` TEXT NOT NULL,
+                            `podcastTitle` TEXT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `enclosureUrl` TEXT NOT NULL,
+                            `publishedIso` TEXT NOT NULL,
+                            `publishedEpochMs` INTEGER NOT NULL,
+                            `durationSec` INTEGER NOT NULL,
+                            `playedUpToMs` INTEGER NOT NULL,
+                            `playingStatus` INTEGER NOT NULL,
+                            `isArchived` INTEGER NOT NULL,
+                            `artworkUrl` TEXT,
+                            PRIMARY KEY(`uuid`)
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        "CREATE INDEX `index_feed_episodes_publishedEpochMs_uuid` ON `feed_episodes` (`publishedEpochMs`, `uuid`)",
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `queued_episodes` VALUES (
+                            'ep-v3', 0, 'pod-v3', 'Show V3', 'Ep V3',
+                            'https://cdn.example.com/v3.mp3', '2026-12-01T10:00:00Z',
+                            1800, 0, 1, 1000, 'PENDING', 0, NULL, NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    st.execute(
+                        """
+                        INSERT INTO `sync_outbox` (`type`, `episodeUuid`, `podcastUuid`, `title`, `enclosureUrl`, `publishedIso`, `positionSec`, `durationSec`, `playingStatus`, `clientModifiedMs`)
+                        VALUES ('UP_NEXT_PLAY_NEXT', 'ep-v3', 'pod-v3', 'Ep V3', 'https://cdn.example.com/v3.mp3', '2026-12-01T10:00:00Z', 0, 1800, 1, 1000)
+                        """.trimIndent(),
+                    )
+                    st.execute("PRAGMA user_version = 3")
+                }
+            }
+
+            // 2. Open PodcastsDatabase v4 STRICTLY with MIGRATION_3_4 (no fallbackToDestructiveMigration!)
+            val executor = Executors.newSingleThreadExecutor()
+            val db = Room.databaseBuilder(
+                JdbcTestContext("com.epod.podcasts.test"),
+                PodcastsDatabase::class.java,
+                dbFile.absolutePath,
+            )
+                .openHelperFactory(JdbcSupportSQLiteOpenHelperFactory(dbFile))
+                .addMigrations(PodcastsDatabase.MIGRATION_3_4)
+                .setQueryExecutor(executor)
+                .setTransactionExecutor(executor)
+                .allowMainThreadQueries()
+                .build()
+
+            try {
+                val store = RoomPodcastLocalStore(db)
+                // Existing v3 outbox row survives with payloadJson == null
+                val migratedOutbox = store.getOutboxEntries()
+                assertEquals(1, migratedOutbox.size)
+                assertEquals(OutboxActionType.UP_NEXT_PLAY_NEXT, migratedOutbox[0].type)
+                assertNull(migratedOutbox[0].payloadJson)
+
+                // deleteOutboxByTypes + UP_NEXT_REPLACE with payloadJson
+                store.deleteOutboxByTypes(UpNextReconciler.ALL_UP_NEXT_OUTBOX_TYPES)
+                assertTrue(store.getOutboxEntries().isEmpty())
+
+                val snapshotJson = """[{"uuid":"ep-v3","podcast":"pod-v3"}]"""
+                store.addOutboxEntry(
+                    SyncOutboxEntity(
+                        type = OutboxActionType.UP_NEXT_REPLACE,
+                        episodeUuid = "ep-v3",
+                        podcastUuid = "pod-v3",
+                        clientModifiedMs = 2_000L,
+                        payloadJson = snapshotJson,
+                    ),
+                )
+                val replaceEntry = store.getOutboxEntries().single()
+                assertEquals(OutboxActionType.UP_NEXT_REPLACE, replaceEntry.type)
+                assertEquals(snapshotJson, replaceEntry.payloadJson)
+
+                // recordPlaybackProgressTransaction clears EPISODE_MARK_UNPLAYED along with EPISODE_PROGRESS
+                store.addOutboxEntry(
+                    SyncOutboxEntity(
+                        type = OutboxActionType.EPISODE_MARK_UNPLAYED,
+                        episodeUuid = "ep-v3",
+                        podcastUuid = "pod-v3",
+                        positionSec = 0L,
+                        durationSec = 1800L,
+                        playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                        clientModifiedMs = 2_500L,
+                    ),
+                )
+                store.recordPlaybackProgressTransaction(
+                    uuid = "ep-v3",
+                    positionMs = 60_000L,
+                    durationMs = 1_800_000L,
+                    modifiedAtMs = 3_000L,
+                )
+                val outboxAfterProgress = store.getOutboxEntries()
+                assertTrue(outboxAfterProgress.none { it.type == OutboxActionType.EPISODE_MARK_UNPLAYED })
+                assertTrue(outboxAfterProgress.any { it.type == OutboxActionType.EPISODE_PROGRESS && it.positionSec == 60L })
+                assertTrue(outboxAfterProgress.any { it.type == OutboxActionType.UP_NEXT_REPLACE })
+
+                // subscribed_podcasts chunked replace (>900 deletes) + case-insensitive alphabetical ordering
+                val bulkPods = (1..950).map { i ->
+                    SubscribedPodcastEntity(
+                        uuid = "pod-$i",
+                        title = "Podcast %04d".format(i),
+                        author = "Author $i",
+                        thumbnailUrl = "https://cdn.example.com/$i.jpg",
+                        syncedAtMs = 4_000L,
+                    )
+                }
+                store.replaceSubscribedPodcasts(bulkPods)
+                assertEquals(950, store.getSubscribedPodcasts().size)
+
+                store.replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-b", "beta show", "B", syncedAtMs = 5_000L),
+                        SubscribedPodcastEntity("pod-a", "Alpha Show", "A", syncedAtMs = 5_000L),
+                    ),
+                )
+                assertEquals(listOf("pod-a", "pod-b"), store.getSubscribedPodcasts().map { it.uuid })
+
+                // Re-replacing identical podcasts with newer syncedAtMs is a no-op preserving original syncedAtMs
+                store.replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-a", "Alpha Show", "A", syncedAtMs = 99_000L),
+                        SubscribedPodcastEntity("pod-b", "beta show", "B", syncedAtMs = 99_000L),
+                    ),
+                )
+                val afterNoOp = store.getSubscribedPodcasts()
+                assertEquals(listOf("pod-a", "pod-b"), afterNoOp.map { it.uuid })
+                assertEquals(listOf(5_000L, 5_000L), afterNoOp.map { it.syncedAtMs })
+
+                // clearAllUserData wipes subscribed_podcasts too
+                store.clearAllUserData()
+                assertTrue(store.getSubscribedPodcasts().isEmpty())
             } finally {
                 db.close()
                 executor.shutdownNow()

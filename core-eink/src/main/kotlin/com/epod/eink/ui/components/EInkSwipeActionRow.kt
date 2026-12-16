@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -241,7 +243,9 @@ private fun resolveSwipeBackdropColors(
  *
  * Supports short primary and optional deep secondary stages per side, emits haptic ticks when
  * crossing into armed stages, blocks dragging toward disabled/absent sides, exposes enabled
- * actions via TalkBack [customActions], and omits any long-press band.
+ * actions via TalkBack [customActions], and supports an optional [onLongClick] with strict
+ * swipe-vs-long-press gesture arbitration (crossing touchSlop cancels long-press immediately;
+ * firing long-press aborts swipe tracking and tap click for the rest of the gesture).
  */
 @Composable
 fun EInkSwipeActionRow(
@@ -250,6 +254,8 @@ fun EInkSwipeActionRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentDescription: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -260,17 +266,21 @@ fun EInkSwipeActionRow(
 
     val latestActions by rememberUpdatedState(actions)
     val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongClick by rememberUpdatedState(onLongClick)
     val latestEnabled by rememberUpdatedState(enabled)
     val latestAnimationsEnabled by rememberUpdatedState(animationsEnabled)
 
     var rowWidthPx by remember { mutableIntStateOf(0) }
     val offsetAnim = remember { Animatable(0f) }
+    val suppressClickFlag = remember { BooleanArray(1) }
+    val childConsumedDownFlag = remember { BooleanArray(1) }
 
     val (startPrimary, _) = resolveEnabledSideActions(actions.startPrimary, actions.startSecondary)
     val (endPrimary, _) = resolveEnabledSideActions(actions.endPrimary, actions.endSecondary)
     val hasStartActions = enabled && startPrimary != null
     val hasEndActions = enabled && endPrimary != null
     val hasAnySwipeAction = hasStartActions || hasEndActions
+    val hasAnyGesture = hasAnySwipeAction || (enabled && onLongClick != null)
 
     val minPrimaryPx = with(density) { 64.dp.toPx() }
     val maxPrimaryPx = with(density) { 112.dp.toPx() }
@@ -314,31 +324,71 @@ fun EInkSwipeActionRow(
         }
     }
 
-    val swipeModifier = if (hasAnySwipeAction) {
+    val swipeModifier = if (hasAnyGesture) {
         Modifier.pointerInput(Unit) {
             val touchSlop = viewConfiguration.touchSlop
+            val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                if (!latestEnabled) return@awaitEachGesture
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                suppressClickFlag[0] = false
+                if (!latestEnabled || childConsumedDownFlag[0]) return@awaitEachGesture
 
                 val pointerId = down.id
+                val longPressDeadlineMs = down.uptimeMillis + longPressTimeoutMs
+                var lastUptimeMs = down.uptimeMillis
                 var totalDx = 0f
                 var totalDy = 0f
                 var currentClampedX = 0f
                 var locked = false
+                var longPressFired = false
                 var cancelled = false
                 var completedNormally = false
                 var lastStage = SwipeActionStage.NONE
 
                 try {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val canLongPress = !locked && !longPressFired && latestOnLongClick != null
+                        val pass = if (locked) PointerEventPass.Initial else PointerEventPass.Main
+                        val event = if (canLongPress) {
+                            val remainingMs = (longPressDeadlineMs - lastUptimeMs).coerceAtLeast(1L)
+                            withTimeoutOrNull(remainingMs) {
+                                awaitPointerEvent(pass)
+                            }
+                        } else {
+                            awaitPointerEvent(pass)
+                        }
+
+                        if (event == null) {
+                            // Long-press timeout elapsed while stationary within touchSlop.
+                            val longClickAction = latestOnLongClick
+                            if (latestEnabled && longClickAction != null) {
+                                longPressFired = true
+                                cancelled = true
+                                suppressClickFlag[0] = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                longClickAction()
+                                // Consume all remaining moves and pointer-up on Initial pass so neither
+                                // swipe tracking nor inner clickable fires for the rest of this gesture.
+                                while (true) {
+                                    val drainEvent = awaitPointerEvent(PointerEventPass.Initial)
+                                    val drainChange = drainEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                                    drainChange.consume()
+                                    if (!drainChange.pressed) break
+                                }
+                            }
+                            break
+                        }
+
                         val change = event.changes.firstOrNull { it.id == pointerId }
                         if (change == null) {
                             cancelled = true
                             break
                         }
+                        lastUptimeMs = change.uptimeMillis
                         if (!change.pressed) {
+                            if (locked) {
+                                change.consume()
+                            }
                             break
                         }
 
@@ -368,6 +418,7 @@ fun EInkSwipeActionRow(
                                     break
                                 }
                                 locked = true
+                                suppressClickFlag[0] = true
                                 change.consume()
                                 currentClampedX = clampSwipeOffsetX(
                                     rawOffsetX = totalDx,
@@ -406,7 +457,7 @@ fun EInkSwipeActionRow(
                     }
 
                     completedNormally = true
-                    if (locked) {
+                    if (locked && !longPressFired) {
                         val commitAction = if (!cancelled) {
                             resolveSwipeAction(currentClampedX, latestThresholds, latestActions).commitAction
                         } else {
@@ -427,6 +478,7 @@ fun EInkSwipeActionRow(
                         }
                     }
                 } finally {
+                    suppressClickFlag[0] = false
                     if (!completedNormally && (locked || offsetAnim.value != 0f)) {
                         scope.launch { offsetAnim.snapTo(0f) }
                     }
@@ -438,11 +490,19 @@ fun EInkSwipeActionRow(
     }
 
     val enabledCustomActions = collectEnabledSwipeActions(actions)
-    val accessibilityModifier = if (enabled && enabledCustomActions.isNotEmpty()) {
+    val accessibilityModifier = if (enabled && (enabledCustomActions.isNotEmpty() || onLongClick != null)) {
         Modifier.semantics {
-            customActions = enabledCustomActions.map { action ->
-                CustomAccessibilityAction(label = action.contentDescription) {
-                    action.onClick()
+            if (enabledCustomActions.isNotEmpty()) {
+                customActions = enabledCustomActions.map { action ->
+                    CustomAccessibilityAction(label = action.contentDescription) {
+                        action.onClick()
+                        true
+                    }
+                }
+            }
+            if (onLongClick != null) {
+                onLongClick(label = onLongClickLabel) {
+                    latestOnLongClick?.invoke()
                     true
                 }
             }
@@ -465,6 +525,13 @@ fun EInkSwipeActionRow(
             colors = colors,
         )
 
+        val childDownSpyModifier = Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                childConsumedDownFlag[0] = down.isConsumed
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -475,8 +542,13 @@ fun EInkSwipeActionRow(
                     enabled = enabled,
                     role = Role.Button,
                     contentDescription = contentDescription,
-                    onClick = { latestOnClick() },
-                ),
+                    onClick = {
+                        if (!suppressClickFlag[0]) {
+                            latestOnClick()
+                        }
+                    },
+                )
+                .then(childDownSpyModifier),
             content = content,
         )
     }

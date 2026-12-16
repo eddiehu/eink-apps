@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -80,10 +81,14 @@ class AppContainer(context: Context) {
     val api: PocketCastsApi
         get() = apiClient
 
+    private val localMutationMutex = Mutex()
+
     val chapterExtractor: ChapterExtractor by lazy {
         ChapterExtractor(
             api = api,
             localStore = localStore,
+            isLoggedInProvider = { authStore.isLoggedIn },
+            persistenceMutex = localMutationMutex,
         )
     }
 
@@ -119,6 +124,7 @@ class AppContainer(context: Context) {
             api = api,
             colorModeProvider = { appPreferences.nonEInkModeFlow.value },
             maxArtworkDimensionPx = maxArtworkDimensionPx,
+            isLoggedInProvider = { authStore.isLoggedIn },
         )
     }
 
@@ -132,6 +138,8 @@ class AppContainer(context: Context) {
             networkMonitor = networkMonitor,
             scope = appScope,
             artworkRepository = artworkRepository,
+            chapterExtractor = chapterExtractor,
+            localMutationMutex = localMutationMutex,
         )
     }
 
@@ -160,6 +168,7 @@ class AppContainer(context: Context) {
     fun trimMemory(level: Int) {
         if (!isCoreReadyFlow.value) return
         artworkRepository.trimMemory(level)
+        syncCoordinator.trimMemory(level)
     }
 
     /**

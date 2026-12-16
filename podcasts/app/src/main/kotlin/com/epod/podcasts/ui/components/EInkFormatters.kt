@@ -3,6 +3,7 @@ package com.epod.podcasts.ui.components
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
+import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import java.time.Instant
 import java.time.ZoneId
@@ -122,16 +123,54 @@ object EInkFormatters {
         isNowPlaying: Boolean = false,
         isQueued: Boolean = false,
         zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String = formatEpisodeMetaLine(
+        publishedEpochMs = episode.publishedEpochMs,
+        durationSec = episode.durationSec,
+        playedUpToMs = episode.playedUpToMs,
+        playingStatus = episode.playingStatus,
+        nowEpochMs = nowEpochMs,
+        isNowPlaying = isNowPlaying,
+        isQueued = isQueued,
+        zoneId = zoneId,
+    )
+
+    fun formatPodcastDetailEpisodeMeta(
+        episode: PodcastDetailEpisode,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        isNowPlaying: Boolean = false,
+        isQueued: Boolean = false,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String = formatEpisodeMetaLine(
+        publishedEpochMs = episode.publishedEpochMs,
+        durationSec = episode.durationSec,
+        playedUpToMs = episode.playedUpToMs,
+        playingStatus = episode.playingStatus,
+        nowEpochMs = nowEpochMs,
+        isNowPlaying = isNowPlaying,
+        isQueued = isQueued,
+        zoneId = zoneId,
+    )
+
+    fun formatEpisodeMetaLine(
+        publishedEpochMs: Long,
+        durationSec: Long,
+        playedUpToMs: Long,
+        playingStatus: Int,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        isNowPlaying: Boolean = false,
+        isQueued: Boolean = false,
+        showRemainingWhenNowPlaying: Boolean = false,
+        zoneId: ZoneId = ZoneId.systemDefault(),
     ): String {
-        val dateText = formatFeedPublishedDate(episode.publishedEpochMs, nowEpochMs, zoneId)
+        val dateText = formatFeedPublishedDate(publishedEpochMs, nowEpochMs, zoneId)
         val isPlayed = !isNowPlaying && !isQueued &&
-            episode.playingStatus == EpisodePlayingStatus.COMPLETED.code
+            playingStatus == EpisodePlayingStatus.COMPLETED.code
         val durationText = when {
-            episode.durationSec <= 0L -> null
-            isNowPlaying || isPlayed || episode.playedUpToMs <= 0L ->
-                formatShortDuration(episode.durationSec)
+            durationSec <= 0L -> null
+            isPlayed || playedUpToMs <= 0L -> formatShortDuration(durationSec)
+            isNowPlaying && !showRemainingWhenNowPlaying -> formatShortDuration(durationSec)
             else -> {
-                val remSec = (episode.durationSec - (episode.playedUpToMs / 1000L)).coerceAtLeast(0L)
+                val remSec = (durationSec - (playedUpToMs / 1000L)).coerceAtLeast(0L)
                 "${formatShortDuration(remSec)} left"
             }
         }

@@ -24,8 +24,10 @@ enum class OutboxActionType {
     UP_NEXT_PLAY_NEXT,
     UP_NEXT_PLAY_LAST,
     UP_NEXT_REMOVE,
+    UP_NEXT_REPLACE,
     EPISODE_PROGRESS,
     EPISODE_MARK_PLAYED,
+    EPISODE_MARK_UNPLAYED,
 }
 
 enum class ChapterSource(val priority: Int) {
@@ -102,6 +104,15 @@ internal fun parsePublishedEpochMs(raw: String?): Long {
 internal val FEED_REVERSE_CHRONO_COMPARATOR: Comparator<FeedEpisodeEntity> =
     compareByDescending<FeedEpisodeEntity> { it.publishedEpochMs }.thenBy { it.uuid }
 
+@Entity(tableName = "subscribed_podcasts")
+data class SubscribedPodcastEntity(
+    @PrimaryKey val uuid: String,
+    val title: String = "",
+    val author: String = "",
+    val thumbnailUrl: String? = null,
+    val syncedAtMs: Long = 0L,
+)
+
 @Entity(tableName = "episode_show_notes")
 data class EpisodeShowNotesEntity(
     @PrimaryKey val episodeUuid: String,
@@ -125,6 +136,7 @@ data class SyncOutboxEntity(
     val durationSec: Long = 0L,
     val playingStatus: Int = EpisodePlayingStatus.NOT_PLAYED.code,
     val clientModifiedMs: Long,
+    val payloadJson: String? = null,
 )
 
 @Entity(
@@ -163,3 +175,90 @@ class PodcastsTypeConverters {
     fun toChapterSource(value: String): ChapterSource =
         runCatching { ChapterSource.valueOf(value) }.getOrDefault(ChapterSource.PODCAST_INDEX_JSON)
 }
+
+/**
+ * Source-agnostic episode descriptor used by [SyncCoordinator] and [com.epod.podcasts.playback.PlayerController]
+ * for queue placement, playback start/seek, and played/unplayed mutations from Up Next, Feed,
+ * Per-Podcast Detail, and Episode Detail screens.
+ */
+data class QueueCandidate(
+    val uuid: String,
+    val podcastUuid: String,
+    val podcastTitle: String = "",
+    val title: String = "",
+    val enclosureUrl: String = "",
+    val publishedIso: String = "",
+    val durationSec: Long = 0L,
+    val playedUpToMs: Long = 0L,
+    val playingStatus: Int = EpisodePlayingStatus.NOT_PLAYED.code,
+    val artworkUrl: String? = null,
+)
+
+data class PodcastDetailEpisode(
+    val uuid: String,
+    val podcastUuid: String,
+    val podcastTitle: String,
+    val title: String,
+    val enclosureUrl: String,
+    val publishedIso: String,
+    val publishedEpochMs: Long,
+    val durationSec: Long,
+    val playedUpToMs: Long,
+    val playingStatus: Int,
+    val isArchived: Boolean = false,
+    val isStarred: Boolean = false,
+    val artworkUrl: String? = null,
+) {
+    val remainingSec: Long
+        get() = (durationSec - (playedUpToMs / 1000L)).coerceAtLeast(0L)
+}
+
+data class PodcastDetailData(
+    val podcastUuid: String,
+    val title: String,
+    val author: String,
+    val description: String,
+    val artworkUrl: String?,
+    val sortOrder: com.epod.podcasts.api.PodcastEpisodesSortOrder,
+    val episodes: List<PodcastDetailEpisode>,
+    val isFromOfflineFallback: Boolean = false,
+)
+
+fun QueuedEpisodeEntity.toQueueCandidate(): QueueCandidate = QueueCandidate(
+    uuid = uuid,
+    podcastUuid = podcastUuid,
+    podcastTitle = podcastTitle,
+    title = title,
+    enclosureUrl = enclosureUrl,
+    publishedIso = publishedIso,
+    durationSec = durationSec,
+    playedUpToMs = playedUpToMs,
+    playingStatus = playingStatus,
+    artworkUrl = artworkUrl,
+)
+
+fun FeedEpisodeEntity.toQueueCandidate(): QueueCandidate = QueueCandidate(
+    uuid = uuid,
+    podcastUuid = podcastUuid,
+    podcastTitle = podcastTitle,
+    title = title,
+    enclosureUrl = enclosureUrl,
+    publishedIso = publishedIso,
+    durationSec = durationSec,
+    playedUpToMs = playedUpToMs,
+    playingStatus = playingStatus,
+    artworkUrl = artworkUrl,
+)
+
+fun PodcastDetailEpisode.toQueueCandidate(): QueueCandidate = QueueCandidate(
+    uuid = uuid,
+    podcastUuid = podcastUuid,
+    podcastTitle = podcastTitle,
+    title = title,
+    enclosureUrl = enclosureUrl,
+    publishedIso = publishedIso,
+    durationSec = durationSec,
+    playedUpToMs = playedUpToMs,
+    playingStatus = playingStatus,
+    artworkUrl = artworkUrl,
+)
