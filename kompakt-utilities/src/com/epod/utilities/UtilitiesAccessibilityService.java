@@ -31,7 +31,6 @@ import android.widget.Toast;
 public class UtilitiesAccessibilityService extends AccessibilityService {
     private static final String TAG = "UtilitiesA11y";
     private static final long LONG_PRESS_MS = 350L;
-    private static final long COPIED_FLASH_MS = 1500L;
 
     private static volatile UtilitiesAccessibilityService instance;
 
@@ -46,24 +45,10 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private BroadcastReceiver screenReceiver;
 
     private QuickToggleController.WirelessAdbEndpointMonitor sheetMonitor;
-    private QuickToggleController.WirelessAdbEndpointMonitor.State sheetState;
     private SegmentedToggle sheetTailscaleSeg;
     private TextView sheetTailscaleNaBadge;
     private SegmentedToggle sheetAdbSeg;
-    private TextView sheetEndpointText;
-    private LinearLayout sheetActionsRow;
-    private TextView sheetBeamBtn;
-    private TextView sheetCopyBtn;
-    private boolean sheetCopiedFlashActive = false;
-    private String sheetLastCopiedEndpoint = null;
-
-    private final Runnable sheetCopiedResetRunnable = () -> {
-        sheetCopiedFlashActive = false;
-        sheetLastCopiedEndpoint = null;
-        if (sheetCopyBtn != null) {
-            sheetCopyBtn.setText("Copy");
-        }
-    };
+    private UiKit.SplitEndpointBox sheetEndpointBox;
 
     private final Runnable backLongPressRunnable = () -> {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -483,49 +468,20 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         sheet.addView(adbRow, adbRowLp);
 
-        // IP:Port row (always visible, full-width, no truncation)
-        LinearLayout endpointBox = new LinearLayout(this);
-        endpointBox.setOrientation(LinearLayout.HORIZONTAL);
-        endpointBox.setGravity(Gravity.CENTER_VERTICAL);
-        endpointBox.setBackground(UiKit.makeBorderBox(this, 6));
-        endpointBox.setPadding(dp(10), dp(8), dp(10), dp(8));
-
-        sheetEndpointText = new TextView(this);
-        sheetEndpointText.setTextColor(Color.BLACK);
-        sheetEndpointText.setTypeface(Typeface.DEFAULT_BOLD);
-        sheetEndpointText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        sheetEndpointText.setFontFeatureSettings("tnum");
-        sheetEndpointText.setMaxLines(2);
-        endpointBox.addView(sheetEndpointText, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        // Split 2-zone IP:Port box (copy LHS + beam status/trigger RHS)
+        sheetEndpointBox = new UiKit.SplitEndpointBox(
+                this,
+                handler,
+                this::scheduleBacklightTimeout,
+                () -> {
+                    if (sheetMonitor != null) {
+                        sheetMonitor.triggerManualBeam();
+                    }
+                });
         LinearLayout.LayoutParams endpointBoxLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         endpointBoxLp.topMargin = dp(10);
-        sheet.addView(endpointBox, endpointBoxLp);
-
-        // Action buttons row: [ Beam ] + [ Copy ] (visible only when endpoint is copyable)
-        sheetActionsRow = new LinearLayout(this);
-        sheetActionsRow.setOrientation(LinearLayout.HORIZONTAL);
-        sheetActionsRow.setVisibility(View.GONE);
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actionsLp.topMargin = dp(8);
-
-        sheetBeamBtn = makeSheetActionButton("Beam");
-        sheetBeamBtn.setVisibility(View.GONE);
-        sheetBeamBtn.setOnClickListener(v -> onSheetBeamClicked());
-        LinearLayout.LayoutParams beamLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        beamLp.rightMargin = dp(8);
-        sheetActionsRow.addView(sheetBeamBtn, beamLp);
-
-        sheetCopyBtn = makeSheetActionButton("Copy");
-        sheetCopyBtn.setOnClickListener(v -> onSheetCopyClicked());
-        sheetActionsRow.addView(sheetCopyBtn, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        sheet.addView(sheetActionsRow, actionsLp);
+        sheet.addView(sheetEndpointBox.container, endpointBoxLp);
 
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -590,20 +546,6 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         tv.setMaxLines(1);
-        return tv;
-    }
-
-    private TextView makeSheetActionButton(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(Color.BLACK);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        tv.setGravity(Gravity.CENTER);
-        tv.setMaxLines(1);
-        tv.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP);
-        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
-        tv.setBackground(UiKit.makeBorderBox(this, 6));
         return tv;
     }
 
@@ -687,35 +629,10 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void onSheetBeamClicked() {
-        scheduleBacklightTimeout();
-        if (sheetMonitor != null) {
-            sheetMonitor.triggerManualBeam();
-        }
-    }
-
-    private void onSheetCopyClicked() {
-        scheduleBacklightTimeout();
-        if (sheetState == null || !WirelessAdbPolicy.isCopyableEndpoint(sheetState.displayIp, sheetState.port)) {
-            return;
-        }
-        String endpoint = sheetState.displayIp + ":" + sheetState.port;
-        if (QuickToggleController.copyToClipboard(this, "Wireless ADB", endpoint)) {
-            handler.removeCallbacks(sheetCopiedResetRunnable);
-            sheetCopiedFlashActive = true;
-            sheetLastCopiedEndpoint = endpoint;
-            if (sheetCopyBtn != null) {
-                sheetCopyBtn.setText("Copied");
-            }
-            handler.postDelayed(sheetCopiedResetRunnable, COPIED_FLASH_MS);
-        }
-    }
-
     private void applySheetState(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
         if (popupView == null || sheetTailscaleSeg == null || sheetAdbSeg == null) {
             return;
         }
-        sheetState = state;
         if (!state.tailscaleInstalled) {
             sheetTailscaleSeg.container.setVisibility(View.GONE);
             if (sheetTailscaleNaBadge != null) {
@@ -730,66 +647,9 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
         sheetAdbSeg.bind(state.adbEnabled);
 
-        if (sheetEndpointText == null || sheetActionsRow == null || sheetBeamBtn == null || sheetCopyBtn == null) {
-            return;
+        if (sheetEndpointBox != null) {
+            sheetEndpointBox.bind(state);
         }
-
-        if (!state.adbEnabled) {
-            sheetEndpointText.setText("IP:Port: Disabled");
-        } else {
-            String formatted = WirelessAdbPolicy.formatEndpoint(
-                    state.displayIp, state.port, state.wifiConnected);
-            sheetEndpointText.setText("IP:Port: " + formatted);
-        }
-
-        boolean copyable = state.adbEnabled
-                && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-        if (!copyable) {
-            sheetActionsRow.setVisibility(View.GONE);
-            sheetBeamBtn.setVisibility(View.GONE);
-            handler.removeCallbacks(sheetCopiedResetRunnable);
-            sheetCopiedFlashActive = false;
-            sheetLastCopiedEndpoint = null;
-            sheetCopyBtn.setText("Copy");
-            return;
-        }
-
-        String endpoint = state.displayIp + ":" + state.port;
-        sheetActionsRow.setVisibility(View.VISIBLE);
-
-        boolean beamable = state.beamConfigured
-                && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
-        if (beamable) {
-            sheetBeamBtn.setVisibility(View.VISIBLE);
-            sheetBeamBtn.setText(formatBeamButtonLabel(state, endpoint));
-        } else {
-            sheetBeamBtn.setVisibility(View.GONE);
-        }
-
-        if (sheetCopiedFlashActive && !endpoint.equals(sheetLastCopiedEndpoint)) {
-            handler.removeCallbacks(sheetCopiedResetRunnable);
-            sheetCopiedFlashActive = false;
-            sheetLastCopiedEndpoint = null;
-        }
-        sheetCopyBtn.setText(sheetCopiedFlashActive ? "Copied" : "Copy");
-    }
-
-    private static String formatBeamButtonLabel(
-            QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
-            return "Beaming\u2026";
-        }
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
-                && endpoint.equals(state.lastBeamedEndpoint)) {
-            if (state.beamMessage != null && !state.beamMessage.isEmpty() && state.beamMessage.length() <= 16) {
-                return state.beamMessage;
-            }
-            return "Beamed";
-        }
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
-            return "Retry Beam";
-        }
-        return "Beam";
     }
 
     private TextView makePresetButton(String label, int level, boolean selected) {
@@ -832,21 +692,17 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     }
 
     private void dismissPopup() {
-        handler.removeCallbacks(sheetCopiedResetRunnable);
-        sheetCopiedFlashActive = false;
-        sheetLastCopiedEndpoint = null;
+        if (sheetEndpointBox != null) {
+            sheetEndpointBox.clearCopiedFlash();
+            sheetEndpointBox = null;
+        }
         if (sheetMonitor != null) {
             sheetMonitor.stop();
             sheetMonitor = null;
         }
-        sheetState = null;
         sheetTailscaleSeg = null;
         sheetTailscaleNaBadge = null;
         sheetAdbSeg = null;
-        sheetEndpointText = null;
-        sheetActionsRow = null;
-        sheetBeamBtn = null;
-        sheetCopyBtn = null;
         if (windowManager != null && popupView != null) {
             try {
                 windowManager.removeView(popupView);

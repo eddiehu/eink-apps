@@ -13,7 +13,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -30,7 +29,6 @@ import android.widget.Toast;
  */
 public class QuickSettingsActivity extends Activity {
     private static final int MAX_PROGRESS = 100;
-    private static final long COPIED_FLASH_MS = 1500L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -40,13 +38,9 @@ public class QuickSettingsActivity extends Activity {
     private TextView quickSettingsBtn;
     private TextView tailscaleBtn;
     private TextView wirelessAdbBtn;
-    private TextView endpointView;
-    private LinearLayout endpointActionsRow;
-    private TextView beamBtn;
-    private TextView copyBtn;
+    private UiKit.SplitEndpointBox endpointBox;
 
     private TextView autoBeamBtn;
-    private TextView beamStatusView;
     private TextView configureBeamBtn;
     private AlertDialog beamConfigDialog;
 
@@ -57,17 +51,6 @@ public class QuickSettingsActivity extends Activity {
 
     private QuickToggleController.WirelessAdbEndpointMonitor monitor;
     private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
-    private boolean copiedFlashActive = false;
-    private String lastCopiedEndpoint = null;
-    private String sessionBeamStatusText = null;
-
-    private final Runnable copiedResetRunnable = () -> {
-        copiedFlashActive = false;
-        lastCopiedEndpoint = null;
-        if (copyBtn != null) {
-            copyBtn.setText("Copy");
-        }
-    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -87,11 +70,8 @@ public class QuickSettingsActivity extends Activity {
 
     @Override
     protected void onPause() {
-        mainHandler.removeCallbacks(copiedResetRunnable);
-        copiedFlashActive = false;
-        lastCopiedEndpoint = null;
-        if (copyBtn != null) {
-            copyBtn.setText("Copy");
+        if (endpointBox != null) {
+            endpointBox.clearCopiedFlash();
         }
         if (monitor != null) {
             monitor.stop();
@@ -101,6 +81,10 @@ public class QuickSettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (endpointBox != null) {
+            endpointBox.clearCopiedFlash();
+            endpointBox = null;
+        }
         if (beamConfigDialog != null) {
             beamConfigDialog.dismiss();
             beamConfigDialog = null;
@@ -164,39 +148,16 @@ public class QuickSettingsActivity extends Activity {
         wirelessAdbBtn.setOnClickListener(v -> onWirelessAdbClicked());
         root.addView(wirelessAdbBtn, UiKit.btnParams(this, 8));
 
-        LinearLayout endpointBox = new LinearLayout(this);
-        endpointBox.setOrientation(LinearLayout.HORIZONTAL);
-        endpointBox.setGravity(Gravity.CENTER_VERTICAL);
-        endpointBox.setBackground(UiKit.makeBorderBox(this, 6));
-        endpointBox.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
-
-        endpointView = new TextView(this);
-        endpointView.setTextColor(Color.BLACK);
-        endpointView.setTypeface(Typeface.DEFAULT_BOLD);
-        endpointView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        endpointView.setFontFeatureSettings("tnum");
-        endpointView.setMaxLines(2);
-        endpointBox.addView(endpointView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(endpointBox, UiKit.btnParams(this, 8));
-
-        endpointActionsRow = new LinearLayout(this);
-        endpointActionsRow.setOrientation(LinearLayout.HORIZONTAL);
-        endpointActionsRow.setVisibility(View.GONE);
-
-        beamBtn = makeActionButton("Beam");
-        beamBtn.setVisibility(View.GONE);
-        beamBtn.setOnClickListener(v -> onBeamClicked());
-        LinearLayout.LayoutParams beamLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        beamLp.rightMargin = UiKit.dp(this, 8);
-        endpointActionsRow.addView(beamBtn, beamLp);
-
-        copyBtn = makeActionButton("Copy");
-        copyBtn.setOnClickListener(v -> onCopyClicked());
-        endpointActionsRow.addView(copyBtn, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(endpointActionsRow, UiKit.btnParams(this, 8));
+        endpointBox = new UiKit.SplitEndpointBox(
+                this,
+                mainHandler,
+                null,
+                () -> {
+                    if (monitor != null) {
+                        monitor.triggerManualBeam();
+                    }
+                });
+        root.addView(endpointBox.container, UiKit.btnParams(this, 8));
 
         TextView wirelessDebugSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
         wirelessDebugSettingsBtn.setText("Wireless Debugging Settings \u2192");
@@ -213,10 +174,6 @@ public class QuickSettingsActivity extends Activity {
             refreshStaticControls();
         });
         root.addView(autoBeamBtn, UiKit.btnParams(this, 8));
-
-        beamStatusView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
-        beamStatusView.setPadding(UiKit.dp(this, 2), 0, UiKit.dp(this, 2), 0);
-        root.addView(beamStatusView, UiKit.btnParams(this, 8));
 
         configureBeamBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
         configureBeamBtn.setText("Configure Beam Target");
@@ -288,48 +245,8 @@ public class QuickSettingsActivity extends Activity {
         }
     }
 
-    private TextView makeActionButton(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(Color.BLACK);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-        tv.setGravity(Gravity.CENTER);
-        tv.setMaxLines(1);
-        tv.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP);
-        tv.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
-        tv.setBackground(UiKit.makeBorderBox(this, 6));
-        return tv;
-    }
-
-    private void onBeamClicked() {
-        if (monitor != null) {
-            monitor.triggerManualBeam();
-        }
-    }
-
-    private void onCopyClicked() {
-        if (latestState == null || !WirelessAdbPolicy.isCopyableEndpoint(latestState.displayIp, latestState.port)) {
-            return;
-        }
-        String endpoint = latestState.displayIp + ":" + latestState.port;
-        if (QuickToggleController.copyToClipboard(this, "Wireless ADB", endpoint)) {
-            mainHandler.removeCallbacks(copiedResetRunnable);
-            copiedFlashActive = true;
-            lastCopiedEndpoint = endpoint;
-            copyBtn.setText("Copied");
-            mainHandler.postDelayed(copiedResetRunnable, COPIED_FLASH_MS);
-        }
-    }
-
     private void onMonitorStateChanged(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
         latestState = state;
-        if (!state.beamConfigured) {
-            sessionBeamStatusText = null;
-        } else if (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
-                && !state.beamMessage.isEmpty()) {
-            sessionBeamStatusText = state.beamMessage;
-        }
         updateStatusAndToggles(state);
     }
 
@@ -381,91 +298,13 @@ public class QuickSettingsActivity extends Activity {
 
         UiKit.styleToggle(wirelessAdbBtn, state.adbEnabled, "Wireless ADB: ON", "Wireless ADB: OFF");
 
-        if (!state.adbEnabled) {
-            endpointView.setText("IP:Port: Disabled");
-        } else {
-            String formatted = WirelessAdbPolicy.formatEndpoint(
-                    state.displayIp, state.port, state.wifiConnected);
-            endpointView.setText("IP:Port: " + formatted);
+        if (endpointBox != null) {
+            endpointBox.bind(state);
         }
 
-        boolean copyable = state.adbEnabled
-                && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
-        if (copyable) {
-            String endpoint = state.displayIp + ":" + state.port;
-            endpointActionsRow.setVisibility(View.VISIBLE);
-
-            boolean beamable = state.beamConfigured
-                    && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
-            if (beamable) {
-                beamBtn.setVisibility(View.VISIBLE);
-                beamBtn.setText(formatBeamButtonLabel(state, endpoint));
-            } else {
-                beamBtn.setVisibility(View.GONE);
-            }
-
-            if (copiedFlashActive && !endpoint.equals(lastCopiedEndpoint)) {
-                mainHandler.removeCallbacks(copiedResetRunnable);
-                copiedFlashActive = false;
-                lastCopiedEndpoint = null;
-            }
-            copyBtn.setText(copiedFlashActive ? "Copied" : "Copy");
-        } else {
-            endpointActionsRow.setVisibility(View.GONE);
-            beamBtn.setVisibility(View.GONE);
-            mainHandler.removeCallbacks(copiedResetRunnable);
-            copiedFlashActive = false;
-            lastCopiedEndpoint = null;
-            copyBtn.setText("Copy");
-        }
-
-        refreshBeamSection(state);
-    }
-
-    private void refreshBeamSection(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
         UiKit.styleToggle(autoBeamBtn, state.autoBeamEnabled,
                 "Auto-Beam over Tailscale: ON",
                 "Auto-Beam over Tailscale: OFF");
-
-        StringBuilder status = new StringBuilder();
-        if (Prefs.isAdbBeamConfigured(this)) {
-            status.append("Target: ")
-                    .append(Prefs.getAdbBeamHost(this))
-                    .append(':')
-                    .append(Prefs.getAdbBeamPort(this))
-                    .append(" (Token: ")
-                    .append(AdbBeamPolicy.maskToken(Prefs.getAdbBeamToken(this)))
-                    .append(')');
-        } else {
-            status.append("Target: Not configured");
-        }
-
-        String lastText = (state.beamStatus != QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE
-                && !state.beamMessage.isEmpty())
-                ? state.beamMessage
-                : sessionBeamStatusText;
-        if (lastText != null && !lastText.isEmpty()) {
-            status.append("\nLast: ").append(lastText);
-        }
-        beamStatusView.setText(status.toString());
-    }
-
-    private static String formatBeamButtonLabel(
-            QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
-            return "Beaming\u2026";
-        }
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
-                && endpoint.equals(state.lastBeamedEndpoint)) {
-            if (state.beamMessage != null && !state.beamMessage.isEmpty() && state.beamMessage.length() <= 16) {
-                return state.beamMessage;
-            }
-            return "Beamed";
-        }
-        if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
-            return "Retry Beam";
-        }
-        return "Beam";
     }
 
     private void showBeamConfigDialog() {
@@ -525,7 +364,6 @@ public class QuickSettingsActivity extends Activity {
                 .setPositiveButton("Save", null)
                 .setNeutralButton("Clear", (d, which) -> {
                     Prefs.clearAdbBeamConfig(this);
-                    sessionBeamStatusText = null;
                     QuickToggleController.onBeamConfigChanged();
                     refreshStaticControls();
                 })

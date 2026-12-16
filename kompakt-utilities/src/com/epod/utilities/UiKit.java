@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Handler;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -190,6 +191,203 @@ final class UiKit {
             return true;
         } catch (RuntimeException ex) {
             return false;
+        }
+    }
+
+    /**
+     * Split 2-zone Wireless ADB endpoint box: copyable endpoint on the left,
+     * separated by a full-height 2dp vertical divider from a beam status/trigger zone on the right.
+     */
+    static final class SplitEndpointBox {
+        private static final long COPIED_FLASH_MS = 1500L;
+
+        final LinearLayout container;
+        private final Context context;
+        private final Handler handler;
+        private final TextView labelView;
+        private final TextView valueView;
+        private final View divider;
+        private final TextView beamView;
+        private final Runnable onInteraction;
+        private final Runnable onBeamClick;
+
+        private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
+        private boolean copiedFlashActive = false;
+        private String lastCopiedEndpoint = null;
+
+        private final Runnable copiedResetRunnable = new Runnable() {
+            @Override
+            public void run() {
+                copiedFlashActive = false;
+                lastCopiedEndpoint = null;
+                if (isCopyableState(latestState)) {
+                    labelView.setText("IP:Port");
+                }
+            }
+        };
+
+        SplitEndpointBox(
+                Context context,
+                Handler handler,
+                Runnable onInteraction,
+                Runnable onBeamClick) {
+            this.context = context;
+            this.handler = handler;
+            this.onInteraction = onInteraction;
+            this.onBeamClick = onBeamClick;
+
+            container = new LinearLayout(context);
+            container.setOrientation(LinearLayout.HORIZONTAL);
+            container.setBackground(makeBorderBox(context, 6));
+            container.setPadding(0, 0, 0, 0);
+
+            LinearLayout copyZone = new LinearLayout(context);
+            copyZone.setOrientation(LinearLayout.VERTICAL);
+            copyZone.setGravity(Gravity.CENTER_VERTICAL);
+            copyZone.setPadding(dp(context, 10), dp(context, 8), dp(context, 8), dp(context, 8));
+
+            labelView = new TextView(context);
+            labelView.setText("IP:Port");
+            labelView.setTextColor(Color.BLACK);
+            labelView.setTypeface(Typeface.DEFAULT_BOLD);
+            labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+            labelView.setVisibility(View.GONE);
+            copyZone.addView(labelView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            valueView = new TextView(context);
+            valueView.setTextColor(Color.BLACK);
+            valueView.setTypeface(Typeface.DEFAULT_BOLD);
+            valueView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            valueView.setFontFeatureSettings("tnum");
+            valueView.setMaxLines(2);
+            copyZone.addView(valueView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            copyZone.setOnClickListener(v -> onCopyClicked());
+            container.addView(copyZone, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+            divider = new View(context);
+            divider.setBackgroundColor(Color.BLACK);
+            divider.setVisibility(View.GONE);
+            container.addView(divider, new LinearLayout.LayoutParams(
+                    dp(context, 2), ViewGroup.LayoutParams.MATCH_PARENT));
+
+            beamView = new TextView(context);
+            beamView.setText("Beam");
+            beamView.setTextColor(Color.BLACK);
+            beamView.setBackgroundColor(Color.TRANSPARENT);
+            beamView.setTypeface(Typeface.DEFAULT_BOLD);
+            beamView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            beamView.setGravity(Gravity.CENTER);
+            beamView.setMaxLines(1);
+            beamView.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_DIP);
+            beamView.setMinWidth(dp(context, 76));
+            beamView.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8));
+            beamView.setVisibility(View.GONE);
+            beamView.setOnClickListener(v -> onBeamClicked());
+            container.addView(beamView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        void bind(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+            this.latestState = state;
+            boolean copyable = isCopyableState(state);
+            if (!copyable) {
+                clearCopiedFlash();
+                labelView.setVisibility(View.GONE);
+                if (state == null || !state.adbEnabled) {
+                    valueView.setText("IP:Port: Disabled");
+                } else {
+                    String formatted = WirelessAdbPolicy.formatEndpoint(
+                            state.displayIp, state.port, state.wifiConnected);
+                    valueView.setText("IP:Port: " + formatted);
+                }
+                divider.setVisibility(View.GONE);
+                beamView.setVisibility(View.GONE);
+                return;
+            }
+
+            String endpoint = state.displayIp + ":" + state.port;
+            if (copiedFlashActive && !endpoint.equals(lastCopiedEndpoint)) {
+                clearCopiedFlash();
+            }
+            labelView.setVisibility(View.VISIBLE);
+            labelView.setText(copiedFlashActive ? "IP:Port \u00b7 Copied" : "IP:Port");
+            valueView.setText(endpoint);
+
+            boolean showBeam = state.adbEnabled
+                    && state.beamConfigured
+                    && AdbBeamPolicy.isBeamableEndpoint(state.displayIp, state.port, state.tailscaleActive);
+            if (showBeam) {
+                divider.setVisibility(View.VISIBLE);
+                beamView.setVisibility(View.VISIBLE);
+                beamView.setText(formatBeamStatusLabel(state, endpoint));
+            } else {
+                divider.setVisibility(View.GONE);
+                beamView.setVisibility(View.GONE);
+            }
+        }
+
+        void clearCopiedFlash() {
+            handler.removeCallbacks(copiedResetRunnable);
+            copiedFlashActive = false;
+            lastCopiedEndpoint = null;
+            if (isCopyableState(latestState)) {
+                labelView.setText("IP:Port");
+            }
+        }
+
+        private void onCopyClicked() {
+            if (onInteraction != null) {
+                onInteraction.run();
+            }
+            if (!isCopyableState(latestState)) {
+                return;
+            }
+            String endpoint = latestState.displayIp + ":" + latestState.port;
+            if (QuickToggleController.copyToClipboard(context, "Wireless ADB", endpoint)) {
+                handler.removeCallbacks(copiedResetRunnable);
+                copiedFlashActive = true;
+                lastCopiedEndpoint = endpoint;
+                labelView.setText("IP:Port \u00b7 Copied");
+                handler.postDelayed(copiedResetRunnable, COPIED_FLASH_MS);
+            }
+        }
+
+        private void onBeamClicked() {
+            if (onInteraction != null) {
+                onInteraction.run();
+            }
+            if (onBeamClick != null) {
+                onBeamClick.run();
+            }
+        }
+
+        private static boolean isCopyableState(
+                QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+            return state != null
+                    && state.adbEnabled
+                    && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
+        }
+
+        private static String formatBeamStatusLabel(
+                QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                return "Beaming";
+            }
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+                    && endpoint.equals(state.lastBeamedEndpoint)) {
+                if ("Beamed (ADB off)".equals(state.beamMessage)) {
+                    return "ADB off";
+                }
+                return "Beamed";
+            }
+            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+                return "Retry";
+            }
+            return "Beam";
         }
     }
 }
