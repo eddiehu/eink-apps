@@ -171,7 +171,8 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                 Prefs.wasTimedOutByUs(this),
                 Prefs.isQuickSettingsEnabled(this),
                 popupView != null,
-                keyCode == KeyEvent.KEYCODE_BACK);
+                keyCode == KeyEvent.KEYCODE_BACK,
+                keyCode == KeyEvent.KEYCODE_HOME);
         if (res.wakeBacklightAndScheduleTimeout) {
             wakeBacklightFromTimeout();
             scheduleBacklightTimeout();
@@ -324,6 +325,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void registerScreenReceiver() {
         if (screenReceiver != null) return;
         screenReceiver = new BroadcastReceiver() {
@@ -339,12 +341,18 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     wakeBacklightFromTimeout();
                     scheduleBacklightTimeout();
+                } else if (Intent.ACTION_CLOSE_SYSTEM_DIALOGS.equals(action)) {
+                    String reason = intent.getStringExtra("reason");
+                    if (AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason(reason)) {
+                        dismissPopup();
+                    }
                 }
             }
         };
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_SCREEN_ON);
+        f.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
         registerReceiver(screenReceiver, f);
     }
 

@@ -9,6 +9,7 @@ public final class ServicePolicyTest {
     public static void main(String[] args) {
         testWifiSleepPolicyDecisions();
         testAccessibilityBackLongPressAndUpGuard();
+        testAccessibilityHomeKeyAndSystemDialogDismiss();
         testAccessibilityScreenOffInterruptAndQuickBrightnessDisabledReset();
         testAccessibilityWakeKeySwallowAndWakeShieldTeardown();
         System.out.println("ALL " + passed + " SERVICE POLICY TESTS PASSED");
@@ -95,6 +96,43 @@ public final class ServicePolicyTest {
         AccessibilityBackKeyPolicy.KeyResult nextUp = policy.handleKey(
                 keyBack, false, true, 0, false, true, true, true);
         assertTrue(nextUp.handled && nextUp.dismissPopup, "next Back up dismisses popup");
+    }
+
+    private static void testAccessibilityHomeKeyAndSystemDialogDismiss() {
+        AccessibilityBackKeyPolicy policy = new AccessibilityBackKeyPolicy();
+        final int keyHome = 3;
+
+        // Home press while popup is visible dismisses popup without consuming the Home key
+        AccessibilityBackKeyPolicy.KeyResult homeDown = policy.handleKey(
+                keyHome, true, false, 0, false, true, true, false, true);
+        assertTrue(!homeDown.handled && homeDown.dismissPopup && !homeDown.performGlobalBack,
+                "Home down dismisses visible popup without consuming key");
+
+        // Home press while popup is not visible passes through without dismissing
+        AccessibilityBackKeyPolicy.KeyResult homeClosed = policy.handleKey(
+                keyHome, true, false, 0, false, true, false, false, true);
+        assertTrue(!homeClosed.handled && !homeClosed.dismissPopup,
+                "Home press when popup closed does not request dismiss");
+
+        // Home press while timed out by Screen Sleep still wakes and swallows key
+        AccessibilityBackKeyPolicy.KeyResult homeWake = policy.handleKey(
+                keyHome, true, false, 0, true, true, false, false, true);
+        assertTrue(homeWake.handled && homeWake.wakeBacklightAndScheduleTimeout && !homeWake.dismissPopup,
+                "Home press during Screen Sleep wakes backlight");
+
+        // System dialog close broadcast reasons
+        assertTrue(AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason("homekey"),
+                "homekey dismisses popup");
+        assertTrue(AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason("recentapps"),
+                "recentapps dismisses popup");
+        assertTrue(AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason("gestureNav"),
+                "gestureNav dismisses popup");
+        assertTrue(!AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason("lock"),
+                "unrelated reason does not dismiss");
+        assertTrue(!AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason(null),
+                "null reason does not dismiss");
+        assertTrue(!AccessibilityBackKeyPolicy.shouldDismissOnSystemDialogReason(""),
+                "empty reason does not dismiss");
     }
 
     private static void testAccessibilityScreenOffInterruptAndQuickBrightnessDisabledReset() {

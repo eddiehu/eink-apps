@@ -92,6 +92,12 @@ final class AccessibilityBackKeyPolicy {
         return trigger != null;
     }
 
+    static boolean shouldDismissOnSystemDialogReason(String reason) {
+        return "homekey".equals(reason)
+                || "recentapps".equals(reason)
+                || "gestureNav".equals(reason);
+    }
+
     KeyResult handleKey(
             int keyCode,
             boolean isActionDown,
@@ -101,6 +107,28 @@ final class AccessibilityBackKeyPolicy {
             boolean quickBrightnessEnabled,
             boolean isPopupVisible,
             boolean isBackKey) {
+        return handleKey(
+                keyCode,
+                isActionDown,
+                isActionUp,
+                repeatCount,
+                timedOutByUs,
+                quickBrightnessEnabled,
+                isPopupVisible,
+                isBackKey,
+                false);
+    }
+
+    KeyResult handleKey(
+            int keyCode,
+            boolean isActionDown,
+            boolean isActionUp,
+            int repeatCount,
+            boolean timedOutByUs,
+            boolean quickBrightnessEnabled,
+            boolean isPopupVisible,
+            boolean isBackKey,
+            boolean isHomeKey) {
         if (swallowingWakeKeyCode != KEYCODE_UNKNOWN && keyCode == swallowingWakeKeyCode) {
             if (isActionUp) {
                 swallowingWakeKeyCode = KEYCODE_UNKNOWN;
@@ -116,7 +144,8 @@ final class AccessibilityBackKeyPolicy {
         }
 
         if (!isBackKey) {
-            return new KeyResult(false, false, true, false, false, false, false);
+            boolean dismiss = isHomeKey && isPopupVisible && (isActionDown || isActionUp);
+            return new KeyResult(false, false, true, false, false, dismiss, false);
         }
 
         if (!quickBrightnessEnabled) {
