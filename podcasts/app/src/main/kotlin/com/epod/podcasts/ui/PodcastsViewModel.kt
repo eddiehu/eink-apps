@@ -240,6 +240,7 @@ data class PodcastDetailUiState(
     val podcastUuid: String? = null,
     val detail: PodcastDetailData? = null,
     val isLoading: Boolean = false,
+    val isResolvingInitialDetail: Boolean = false,
     val errorMessage: String? = null,
     val newestFirst: Boolean = true,
 )
@@ -883,7 +884,8 @@ class PodcastsViewModel(
                 val currentState = _podcastDetailState.value
                 if (currentState.podcastUuid != trigger.activePodcastUuid ||
                     currentState.detail == null ||
-                    currentState.isLoading
+                    currentState.isLoading ||
+                    currentState.isResolvingInitialDetail
                 ) {
                     return@collectLatest
                 }
@@ -1386,6 +1388,7 @@ class PodcastsViewModel(
                 podcastUuid = podcastUuid,
                 detail = seededDetail,
                 isLoading = true,
+                isResolvingInitialDetail = false,
                 errorMessage = null,
                 newestFirst = initialNewestFirst,
             )
@@ -1409,10 +1412,12 @@ class PodcastsViewModel(
             return
         }
 
+        val shouldResolveSilently = seededDetail?.episodes.isNullOrEmpty()
         _podcastDetailState.value = PodcastDetailUiState(
             podcastUuid = podcastUuid,
             detail = seededDetail,
             isLoading = false,
+            isResolvingInitialDetail = shouldResolveSilently,
             errorMessage = null,
             newestFirst = initialNewestFirst,
         )
@@ -1433,6 +1438,7 @@ class PodcastsViewModel(
                     podcastUuid = podcastUuid,
                     detail = normalized,
                     isLoading = false,
+                    isResolvingInitialDetail = false,
                     errorMessage = null,
                     newestFirst = newestFirst,
                 )
@@ -1450,7 +1456,10 @@ class PodcastsViewModel(
                         }.getOrNull()
                     }
                     val updated = swrDeferred.await()
-                    if (updated != null && _podcastDetailState.value.podcastUuid == podcastUuid) {
+                    if (updated != null &&
+                        !updated.isFromOfflineFallback &&
+                        _podcastDetailState.value.podcastUuid == podcastUuid
+                    ) {
                         val currentNewestFirst = isPodcastNewestFirst(podcastUuid)
                         val updatedNormalized = normalizePodcastDetailForUi(
                             detail = updated,
@@ -1462,6 +1471,7 @@ class PodcastsViewModel(
                                 st.copy(
                                     detail = updatedNormalized,
                                     isLoading = false,
+                                    isResolvingInitialDetail = false,
                                     errorMessage = null,
                                     newestFirst = currentNewestFirst,
                                 )
@@ -1476,7 +1486,11 @@ class PodcastsViewModel(
             } else {
                 _podcastDetailState.update { st ->
                     if (st.podcastUuid == podcastUuid) {
-                        st.copy(isLoading = true, errorMessage = null)
+                        st.copy(
+                            isLoading = true,
+                            isResolvingInitialDetail = false,
+                            errorMessage = null,
+                        )
                     } else {
                         st
                     }
@@ -1506,6 +1520,7 @@ class PodcastsViewModel(
                     if (st.podcastUuid == podcastUuid) {
                         st.copy(
                             isLoading = false,
+                            isResolvingInitialDetail = false,
                             errorMessage = null,
                             newestFirst = newestFirst,
                         )
@@ -1531,6 +1546,7 @@ class PodcastsViewModel(
                     podcastUuid = podcastUuid,
                     detail = normalized,
                     isLoading = false,
+                    isResolvingInitialDetail = false,
                     errorMessage = errorMsg,
                     newestFirst = newestFirst,
                 )
@@ -1542,6 +1558,7 @@ class PodcastsViewModel(
                     val hasEpisodes = st.detail?.episodes?.isNotEmpty() == true
                     st.copy(
                         isLoading = false,
+                        isResolvingInitialDetail = false,
                         errorMessage = if (!hasEpisodes) {
                             "Unable to load podcast episodes.\nPull down to refresh."
                         } else {

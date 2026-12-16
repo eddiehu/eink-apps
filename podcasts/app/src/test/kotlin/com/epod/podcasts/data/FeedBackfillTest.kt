@@ -1479,4 +1479,261 @@ class FeedBackfillTest {
             assertEquals(metaCallsBeforeOffline, api.metadataCalls.size)
             assertEquals(userCallsBeforeOffline, api.userEpisodesCalls.size)
         }
+
+    @Test
+    fun `page 1 stale-show background SWR completes and patches revealed episodes even after page 2 loadMore runs concurrently`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 30_000_000L
+            val api = FakePocketCastsApi()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@test", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "user-1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            localStore.replaceSubscribedPodcasts(
+                listOf(
+                    SubscribedPodcastEntity(uuid = "pod-stale", title = "Stale Show"),
+                    SubscribedPodcastEntity(uuid = "pod-fresh", title = "Fresh Show"),
+                ),
+            )
+            localStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-stale",
+                    title = "Stale Show",
+                    catalogFetchedAtMs = nowMs - 1_000L,
+                    userStateFetchedAtMs = nowMs - SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS - 1_000L,
+                ),
+                episodes = listOf(
+                    PodcastEpisodeEntity(
+                        uuid = "ep-stale-p1",
+                        podcastUuid = "pod-stale",
+                        title = "Page 1 Stale Ep",
+                        publishedIso = "2026-03-10T12:00:00Z",
+                        publishedEpochMs = parsePublishedEpochMs("2026-03-10T12:00:00Z"),
+                        durationSec = 1800L,
+                        playedUpToMs = 0L,
+                        playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                    ),
+                ),
+            )
+            localStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-fresh",
+                    title = "Fresh Show",
+                    catalogFetchedAtMs = nowMs - 1_000L,
+                    userStateFetchedAtMs = nowMs - 60_000L,
+                ),
+                episodes = listOf(
+                    PodcastEpisodeEntity(
+                        uuid = "ep-fresh-p2",
+                        podcastUuid = "pod-fresh",
+                        title = "Page 2 Fresh Ep",
+                        publishedIso = "2026-03-09T12:00:00Z",
+                        publishedEpochMs = parsePublishedEpochMs("2026-03-09T12:00:00Z"),
+                        durationSec = 1200L,
+                        playedUpToMs = 0L,
+                        playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
+                    ),
+                ),
+            )
+
+            val staleSwrEntered = CompletableDeferred<Unit>()
+            val staleSwrRelease = CompletableDeferred<PodcastEpisodesResponse?>()
+            api.onFetchUserPodcastEpisodesResponse = { podUuid ->
+                if (podUuid == "pod-stale") {
+                    staleSwrEntered.complete(Unit)
+                    staleSwrRelease.await()
+                } else {
+                    error("Unexpected user state fetch for $podUuid")
+                }
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+                feedBackfillPageSize = 1,
+            )
+            drainTasks()
+
+            // Page 1 reveals ep-stale-p1 immediately and launches background SWR for pod-stale
+            coordinator.loadMoreFeedEpisodes()
+            staleSwrEntered.await()
+            assertEquals(listOf("ep-stale-p1"), coordinator.feedBackfillStateFlow.value.revealedEpisodes.map { it.uuid })
+            assertEquals(
+                EpisodePlayingStatus.NOT_PLAYED.code,
+                coordinator.feedBackfillStateFlow.value.revealedEpisodes.single().playingStatus,
+            )
+
+            // User scrolls to Page 2 BEFORE Page 1's background SWR resolves!
+            coordinator.loadMoreFeedEpisodes()
+            runCurrent()
+            assertEquals(
+                listOf("ep-stale-p1", "ep-fresh-p2"),
+                coordinator.feedBackfillStateFlow.value.revealedEpisodes.map { it.uuid },
+            )
+            assertFalse(coordinator.feedBackfillStateFlow.value.isLoading)
+
+            // Page 1's background SWR resolves now -> MUST still patch ep-stale-p1 in revealedEpisodes!
+            staleSwrRelease.complete(
+                PodcastEpisodesResponse(
+                    episodes = listOf(
+                        UserPodcastEpisodeDto(
+                            uuid = "ep-stale-p1",
+                            duration = 1800.0,
+                            playedUpTo = 1800.0,
+                            playingStatus = EpisodePlayingStatus.COMPLETED.code,
+                        ),
+                    ),
+                ),
+            )
+            drainTasks()
+
+            val afterSwr = coordinator.feedBackfillStateFlow.value
+            assertEquals(listOf("ep-stale-p1", "ep-fresh-p2"), afterSwr.revealedEpisodes.map { it.uuid })
+            val patchedP1 = afterSwr.revealedEpisodes.first { it.uuid == "ep-stale-p1" }
+            assertEquals(EpisodePlayingStatus.COMPLETED.code, patchedP1.playingStatus)
+            assertEquals(1_800_000L, patchedP1.playedUpToMs)
+        }
+
+    @Test
+    fun `missing-show CDN fetch failure surfaces retryable error instead of false exhaustion when podcast_catalogs has unsubscribed or exhausted shows`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val nowMs = 40_000_000L
+            val api = FakePocketCastsApi()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@test", "user-1"))
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "user-1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+
+            // Case 1: podcast_catalogs contains only an UNSUBSCRIBED show; subscribed show pod-sub is missing.
+            localStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-unsub",
+                    title = "Unsubscribed Show",
+                    catalogFetchedAtMs = nowMs - 1_000L,
+                    userStateFetchedAtMs = nowMs - 1_000L,
+                ),
+                episodes = listOf(
+                    PodcastEpisodeEntity(
+                        uuid = "ep-unsub-1",
+                        podcastUuid = "pod-unsub",
+                        title = "Unsub Ep",
+                        publishedIso = "2026-03-01T12:00:00Z",
+                        publishedEpochMs = parsePublishedEpochMs("2026-03-01T12:00:00Z"),
+                    ),
+                ),
+            )
+            localStore.replaceSubscribedPodcasts(
+                listOf(SubscribedPodcastEntity(uuid = "pod-sub", title = "Subscribed Show")),
+            )
+
+            var failCdn = true
+            api.onFetchPodcastMetadata = { podUuid, _ ->
+                if (failCdn) {
+                    throw IOException("CDN timeout")
+                } else {
+                    PodcastCacheInfoDto(
+                        uuid = podUuid,
+                        title = "Show $podUuid",
+                        episodes = listOf(
+                            PodcastCacheEpisodeDto(
+                                uuid = "ep-$podUuid-1",
+                                title = "Recovered $podUuid",
+                                url = "https://cdn/$podUuid.mp3",
+                                duration = 1200.0,
+                                published = "2026-02-15T12:00:00Z",
+                            ),
+                        ),
+                    )
+                }
+            }
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            drainTasks()
+
+            // Offline with only unsubscribed catalog -> retryable error (NOT false hasMore = false)
+            coordinator.loadMoreFeedEpisodes()
+            drainTasks()
+            val offlineUnsubState = coordinator.feedBackfillStateFlow.value
+            assertEquals(FeedBackfillHelper.ERROR_LOAD_FAILED, offlineUnsubState.errorMessage)
+            assertTrue(offlineUnsubState.hasMore)
+
+            // Online, missing subscribed show CDN fails -> retryable error
+            network.setState(isConnected = true)
+            coordinator.loadMoreFeedEpisodes(retry = true)
+            drainTasks()
+            val failedUnsubState = coordinator.feedBackfillStateFlow.value
+            assertEquals(FeedBackfillHelper.ERROR_LOAD_FAILED, failedUnsubState.errorMessage)
+            assertTrue(failedUnsubState.hasMore)
+
+            // Retry once CDN recovers -> loads pod-sub!
+            failCdn = false
+            coordinator.loadMoreFeedEpisodes(retry = true)
+            drainTasks()
+            val recoveredCase1 = coordinator.feedBackfillStateFlow.value
+            assertNull(recoveredCase1.errorMessage)
+            assertEquals(listOf("ep-pod-sub-1"), recoveredCase1.revealedEpisodes.map { it.uuid })
+
+            // Case 2: podcast_catalogs has 1 subscribed show (pod-exhausted) whose only episode is already in feed_episodes,
+            // plus a second missing subscribed show (pod-missing-2) whose CDN fetch fails transiently.
+            coordinator.resetFeedBackfill()
+            localStore.replaceFeed(
+                listOf(
+                    makeFeedEpisode(
+                        uuid = "ep-pod-sub-1",
+                        podcastUuid = "pod-sub",
+                        podcastTitle = "Subscribed Show",
+                        title = "Already In Feed",
+                        publishedIso = "2026-02-15T12:00:00Z",
+                    ),
+                ),
+            )
+            localStore.replaceSubscribedPodcasts(
+                listOf(
+                    SubscribedPodcastEntity(uuid = "pod-sub", title = "Subscribed Show"),
+                    SubscribedPodcastEntity(uuid = "pod-missing-2", title = "Missing Show 2"),
+                ),
+            )
+            failCdn = true
+            coordinator.loadMoreFeedEpisodes()
+            drainTasks()
+
+            val failedCase2 = coordinator.feedBackfillStateFlow.value
+            assertEquals(
+                "Failed missing show with 0 remaining cached episodes must surface error instead of latching hasMore=false",
+                FeedBackfillHelper.ERROR_LOAD_FAILED,
+                failedCase2.errorMessage,
+            )
+            assertTrue(failedCase2.hasMore)
+            assertTrue(failedCase2.revealedEpisodes.isEmpty())
+
+            // Retry after CDN recovers re-attempts pod-missing-2 and reveals its episode
+            failCdn = false
+            coordinator.loadMoreFeedEpisodes(retry = true)
+            drainTasks()
+            val recoveredCase2 = coordinator.feedBackfillStateFlow.value
+            assertNull(recoveredCase2.errorMessage)
+            assertEquals(listOf("ep-pod-missing-2-1"), recoveredCase2.revealedEpisodes.map { it.uuid })
+        }
 }

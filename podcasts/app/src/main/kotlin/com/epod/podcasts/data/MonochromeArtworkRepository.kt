@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
@@ -110,6 +112,7 @@ class MonochromeArtworkRepository(
     private val failureCooldownUntilMs = LinkedHashMap<String, Long>(64, 0.75f, true)
     private val thumbnailLoadSemaphore = Semaphore(MAX_CONCURRENT_THUMBNAIL_LOADS)
     private val revalidateSemaphore = Semaphore(MAX_CONCURRENT_ARTWORK_REVALIDATIONS)
+    private val metadataMutex = Mutex()
     private val inFlightRevalidations = ConcurrentHashMap.newKeySet<String>()
     private val _artworkVersionFlow = MutableStateFlow(0L)
     val artworkVersionFlow: StateFlow<Long> = _artworkVersionFlow.asStateFlow()
@@ -264,6 +267,26 @@ class MonochromeArtworkRepository(
         compressed.takeIf { it.isNotEmpty() && it.size <= maxBytes }
     }
 
+    private suspend fun updateMetadataIfCurrent(
+        podcastUuid: String,
+        expectedGeneration: Long,
+        transform: (existing: ArtworkCacheMetaEntity?) -> ArtworkCacheMetaEntity?,
+    ) {
+        val store = metadataStore ?: return
+        metadataMutex.withLock {
+            if (!isLoggedInProvider() || !cache.isGenerationCurrent(expectedGeneration)) {
+                return
+            }
+            MonochromeArtworkCache.runCatchingCancellable {
+                val existing = store.get(podcastUuid)
+                val next = transform(existing)
+                if (next != null && isLoggedInProvider() && cache.isGenerationCurrent(expectedGeneration)) {
+                    store.upsert(next)
+                }
+            }
+        }
+    }
+
     private suspend fun getPngBytesWithExactMatch(
         podcastUuid: String,
         fallbackUrl: String?,
@@ -271,7 +294,11 @@ class MonochromeArtworkRepository(
         isPreview: Boolean,
     ): Pair<ByteArray, Boolean>? {
         if (!isLoggedInProvider()) return null
-        return cache.getOrFetchBytesWithModeMatch(
+        var fetchedEtag: String? = null
+        var fetchedLastModified: String? = null
+        var fetchedExpectedGen: Long? = null
+        var didFetchFromNetwork = false
+        val result = cache.getOrFetchBytesWithModeMatch(
             cacheKey = podcastUuid,
             colorMode = colorMode,
             isPreview = isPreview,
@@ -323,18 +350,10 @@ class MonochromeArtworkRepository(
                             return@getOrFetchBytesWithModeMatch null
                         }
                         clearFailureCooldownFor(podcastUuid, mode, isPreview = isPreview)
-                        metadataStore?.let { store ->
-                            MonochromeArtworkCache.runCatchingCancellable {
-                                store.upsert(
-                                    ArtworkCacheMetaEntity(
-                                        podcastUuid = podcastUuid,
-                                        etag = modified.etag?.trim()?.takeIf { it.isNotEmpty() },
-                                        lastModified = modified.lastModified?.trim()?.takeIf { it.isNotEmpty() },
-                                        checkedAtMs = clockMs(),
-                                    ),
-                                )
-                            }
-                        }
+                        fetchedEtag = modified.etag?.trim()?.takeIf { it.isNotEmpty() }
+                        fetchedLastModified = modified.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+                        fetchedExpectedGen = expectedGen
+                        didFetchFromNetwork = true
                         return@getOrFetchBytesWithModeMatch transcodedPng
                     }
                     allNotFound = false
@@ -358,6 +377,38 @@ class MonochromeArtworkRepository(
             }
             null
         }
+        val gen = fetchedExpectedGen
+        if (result != null && result.second && didFetchFromNetwork && gen != null) {
+            updateMetadataIfCurrent(
+                podcastUuid = podcastUuid,
+                expectedGeneration = gen,
+            ) { existingMeta ->
+                when {
+                    existingMeta == null -> ArtworkCacheMetaEntity(
+                        podcastUuid = podcastUuid,
+                        etag = fetchedEtag,
+                        lastModified = fetchedLastModified,
+                        checkedAtMs = clockMs(),
+                    )
+                    !isPreview &&
+                        existingMeta.etag == null &&
+                        (fetchedEtag != null || (existingMeta.lastModified == null && fetchedLastModified != null)) -> {
+                        val preservedCheckedAtMs = if (existingMeta.checkedAtMs > 0L) {
+                            existingMeta.checkedAtMs
+                        } else {
+                            clockMs()
+                        }
+                        existingMeta.copy(
+                            etag = fetchedEtag ?: existingMeta.etag,
+                            lastModified = existingMeta.lastModified ?: fetchedLastModified,
+                            checkedAtMs = preservedCheckedAtMs,
+                        )
+                    }
+                    else -> null
+                }
+            }
+        }
+        return result
     }
 
     private suspend fun getBitmapForMode(
@@ -555,18 +606,18 @@ class MonochromeArtworkRepository(
 
                     when (result) {
                         is ConditionalFetchResult.NotModified -> {
-                            metadataStore?.let { store ->
-                                MonochromeArtworkCache.runCatchingCancellable {
-                                    store.upsert(
-                                        ArtworkCacheMetaEntity(
-                                            podcastUuid = cleanUuid,
-                                            etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: meta?.etag,
-                                            lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
-                                                ?: meta?.lastModified,
-                                            checkedAtMs = clockMs(),
-                                        ),
-                                    )
-                                }
+                            updateMetadataIfCurrent(
+                                podcastUuid = cleanUuid,
+                                expectedGeneration = expectedGen,
+                            ) { existing ->
+                                ArtworkCacheMetaEntity(
+                                    podcastUuid = cleanUuid,
+                                    etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.etag ?: meta?.etag,
+                                    lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: existing?.lastModified
+                                        ?: meta?.lastModified,
+                                    checkedAtMs = clockMs(),
+                                )
                             }
                             return@withPermit false
                         }
@@ -606,21 +657,41 @@ class MonochromeArtworkRepository(
                                 }
                             }
                             if (anyReplaced && isLoggedInProvider() && cache.isGenerationCurrent(expectedGen)) {
-                                metadataStore?.let { store ->
-                                    MonochromeArtworkCache.runCatchingCancellable {
-                                        store.upsert(
-                                            ArtworkCacheMetaEntity(
-                                                podcastUuid = cleanUuid,
-                                                etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: meta?.etag,
-                                                lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
-                                                    ?: meta?.lastModified,
-                                                checkedAtMs = clockMs(),
-                                            ),
-                                        )
-                                    }
+                                // Remove stale sibling-mode (!modeNow) full & thumbnail entries so mode switching never serves stuck v1 art.
+                                if (isLoggedInProvider() && cache.isGenerationCurrent(expectedGen)) {
+                                    cache.removeModeEntry(
+                                        cacheKey = cleanUuid,
+                                        colorMode = !modeNow,
+                                        isPreview = false,
+                                        onRemovedLocked = { removedKey ->
+                                            memoryPngCache.retainIf { it != removedKey }
+                                        },
+                                    )
                                 }
-                                _artworkVersionFlow.update { it + 1L }
-                                return@withPermit true
+                                if (isLoggedInProvider() && cache.isGenerationCurrent(expectedGen)) {
+                                    cache.removeModeEntry(
+                                        cacheKey = cleanUuid,
+                                        colorMode = !modeNow,
+                                        isPreview = true,
+                                    )
+                                }
+                                updateMetadataIfCurrent(
+                                    podcastUuid = cleanUuid,
+                                    expectedGeneration = expectedGen,
+                                ) { existing ->
+                                    ArtworkCacheMetaEntity(
+                                        podcastUuid = cleanUuid,
+                                        etag = result.etag?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.etag ?: meta?.etag,
+                                        lastModified = result.lastModified?.trim()?.takeIf { it.isNotEmpty() }
+                                            ?: existing?.lastModified
+                                            ?: meta?.lastModified,
+                                        checkedAtMs = clockMs(),
+                                    )
+                                }
+                                if (isLoggedInProvider() && cache.isGenerationCurrent(expectedGen)) {
+                                    _artworkVersionFlow.update { it + 1L }
+                                    return@withPermit true
+                                }
                             }
                             return@withPermit false
                         }
@@ -656,7 +727,9 @@ class MonochromeArtworkRepository(
             clearFailureCooldowns()
         }
         metadataStore?.let { store ->
-            MonochromeArtworkCache.runCatchingCancellable { store.clear() }
+            metadataMutex.withLock {
+                MonochromeArtworkCache.runCatchingCancellable { store.clear() }
+            }
         }
     }
 

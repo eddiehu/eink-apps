@@ -368,25 +368,27 @@ fun PodcastDetailScreen(
                                 EInkDivider(thickness = 1.dp)
                             }
                             if (episodes.isEmpty()) {
-                                item(key = "__podcast_detail_empty__") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = rowHorizPadDp, vertical = 32.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        val msg = when {
-                                            detailState.isLoading -> "Loading episodes…"
-                                            !detailState.errorMessage.isNullOrBlank() -> detailState.errorMessage
-                                            else -> "No episodes found."
+                                if (!detailState.isResolvingInitialDetail) {
+                                    item(key = "__podcast_detail_empty__") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = rowHorizPadDp, vertical = 32.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val msg = when {
+                                                detailState.isLoading -> "Loading episodes…"
+                                                !detailState.errorMessage.isNullOrBlank() -> detailState.errorMessage
+                                                else -> "No episodes found."
+                                            }
+                                            BasicText(
+                                                text = msg,
+                                                style = EInkTypography.body.copy(
+                                                    color = colors.inkSecondary,
+                                                    textAlign = TextAlign.Center,
+                                                ),
+                                            )
                                         }
-                                        BasicText(
-                                            text = msg,
-                                            style = EInkTypography.body.copy(
-                                                color = colors.inkSecondary,
-                                                textAlign = TextAlign.Center,
-                                            ),
-                                        )
                                     }
                                 }
                             } else {
@@ -444,6 +446,7 @@ fun PodcastDetailScreen(
                         detail = detail,
                         episodes = episodes,
                         isLoading = detailState.isLoading,
+                        isResolvingInitialDetail = detailState.isResolvingInitialDetail,
                         errorMessage = detailState.errorMessage,
                         nowPlayingUuid = nowPlaying?.uuid,
                         queuedByUuid = queuedByUuid,
@@ -535,6 +538,7 @@ private fun PagedPodcastDetailBody(
     detail: PodcastDetailData?,
     episodes: List<PodcastDetailEpisode>,
     isLoading: Boolean,
+    isResolvingInitialDetail: Boolean,
     errorMessage: String?,
     nowPlayingUuid: String?,
     queuedByUuid: Map<String, QueuedEpisodeEntity>,
@@ -659,11 +663,6 @@ private fun PagedPodcastDetailBody(
                 }
 
                 if (episodes.isEmpty()) {
-                    val emptyMsg = when {
-                        isLoading -> "Loading episodes…"
-                        !errorMessage.isNullOrBlank() -> errorMessage
-                        else -> "No episodes found."
-                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -671,13 +670,20 @@ private fun PagedPodcastDetailBody(
                             .padding(24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        BasicText(
-                            text = emptyMsg,
-                            style = EInkTypography.body.copy(
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                            ),
-                        )
+                        if (!isResolvingInitialDetail) {
+                            val emptyMsg = when {
+                                isLoading -> "Loading episodes…"
+                                !errorMessage.isNullOrBlank() -> errorMessage
+                                else -> "No episodes found."
+                            }
+                            BasicText(
+                                text = emptyMsg,
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
                     }
                 } else {
                     Column(

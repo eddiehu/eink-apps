@@ -837,6 +837,177 @@ class MonochromeArtworkRepositoryTest {
             assertTrue(metaMap.isEmpty())
         }
 
+    @Test
+    fun `revalidateArtworkIfStale HTTP 200 removes stale sibling mode disk files and avoids clobbering ETag or checkedAtMs on sibling fetches`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 20_000_000L
+            var colorMode = false
+            val metaMap = LinkedHashMap<String, ArtworkCacheMetaEntity>()
+            val metadataStore = object : ArtworkCacheMetadataStore {
+                override suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity? = metaMap[podcastUuid]
+                override suspend fun upsert(meta: ArtworkCacheMetaEntity) {
+                    metaMap[meta.podcastUuid] = meta
+                }
+                override suspend fun clear() {
+                    metaMap.clear()
+                }
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val bmpV1 = allocateTestBitmap()
+            val bmpV2 = allocateTestBitmap()
+            var currentResult: ConditionalFetchResult<ByteArray> = ConditionalFetchResult.Modified(
+                value = byteArrayOf(1, 1, 1),
+                etag = "\"full-v1\"",
+                lastModified = "Mon, 01 Dec 2026 00:00:00 GMT",
+            )
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytesConditional = { url, _, _ ->
+                    // Simulate thumbnails returning a different/shorter ETag than full-res
+                    if ("/200/" in url && currentResult is ConditionalFetchResult.Modified) {
+                        ConditionalFetchResult.Modified(
+                            value = (currentResult as ConditionalFetchResult.Modified).value,
+                            etag = "\"thumb-etag\"",
+                            lastModified = null,
+                        )
+                    } else {
+                        currentResult
+                    }
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                colorModeProvider = { colorMode },
+                clockMs = { nowMs },
+                imageTranscoder = { raw -> raw + byteArrayOf(10) },
+                colorImageTranscoder = { raw -> raw + byteArrayOf(11) },
+                thumbnailImageTranscoder = { raw -> raw + byteArrayOf(20) },
+                thumbnailColorImageTranscoder = { raw -> raw + byteArrayOf(21) },
+                bitmapDecoder = { bytes -> if (bytes.firstOrNull() == 2.toByte()) bmpV2 else bmpV1 },
+                thumbnailBitmapDecoder = { bytes -> if (bytes.firstOrNull() == 2.toByte()) bmpV2 else bmpV1 },
+                metadataStore = metadataStore,
+                networkMonitor = network,
+            )
+
+            // 1. Fetch mono full -> stores full ETag + checkedAtMs
+            assertSame(bmpV1, repo.getArtworkBitmap("pod-sib-swr"))
+            assertEquals("\"full-v1\"", metaMap["pod-sib-swr"]?.etag)
+            val initialCheckedAt = metaMap["pod-sib-swr"]?.checkedAtMs
+            assertEquals(nowMs, initialCheckedAt)
+
+            // 2. Advance clock and fetch mono thumb + color full + color thumb -> must NOT clobber full ETag or bump checkedAtMs!
+            nowMs += 60_000L
+            assertSame(bmpV1, repo.getThumbnailBitmap("pod-sib-swr"))
+            colorMode = true
+            assertSame(bmpV1, repo.getArtworkBitmap("pod-sib-swr"))
+            assertSame(bmpV1, repo.getThumbnailBitmap("pod-sib-swr"))
+            assertEquals("\"full-v1\"", metaMap["pod-sib-swr"]?.etag)
+            assertEquals(initialCheckedAt, metaMap["pod-sib-swr"]?.checkedAtMs)
+            assertTrue(repo.cachedFileFor("pod-sib-swr", colorMode = false, isPreview = false).exists())
+            assertTrue(repo.cachedFileFor("pod-sib-swr", colorMode = false, isPreview = true).exists())
+            assertTrue(repo.cachedFileFor("pod-sib-swr", colorMode = true, isPreview = false).exists())
+            assertTrue(repo.cachedFileFor("pod-sib-swr", colorMode = true, isPreview = true).exists())
+
+            // 3. Switch back to mono mode and revalidate with HTTP 200 Modified (v2)
+            colorMode = false
+            nowMs += 60_000L
+            currentResult = ConditionalFetchResult.Modified(
+                value = byteArrayOf(2, 2, 2),
+                etag = "\"full-v2\"",
+                lastModified = "Tue, 02 Dec 2026 00:00:00 GMT",
+            )
+            assertTrue(repo.revalidateArtworkIfStale("pod-sib-swr", force = true))
+
+            // Mono full + thumb updated to v2; color (!modeNow) full + thumb MUST be deleted from disk & RAM!
+            assertArrayEquals(byteArrayOf(2, 2, 2, 10), repo.cachedFileFor("pod-sib-swr", colorMode = false, isPreview = false).readBytes())
+            assertArrayEquals(byteArrayOf(2, 2, 2, 20), repo.cachedFileFor("pod-sib-swr", colorMode = false, isPreview = true).readBytes())
+            assertFalse(
+                "Stale sibling-mode (!modeNow) full disk file must be removed on 200 Modified",
+                repo.cachedFileFor("pod-sib-swr", colorMode = true, isPreview = false).exists(),
+            )
+            assertFalse(
+                "Stale sibling-mode (!modeNow) thumbnail disk file must be removed on 200 Modified",
+                repo.cachedFileFor("pod-sib-swr", colorMode = true, isPreview = true).exists(),
+            )
+            colorMode = true
+            assertNull("Stale sibling-mode RAM full bitmap must be evicted", repo.peekCachedBitmapOrNull("pod-sib-swr"))
+            assertNull("Stale sibling-mode RAM thumb bitmap must be evicted", repo.peekCachedThumbnailOrNull("pod-sib-swr"))
+            // Switching to color mode now fetches fresh v2 artwork instead of serving stuck v1!
+            assertSame(bmpV2, repo.getArtworkBitmap("pod-sib-swr"))
+            assertArrayEquals(byteArrayOf(2, 2, 2, 11), repo.cachedFileFor("pod-sib-swr", colorMode = true, isPreview = false).readBytes())
+        }
+
+    @Test
+    fun `concurrent clearCache prevents artwork_cache_meta resurrection`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val metaMap = LinkedHashMap<String, ArtworkCacheMetaEntity>()
+            val metadataStore = object : ArtworkCacheMetadataStore {
+                override suspend fun get(podcastUuid: String): ArtworkCacheMetaEntity? = metaMap[podcastUuid]
+                override suspend fun upsert(meta: ArtworkCacheMetaEntity) {
+                    metaMap[meta.podcastUuid] = meta
+                }
+                override suspend fun clear() {
+                    metaMap.clear()
+                }
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val fetchEntered = CompletableDeferred<Unit>()
+            val fetchRelease = CompletableDeferred<ConditionalFetchResult<ByteArray>>()
+            val api = FakePocketCastsApi().apply {
+                onFetchRawBytesConditional = { _, _, _ ->
+                    fetchEntered.complete(Unit)
+                    fetchRelease.await()
+                }
+            }
+            val repo = MonochromeArtworkRepository(
+                artworkDir = tempDir,
+                api = api,
+                ioDispatcher = dispatcher,
+                imageTranscoder = { it },
+                bitmapDecoder = { allocateTestBitmap() },
+                metadataStore = metadataStore,
+                networkMonitor = network,
+            )
+
+            // 1. In-flight getArtworkBitmap raced by clearCache() must NOT resurrect artwork_cache_meta
+            val inFlightFetch = async(dispatcher) {
+                repo.getArtworkBitmap("pod-meta-race")
+            }
+            fetchEntered.await()
+            repo.clearCache()
+            fetchRelease.complete(
+                ConditionalFetchResult.Modified(
+                    value = byteArrayOf(1, 2, 3),
+                    etag = "\"leaked-v1\"",
+                ),
+            )
+            assertNull(inFlightFetch.await())
+            assertTrue("artwork_cache_meta must remain empty after concurrent clearCache", metaMap.isEmpty())
+            assertFalse(repo.cachedFileFor("pod-meta-race").exists())
+
+            // 2. Seed cached artwork, then race revalidateArtworkIfStale (304) with clearCache() -> zero resurrection!
+            val seedFile = repo.cachedFileFor("pod-reval-race", colorMode = false, isPreview = false)
+            seedFile.parentFile?.mkdirs()
+            seedFile.writeBytes(byteArrayOf(5, 6, 7))
+            val revalEntered = CompletableDeferred<Unit>()
+            val revalRelease = CompletableDeferred<ConditionalFetchResult<ByteArray>>()
+            api.onFetchRawBytesConditional = { _, _, _ ->
+                revalEntered.complete(Unit)
+                revalRelease.await()
+            }
+            val inFlightReval = async(dispatcher) {
+                repo.revalidateArtworkIfStale("pod-reval-race", force = true)
+            }
+            revalEntered.await()
+            repo.clearCache()
+            revalRelease.complete(ConditionalFetchResult.NotModified(etag = "\"leaked-304\""))
+            assertFalse(inFlightReval.await())
+            assertTrue("artwork_cache_meta must not be resurrected by stale 304 after clearCache", metaMap.isEmpty())
+        }
+
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 }

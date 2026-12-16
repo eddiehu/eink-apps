@@ -29,7 +29,12 @@ internal class PodcastFeedSyncHelper(
     private val isWithinReplayGrace: (uuid: String, referenceMs: Long) -> Boolean,
     private val clearReplayGrace: (uuid: String) -> Unit,
     private val currentSessionEpoch: () -> Long = { 0L },
-    private val onCatalogsUpdatedFromFeed: (affectedPodcastUuids: Set<String>, feedEpisodes: List<FeedEpisodeEntity>) -> Unit = { _, _ -> },
+    private val onCatalogsUpdatedFromFeed: (
+        affectedPodcastUuids: Set<String>,
+        feedEpisodes: List<FeedEpisodeEntity>,
+        expectedEpoch: Long,
+        expectedSessionUuid: String,
+    ) -> Unit = { _, _, _, _ -> },
 ) {
     private var lastFeedSyncEpochMs: Long = 0L
 
@@ -207,7 +212,12 @@ internal class PodcastFeedSyncHelper(
                 localStore.replaceFeed(entities)
                 val affectedCatalogPodcasts = localStore.upsertFeedReleasesIntoCachedCatalogs(entities)
                 if (affectedCatalogPodcasts.isNotEmpty()) {
-                    onCatalogsUpdatedFromFeed(affectedCatalogPodcasts, entities)
+                    onCatalogsUpdatedFromFeed(
+                        affectedCatalogPodcasts,
+                        entities,
+                        expectedSessionEpoch,
+                        expectedSessionUuid,
+                    )
                 }
                 true
             }

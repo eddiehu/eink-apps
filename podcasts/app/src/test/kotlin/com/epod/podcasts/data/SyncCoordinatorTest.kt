@@ -4099,4 +4099,121 @@ class SyncCoordinatorTest {
             assertNull(localStore.getPodcastCatalog("pod-race-swr"))
             assertTrue(localStore.getAllPodcastCatalogs().isEmpty())
         }
+
+    @Test
+    fun `pruneOrphanedCaches and persistedLatestEpisodeEpochByPodcast respect session-epoch isolation across account switches`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val sharedLocalMutationMutex = kotlinx.coroutines.sync.Mutex()
+            val authStore = InMemoryAuthStore(AuthSession("tok-a", "ref-a", "a@epod.dev", "user-a"))
+            val baseStore = InMemoryPodcastLocalStore()
+            var pruneMetadataCalls = 0
+            var pruneCatalogCalls = 0
+            val trackingStore = object : PodcastLocalStore by baseStore {
+                override suspend fun pruneOrphanedMetadata(activeEpisodeUuids: Set<String>) {
+                    pruneMetadataCalls++
+                    baseStore.pruneOrphanedMetadata(activeEpisodeUuids)
+                }
+
+                override suspend fun pruneOrphanedPodcastCatalogs(activePodcastUuids: Set<String>) {
+                    pruneCatalogCalls++
+                    baseStore.pruneOrphanedPodcastCatalogs(activePodcastUuids)
+                }
+            }
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "user-a")
+            val baseDownloads = FakeEpisodeDownloadController()
+            val mutexAcquired = CompletableDeferred<Unit>()
+            val mutexRelease = CompletableDeferred<Unit>()
+            var holdMutexOnReconcile = true
+            val gatedDownloads = object : EpisodeDownloadController by baseDownloads {
+                override suspend fun reconcileWithQueue(queue: List<QueuedEpisodeEntity>) {
+                    baseDownloads.reconcileWithQueue(queue)
+                    if (holdMutexOnReconcile) {
+                        holdMutexOnReconcile = false
+                        // Park a waiter on sharedLocalMutationMutex BEFORE returning so removeFromUpNext
+                        // passes abortIfSessionInvalidated and blocks inside pruneOrphanedCaches's lock.
+                        backgroundScope.launch(dispatcher) {
+                            sharedLocalMutationMutex.lock()
+                            mutexAcquired.complete(Unit)
+                            try {
+                                mutexRelease.await()
+                            } finally {
+                                sharedLocalMutationMutex.unlock()
+                            }
+                        }
+                        mutexAcquired.await()
+                    }
+                }
+            }
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore)
+
+            baseStore.replaceQueue(listOf(makeQueuedEpisode("ep-a", 0, podcastUuid = "pod-a")))
+            baseStore.replaceSubscribedPodcasts(listOf(SubscribedPodcastEntity("pod-a", "User A Show")))
+            baseStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-a",
+                    title = "User A Show",
+                    latestEpisodeEpochMs = 1_700_000_000_000L,
+                    catalogFetchedAtMs = 1_000L,
+                ),
+                episodes = emptyList(),
+            )
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = trackingStore,
+                appPreferences = prefs,
+                downloadController = gatedDownloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                localMutationMutex = sharedLocalMutationMutex,
+            )
+            drainTasks()
+            assertEquals(1_700_000_000_000L, coordinator.latestCachedEpisodeEpochMsByPodcast()["pod-a"])
+
+            // Start User A removeFromUpNext -> suspends at pruneOrphanedCaches's localMutationMutex.withLock
+            val removeJob = launch(dispatcher) {
+                coordinator.removeFromUpNext("ep-a")
+            }
+            mutexAcquired.await()
+            runCurrent()
+
+            // Switch session to User B and seed User B's catalog while User A's pruneOrphanedCaches is waiting on mutex
+            authStore.saveSession(AuthSession("tok-b", "ref-b", "b@epod.dev", "user-b"))
+            prefs.setSessionOwnerUserUuid("user-b")
+            baseStore.replacePodcastCatalog(
+                catalog = PodcastCatalogEntity(
+                    podcastUuid = "pod-user-b",
+                    title = "User B Show",
+                    latestEpisodeEpochMs = 1_800_000_000_000L,
+                    catalogFetchedAtMs = 2_000L,
+                ),
+                episodes = emptyList(),
+            )
+            pruneMetadataCalls = 0
+            pruneCatalogCalls = 0
+
+            // Release mutex: User A's stale pruneOrphanedCaches MUST abort on session-epoch/user check
+            // and MUST NOT wipe User B's catalog!
+            mutexRelease.complete(Unit)
+            removeJob.join()
+
+            assertEquals("Stale session pruneOrphanedCaches must not call pruneOrphanedMetadata", 0, pruneMetadataCalls)
+            assertEquals("Stale session pruneOrphanedCaches must not call pruneOrphanedPodcastCatalogs", 0, pruneCatalogCalls)
+            assertNotNull(
+                "User B's persisted catalog must survive stale User A pruneOrphanedCaches",
+                baseStore.getPodcastCatalog("pod-user-b"),
+            )
+
+            // Sign out clears persistedLatestEpisodeEpochByPodcast cleanly
+            coordinator.signOut()
+            drainTasks()
+            assertTrue(
+                "signOut must clear persistedLatestEpisodeEpochByPodcast completely",
+                coordinator.latestCachedEpisodeEpochMsByPodcast().isEmpty(),
+            )
+        }
 }

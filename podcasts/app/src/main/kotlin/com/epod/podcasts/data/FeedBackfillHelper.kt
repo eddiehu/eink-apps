@@ -8,6 +8,7 @@ import com.epod.podcasts.api.PocketCastsApi
 import com.epod.podcasts.api.PodcastCacheInfoDto
 import com.epod.podcasts.api.PodcastEpisodesResponse
 import com.epod.podcasts.api.UserPodcastEpisodeDto
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -155,6 +156,7 @@ internal class FeedBackfillHelper(
 
     private val stateLock = Any()
     private var generation: Long = 0L
+    private var resetGeneration: Long = 0L
     private var patchVersion: Long = 0L
     private var activeJob: Job? = null
     private val backgroundSwrJobs = ArrayList<Job>()
@@ -201,6 +203,7 @@ internal class FeedBackfillHelper(
             }
 
             val launchGen = ++generation
+            val launchResetGen = resetGeneration
             _stateFlow.value = current.copy(
                 isLoading = true,
                 errorMessage = null,
@@ -208,6 +211,7 @@ internal class FeedBackfillHelper(
             val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 runLoadMorePage(
                     expectedGeneration = launchGen,
+                    expectedResetGeneration = launchResetGen,
                     expectedSessionEpoch = expectedSessionEpoch,
                     expectedSessionUuid = expectedSessionUuid,
                 )
@@ -221,6 +225,7 @@ internal class FeedBackfillHelper(
     fun reset() {
         val jobsToCancel: List<Job> = synchronized(stateLock) {
             generation++
+            resetGeneration++
             val jobs = ArrayList<Job>(backgroundSwrJobs.size + 1)
             activeJob?.let(jobs::add)
             activeJob = null
@@ -295,6 +300,9 @@ internal class FeedBackfillHelper(
     private fun isGenerationCurrent(expectedGeneration: Long): Boolean =
         synchronized(stateLock) { generation == expectedGeneration }
 
+    private fun isResetGenerationCurrent(expectedResetGeneration: Long): Boolean =
+        synchronized(stateLock) { resetGeneration == expectedResetGeneration }
+
     private fun isStillValid(
         expectedGeneration: Long,
         expectedSessionEpoch: Long,
@@ -302,8 +310,16 @@ internal class FeedBackfillHelper(
     ): Boolean = isGenerationCurrent(expectedGeneration) &&
         isSessionValid(expectedSessionEpoch, expectedSessionUuid)
 
+    private fun isSwrStillValid(
+        expectedResetGeneration: Long,
+        expectedSessionEpoch: Long,
+        expectedSessionUuid: String,
+    ): Boolean = isResetGenerationCurrent(expectedResetGeneration) &&
+        isSessionValid(expectedSessionEpoch, expectedSessionUuid)
+
     private suspend fun runLoadMorePage(
         expectedGeneration: Long,
+        expectedResetGeneration: Long,
         expectedSessionEpoch: Long,
         expectedSessionUuid: String,
     ) {
@@ -370,17 +386,19 @@ internal class FeedBackfillHelper(
                 val clean = pod.uuid.trim()
                 clean !in existingCatalogsByUuid && clean !in previouslyAttempted
             }
+            val hasSubscribedCatalogs = existingCatalogsByUuid.keys.any { it in subscribedByUuid }
 
-            // Offline with zero persisted catalogs -> fail fast so user gets retryable error.
-            if (!networkMonitor.isOnline && existingCatalogsByUuid.isEmpty()) {
+            // Offline with zero persisted subscribed catalogs -> fail fast so user gets retryable error.
+            if (!networkMonitor.isOnline && !hasSubscribedCatalogs) {
                 commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
                 return
             }
 
             // Step 3: If online and there are uncached subscribed shows, fetch ONLY those missing shows from CDN.
+            val failedCount = AtomicInteger(0)
             if (networkMonitor.isOnline && missingShows.isNotEmpty()) {
                 val succeededCount = AtomicInteger(0)
-                val failedCount = AtomicInteger(0)
+                val succeededShowUuids = Collections.synchronizedSet(HashSet<String>())
                 val semaphore = Semaphore(concurrency.coerceAtLeast(1))
                 coroutineScope {
                     for (pod in missingShows) {
@@ -429,6 +447,7 @@ internal class FeedBackfillHelper(
                                 )
                                 if (persisted) {
                                     succeededCount.incrementAndGet()
+                                    succeededShowUuids.add(podUuid)
                                 }
                             }
                         }
@@ -437,14 +456,14 @@ internal class FeedBackfillHelper(
                 if (!isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)) {
                     return
                 }
-                if (existingCatalogsByUuid.isEmpty() && succeededCount.get() == 0 && failedCount.get() > 0) {
+                if (!hasSubscribedCatalogs && succeededCount.get() == 0 && failedCount.get() > 0) {
                     commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
                     return
                 }
-                synchronized(stateLock) {
-                    if (generation == expectedGeneration) {
-                        for (pod in missingShows) {
-                            attemptedMissingShowUuids.add(pod.uuid.trim())
+                if (succeededShowUuids.isNotEmpty()) {
+                    synchronized(stateLock) {
+                        if (generation == expectedGeneration) {
+                            attemptedMissingShowUuids.addAll(succeededShowUuids)
                         }
                     }
                 }
@@ -547,6 +566,11 @@ internal class FeedBackfillHelper(
                 return
             }
 
+            if (collected.isEmpty() && !foundMoreAfterPage && (failedCount.get() > 0 || (!networkMonitor.isOnline && missingShows.isNotEmpty()))) {
+                commitErrorIfCurrent(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                return
+            }
+
             // Step 5: Render-priority lazy play-state hydration for ONLY unique shows in this slice.
             val uniqueSliceShows = collected.mapNotNullTo(LinkedHashSet()) {
                 it.podcastUuid.trim().takeIf(String::isNotEmpty)
@@ -607,7 +631,7 @@ internal class FeedBackfillHelper(
             if (committed && staleShows.isNotEmpty() && networkMonitor.isOnline) {
                 launchStaleShowsBackgroundSwr(
                     staleShows = staleShows,
-                    expectedGeneration = expectedGeneration,
+                    expectedResetGeneration = expectedResetGeneration,
                     expectedSessionEpoch = expectedSessionEpoch,
                     expectedSessionUuid = expectedSessionUuid,
                 )
@@ -688,11 +712,12 @@ internal class FeedBackfillHelper(
 
     private fun launchStaleShowsBackgroundSwr(
         staleShows: List<String>,
-        expectedGeneration: Long,
+        expectedResetGeneration: Long,
         expectedSessionEpoch: Long,
         expectedSessionUuid: String,
     ) {
-        val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+        lateinit var job: Job
+        job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             try {
                 val semaphore = Semaphore(userStateHydrationConcurrency.coerceAtLeast(1))
                 coroutineScope {
@@ -701,7 +726,7 @@ internal class FeedBackfillHelper(
                             semaphore.withPermit {
                                 if (!authStore.isLoggedIn ||
                                     !networkMonitor.isOnline ||
-                                    !isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                                    !isSwrStillValid(expectedResetGeneration, expectedSessionEpoch, expectedSessionUuid)
                                 ) {
                                     return@withPermit
                                 }
@@ -715,7 +740,7 @@ internal class FeedBackfillHelper(
                                 }
                                 if (resp == null ||
                                     !authStore.isLoggedIn ||
-                                    !isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                                    !isSwrStillValid(expectedResetGeneration, expectedSessionEpoch, expectedSessionUuid)
                                 ) {
                                     return@withPermit
                                 }
@@ -727,7 +752,7 @@ internal class FeedBackfillHelper(
                                     expectedSessionUuid,
                                 )
                                 if (!changed ||
-                                    !isStillValid(expectedGeneration, expectedSessionEpoch, expectedSessionUuid)
+                                    !isSwrStillValid(expectedResetGeneration, expectedSessionEpoch, expectedSessionUuid)
                                 ) {
                                     return@withPermit
                                 }
@@ -737,7 +762,7 @@ internal class FeedBackfillHelper(
                                     if (clean.isNotEmpty()) byUuid[clean] = ep
                                 }
                                 val matchingRevealed = synchronized(stateLock) {
-                                    if (generation != expectedGeneration ||
+                                    if (resetGeneration != expectedResetGeneration ||
                                         !isSessionValid(expectedSessionEpoch, expectedSessionUuid)
                                     ) {
                                         return@withPermit
@@ -751,7 +776,7 @@ internal class FeedBackfillHelper(
                                 val overlaidCandidates = applyLiveLocalPlaybackState(updatedCandidates)
                                 val overlaidByUuid = overlaidCandidates.associateBy { it.uuid }
                                 synchronized(stateLock) {
-                                    if (generation != expectedGeneration ||
+                                    if (resetGeneration != expectedResetGeneration ||
                                         !isSessionValid(expectedSessionEpoch, expectedSessionUuid)
                                     ) {
                                         return@synchronized
@@ -789,7 +814,7 @@ internal class FeedBackfillHelper(
                 // Silent background SWR never disrupts revealed episodes.
             } finally {
                 synchronized(stateLock) {
-                    backgroundSwrJobs.removeAll { !it.isActive }
+                    backgroundSwrJobs.removeAll { it === job || !it.isActive }
                     if (activeJob?.isActive != true && backgroundSwrJobs.isEmpty()) {
                         localPatchByUuid.clear()
                     }
@@ -797,7 +822,7 @@ internal class FeedBackfillHelper(
             }
         }
         val shouldStart = synchronized(stateLock) {
-            if (generation == expectedGeneration &&
+            if (resetGeneration == expectedResetGeneration &&
                 isSessionValid(expectedSessionEpoch, expectedSessionUuid)
             ) {
                 backgroundSwrJobs.add(job)
@@ -926,7 +951,9 @@ internal class FeedBackfillHelper(
                     }
                 }
             }
-            localPatchByUuid.entries.removeAll { it.value.version <= commitPatchVersion }
+            if (backgroundSwrJobs.none { it.isActive }) {
+                localPatchByUuid.entries.removeAll { it.value.version <= commitPatchVersion }
+            }
 
             val combined = ArrayList<FeedEpisodeEntity>(revealedEpisodes.size + patchedPage.size)
             combined.addAll(revealedEpisodes)

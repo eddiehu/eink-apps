@@ -44,12 +44,14 @@ import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.PlaybackSyncBridge
 import com.epod.podcasts.data.PodcastCatalogEntity
 import com.epod.podcasts.data.PodcastEpisodeEntity
+import com.epod.podcasts.data.PodcastLocalStore
 import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueueCandidate
 import com.epod.podcasts.data.QueuedEpisodeEntity
 import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.data.SyncCoordinator
+import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
@@ -78,6 +80,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -3519,5 +3522,150 @@ class PodcastsViewModelTest {
             assertEquals(2, revalidatorCalls.size)
             assertEquals("pod-np-2", revalidatorCalls[1].first)
             assertFalse(revalidatorCalls[1].third)
+        }
+
+    @Test
+    fun `openPodcastDetail never emits false empty state while getCachedPodcastDetailInstant is pending for cached or uncached shows`() =
+        runTest(testDispatcher) {
+            val baseStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity("pod-cached", "Cached Show", "Host A"),
+                        SubscribedPodcastEntity("pod-uncached", "Uncached Show", "Host B"),
+                    ),
+                )
+                replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(
+                        podcastUuid = "pod-cached",
+                        title = "Cached Show",
+                        author = "Host A",
+                        catalogFetchedAtMs = 1_000_000L,
+                        userStateFetchedAtMs = 1_000_000L,
+                    ),
+                    episodes = listOf(
+                        PodcastEpisodeEntity(
+                            uuid = "ep-c1",
+                            podcastUuid = "pod-cached",
+                            title = "Cached Ep 1",
+                            publishedIso = "2026-12-01T10:00:00Z",
+                            publishedEpochMs = parsePublishedEpochMs("2026-12-01T10:00:00Z"),
+                            durationSec = 1200L,
+                        ),
+                    ),
+                )
+            }
+            var catalogReadGate: CompletableDeferred<Unit>? = null
+            val gatedStore = object : PodcastLocalStore by baseStore {
+                override suspend fun getPodcastCatalog(podcastUuid: String): PodcastCatalogEntity? {
+                    catalogReadGate?.await()
+                    return baseStore.getPodcastCatalog(podcastUuid)
+                }
+            }
+
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                podcastMetadataByUuid["pod-uncached"] = PodcastCacheInfoDto(
+                    uuid = "pod-uncached",
+                    title = "Uncached Show",
+                    author = "Host B",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-u1",
+                            title = "Uncached Ep 1",
+                            url = "https://cdn.example.com/u1.mp3",
+                            published = "2026-12-02T10:00:00Z",
+                            duration = 1500.0,
+                        ),
+                    ),
+                )
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = gatedStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+                clockMs = { 1_000_500L },
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = gatedStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+            )
+            advanceUntilIdle()
+
+            val observedDetailStates = mutableListOf<PodcastDetailUiState>()
+            val collectJob = launch(testDispatcher) {
+                vm.uiState.collect { st ->
+                    observedDetailStates += st.podcastDetailState
+                }
+            }
+            runCurrent()
+
+            // 1. Open CACHED show while getCachedPodcastDetailInstant is suspended
+            val cachedGate = CompletableDeferred<Unit>()
+            catalogReadGate = cachedGate
+            vm.openPodcastDetail("pod-cached")
+            runCurrent()
+
+            val pendingCachedState = vm.uiState.value.podcastDetailState
+            assertEquals("pod-cached", pendingCachedState.podcastUuid)
+            assertFalse("Cached show must not flash spinner while resolving SQLite", pendingCachedState.isLoading)
+            assertTrue("isResolvingInitialDetail must suppress false empty-state flash", pendingCachedState.isResolvingInitialDetail)
+
+            cachedGate.complete(Unit)
+            advanceUntilIdle()
+            val finalCachedState = vm.uiState.value.podcastDetailState
+            assertFalse(finalCachedState.isResolvingInitialDetail)
+            assertFalse(finalCachedState.isLoading)
+            assertEquals(listOf("ep-c1"), finalCachedState.detail?.episodes?.map { it.uuid })
+
+            // 2. Open UNCACHED show while getCachedPodcastDetailInstant is suspended
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            val uncachedGate = CompletableDeferred<Unit>()
+            catalogReadGate = uncachedGate
+            vm.openPodcastDetail("pod-uncached")
+            runCurrent()
+
+            val pendingUncachedState = vm.uiState.value.podcastDetailState
+            assertEquals("pod-uncached", pendingUncachedState.podcastUuid)
+            assertTrue(pendingUncachedState.isResolvingInitialDetail)
+            assertFalse(pendingUncachedState.isLoading)
+
+            uncachedGate.complete(Unit)
+            advanceUntilIdle()
+            val finalUncachedState = vm.uiState.value.podcastDetailState
+            assertFalse(finalUncachedState.isResolvingInitialDetail)
+            assertFalse(finalUncachedState.isLoading)
+            assertEquals(listOf("ep-u1"), finalUncachedState.detail?.episodes?.map { it.uuid })
+
+            // Assert ZERO emissions ever showed the false "No episodes found." state
+            val falseEmptyStates = observedDetailStates.filter { st ->
+                st.podcastUuid != null &&
+                    st.detail?.episodes.isNullOrEmpty() &&
+                    !st.isLoading &&
+                    !st.isResolvingInitialDetail &&
+                    st.errorMessage == null
+            }
+            assertTrue(
+                "Must never emit false empty state while resolving detail, saw: $falseEmptyStates",
+                falseEmptyStates.isEmpty(),
+            )
+            collectJob.cancel()
         }
 }
