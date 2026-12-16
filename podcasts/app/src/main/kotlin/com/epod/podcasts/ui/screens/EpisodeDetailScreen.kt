@@ -101,6 +101,7 @@ fun EpisodeDetailScreen(
     onTogglePlayPause: () -> Unit,
     cachedArtworkLookup: (String) -> Bitmap? = { null },
     artworkLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+    artworkVersion: Long = 0L,
     actionToastEvents: Flow<String> = emptyFlow(),
     nowEpochMsOverride: Long? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
@@ -239,6 +240,7 @@ fun EpisodeDetailScreen(
                                     compactHeader = false,
                                     cachedArtworkLookup = cachedArtworkLookup,
                                     artworkLoader = artworkLoader,
+                                    artworkVersion = artworkVersion,
                                     onOpenPodcast = onOpenPodcast,
                                 )
                                 EpisodeDetailActionStrip(
@@ -392,6 +394,7 @@ fun EpisodeDetailScreen(
                         onTotalPagesChanged = { totalPages = it },
                         cachedArtworkLookup = cachedArtworkLookup,
                         artworkLoader = artworkLoader,
+                        artworkVersion = artworkVersion,
                         onOpenPodcast = onOpenPodcast,
                         onPlay = onPlay,
                         onPause = onPause,
@@ -470,6 +473,7 @@ private fun EpisodeDetailPagedBody(
     onTotalPagesChanged: (Int) -> Unit,
     cachedArtworkLookup: (String) -> Bitmap?,
     artworkLoader: suspend (String, String?) -> Bitmap?,
+    artworkVersion: Long = 0L,
     onOpenPodcast: (podcastUuid: String) -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
@@ -849,6 +853,7 @@ private fun EpisodeDetailPagedBody(
                                     compactHeader = true,
                                     cachedArtworkLookup = cachedArtworkLookup,
                                     artworkLoader = artworkLoader,
+                                    artworkVersion = artworkVersion,
                                     onOpenPodcast = onOpenPodcast,
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -998,6 +1003,7 @@ private fun EpisodeDetailHeaderBlock(
     compactHeader: Boolean,
     cachedArtworkLookup: (String) -> Bitmap?,
     artworkLoader: suspend (String, String?) -> Bitmap?,
+    artworkVersion: Long = 0L,
     onOpenPodcast: (podcastUuid: String) -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -1033,6 +1039,7 @@ private fun EpisodeDetailHeaderBlock(
             thumbnailLoader = artworkLoader,
             cornerRadius = cornerRadius,
             preferLoaderUpgrade = true,
+            artworkVersion = artworkVersion,
             modifier = Modifier.size(coverSize),
             // Applied after PodcastCoverThumbnail's clip(shape) so Non-E-Ink TonalPressIndication
             // clips cleanly to rounded corners without double-clipping the outer border.

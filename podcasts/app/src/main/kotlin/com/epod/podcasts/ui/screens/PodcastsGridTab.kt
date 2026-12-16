@@ -135,6 +135,7 @@ internal fun PodcastsGridTab(
     cachedThumbnailLookup: (String) -> Bitmap?,
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     if (podcasts.isEmpty()) {
         val emptyText = if (isRefreshing) {
@@ -167,6 +168,7 @@ internal fun PodcastsGridTab(
                     onClick = { onPodcastClicked(podcast) },
                     cachedThumbnailLookup = cachedThumbnailLookup,
                     thumbnailLoader = thumbnailLoader,
+                    artworkVersion = artworkVersion,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -200,6 +202,7 @@ internal fun PodcastsGridTab(
                     onClick = { onPodcastClicked(podcast) },
                     cachedThumbnailLookup = cachedThumbnailLookup,
                     thumbnailLoader = thumbnailLoader,
+                    artworkVersion = artworkVersion,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -217,6 +220,7 @@ internal fun PodcastsGridTab(
             onPodcastClicked = onPodcastClicked,
             cachedThumbnailLookup = cachedThumbnailLookup,
             thumbnailLoader = thumbnailLoader,
+            artworkVersion = artworkVersion,
             modifier = modifier.fillMaxSize(),
         )
     } else {
@@ -232,6 +236,7 @@ internal fun PodcastsGridTab(
             onPodcastClicked = onPodcastClicked,
             cachedThumbnailLookup = cachedThumbnailLookup,
             thumbnailLoader = thumbnailLoader,
+            artworkVersion = artworkVersion,
             modifier = modifier.fillMaxSize(),
         )
     }
@@ -250,6 +255,7 @@ private fun PagedPodcastsGrid(
     cachedThumbnailLookup: (String) -> Bitmap?,
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
@@ -326,6 +332,7 @@ private fun PagedPodcastsGrid(
                                             onClick = { onPodcastClicked(item) },
                                             cachedThumbnailLookup = cachedThumbnailLookup,
                                             thumbnailLoader = thumbnailLoader,
+                                            artworkVersion = artworkVersion,
                                         )
                                     }
                                 } else {
@@ -351,6 +358,7 @@ private fun PagedPodcastsList(
     cachedThumbnailLookup: (String) -> Bitmap?,
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier) {
@@ -411,6 +419,7 @@ private fun PagedPodcastsList(
                             onClick = { onPodcastClicked(podcast) },
                             cachedThumbnailLookup = cachedThumbnailLookup,
                             thumbnailLoader = thumbnailLoader,
+                            artworkVersion = artworkVersion,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
@@ -438,6 +447,7 @@ private fun PodcastGridCell(
     cachedThumbnailLookup: (String) -> Bitmap?,
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     val colors = EInkTheme.colors
     val title = podcast.title.ifBlank { "Podcast" }
@@ -467,6 +477,7 @@ private fun PodcastGridCell(
             cachedThumbnailLookup = cachedThumbnailLookup,
             thumbnailLoader = thumbnailLoader,
             cornerRadius = if (EInkTheme.style.isTonal) 8.dp else 4.dp,
+            artworkVersion = artworkVersion,
             modifier = coverModifier,
         )
         if (showTitle) {
@@ -494,6 +505,7 @@ private fun PodcastListRow(
     cachedThumbnailLookup: (String) -> Bitmap?,
     thumbnailLoader: suspend (String, String?) -> Bitmap?,
     modifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     val colors = EInkTheme.colors
     val title = podcast.title.ifBlank { "Podcast" }
@@ -523,6 +535,7 @@ private fun PodcastListRow(
                 cachedThumbnailLookup = cachedThumbnailLookup,
                 thumbnailLoader = thumbnailLoader,
                 cornerRadius = 6.dp,
+                artworkVersion = artworkVersion,
                 modifier = Modifier.size(44.dp),
             )
             Column(
@@ -560,6 +573,7 @@ internal fun PodcastCoverThumbnail(
     cornerRadius: Dp = 6.dp,
     preferLoaderUpgrade: Boolean = false,
     afterClipModifier: Modifier = Modifier,
+    artworkVersion: Long = 0L,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -570,7 +584,7 @@ internal fun PodcastCoverThumbnail(
     var bitmap by remember(podcastUuid, nonEInkMode) {
         mutableStateOf(cachedThumbnailLookup(podcastUuid))
     }
-    LaunchedEffect(podcastUuid, fallbackUrl, nonEInkMode, preferLoaderUpgrade) {
+    LaunchedEffect(podcastUuid, fallbackUrl, nonEInkMode, preferLoaderUpgrade, artworkVersion) {
         val cached = cachedThumbnailLookup(podcastUuid)
         if (cached != null) {
             bitmap = cached

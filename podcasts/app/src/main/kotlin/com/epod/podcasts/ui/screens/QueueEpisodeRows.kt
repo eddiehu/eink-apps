@@ -258,6 +258,7 @@ internal fun FeedEpisodeRow(
     nonEInkMode: Boolean = false,
     cachedThumbnailLookup: (String) -> Bitmap? = { null },
     thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+    artworkVersion: Long = 0L,
 ) {
     val colors = EInkTheme.colors
     val podcastLabel = episode.podcastTitle.ifBlank { "Podcast" }
@@ -293,6 +294,7 @@ internal fun FeedEpisodeRow(
                     cachedThumbnailLookup = cachedThumbnailLookup,
                     thumbnailLoader = thumbnailLoader,
                     cornerRadius = 6.dp,
+                    artworkVersion = artworkVersion,
                     modifier = Modifier
                         .size(44.dp)
                         .testTag("feed_episode_artwork_${episode.uuid}"),

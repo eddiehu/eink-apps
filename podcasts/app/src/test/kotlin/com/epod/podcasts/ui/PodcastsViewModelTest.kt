@@ -22,6 +22,7 @@ import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_GAP_COUNT
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
 import com.epod.podcasts.ui.screens.PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
 import com.epod.podcasts.api.AuthSession
+import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.NewReleaseEpisodeDto
 import com.epod.podcasts.api.PodcastCacheEpisodeDto
@@ -41,6 +42,8 @@ import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.PlaybackSyncBridge
+import com.epod.podcasts.data.PodcastCatalogEntity
+import com.epod.podcasts.data.PodcastEpisodeEntity
 import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueueCandidate
 import com.epod.podcasts.data.QueuedEpisodeEntity
@@ -3139,5 +3142,382 @@ class PodcastsViewModelTest {
             assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-a"), vm.uiState.value.route)
             assertEquals("ep-1", vm.uiState.value.episodeDetailState?.episodeUuid)
             assertEquals("Episode One", vm.uiState.value.episodeDetailState?.episodeTitle)
+        }
+
+    @Test
+    fun `openPodcastDetail renders persisted SQLite catalog immediately without loading flash and applies silent SWR when stale`() =
+        runTest(testDispatcher) {
+            var nowMs = 10_000L
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-swr-vm", "Subscribed Title", "Host")),
+                )
+                replacePodcastCatalog(
+                    catalog = PodcastCatalogEntity(
+                        podcastUuid = "pod-swr-vm",
+                        title = "Cached Show",
+                        author = "Cached Host",
+                        description = "Persisted description",
+                        artworkUrl = "https://cdn.example.com/pod-swr-vm.jpg",
+                        latestEpisodeEpochMs = 2_000L,
+                        catalogEtag = "\"v1\"",
+                        catalogFetchedAtMs = nowMs,
+                        userStateFetchedAtMs = nowMs,
+                        isDirty = false,
+                    ),
+                    episodes = listOf(
+                        PodcastEpisodeEntity(
+                            uuid = "ep-1",
+                            podcastUuid = "pod-swr-vm",
+                            title = "Episode One",
+                            enclosureUrl = "https://cdn.example.com/1.mp3",
+                            publishedIso = "2026-12-01T10:00:00Z",
+                            publishedEpochMs = 1_000L,
+                            durationSec = 1200L,
+                        ),
+                        PodcastEpisodeEntity(
+                            uuid = "ep-2",
+                            podcastUuid = "pod-swr-vm",
+                            title = "Episode Two",
+                            enclosureUrl = "https://cdn.example.com/2.mp3",
+                            publishedIso = "2026-12-02T10:00:00Z",
+                            publishedEpochMs = 2_000L,
+                            durationSec = 1500L,
+                        ),
+                    ),
+                )
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            var conditionalMetadataGate: CompletableDeferred<ConditionalFetchResult<PodcastCacheInfoDto>>? = null
+            var nextUserResponse: PodcastEpisodesResponse? = PodcastEpisodesResponse()
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                onFetchPodcastMetadataConditional = { _, _, _ ->
+                    conditionalMetadataGate?.await()
+                }
+                onFetchUserPodcastEpisodesResponse = { nextUserResponse }
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+                clockMs = { nowMs },
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val revalidatorCalls = mutableListOf<Triple<String, String?, Boolean>>()
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+                artworkRevalidator = { podUuid, fallbackUrl, force ->
+                    revalidatorCalls += Triple(podUuid, fallbackUrl, force)
+                    false
+                },
+            )
+            advanceUntilIdle()
+
+            // Track every isLoading transition to prove cached open NEVER flashes isLoading = true
+            val loadingObservations = mutableListOf<Boolean>()
+            val loadingJob = launch(testDispatcher) {
+                vm.uiState.collect { st ->
+                    if (st.podcastDetailState.podcastUuid == "pod-swr-vm") {
+                        loadingObservations += st.podcastDetailState.isLoading
+                    }
+                }
+            }
+
+            // 1. Fresh persisted SQLite show -> renders immediately with 0 network calls and never flashes loading
+            nowMs += 60_000L
+            vm.openPodcastDetail("pod-swr-vm")
+            testScheduler.runCurrent()
+            assertFalse(vm.uiState.value.podcastDetailState.isLoading)
+            assertEquals("Cached Show", vm.uiState.value.podcastDetailState.detail?.title)
+            assertEquals(listOf("ep-2", "ep-1"), vm.uiState.value.podcastDetailState.detail?.episodes?.map { it.uuid })
+            advanceUntilIdle()
+            assertTrue("Cached show open must never emit isLoading = true", loadingObservations.none { it })
+            assertEquals(0, api.conditionalMetadataCalls.size)
+            assertEquals(0, api.userEpisodesCalls.size)
+            assertEquals(
+                listOf(Triple("pod-swr-vm", "https://cdn.example.com/pod-swr-vm.jpg", false)),
+                revalidatorCalls,
+            )
+
+            // 2. Navigate back, advance clock past 24h catalog SWR window, clear RAM hot cache, and gate network
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            syncCoordinator.clearPodcastDetailCache()
+            nowMs += SyncCoordinator.DISK_PODCAST_CATALOG_SWR_MS + 1_000L
+            val swrGate = CompletableDeferred<ConditionalFetchResult<PodcastCacheInfoDto>>()
+            conditionalMetadataGate = swrGate
+            nextUserResponse = PodcastEpisodesResponse(
+                episodes = listOf(
+                    UserPodcastEpisodeDto("ep-1", duration = 1200.0, playedUpTo = 600.0, playingStatus = EpisodePlayingStatus.IN_PROGRESS.code),
+                ),
+            )
+            loadingObservations.clear()
+
+            vm.openPodcastDetail("pod-swr-vm")
+            testScheduler.runCurrent()
+
+            // Immediately rendered from SQLite with isLoading = false while SWR network call is still suspended
+            assertFalse("Stale cached show must render immediately without spinner", vm.uiState.value.podcastDetailState.isLoading)
+            assertEquals("Cached Show", vm.uiState.value.podcastDetailState.detail?.title)
+            assertEquals(2, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
+
+            // Release SWR conditional response -> smoothly updates detail without flashing spinner
+            swrGate.complete(
+                ConditionalFetchResult.Modified(
+                    value = PodcastCacheInfoDto(
+                        uuid = "pod-swr-vm",
+                        title = "Updated Show",
+                        author = "Updated Host",
+                        episodes = listOf(
+                            PodcastCacheEpisodeDto("ep-1", title = "Episode One", url = "https://cdn.example.com/1.mp3", published = "2026-12-01T10:00:00Z", duration = 1200.0),
+                            PodcastCacheEpisodeDto("ep-2", title = "Episode Two", url = "https://cdn.example.com/2.mp3", published = "2026-12-02T10:00:00Z", duration = 1500.0),
+                            PodcastCacheEpisodeDto("ep-3", title = "Episode Three", url = "https://cdn.example.com/3.mp3", published = "2026-12-03T10:00:00Z", duration = 1800.0),
+                        ),
+                    ),
+                    etag = "\"v2\"",
+                ),
+            )
+            advanceUntilIdle()
+
+            assertTrue("Silent SWR must never emit isLoading = true", loadingObservations.none { it })
+            assertEquals("Updated Show", vm.uiState.value.podcastDetailState.detail?.title)
+            assertEquals(
+                listOf("ep-3", "ep-2", "ep-1"),
+                vm.uiState.value.podcastDetailState.detail?.episodes?.map { it.uuid },
+            )
+            assertEquals(
+                EpisodePlayingStatus.IN_PROGRESS.code,
+                vm.uiState.value.podcastDetailState.detail?.episodes?.first { it.uuid == "ep-1" }?.playingStatus,
+            )
+            assertEquals(1, api.conditionalMetadataCalls.size)
+            assertEquals("\"v1\"", api.conditionalMetadataCalls.single().second)
+            assertEquals(1, api.userEpisodesCalls.size)
+
+            // 3. Advance clock past 20m user-state SWR (< 24h catalog) -> only user-state refreshes silently
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            nowMs += SyncCoordinator.DISK_USER_EPISODE_STATE_SWR_MS + 1_000L
+            nextUserResponse = PodcastEpisodesResponse(
+                episodes = listOf(
+                    UserPodcastEpisodeDto("ep-1", duration = 1200.0, playedUpTo = 1200.0, playingStatus = EpisodePlayingStatus.COMPLETED.code),
+                ),
+            )
+            vm.openPodcastDetail("pod-swr-vm")
+            advanceUntilIdle()
+
+            assertEquals("Catalog must stay fresh (<24h) on 20m user-state SWR", 1, api.conditionalMetadataCalls.size)
+            assertEquals(2, api.userEpisodesCalls.size)
+            assertEquals(
+                EpisodePlayingStatus.COMPLETED.code,
+                vm.uiState.value.podcastDetailState.detail?.episodes?.first { it.uuid == "ep-1" }?.playingStatus,
+            )
+            loadingJob.cancel()
+        }
+
+    @Test
+    fun `refreshPodcastDetail triggers forced artworkRevalidator alongside episode refresh`() =
+        runTest(testDispatcher) {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(
+                        SubscribedPodcastEntity(
+                            uuid = "pod-refresh-art",
+                            title = "Refresh Art Show",
+                            author = "Host",
+                            thumbnailUrl = "https://cdn.example.com/pod-refresh-art.jpg",
+                        ),
+                    ),
+                )
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore).apply {
+                onSyncUpNext = { UpNextSyncResult.NotModified }
+                podcastMetadataByUuid["pod-refresh-art"] = PodcastCacheInfoDto(
+                    uuid = "pod-refresh-art",
+                    title = "Refresh Art Show",
+                    author = "Host",
+                    episodes = listOf(
+                        PodcastCacheEpisodeDto(
+                            uuid = "ep-ra-1",
+                            title = "Episode 1",
+                            url = "https://cdn.example.com/ra1.mp3",
+                            published = "2026-12-01T10:00:00Z",
+                            duration = 1200.0,
+                        ),
+                    ),
+                )
+            }
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(syncCoordinator, prefs)
+            val revalidatorCalls = mutableListOf<Triple<String, String?, Boolean>>()
+            val artworkVersionFlow = MutableStateFlow(0L)
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+                artworkVersionFlow = artworkVersionFlow,
+                artworkRevalidator = { podUuid, fallbackUrl, force ->
+                    revalidatorCalls += Triple(podUuid, fallbackUrl, force)
+                    if (force) {
+                        artworkVersionFlow.update { it + 1L }
+                        true
+                    } else {
+                        false
+                    }
+                },
+            )
+            advanceUntilIdle()
+
+            vm.openPodcastDetail("pod-refresh-art")
+            advanceUntilIdle()
+            revalidatorCalls.clear()
+
+            vm.refreshPodcastDetail("pod-refresh-art")
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.podcastDetailState.isLoading)
+            assertEquals(1, revalidatorCalls.size)
+            assertEquals("pod-refresh-art", revalidatorCalls.single().first)
+            assertTrue("Expected force = true on refreshPodcastDetail", revalidatorCalls.single().third)
+            assertEquals(1L, vm.uiState.value.artworkVersion)
+        }
+
+    @Test
+    fun `artworkVersionFlow increments update uiState artworkVersion and reload NowPlaying artwork without revalidation loop`() =
+        runTest(testDispatcher) {
+            val ep1 = sampleEpisode("ep-np-1", 0, podcastUuid = "pod-np-1")
+                .copy(artworkUrl = "https://cdn.example.com/pod-np-1.jpg")
+            val ep2 = sampleEpisode("ep-np-2", 1, podcastUuid = "pod-np-2")
+                .copy(artworkUrl = "https://cdn.example.com/pod-np-2.jpg")
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceQueue(listOf(ep1, ep2))
+            }
+            val authStore = InMemoryAuthStore(AuthSession("acc", "ref", "u@epod.dev", "user-1"))
+            val prefs = InMemoryAppPreferences()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val api = FakePocketCastsApi(authStore)
+            val dl = FakeEpisodeDownloadController()
+            val syncCoordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = dl,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = testDispatcher,
+            )
+            val player = FakePlayerController(
+                syncCoordinator = syncCoordinator,
+                appPreferences = prefs,
+                initialState = PlaybackState(
+                    episodeUuid = ep1.uuid,
+                    podcastUuid = ep1.podcastUuid,
+                    podcastTitle = ep1.podcastTitle,
+                    episodeTitle = ep1.title,
+                    isPlaying = true,
+                    durationMs = ep1.durationSec * 1000L,
+                ),
+            )
+
+            val bmp1 = allocateTestBitmap()
+            val bmp1Updated = allocateTestBitmap()
+            val bmp2 = allocateTestBitmap()
+            var cachedLookupReturnsBmp1 = true
+            var loaderReturnsUpdated = false
+            val artworkVersionFlow = MutableStateFlow(0L)
+            val revalidatorCalls = mutableListOf<Triple<String, String?, Boolean>>()
+
+            val vm = PodcastsViewModel(
+                authStore = authStore,
+                appPreferences = prefs,
+                syncCoordinator = syncCoordinator,
+                downloadController = dl,
+                chapterExtractor = ChapterExtractor(api = api, localStore = localStore, ioDispatcher = testDispatcher),
+                playerController = player,
+                cachedArtworkLookup = { podUuid ->
+                    if (podUuid == "pod-np-1" && cachedLookupReturnsBmp1) bmp1 else null
+                },
+                artworkLoader = { podUuid, _ ->
+                    when (podUuid) {
+                        "pod-np-1" -> if (loaderReturnsUpdated) bmp1Updated else bmp1
+                        "pod-np-2" -> bmp2
+                        else -> null
+                    }
+                },
+                ioDispatcher = testDispatcher,
+                defaultDispatcher = testDispatcher,
+                networkMonitor = network,
+                artworkVersionFlow = artworkVersionFlow,
+                artworkRevalidator = { podUuid, fallbackUrl, force ->
+                    revalidatorCalls += Triple(podUuid, fallbackUrl, force)
+                    false
+                },
+            )
+            advanceUntilIdle()
+
+            assertEquals(0L, vm.uiState.value.artworkVersion)
+            assertTrue(vm.artworkBitmapFlow.value === bmp1)
+            assertEquals(
+                listOf(Triple("pod-np-1", "https://cdn.example.com/pod-np-1.jpg", false)),
+                revalidatorCalls,
+            )
+
+            // Simulate disk artwork replacement (RAM evicted + version incremented)
+            cachedLookupReturnsBmp1 = false
+            loaderReturnsUpdated = true
+            artworkVersionFlow.value = 1L
+            advanceUntilIdle()
+
+            assertEquals(1L, vm.uiState.value.artworkVersion)
+            assertTrue("Expected NowPlaying artwork bitmap to reload after version tick", vm.artworkBitmapFlow.value === bmp1Updated)
+            assertEquals(
+                "Same podcastUuid must not re-trigger NowPlaying revalidation loop after reload",
+                1,
+                revalidatorCalls.size,
+            )
+
+            // Switching active episode to a different podcast triggers revalidation for the new show
+            vm.onPlayQueueEpisodeNow(ep2)
+            advanceUntilIdle()
+            assertTrue(vm.artworkBitmapFlow.value === bmp2)
+            assertEquals(2, revalidatorCalls.size)
+            assertEquals("pod-np-2", revalidatorCalls[1].first)
+            assertFalse(revalidatorCalls[1].third)
         }
 }

@@ -1458,4 +1458,52 @@ class QueueScreenTest {
         assertTrue(midActions.first { it.label == "Move Down" }.action())
         assertEquals(listOf("ep-2" to -1, "ep-2" to 1), moveCalls)
     }
+
+    @Test
+    fun `PodcastsGridTab reloads thumbnail when artworkVersion increments`() {
+        var artworkVersion by mutableStateOf(0L)
+        var loaderCalls = 0
+        val bmpV1 = Bitmap.createBitmap(48, 48, Bitmap.Config.RGB_565).apply {
+            eraseColor(AndroidColor.BLACK)
+        }
+        val bmpV2 = Bitmap.createBitmap(48, 48, Bitmap.Config.RGB_565).apply {
+            eraseColor(AndroidColor.DKGRAY)
+        }
+        var currentCached: Bitmap? = bmpV1
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                QueueScreen(
+                    queue = emptyList(),
+                    nowPlayingTitle = "",
+                    isPlaying = false,
+                    selectedTab = PodcastsHomeTab.PODCASTS,
+                    subscribedPodcasts = listOf(
+                        SubscribedPodcastEntity(uuid = "pod-art-v", title = "Art Show", author = "Host"),
+                    ),
+                    podcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+                    cachedThumbnailLookup = { uuid -> if (uuid == "pod-art-v") currentCached else null },
+                    thumbnailLoader = { uuid, _ ->
+                        loaderCalls++
+                        if (uuid == "pod-art-v") bmpV2 else null
+                    },
+                    artworkVersion = artworkVersion,
+                    onSyncNow = {},
+                    onOpenSettings = {},
+                    onEpisodeClicked = {},
+                    onOpenNowPlaying = {},
+                    onTogglePlayPause = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, loaderCalls)
+
+        // Simulate disk replacement: RAM evicted (cached -> null) + artworkVersion incremented
+        currentCached = null
+        artworkVersion = 1L
+        composeRule.waitForIdle()
+
+        assertEquals(1, loaderCalls)
+    }
 }

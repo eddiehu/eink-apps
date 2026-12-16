@@ -153,6 +153,7 @@ fun PodcastDetailScreen(
     thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
     cachedArtworkLookup: (String) -> Bitmap? = cachedThumbnailLookup,
     artworkLoader: suspend (String, String?) -> Bitmap? = thumbnailLoader,
+    artworkVersion: Long = 0L,
     actionToastEvents: Flow<String> = emptyFlow(),
     nowEpochMsOverride: Long? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
@@ -361,6 +362,7 @@ fun PodcastDetailScreen(
                                     horizontalPadding = rowHorizPadDp,
                                     cachedArtworkLookup = cachedArtworkLookup,
                                     artworkLoader = artworkLoader,
+                                    artworkVersion = artworkVersion,
                                     onClickDescription = { showDescriptionSheet = true },
                                 )
                                 EInkDivider(thickness = 1.dp)
@@ -456,6 +458,7 @@ fun PodcastDetailScreen(
                         inlineActionState = inlineActionState,
                         cachedArtworkLookup = cachedArtworkLookup,
                         artworkLoader = artworkLoader,
+                        artworkVersion = artworkVersion,
                         onClickDescription = { showDescriptionSheet = true },
                         onEpisodeClicked = onEpisodeClicked,
                         onPlayEpisodeNow = onPlayEpisodeNow,
@@ -543,6 +546,7 @@ private fun PagedPodcastDetailBody(
     inlineActionState: EInkInlineActionState,
     cachedArtworkLookup: (String) -> Bitmap?,
     artworkLoader: suspend (String, String?) -> Bitmap?,
+    artworkVersion: Long = 0L,
     onClickDescription: () -> Unit,
     onEpisodeClicked: (PodcastDetailEpisode) -> Unit,
     onPlayEpisodeNow: (PodcastDetailEpisode) -> Unit,
@@ -648,6 +652,7 @@ private fun PagedPodcastDetailBody(
                         horizontalPadding = rowHorizPadDp,
                         cachedArtworkLookup = cachedArtworkLookup,
                         artworkLoader = artworkLoader,
+                        artworkVersion = artworkVersion,
                         onClickDescription = onClickDescription,
                     )
                     EInkDivider(thickness = 1.dp)
@@ -745,6 +750,7 @@ private fun PodcastDetailShowHeader(
     horizontalPadding: Dp,
     cachedArtworkLookup: (String) -> Bitmap?,
     artworkLoader: suspend (String, String?) -> Bitmap?,
+    artworkVersion: Long = 0L,
     onClickDescription: () -> Unit,
 ) {
     val colors = EInkTheme.colors
@@ -779,6 +785,7 @@ private fun PodcastDetailShowHeader(
                 thumbnailLoader = artworkLoader,
                 cornerRadius = cornerRadius,
                 preferLoaderUpgrade = true,
+                artworkVersion = artworkVersion,
                 modifier = Modifier.size(coverSize),
             )
             if (nonEInkMode) {

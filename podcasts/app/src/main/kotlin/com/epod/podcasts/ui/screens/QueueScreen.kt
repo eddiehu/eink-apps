@@ -130,6 +130,7 @@ fun QueueScreen(
     actionToastEvents: Flow<String> = emptyFlow(),
     cachedThumbnailLookup: (String) -> Bitmap? = { null },
     thumbnailLoader: suspend (String, String?) -> Bitmap? = { _, _ -> null },
+    artworkVersion: Long = 0L,
     onSelectTab: (PodcastsHomeTab) -> Unit = {},
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -599,6 +600,7 @@ fun QueueScreen(
                                     onPodcastClicked = onPodcastClicked,
                                     cachedThumbnailLookup = cachedThumbnailLookup,
                                     thumbnailLoader = thumbnailLoader,
+                                    artworkVersion = artworkVersion,
                                 )
                             }
 
@@ -748,6 +750,7 @@ fun QueueScreen(
                                             nonEInkMode = nonEInkMode,
                                             cachedThumbnailLookup = cachedThumbnailLookup,
                                             thumbnailLoader = thumbnailLoader,
+                                            artworkVersion = artworkVersion,
                                             modifier = rowModifier,
                                         )
                                     }
