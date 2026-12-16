@@ -93,6 +93,20 @@ public final class WirelessAdbPolicyTest {
                 localAddrs),
                 "matches local IPv6");
 
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(ip4(127, 0, 0, 1), localAddrs),
+                "matches IPv4 loopback even when omitted from localAddrs");
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(ip4(127, 0, 1, 1), Collections.emptyList()),
+                "matches 127.0.0.0/8 loopback with empty locals");
+        assertTrue(WirelessAdbPolicy.matchesLocalHost(
+                ip6(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+                Collections.emptyList()),
+                "matches IPv6 loopback ::1");
+        assertTrue(!WirelessAdbPolicy.isLoopbackBytes(ip4(128, 0, 0, 1)), "128.0.0.1 is not loopback");
+        assertTrue(!WirelessAdbPolicy.isLoopbackBytes(ip4(100, 78, 49, 72)), "Tailscale IP is not loopback");
+        assertTrue(!WirelessAdbPolicy.isLoopbackBytes(
+                ip6(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)), "::2 is not loopback");
+        assertTrue(!WirelessAdbPolicy.isLoopbackBytes(null), "null is not loopback");
+
         assertTrue(!WirelessAdbPolicy.matchesLocalHost(ip4(192, 168, 1, 51), localAddrs),
                 "rejects foreign IPv4 on shared Wi-Fi");
         assertTrue(!WirelessAdbPolicy.matchesLocalHost(

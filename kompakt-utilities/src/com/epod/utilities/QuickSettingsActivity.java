@@ -198,6 +198,11 @@ public class QuickSettingsActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(endpointActionsRow, UiKit.btnParams(this, 8));
 
+        TextView wirelessDebugSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 8);
+        wirelessDebugSettingsBtn.setText("Wireless Debugging Settings \u2192");
+        wirelessDebugSettingsBtn.setOnClickListener(v -> openWirelessDebuggingSettings());
+        root.addView(wirelessDebugSettingsBtn, UiKit.btnParams(this, 10));
+
         // ADB Beam (Tailscale) Section
         root.addView(UiKit.makeSectionHeader(this, "ADB Beam (Tailscale)"));
 
@@ -228,6 +233,24 @@ public class QuickSettingsActivity extends Activity {
 
         scroll.addView(root);
         return scroll;
+    }
+
+    private void openWirelessDebuggingSettings() {
+        Intent highlighted = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        Bundle fragmentArgs = new Bundle();
+        fragmentArgs.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+        highlighted.putExtra(":settings:fragment_args_key", "toggle_adb_wireless");
+        highlighted.putExtra(":settings:show_fragment_args", fragmentArgs);
+        try {
+            startActivity(highlighted);
+            return;
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Could not open Wireless Debugging settings", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void onTailscaleClicked() {

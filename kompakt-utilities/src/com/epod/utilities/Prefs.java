@@ -36,6 +36,7 @@ final class Prefs {
     private static final String KEY_ADB_BEAM_PORT = "adb_beam_port";
     private static final String KEY_ADB_BEAM_TOKEN = "adb_beam_token";
     private static final String KEY_ADB_AUTO_BEAM = "adb_auto_beam_enabled";
+    private static final String KEY_LAST_ADB_PORT = "last_adb_port";
 
     private static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
@@ -284,5 +285,15 @@ final class Prefs {
                 .remove(KEY_ADB_BEAM_PORT)
                 .remove(KEY_ADB_BEAM_TOKEN)
                 .apply();
+    }
+
+    static int getLastAdbPort(Context c) {
+        int port = sp(c).getInt(KEY_LAST_ADB_PORT, 0);
+        return (port >= 1 && port <= 65535) ? port : 0;
+    }
+
+    static void setLastAdbPort(Context c, int port) {
+        int normalized = (port >= 1 && port <= 65535) ? port : 0;
+        sp(c).edit().putInt(KEY_LAST_ADB_PORT, normalized).apply();
     }
 }

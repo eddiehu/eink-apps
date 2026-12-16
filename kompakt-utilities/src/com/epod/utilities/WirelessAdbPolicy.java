@@ -89,10 +89,38 @@ final class WirelessAdbPolicy {
     }
 
     /**
+     * Returns true if {@code addr} is IPv4 loopback ({@code 127.0.0.0/8}) or IPv6 loopback ({@code ::1}).
+     */
+    static boolean isLoopbackBytes(byte[] addr) {
+        if (addr == null) {
+            return false;
+        }
+        if (addr.length == 4) {
+            return (addr[0] & 0xFF) == 127;
+        }
+        if (addr.length == 16) {
+            for (int i = 0; i < 15; i++) {
+                if (addr[i] != 0) {
+                    return false;
+                }
+            }
+            return addr[15] == 1;
+        }
+        return false;
+    }
+
+    /**
      * Exact byte comparison for IPv4 (4 bytes) or IPv6 (16 bytes) against this device's local addresses.
+     * Loopback addresses ({@code 127.0.0.0/8}, {@code ::1}) always refer to this device and match directly.
      */
     static boolean matchesLocalHost(byte[] candidateAddr, List<byte[]> localAddrs) {
-        if (candidateAddr == null || localAddrs == null || localAddrs.isEmpty()) {
+        if (candidateAddr == null) {
+            return false;
+        }
+        if (isLoopbackBytes(candidateAddr)) {
+            return true;
+        }
+        if (localAddrs == null || localAddrs.isEmpty()) {
             return false;
         }
         for (byte[] local : localAddrs) {

@@ -21,8 +21,11 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
+import java.net.Socket;
 import java.net.SocketException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -202,6 +205,19 @@ final class QuickToggleController {
         }
     }
 
+    static boolean isLocalTcpPortOpen(int port) {
+        if (port < 1 || port > 65535) {
+            return false;
+        }
+        try (Socket socket = new Socket()) {
+            InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+            socket.connect(new InetSocketAddress(loopback, port), 150);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     static final class WirelessAdbEndpointMonitor {
         enum BeamStatus {
             IDLE,
@@ -366,7 +382,10 @@ final class QuickToggleController {
         private int discoveredPort = 0;
 
         private ExecutorService beamExecutor;
+        private ExecutorService probeExecutor;
         private volatile long beamRequestSeq = 0L;
+        private volatile long probeSessionGen = 0L;
+        private int lastProbedCachedPort = 0;
         private String lastAutoBeamAttemptedEndpoint = null;
         private WirelessAdbEndpointMonitor.BeamStatus beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
         private String beamMessage = "";
@@ -394,6 +413,17 @@ final class QuickToggleController {
                 });
             }
             return beamExecutor;
+        }
+
+        private ExecutorService getProbeExecutor() {
+            if (probeExecutor == null) {
+                probeExecutor = Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "adb-port-probe");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return probeExecutor;
         }
 
         void addMonitor(WirelessAdbEndpointMonitor monitor) {
@@ -432,6 +462,8 @@ final class QuickToggleController {
                     activeServiceName = null;
                     resolvedHostIp = null;
                     discoveredPort = 0;
+                    probeSessionGen++;
+                    lastProbedCachedPort = 0;
                     if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
                         beamRequestSeq++;
                         beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
@@ -514,6 +546,11 @@ final class QuickToggleController {
             boolean wifiConnected = isWifiConnected(appContext);
             if (!adbEnabled || !wifiConnected) {
                 lastAutoBeamAttemptedEndpoint = null;
+                probeSessionGen++;
+                lastProbedCachedPort = 0;
+                if (!adbEnabled) {
+                    Prefs.setLastAdbPort(appContext, 0);
+                }
                 if (!adbEnabled || beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
                     beamRequestSeq++;
                     beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
@@ -527,6 +564,64 @@ final class QuickToggleController {
                 return;
             }
             startDiscoveryIfNeeded();
+            probeCachedPortIfNeeded();
+        }
+
+        private void probeCachedPortIfNeeded() {
+            if (!coreActive || discoveredPort > 0) {
+                return;
+            }
+            final int cachedPort = Prefs.getLastAdbPort(appContext);
+            if (cachedPort <= 0 || cachedPort == lastProbedCachedPort) {
+                return;
+            }
+            lastProbedCachedPort = cachedPort;
+            final long sessionGen = probeSessionGen;
+            final int gen = activeDiscoveryGen;
+            getProbeExecutor().execute(() -> {
+                if (sessionGen != probeSessionGen) {
+                    return;
+                }
+                boolean open = isLocalTcpPortOpen(cachedPort);
+                mainHandler.post(() -> {
+                    if (!coreActive || sessionGen != probeSessionGen || gen != activeDiscoveryGen) {
+                        return;
+                    }
+                    if (!isWirelessAdbEnabled(appContext) || !isWifiConnected(appContext)) {
+                        return;
+                    }
+                    if (open && discoveredPort == 0) {
+                        Log.i(TAG, "Verified cached local Wireless ADB port=" + cachedPort);
+                        applyDiscoveredPort(cachedPort, null, null);
+                    } else if (!open && Prefs.getLastAdbPort(appContext) == cachedPort) {
+                        Prefs.setLastAdbPort(appContext, 0);
+                    }
+                });
+            });
+        }
+
+        private void applyDiscoveredPort(int port, String hostIp, String serviceName) {
+            discoveredPort = port;
+            resolvedHostIp = hostIp;
+            activeServiceName = serviceName;
+            Prefs.setLastAdbPort(appContext, port);
+            boolean tsActive = isTailscaleInstalled(appContext)
+                    && isTailscaleVpnActive(appContext);
+            String newDisplayIp = WirelessAdbPolicy.selectDisplayIp(
+                    collectInterfaceInfos(), resolvedHostIp, tsActive);
+            String newEndpoint = (newDisplayIp != null && port > 0)
+                    ? (newDisplayIp + ":" + port)
+                    : null;
+            if (beamOutcomeEndpoint != null
+                    && !beamOutcomeEndpoint.equals(newEndpoint)) {
+                if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                    beamRequestSeq++;
+                }
+                beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
+                beamMessage = "";
+                beamOutcomeEndpoint = null;
+            }
+            evaluateAutoBeamAndEmit();
         }
 
         private void startDiscoveryIfNeeded() {
@@ -704,29 +799,35 @@ final class QuickToggleController {
                             if (gen == activeDiscoveryGen && serviceInfo != null) {
                                 InetAddress host = serviceInfo.getHost();
                                 int port = serviceInfo.getPort();
-                                if (host != null && port > 0) {
+                                String svcName = serviceInfo.getServiceName();
+                                if (port > 0) {
                                     List<byte[]> localAddrs = collectLocalHostAddresses();
-                                    if (WirelessAdbPolicy.matchesLocalHost(host.getAddress(), localAddrs)) {
-                                        discoveredPort = port;
-                                        resolvedHostIp = host.getHostAddress();
-                                        activeServiceName = serviceInfo.getServiceName();
-                                        boolean tsActive = isTailscaleInstalled(appContext)
-                                                && isTailscaleVpnActive(appContext);
-                                        String newDisplayIp = WirelessAdbPolicy.selectDisplayIp(
-                                                collectInterfaceInfos(), resolvedHostIp, tsActive);
-                                        String newEndpoint = (newDisplayIp != null && port > 0)
-                                                ? (newDisplayIp + ":" + port)
-                                                : null;
-                                        if (beamOutcomeEndpoint != null
-                                                && !beamOutcomeEndpoint.equals(newEndpoint)) {
-                                            if (beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
-                                                beamRequestSeq++;
+                                    boolean hostMatched = host != null
+                                            && WirelessAdbPolicy.matchesLocalHost(host.getAddress(), localAddrs);
+                                    if (hostMatched) {
+                                        Log.i(TAG, "NSD resolved local Wireless ADB port=" + port
+                                                + " host=" + host.getHostAddress());
+                                        applyDiscoveredPort(port, host.getHostAddress(), svcName);
+                                    } else {
+                                        final String candidateHost = host != null ? host.getHostAddress() : null;
+                                        final long sessionGen = probeSessionGen;
+                                        getProbeExecutor().execute(() -> {
+                                            if (sessionGen != probeSessionGen) {
+                                                return;
                                             }
-                                            beamStatus = WirelessAdbEndpointMonitor.BeamStatus.IDLE;
-                                            beamMessage = "";
-                                            beamOutcomeEndpoint = null;
-                                        }
-                                        evaluateAutoBeamAndEmit();
+                                            if (isLocalTcpPortOpen(port)) {
+                                                mainHandler.post(() -> {
+                                                    if (!coreActive || !discoveryActive
+                                                            || sessionGen != probeSessionGen
+                                                            || gen != activeDiscoveryGen) {
+                                                        return;
+                                                    }
+                                                    Log.i(TAG, "NSD resolved Wireless ADB port=" + port
+                                                            + " verified via localhost probe");
+                                                    applyDiscoveredPort(port, candidateHost, svcName);
+                                                });
+                                            }
+                                        });
                                     }
                                 }
                             }
