@@ -55,6 +55,32 @@ class CoreCommonTest {
     }
 
     @Test
+    fun `isLocalOrPrivateInetAddress blocks NAT64 SIIT and 6to4 embedded private IPv4 while allowing public`() {
+        // NAT64 Well-Known Prefix 64:ff9b::/96
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("64:ff9b::127.0.0.1")))
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("64:ff9b::169.254.169.254")))
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("64:ff9b::10.0.0.1")))
+        assertTrue(isLocalOrPrivateHost("64:ff9b::127.0.0.1"))
+        assertFalse(isLocalOrPrivateInetAddress(InetAddress.getByName("64:ff9b::93.184.216.34")))
+        assertFalse(isLocalOrPrivateHost("64:ff9b::93.184.216.34"))
+
+        // NAT64 Local-Use Prefix 64:ff9b:1::/48 is always private/local
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("64:ff9b:1::1.2.3.4")))
+        assertTrue(isLocalOrPrivateHost("64:ff9b:1::93.184.216.34"))
+
+        // SIIT IPv4-translated ::ffff:0:0:0/96
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("::ffff:0:127.0.0.1")))
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("::ffff:0:192.168.1.1")))
+        assertFalse(isLocalOrPrivateInetAddress(InetAddress.getByName("::ffff:0:93.184.216.34")))
+
+        // 6to4 2002::/16
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("2002:7f00:0001::")))
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("2002:0a00:0001::")))
+        assertTrue(isLocalOrPrivateInetAddress(InetAddress.getByName("2002:a9fe:a9fe::")))
+        assertFalse(isLocalOrPrivateInetAddress(InetAddress.getByName("2002:5db8:d822::")))
+    }
+
+    @Test
     fun `redactUrlForError strips credentials query and fragment`() {
         assertEquals(
             "https://example.com/path",
@@ -63,6 +89,18 @@ class CoreCommonTest {
         assertEquals(
             "http://example.com/foo",
             redactUrlForError("http://user:pass@example.com/foo?x=1"),
+        )
+        assertEquals(
+            "//example.com/feed.xml",
+            redactUrlForError("//user@gmail.com:s3cr3t@example.com/feed.xml?token=1"),
+        )
+        assertEquals(
+            "example.com/path",
+            redactUrlForError("alice:p@ss@example.com/path"),
+        )
+        assertEquals(
+            "example.com/user@domain/feed",
+            redactUrlForError("example.com/user@domain/feed?q=1"),
         )
         assertEquals("", redactUrlForError("   "))
     }

@@ -505,17 +505,8 @@ internal class UpNextReconciler(
                 }
                 .mapTo(mutableSetOf()) { it.episodeUuid }
 
-            val orderedLive = currentQueue.toMutableList()
-
-            replayPendingUpNextMutations(
-                targetList = orderedLive,
-                currentOutbox = currentOutbox,
-                localByUuid = byUuid,
-                feedByUuid = feedByUuid,
-            )
-
             val updatedList = mutableListOf<QueuedEpisodeEntity>()
-            for (live in orderedLive) {
+            for (live in currentQueue) {
                 var podcastTitle = live.podcastTitle
                 var durationSec = live.durationSec
                 var enclosureUrl = live.enclosureUrl
@@ -595,35 +586,37 @@ internal class UpNextReconciler(
             }
 
             val indexed = updatedList.mapIndexed { idx, item -> item.copy(queuePosition = idx) }
-            localStore.replaceQueue(indexed)
+            localStore.withTransaction {
+                localStore.replaceQueue(indexed)
 
-            for (completedUuid in remotelyCompletedUuids) {
-                val prevEp = byUuid[completedUuid]
-                val remoteDur = remoteUserEpisodesByPodcast[prevEp?.podcastUuid]?.get(completedUuid)?.durationSecOrNull
-                    ?.takeIf { it > 0L }
-                val completedDurationSec = remoteDur ?: prevEp?.durationSec ?: 0L
-                localStore.updateFeedPlaybackState(
-                    uuid = completedUuid,
-                    playedUpToMs = completedDurationSec * 1000L,
-                    durationSec = completedDurationSec,
-                    playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                )
-            }
-            for (item in indexed) {
-                val feedMatch = feedByUuid[item.uuid]
-                if (feedMatch != null &&
-                    (
-                        feedMatch.playedUpToMs != item.playedUpToMs ||
-                            feedMatch.playingStatus != item.playingStatus ||
-                            (item.durationSec > 0L && feedMatch.durationSec != item.durationSec)
-                        )
-                ) {
+                for (completedUuid in remotelyCompletedUuids) {
+                    val prevEp = byUuid[completedUuid]
+                    val remoteDur = remoteUserEpisodesByPodcast[prevEp?.podcastUuid]?.get(completedUuid)?.durationSecOrNull
+                        ?.takeIf { it > 0L }
+                    val completedDurationSec = remoteDur ?: prevEp?.durationSec ?: 0L
                     localStore.updateFeedPlaybackState(
-                        uuid = item.uuid,
-                        playedUpToMs = item.playedUpToMs,
-                        durationSec = item.durationSec,
-                        playingStatus = item.playingStatus,
+                        uuid = completedUuid,
+                        playedUpToMs = completedDurationSec * 1000L,
+                        durationSec = completedDurationSec,
+                        playingStatus = EpisodePlayingStatus.COMPLETED.code,
                     )
+                }
+                for (item in indexed) {
+                    val feedMatch = feedByUuid[item.uuid]
+                    if (feedMatch != null &&
+                        (
+                            feedMatch.playedUpToMs != item.playedUpToMs ||
+                                feedMatch.playingStatus != item.playingStatus ||
+                                (item.durationSec > 0L && feedMatch.durationSec != item.durationSec)
+                            )
+                    ) {
+                        localStore.updateFeedPlaybackState(
+                            uuid = item.uuid,
+                            playedUpToMs = item.playedUpToMs,
+                            durationSec = item.durationSec,
+                            playingStatus = item.playingStatus,
+                        )
+                    }
                 }
             }
 

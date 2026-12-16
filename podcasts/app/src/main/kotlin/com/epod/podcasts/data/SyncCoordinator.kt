@@ -2298,12 +2298,17 @@ class SyncCoordinator(
         positionMs: Long,
         durationMs: Long = 0L,
         flushRemote: Boolean = false,
+        expectedSessionEpoch: Long? = null,
     ) = withContext(ioDispatcher) {
         val clampedPosMs = positionMs.coerceAtLeast(0L)
         val initialSession = authStore.currentSession
-        val expectedEpoch = sessionEpoch.get()
-        val expectedSessionUuid = initialSession?.uuid?.takeIf { it.isNotBlank() }
-        localMutationMutex.withLock {
+        if (!authStore.isLoggedIn || initialSession == null) return@withContext
+        val expectedEpoch = expectedSessionEpoch ?: sessionEpoch.get()
+        val expectedSessionUuid = initialSession.uuid
+        val committed = localMutationMutex.withLock {
+            if (!isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
+                return@withLock false
+            }
             val now = clockMs()
             if (awaitingResumeReconcileForUuid != uuid) {
                 recordLocalInteraction(now)
@@ -2314,10 +2319,7 @@ class SyncCoordinator(
                 durationMs = durationMs,
                 modifiedAtMs = now,
             )
-            if (clampedPosMs > 0L &&
-                expectedSessionUuid != null &&
-                isSessionValidForMutation(expectedEpoch, expectedSessionUuid)
-            ) {
+            if (clampedPosMs > 0L && expectedSessionUuid.isNotBlank()) {
                 val durSec = if (durationMs > 0L) durationMs / 1000L else 0L
                 val podUuid = localStore.getEpisode(uuid)?.podcastUuid
                     ?: localStore.getFeedEpisode(uuid)?.podcastUuid
@@ -2340,9 +2342,10 @@ class SyncCoordinator(
                     )
                 }
             }
+            true
         }
 
-        if (flushRemote) {
+        if (committed && flushRemote && isSessionValidForMutation(expectedEpoch, expectedSessionUuid)) {
             flushProgressOutboxAsync()
         }
     }

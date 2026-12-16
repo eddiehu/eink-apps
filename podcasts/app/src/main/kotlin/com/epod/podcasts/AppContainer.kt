@@ -126,11 +126,9 @@ class AppContainer(context: Context) {
         } else {
             MonochromeArtworkRepository.HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX
         }
-        val maxMemoryBitmapBytes = if (isKompaktDisplay) {
-            MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES
-        } else {
-            MonochromeArtworkRepository.HI_DPI_MEMORY_BITMAP_CACHE_BYTES
-        }
+        val maxMemoryBitmapBytes = MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+            minDisplayDimPx = minDisplayDimPx,
+        )
         MonochromeArtworkRepository(
             artworkDir = File(appContext.filesDir, "artwork"),
             api = api,

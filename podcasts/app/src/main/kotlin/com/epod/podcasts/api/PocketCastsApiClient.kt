@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -253,20 +254,25 @@ class PocketCastsApiClient(
         }
 
         for (url in candidateUrls) {
+            currentCoroutineContext().ensureActive()
             val req = Request.Builder()
                 .url(url)
                 .get()
                 .build()
             try {
-                unauthenticatedClient.newCall(req).execute().use { response ->
+                val parsed = executeCancellable(unauthenticatedClient.newCall(req)) { response ->
                     if (response.isSuccessful) {
-                        val parsed = decodeBoundedJsonStreamOrNull<PodcastCacheResponse>(
+                        decodeBoundedJsonStreamOrNull<PodcastCacheResponse>(
                             body = response.body,
                             maxBytes = MAX_API_JSON_BYTES,
                         )?.podcast
-                        if (parsed != null) return@withContext parsed
+                    } else {
+                        null
                     }
                 }
+                if (parsed != null) return@withContext parsed
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Try fallback cache endpoint
             }
@@ -287,15 +293,18 @@ class PocketCastsApiClient(
                 .get()
                 .build()
 
-            val firstEnvelope = unauthenticatedClient.newCall(locationReq).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                runCatching {
+            val firstEnvelope = executeCancellable(unauthenticatedClient.newCall(locationReq)) { response ->
+                if (!response.isSuccessful) return@executeCancellable null
+                try {
                     decodeBoundedJsonStreamOrNull<ShowNotesEnvelopeDto>(
                         body = response.body,
                         maxBytes = MAX_SHOW_NOTES_BYTES,
                     )
-                }.getOrElse { err ->
-                    if (err is IOException) throw err
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (io: IOException) {
+                    throw io
+                } catch (_: Exception) {
                     null
                 }
             } ?: return@withContext null
@@ -310,9 +319,9 @@ class PocketCastsApiClient(
                     .url(redirectHttpUrl)
                     .get()
                     .build()
-                unauthenticatedClient.newCall(notesReq).execute().use { response ->
-                    if (!response.isSuccessful) return@withContext null
-                    return@withContext decodeBoundedJsonStreamOrNull<ShowNotesResponse>(
+                return@withContext executeCancellable(unauthenticatedClient.newCall(notesReq)) { response ->
+                    if (!response.isSuccessful) return@executeCancellable null
+                    decodeBoundedJsonStreamOrNull<ShowNotesResponse>(
                         body = response.body,
                         maxBytes = MAX_SHOW_NOTES_BYTES,
                     )
@@ -335,14 +344,14 @@ class PocketCastsApiClient(
                 .get()
                 .build()
 
-            unauthenticatedClient.newCall(req).execute().use { response ->
+            executeCancellable(unauthenticatedClient.newCall(req)) { response ->
                 if (!response.isSuccessful) {
                     if (response.code == 408 || response.code == 429 || response.code >= 500) {
                         throw IOException("Failed to fetch chapters: HTTP ${response.code}")
                     }
-                    return@withContext emptyList()
+                    return@executeCancellable emptyList()
                 }
-                val body = response.body ?: return@withContext emptyList()
+                val body = response.body ?: return@executeCancellable emptyList()
                 val declared = ChapterTextDecoding.resolveDeclaredCharset(body.contentType()?.charset())
                 val rawBytes = body.readBoundedBytes(maxApiJsonBytes)
                 val jsonText = if (declared != null && declared != StandardCharsets.UTF_8) {
@@ -350,7 +359,7 @@ class PocketCastsApiClient(
                 } else {
                     ChapterTextDecoding.decodeUtf8OrWindows1252(rawBytes)
                 }
-                if (jsonText.isBlank()) return@withContext emptyList()
+                if (jsonText.isBlank()) return@executeCancellable emptyList()
                 json.decodeFromString<RawChaptersResponse>(jsonText).chapters.orEmpty()
             }
         }
@@ -363,21 +372,27 @@ class PocketCastsApiClient(
             .url(parsedUrl)
             .get()
             .build()
-        val call = unauthenticatedClient.newCall(req)
+        executeCancellable(unauthenticatedClient.newCall(req)) { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
+            }
+            response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
+        }
+    }
+
+    private suspend fun <T> executeCancellable(
+        call: okhttp3.Call,
+        onResponse: (okhttp3.Response) -> T,
+    ): T {
         @OptIn(InternalCoroutinesApi::class)
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
             if (cause != null) {
                 call.cancel()
             }
         }
-        try {
+        return try {
             currentCoroutineContext().ensureActive()
-            call.execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("Failed to fetch $redactedUrl: HTTP ${response.code}")
-                }
-                response.body?.readBoundedBytes(maxArtworkBytes) ?: ByteArray(0)
-            }
+            call.execute().use(onResponse)
         } catch (ioe: IOException) {
             currentCoroutineContext().ensureActive()
             throw ioe
@@ -566,7 +581,12 @@ class PocketCastsApiClient(
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(true)
-                .followSslRedirects(true)
+                .followSslRedirects(allowLoopbackHttpForTest)
+                .apply {
+                    if (!allowLoopbackHttpForTest) {
+                        dns(PodcastsGuardedDns())
+                    }
+                }
                 .addInterceptor(UserAgentInterceptor)
                 .addNetworkInterceptor(
                     PodcastsTransportGuardInterceptor(

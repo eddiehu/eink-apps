@@ -1117,4 +1117,78 @@ class AppPreferencesFormattingTest {
         assertFalse(second.compactBookFooterShowClockFlow.value)
         assertFalse(SharedPrefsAppPreferences(rawPrefs).compactBookFooterShowClockFlow.value)
     }
+
+    @Test
+    fun concurrentSaveClearAndPaginationFlowInit_neverDeadlocks() {
+        val tempDir = java.nio.file.Files.createTempDirectory("prefs_lock_order").toFile()
+        try {
+            repeat(50) { round ->
+                val rawPrefs = EphemeralMemorySharedPreferences()
+                val stateDir = File(tempDir, "round_$round").apply { mkdirs() }
+                // Seed persisted tab state WITHOUT can_load_more_* scalar keys so pagination init calls get(tab)
+                val seedPrefs = SharedPrefsAppPreferences(rawPrefs, tabSyncStateDir = stateDir)
+                seedPrefs.save(
+                    com.epod.reader.backends.model.TabSlot.LATER,
+                    com.epod.reader.backends.model.TabSyncState(
+                        accountId = "acc_1",
+                        historyPaginationInitialized = true,
+                        historyExhausted = false,
+                    ),
+                )
+                seedPrefs.save(
+                    com.epod.reader.backends.model.TabSlot.FEED,
+                    com.epod.reader.backends.model.TabSyncState(
+                        accountId = "acc_1",
+                        historyExhausted = false,
+                    ),
+                )
+                rawPrefs.edit()
+                    .remove("can_load_more_LATER")
+                    .remove("can_load_more_FEED")
+                    .apply()
+
+                val underTest = SharedPrefsAppPreferences(rawPrefs, tabSyncStateDir = stateDir)
+                val ready = java.util.concurrent.CountDownLatch(2)
+                val go = java.util.concurrent.CountDownLatch(1)
+                val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+
+                val t1 = Thread {
+                    ready.countDown()
+                    go.await()
+                    runCatching {
+                        repeat(10) {
+                            underTest.save(
+                                com.epod.reader.backends.model.TabSlot.LATER,
+                                com.epod.reader.backends.model.TabSyncState(
+                                    accountId = "acc_1",
+                                    historyPaginationInitialized = true,
+                                    historyExhausted = it % 2 == 0,
+                                ),
+                            )
+                            underTest.clear(com.epod.reader.backends.model.TabSlot.FEED)
+                        }
+                    }.onFailure { failure.compareAndSet(null, it) }
+                }
+                val t2 = Thread {
+                    ready.countDown()
+                    go.await()
+                    runCatching {
+                        underTest.canLoadMoreArchiveFlow.value
+                        underTest.canLoadMoreFeedFlow.value
+                    }.onFailure { failure.compareAndSet(null, it) }
+                }
+                t1.start()
+                t2.start()
+                assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                go.countDown()
+                t1.join(5_000L)
+                t2.join(5_000L)
+                assertFalse("Deadlock detected on thread 1 in round $round", t1.isAlive)
+                assertFalse("Deadlock detected on thread 2 in round $round", t2.isAlive)
+                assertNull("Unexpected worker exception: ${failure.get()}", failure.get())
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

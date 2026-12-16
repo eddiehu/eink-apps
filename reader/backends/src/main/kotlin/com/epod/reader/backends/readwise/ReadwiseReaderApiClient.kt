@@ -316,7 +316,10 @@ internal class ReadwiseReaderApiClient(
                             succeededIds.addAll(chunkIds)
                             false
                         }
-                        response.code == 404 || response.code == 405 -> true
+                        response.code == 400 ||
+                            response.code == 404 ||
+                            response.code == 405 ||
+                            response.code == 422 -> true
                         else -> {
                             val body = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
                             throw mapHttpError(
@@ -328,6 +331,7 @@ internal class ReadwiseReaderApiClient(
                 }
                 if (fallbackToSingleUpdates) {
                     for (item in chunk) {
+                        if (item.id in succeededIds || item.id in permanentFailedIds) continue
                         try {
                             updateDocument(
                                 account = account,
@@ -358,6 +362,32 @@ internal class ReadwiseReaderApiClient(
                 throw err
             } catch (err: BackendException.RateLimited) {
                 throw err
+            } catch (_: BackendException.PermanentProtocol) {
+                for (item in chunk) {
+                    if (item.id in succeededIds || item.id in permanentFailedIds) continue
+                    try {
+                        updateDocument(
+                            account = account,
+                            docId = item.id,
+                            readingProgress = item.readingProgress,
+                            location = item.location,
+                            seen = item.seen,
+                        )
+                        succeededIds.add(item.id)
+                    } catch (err: CancellationException) {
+                        throw err
+                    } catch (err: BackendException.Unauthorized) {
+                        throw err
+                    } catch (err: BackendException.RateLimited) {
+                        throw err
+                    } catch (_: BackendException.PermanentProtocol) {
+                        permanentFailedIds.add(item.id)
+                    } catch (_: BackendException) {
+                        transientFailedIds.add(item.id)
+                    } catch (_: IOException) {
+                        transientFailedIds.add(item.id)
+                    }
+                }
             } catch (_: BackendException) {
                 for (id in chunkIds) {
                     if (id !in succeededIds && id !in permanentFailedIds) {

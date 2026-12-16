@@ -391,35 +391,28 @@ class CustomFontStore internal constructor(
                     suffix = ".$ext",
                 )
                 val maxAllowedForFile = minOf(MAX_FONT_FILE_BYTES, remainingBudget)
-                val copiedBytes = copyBoundedFontFile(
+                val copied = copyAndSniffBoundedFontFile(
                     treeUri = treeUri,
                     docId = entry.docId,
                     destFile = destFile,
+                    fallbackFileName = entry.displayName,
                     maxBytes = maxAllowedForFile,
-                )
-                if (copiedBytes <= 12L) {
-                    destFile.delete()
-                    continue
-                }
-                val parsed = OpenTypeTableSniffer.sniff(destFile, fallbackFileName = entry.displayName)
-                if (parsed == null) {
-                    destFile.delete()
-                    continue
-                }
-                totalCachedBytes += copiedBytes
-                sniffed += parsed
+                ) ?: continue
+                totalCachedBytes += copied.first
+                sniffed += copied.second
             }
         }
         return sniffed
     }
 
-    private fun copyBoundedFontFile(
+    private fun copyAndSniffBoundedFontFile(
         treeUri: Uri,
         docId: String,
         destFile: File,
+        fallbackFileName: String,
         maxBytes: Long,
-    ): Long {
-        if (maxBytes <= 12L) return -1L
+    ): Pair<Long, SniffedFontFile>? {
+        if (maxBytes <= 12L) return null
         val tempFile = File(fontCacheDir, "${destFile.name}.tmp")
         return try {
             var total = 0L
@@ -432,10 +425,10 @@ class CustomFontStore internal constructor(
                     headerRead += read
                 }
                 if (headerRead < header.size || !OpenTypeTableSniffer.isSupportedSfntHeader(header)) {
-                    return -1L
+                    return null
                 }
                 total = headerRead.toLong()
-                if (total > maxBytes) return -1L
+                if (total > maxBytes) return null
 
                 FileOutputStream(tempFile).use { output ->
                     output.write(header, 0, headerRead)
@@ -445,22 +438,25 @@ class CustomFontStore internal constructor(
                         if (read <= 0) break
                         total += read
                         if (total > maxBytes) {
-                            return -1L
+                            return null
                         }
                         output.write(buffer, 0, read)
                     }
                     output.flush()
                 }
-            } ?: return -1L
+            } ?: return null
 
-            if (destFile.exists()) destFile.delete()
+            if (total <= 12L) return null
+            val parsedTemp = OpenTypeTableSniffer.sniff(tempFile, fallbackFileName = fallbackFileName)
+                ?: return null
+
             if (!tempFile.renameTo(destFile)) {
                 tempFile.copyTo(destFile, overwrite = true)
                 tempFile.delete()
             }
-            total
+            total to parsedTemp.copy(file = destFile)
         } catch (_: Exception) {
-            -1L
+            null
         } finally {
             if (tempFile.exists()) tempFile.delete()
         }

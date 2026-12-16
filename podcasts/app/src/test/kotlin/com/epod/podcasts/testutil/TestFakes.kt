@@ -685,8 +685,13 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     private val chaptersState = MutableStateFlow<Map<String, List<ChapterEntity>>>(emptyMap())
     private val showNotesMap = LinkedHashMap<String, EpisodeShowNotesEntity>()
     private var nextOutboxId = 1L
+    var transactionCount: Int = 0
+        private set
 
-    override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
+    override suspend fun <T> withTransaction(block: suspend () -> T): T {
+        transactionCount++
+        return block()
+    }
 
     override fun observeQueue(): Flow<List<QueuedEpisodeEntity>> = queueState
 

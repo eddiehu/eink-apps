@@ -3069,4 +3069,75 @@ class PodcastsViewModelTest {
             )
             assertEquals(4, vm.uiState.value.podcastDetailState.detail?.episodes?.size)
         }
+
+    @Test
+    fun `navigateBack resolves revealed EpisodeDetail candidate before clearing PodcastDetail state`() =
+        runTest {
+            val localStore = InMemoryPodcastLocalStore().apply {
+                replaceSubscribedPodcasts(
+                    listOf(SubscribedPodcastEntity("pod-a", "Show A", "Host A")),
+                )
+            }
+            val (vm, api, _) = createHarness(this, localStore = localStore)
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            val catalog = PodcastCacheInfoDto(
+                uuid = "pod-a",
+                title = "Show A",
+                author = "Host A",
+                episodes = listOf(
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-1",
+                        title = "Episode One",
+                        url = "https://cdn.example.com/ep-1.mp3",
+                        published = "2026-12-01T10:00:00Z",
+                        duration = 1200.0,
+                    ),
+                    PodcastCacheEpisodeDto(
+                        uuid = "ep-2",
+                        title = "Episode Two",
+                        url = "https://cdn.example.com/ep-2.mp3",
+                        published = "2026-12-02T10:00:00Z",
+                        duration = 1500.0,
+                    ),
+                ),
+            )
+            api.onFetchPodcastMetadata = { _, _ -> catalog }
+            advanceUntilIdle()
+
+            // Navigate: Queue -> EpisodeDetail(ep-1, pod-a) -> PodcastDetail(pod-a) -> EpisodeDetail(ep-2, pod-a)
+            // Note: ep-1 is NOT in queue or feed — only in PodcastDetail(pod-a) once PodcastDetail loads.
+            val ep1Candidate = QueueCandidate(
+                uuid = "ep-1",
+                podcastUuid = "pod-a",
+                podcastTitle = "Show A",
+                title = "Episode One",
+                enclosureUrl = "https://cdn.example.com/ep-1.mp3",
+                publishedIso = "2026-12-01T10:00:00Z",
+                durationSec = 1200L,
+            )
+            vm.openEpisodeDetail(ep1Candidate)
+            advanceUntilIdle()
+            assertEquals("ep-1", vm.uiState.value.episodeDetailState?.episodeUuid)
+
+            vm.openPodcastDetail("pod-a")
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-a"), vm.uiState.value.route)
+
+            val ep2 = vm.uiState.value.podcastDetailState.detail!!.episodes.first { it.uuid == "ep-2" }
+            vm.openEpisodeDetail(ep2)
+            advanceUntilIdle()
+            assertEquals("ep-2", vm.uiState.value.episodeDetailState?.episodeUuid)
+
+            // Back #1: EpisodeDetail(ep-2) -> PodcastDetail(pod-a)
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.PodcastDetail("pod-a"), vm.uiState.value.route)
+
+            // Back #2: PodcastDetail(pod-a) -> EpisodeDetail(ep-1); must resolve ep-1 before clearing PodcastDetail
+            assertTrue(vm.navigateBack())
+            advanceUntilIdle()
+            assertEquals(AppRoute.EpisodeDetail("ep-1", "pod-a"), vm.uiState.value.route)
+            assertEquals("ep-1", vm.uiState.value.episodeDetailState?.episodeUuid)
+            assertEquals("Episode One", vm.uiState.value.episodeDetailState?.episodeTitle)
+        }
 }

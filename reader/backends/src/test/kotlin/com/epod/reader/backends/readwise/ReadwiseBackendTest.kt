@@ -1749,4 +1749,55 @@ class ReadwiseBackendTest {
         assertTrue(err403 is BackendException.Unauthorized && err403.statusCode == 403)
         assertEquals(0, extrasAuth.writeCount.get())
     }
+
+    @Test
+    fun `bulkUpdateDocuments falls back to single updates on HTTP 422 and 400`() = runTest {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(okHttp, baseUrl)
+        val account = testAccount()
+
+        // HTTP 422 on bulk_update falls back to per-item PATCH: id_1 succeeds (200), id_2 fails permanently (404)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/v3/bulk_update/" -> MockResponse().setResponseCode(422).setBody("""{"detail":"invalid item"}""")
+                    "/api/v3/update/id_1/" -> MockResponse().setResponseCode(200).setBody("""{"id":"id_1"}""")
+                    "/api/v3/update/id_2/" -> MockResponse().setResponseCode(404).setBody("""{"detail":"not found"}""")
+                    else -> MockResponse().setResponseCode(500)
+                }
+            }
+        }
+        val outcome422 = api.bulkUpdateDocuments(
+            account = account,
+            updates = listOf(
+                ReaderBulkUpdateItem(id = "id_1", seen = true),
+                ReaderBulkUpdateItem(id = "id_2", seen = true),
+            ),
+        )
+        assertEquals(setOf("id_1"), outcome422.succeededRemoteIds)
+        assertEquals(setOf("id_2"), outcome422.permanentFailedRemoteIds)
+        assertTrue(outcome422.transientFailedRemoteIds.isEmpty())
+
+        // HTTP 400 on bulk_update also falls back to per-item PATCH: id_3 succeeds (200), id_4 fails permanently (422)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/v3/bulk_update/" -> MockResponse().setResponseCode(400).setBody("""{"detail":"bad batch"}""")
+                    "/api/v3/update/id_3/" -> MockResponse().setResponseCode(200).setBody("""{"id":"id_3"}""")
+                    "/api/v3/update/id_4/" -> MockResponse().setResponseCode(422).setBody("""{"detail":"invalid field"}""")
+                    else -> MockResponse().setResponseCode(500)
+                }
+            }
+        }
+        val outcome400 = api.bulkUpdateDocuments(
+            account = account,
+            updates = listOf(
+                ReaderBulkUpdateItem(id = "id_3", seen = true),
+                ReaderBulkUpdateItem(id = "id_4", seen = true),
+            ),
+        )
+        assertEquals(setOf("id_3"), outcome400.succeededRemoteIds)
+        assertEquals(setOf("id_4"), outcome400.permanentFailedRemoteIds)
+        assertTrue(outcome400.transientFailedRemoteIds.isEmpty())
+    }
 }

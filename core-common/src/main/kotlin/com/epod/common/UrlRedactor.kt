@@ -39,9 +39,11 @@ fun redactUrlForError(rawUrl: String, parsed: HttpUrl? = null): String {
         withoutQueryOrFrag
     }
     val slashIdx = authorityCandidate.indexOf('/')
-    val atIdx = authorityCandidate.indexOf('@')
-    if (atIdx >= 0 && (slashIdx < 0 || atIdx < slashIdx)) {
-        return authorityPrefix + authorityCandidate.substring(atIdx + 1)
+    val authEnd = if (slashIdx >= 0) slashIdx else authorityCandidate.length
+    val authority = authorityCandidate.substring(0, authEnd)
+    val atIdx = authority.lastIndexOf('@')
+    if (atIdx >= 0) {
+        return authorityPrefix + authority.substring(atIdx + 1) + authorityCandidate.substring(authEnd)
     }
     return withoutQueryOrFrag
 }

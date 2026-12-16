@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * Captures posted notifications and exposes active notification snapshots for NotificationLogActivity.
@@ -34,6 +36,7 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
     private static final String TAG = "UtilitiesNotifListener";
     private static final String LOG_FILE_NAME = "notification_log.tsv";
     private static final int MAX_LABEL_CACHE = 200;
+    private static final long SAVE_DEBOUNCE_MS = 500L;
 
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
@@ -48,6 +51,15 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
     private static volatile NotificationLogStore sStore;
     private static volatile UtilitiesNotificationListener sInstance;
     static volatile boolean connected = false;
+
+    private static final AtomicBoolean SAVE_SCHEDULED = new AtomicBoolean(false);
+    private static final Runnable DEBOUNCED_SAVE_RUNNABLE = () -> {
+        SAVE_SCHEDULED.set(false);
+        NotificationLogStore store = sStore;
+        if (store != null) {
+            IO_EXECUTOR.execute(store::save);
+        }
+    };
 
     static NotificationLogStore getStore(Context ctx) {
         NotificationLogStore local = sStore;
@@ -65,10 +77,27 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         return local;
     }
 
+    private static void scheduleSave(NotificationLogStore store) {
+        if (store == null) {
+            return;
+        }
+        if (SAVE_SCHEDULED.compareAndSet(false, true)) {
+            MAIN_HANDLER.postDelayed(DEBOUNCED_SAVE_RUNNABLE, SAVE_DEBOUNCE_MS);
+        }
+    }
+
+    private static void flushSaveNow(NotificationLogStore store) {
+        MAIN_HANDLER.removeCallbacks(DEBOUNCED_SAVE_RUNNABLE);
+        SAVE_SCHEDULED.set(false);
+        if (store != null) {
+            IO_EXECUTOR.execute(store::save);
+        }
+    }
+
     static void clearLog(Context ctx) {
         NotificationLogStore store = getStore(ctx);
         store.clear();
-        IO_EXECUTOR.execute(store::save);
+        flushSaveNow(store);
         notifyListeners();
     }
 
@@ -79,9 +108,20 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         List<NotificationLogStore.Entry> active = getActiveSnapshot(ctx);
         NotificationLogStore store = getStore(ctx);
         if (store.mergeActive(active) > 0) {
-            IO_EXECUTOR.execute(store::save);
+            scheduleSave(store);
             notifyListeners();
         }
+    }
+
+    static void loadActiveSnapshotAsync(Context ctx, Consumer<List<NotificationLogStore.Entry>> callback) {
+        if (callback == null) {
+            return;
+        }
+        Context app = ctx != null ? ctx.getApplicationContext() : null;
+        IO_EXECUTOR.execute(() -> {
+            List<NotificationLogStore.Entry> snapshot = getActiveSnapshot(app);
+            MAIN_HANDLER.post(() -> callback.accept(snapshot));
+        });
     }
 
     static boolean isConnected() {
@@ -194,6 +234,7 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
 
     @Override
     public void onListenerDisconnected() {
+        flushSaveNow(sStore);
         if (sInstance == this) {
             connected = false;
             sInstance = null;
@@ -204,6 +245,7 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
 
     @Override
     public void onDestroy() {
+        flushSaveNow(sStore);
         if (sInstance == this) {
             connected = false;
             sInstance = null;
@@ -257,7 +299,7 @@ public class UtilitiesNotificationListener extends NotificationListenerService {
         }
         NotificationLogStore store = getStore(this);
         store.record(entry);
-        IO_EXECUTOR.execute(store::save);
+        scheduleSave(store);
         notifyListeners();
     }
 

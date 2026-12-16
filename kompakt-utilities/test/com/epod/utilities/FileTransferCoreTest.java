@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -36,6 +37,9 @@ public final class FileTransferCoreTest {
         testDownloadZipAndSpaFeatures();
         testThumbEndpointAndInlineDownload();
         testTextDropAndSizeLimit();
+        testHostAndOriginCsrfGuards();
+        testHeaderDeadlineAndStopClosesActiveSockets();
+        testZipDuplicateEntryAndChunkedCloseNoTerminator();
         testQrEncoder();
         System.out.println("ALL " + passed + " TESTS PASSED");
     }
@@ -775,6 +779,205 @@ public final class FileTransferCoreTest {
                 assertEquals(expected, m[oy + dy][ox + dx],
                         label + " finder mismatch at (" + dx + "," + dy + ")");
             }
+        }
+    }
+
+    private static void testHostAndOriginCsrfGuards() throws Exception {
+        Path tempRoot = Files.createTempDirectory("ft-csrf-test-");
+        File root = tempRoot.toFile();
+        writeBytes(new File(root, "keep.txt"), "keep-me".getBytes(StandardCharsets.UTF_8));
+
+        FileTransferServer server = new FileTransferServer(root, 0, null, null);
+        server.start();
+        try {
+            int port = server.getPort();
+            String base = "http://127.0.0.1:" + port;
+
+            // 1. Arbitrary domain Host header rejected with 403 (DNS rebinding protection)
+            String badHostResp = sendRawHttp("127.0.0.1", port,
+                    "GET /api/list HTTP/1.1\r\nHost: evil.example:" + port + "\r\nConnection: close\r\n\r\n");
+            assertTrue(badHostResp.startsWith("HTTP/1.1 403"),
+                    "Arbitrary Host header must return 403, got: " + badHostResp);
+
+            // 2. Wrong port in Host header rejected with 403
+            String badPortResp = sendRawHttp("127.0.0.1", port,
+                    "GET /api/list HTTP/1.1\r\nHost: 127.0.0.1:9999\r\nConnection: close\r\n\r\n");
+            assertTrue(badPortResp.startsWith("HTTP/1.1 403"),
+                    "Mismatched port Host header must return 403, got: " + badPortResp);
+
+            // 3. Valid localhost Host header allowed
+            String okLocalhost = sendRawHttp("127.0.0.1", port,
+                    "GET /api/list HTTP/1.1\r\nHost: localhost:" + port + "\r\nConnection: close\r\n\r\n");
+            assertTrue(okLocalhost.startsWith("HTTP/1.1 200"),
+                    "localhost Host header must return 200, got: " + okLocalhost);
+
+            // 4. Cross-site Origin on POST /api/delete and /api/text rejected with 403
+            String bodyDel = "{\"path\":\"keep.txt\"}";
+            String badOriginDel = sendRawHttp("127.0.0.1", port,
+                    "POST /api/delete HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                            + "\r\nOrigin: http://evil.example\r\nContent-Type: application/json\r\nContent-Length: "
+                            + bodyDel.length() + "\r\nConnection: close\r\n\r\n" + bodyDel);
+            assertTrue(badOriginDel.startsWith("HTTP/1.1 403"),
+                    "Cross-origin POST /api/delete must return 403, got: " + badOriginDel);
+            assertTrue(new File(root, "keep.txt").exists(), "keep.txt must not be deleted by cross-origin POST");
+
+            String bodyText = "{\"text\":\"hijacked\"}";
+            String badSfsText = sendRawHttp("127.0.0.1", port,
+                    "POST /api/text HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                            + "\r\nSec-Fetch-Site: cross-site\r\nContent-Type: text/plain\r\nContent-Length: "
+                            + bodyText.length() + "\r\nConnection: close\r\n\r\n" + bodyText);
+            assertTrue(badSfsText.startsWith("HTTP/1.1 403"),
+                    "Sec-Fetch-Site: cross-site POST /api/text must return 403, got: " + badSfsText);
+
+            // 5. Same-origin Origin + Sec-Fetch-Site: same-origin POST succeeds
+            String okOriginText = sendRawHttp("127.0.0.1", port,
+                    "POST /api/text HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                            + "\r\nOrigin: http://127.0.0.1:" + port
+                            + "\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\nContent-Length: "
+                            + bodyText.length() + "\r\nConnection: close\r\n\r\n" + bodyText);
+            assertTrue(okOriginText.startsWith("HTTP/1.1 200"),
+                    "Same-origin POST /api/text must return 200, got: " + okOriginText);
+
+            // 6. Non-browser client without Origin header still succeeds
+            HttpResult cliText = request("GET", base + "/api/text", null, null, null);
+            assertEquals(200, cliText.status, "GET /api/text without Origin must return 200");
+            assertTrue(cliText.bodyString().contains("hijacked"), "same-origin text update must have persisted");
+        } finally {
+            server.stop();
+            deleteTree(tempRoot.toFile());
+        }
+        pass("testHostAndOriginCsrfGuards");
+    }
+
+    private static void testHeaderDeadlineAndStopClosesActiveSockets() throws Exception {
+        Path tempRoot = Files.createTempDirectory("ft-timeout-stop-test-");
+        File root = tempRoot.toFile();
+
+        // 1. Wall-clock header deadline terminates Slowloris client dribbling 1 byte every 80ms
+        FileTransferServer slowServer = new FileTransferServer(root, 0, null, null);
+        slowServer.setHeaderTimeoutMsForTest(250);
+        slowServer.start();
+        try {
+            long startMs = System.currentTimeMillis();
+            try (Socket s = new Socket("127.0.0.1", slowServer.getPort())) {
+                s.setSoTimeout(3000);
+                OutputStream os = s.getOutputStream();
+                InputStream is = s.getInputStream();
+                os.write("GET /api/list HTTP/1.1\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                os.flush();
+                // Dribble partial headers without finishing \r\n\r\n; activeRequests must stay 0
+                assertEquals(0, slowServer.getActiveRequestCount(),
+                        "Incomplete headers must not increment activeRequests");
+                long deadline = System.currentTimeMillis() + 3000L;
+                boolean closed = false;
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        os.write("X-Pad: a\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        os.flush();
+                        Thread.sleep(60);
+                        if (is.available() > 0 || (System.currentTimeMillis() - startMs > 350 && is.read() == -1)) {
+                            closed = true;
+                            break;
+                        }
+                    } catch (IOException expected) {
+                        closed = true;
+                        break;
+                    }
+                }
+                assertTrue(closed, "Server must close Slowloris socket once header deadline expires");
+                long elapsed = System.currentTimeMillis() - startMs;
+                assertTrue(elapsed < 2500L, "Header deadline should close promptly, took " + elapsed + "ms");
+            }
+        } finally {
+            slowServer.stop();
+        }
+
+        // 2. server.stop() promptly closes an active hanging client socket
+        FileTransferServer stopServer = new FileTransferServer(root, 0, null, null);
+        stopServer.start();
+        try (Socket hanging = new Socket("127.0.0.1", stopServer.getPort())) {
+            hanging.setSoTimeout(3000);
+            OutputStream os = hanging.getOutputStream();
+            // Send valid headers with Content-Length: 10000 and stall body so worker blocks in read()
+            String req = "POST /api/text HTTP/1.1\r\nHost: 127.0.0.1:" + stopServer.getPort()
+                    + "\r\nContent-Type: text/plain\r\nContent-Length: 10000\r\n\r\npartial";
+            os.write(req.getBytes(StandardCharsets.ISO_8859_1));
+            os.flush();
+
+            // Wait briefly for worker to enter routeRequest/readBoundedBody
+            long waitUntil = System.currentTimeMillis() + 2000L;
+            while (stopServer.getActiveRequestCount() == 0 && System.currentTimeMillis() < waitUntil) {
+                Thread.sleep(15);
+            }
+            assertTrue(stopServer.getActiveRequestCount() >= 1, "Hanging POST should be tracked as active");
+
+            long stopStart = System.currentTimeMillis();
+            stopServer.stop();
+            int readRes = hanging.getInputStream().read();
+            long stopElapsed = System.currentTimeMillis() - stopStart;
+            assertEquals(-1, readRes, "Hanging client socket must observe EOF immediately after server.stop()");
+            assertTrue(stopElapsed < 2000L, "server.stop() should close active socket promptly, took " + stopElapsed + "ms");
+        } finally {
+            stopServer.stop();
+            deleteTree(tempRoot.toFile());
+        }
+        pass("testHeaderDeadlineAndStopClosesActiveSockets");
+    }
+
+    private static void testZipDuplicateEntryAndChunkedCloseNoTerminator() throws Exception {
+        // 1. ChunkedOutputStream.close() without finish() must NOT emit 0\r\n\r\n
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        FileTransferServer.ChunkedOutputStream cos = new FileTransferServer.ChunkedOutputStream(raw);
+        cos.write("hello".getBytes(StandardCharsets.UTF_8));
+        cos.close();
+        String abortedWire = raw.toString(StandardCharsets.ISO_8859_1);
+        assertEquals("5\r\nhello\r\n", abortedWire,
+                "ChunkedOutputStream.close() without finish() must NOT emit 0\\r\\n\\r\\n");
+
+        cos.finish();
+        String finishedWire = raw.toString(StandardCharsets.ISO_8859_1);
+        assertEquals("5\r\nhello\r\n0\r\n\r\n", finishedWire,
+                "ChunkedOutputStream.finish() must emit 0\\r\\n\\r\\n");
+
+        // 2. ZIP with colliding leaf + containing directory ["a/foo.txt", "b/foo.txt", "b"] succeeds without ZipException
+        Path tempRoot = Files.createTempDirectory("ft-zip-dedup-test-");
+        File root = tempRoot.toFile();
+        File dirA = new File(root, "a");
+        File dirB = new File(root, "b");
+        assertTrue(dirA.mkdir() && dirB.mkdir(), "mkdir a and b");
+        writeBytes(new File(dirA, "foo.txt"), "from-a".getBytes(StandardCharsets.UTF_8));
+        writeBytes(new File(dirB, "foo.txt"), "from-b".getBytes(StandardCharsets.UTF_8));
+        writeBytes(new File(dirB, "bar.txt"), "bar-in-b".getBytes(StandardCharsets.UTF_8));
+
+        FileTransferServer server = new FileTransferServer(root, 0, null, null);
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getPort();
+            HttpResult zipRes = request("POST", base + "/api/download-zip", "application/json",
+                    "{\"paths\":[\"a/foo.txt\",\"b/foo.txt\",\"b\"]}".getBytes(StandardCharsets.UTF_8), null);
+            assertEquals(200, zipRes.status, "ZIP with overlapping paths must return 200");
+            Map<String, byte[]> entries = readZipEntries(zipRes.body);
+            assertEquals("from-a", new String(entries.get("foo.txt"), StandardCharsets.UTF_8),
+                    "a/foo.txt should be present as foo.txt");
+            assertEquals("from-b", new String(entries.get("b/foo.txt"), StandardCharsets.UTF_8),
+                    "b/foo.txt should be present once without duplicate ZipException");
+            assertEquals("bar-in-b", new String(entries.get("b/bar.txt"), StandardCharsets.UTF_8),
+                    "b/bar.txt inside b/ must also be included");
+        } finally {
+            server.stop();
+            deleteTree(tempRoot.toFile());
+        }
+        pass("testZipDuplicateEntryAndChunkedCloseNoTerminator");
+    }
+
+    private static String sendRawHttp(String host, int port, String rawRequest) throws IOException {
+        try (Socket socket = new Socket(host, port)) {
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            out.write(rawRequest.getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+            byte[] resp = readAll(socket.getInputStream());
+            return new String(resp, StandardCharsets.ISO_8859_1);
         }
     }
 

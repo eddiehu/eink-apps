@@ -2697,4 +2697,177 @@ class SyncCoordinatorMultiTabTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun stalePreReauth401_doesNotPoisonReauthenticatedAccountAndDisconnectProtectsHistory400Reset() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("stale_401_and_400_guard").toFile()
+        try {
+            // Part A (#2): Stale pre-reauth 401 returning after credential update + onAccountReauthenticated
+            // must NOT flip needsReauth = true on the updated credentials.
+            val oldAcc = InMemoryAccountStore.readwiseLegacyRecord()
+            val accountStore = InMemoryAccountStore.readwiseLegacy()
+            val syncEntered = CompletableDeferred<Unit>()
+            val release401 = CompletableDeferred<Unit>()
+            val reauthFeedBackend = FakeFeedBackend(
+                onSyncFeedHook = { _, _, _, _ ->
+                    syncEntered.complete(Unit)
+                    release401.await()
+                    throw BackendException.Unauthorized(401, "Old token expired")
+                },
+            )
+            val harnessA = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                feedBackend = reauthFeedBackend,
+            )
+            val staleSyncJob = async {
+                harnessA.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true)
+            }
+            testScheduler.runCurrent()
+            assertTrue("Expected stale sync to reach backend", syncEntered.isCompleted)
+
+            // Reauthenticate in place with new credentials and notify coordinator
+            accountStore.upsertAndBindAccount(
+                oldAcc.copy(
+                    credentials = AuthCredentials.ReadwiseToken("fresh_token_v2"),
+                    needsReauth = false,
+                ),
+                bindToTab = TabSlot.FEED,
+            )
+            harnessA.syncCoordinator.onAccountReauthenticated(TabSlot.FEED, oldAcc.id)
+            release401.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            val cancelledErr = runCatching { staleSyncJob.await() }.exceptionOrNull()
+            assertTrue(
+                "onAccountReauthenticated must cancel in-flight stale tab sync job",
+                cancelledErr is CancellationException || staleSyncJob.isCancelled,
+            )
+
+            assertFalse(
+                "Stale pre-reauth 401 must not mark reauthenticated account needsReauth=true",
+                accountStore.accountFor(oldAcc.id)!!.needsReauth,
+            )
+            assertFalse(
+                "Stale pre-reauth 401 must not mark tab status needsReauth=true",
+                harnessA.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]?.needsReauth == true,
+            )
+
+            // Also verify credential-equality guard even if 401 returns BEFORE onAccountReauthenticated cancels the job
+            val syncEntered2 = CompletableDeferred<Unit>()
+            val release401Second = CompletableDeferred<Unit>()
+            val reauthFeedBackend2 = FakeFeedBackend(
+                onSyncFeedHook = { _, _, _, _ ->
+                    syncEntered2.complete(Unit)
+                    release401Second.await()
+                    throw BackendException.Unauthorized(401, "Previous credential expired")
+                },
+            )
+            val harnessA2 = TestSyncHarness(
+                tempDir = File(tempDir, "partA2").apply { mkdirs() },
+                ioDispatcher = ioDispatcher,
+                accountStore = accountStore,
+                feedBackend = reauthFeedBackend2,
+            )
+            val staleSyncJob2 = async {
+                harnessA2.syncCoordinator.syncTab(TabSlot.FEED, forceFullSync = true)
+            }
+            testScheduler.runCurrent()
+            assertTrue(syncEntered2.isCompleted)
+            accountStore.upsertAndBindAccount(
+                oldAcc.copy(
+                    credentials = AuthCredentials.ReadwiseToken("fresh_token_v3"),
+                    needsReauth = false,
+                ),
+                bindToTab = TabSlot.FEED,
+            )
+            release401Second.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            assertFalse(staleSyncJob2.await())
+            assertFalse(
+                "Credential mismatch guard must prevent stale 401 from setting needsReauth=true",
+                accountStore.accountFor(oldAcc.id)!!.needsReauth,
+            )
+            assertFalse(
+                "Credential mismatch guard must prevent stale 401 from poisoning tabStatus",
+                harnessA2.syncCoordinator.tabStatusFlow.value[TabSlot.FEED]?.needsReauth == true,
+            )
+
+            // Part B (#10): Stale HTTP 400 from Account A's loadMoreFeedPage after Account A is disconnected
+            // and Account B is bound to FEED must NOT reset Account B's TabSyncState.
+            val accA = AccountRecord(
+                id = AccountId("rw_a"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Account A",
+                credentials = AuthCredentials.ReadwiseToken("tok_a"),
+            )
+            val accB = AccountRecord(
+                id = AccountId("rw_b"),
+                provider = ProviderType.READWISE,
+                displayLabel = "Account B",
+                credentials = AuthCredentials.ReadwiseToken("tok_b"),
+            )
+            val multiStore = InMemoryAccountStore(
+                AccountStoreSnapshot(
+                    legacyMigrationDone = true,
+                    accounts = listOf(accA, accB),
+                    tabBindings = mapOf(TabSlot.FEED to accA.id),
+                ),
+            )
+            val prefsB = InMemoryAppPreferences()
+            prefsB.save(
+                TabSlot.FEED,
+                TabSyncState(
+                    accountId = accA.id.value,
+                    historyCursor = "cursor_a",
+                    historyPaginationInitialized = true,
+                    historyExhausted = false,
+                ),
+            )
+            val loadMoreEntered = CompletableDeferred<Unit>()
+            val release400 = CompletableDeferred<Unit>()
+            val history400FeedBackend = FakeFeedBackend(
+                onLoadMoreFeedHook = { _, _ ->
+                    loadMoreEntered.complete(Unit)
+                    release400.await()
+                    throw BackendException.PermanentProtocol(400, "Expired cursor for Account A")
+                },
+            )
+            val harnessB = TestSyncHarness(
+                tempDir = File(tempDir, "partB").apply { mkdirs() },
+                ioDispatcher = ioDispatcher,
+                accountStore = multiStore,
+                preferences = prefsB,
+                feedBackend = history400FeedBackend,
+            )
+            val staleHistoryJob = async {
+                harnessB.syncCoordinator.loadMoreFeedPage()
+            }
+            testScheduler.runCurrent()
+            assertTrue("Expected loadMoreFeedPage to enter backend", loadMoreEntered.isCompleted)
+
+            // Rebind FEED to Account B and save Account B's TabSyncState while Account A's request is in flight
+            multiStore.upsertAndBindAccount(accB, bindToTab = TabSlot.FEED)
+            val accountBState = TabSyncState(
+                accountId = accB.id.value,
+                historyCursor = "cursor_b_valid",
+                historyPaginationInitialized = true,
+                historyExhausted = false,
+            )
+            prefsB.save(TabSlot.FEED, accountBState)
+
+            release400.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            assertEquals(0, staleHistoryJob.await())
+
+            assertEquals(
+                "Account B's TabSyncState must remain intact after Account A's stale HTTP 400",
+                accountBState,
+                prefsB.get(TabSlot.FEED),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

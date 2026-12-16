@@ -3778,4 +3778,150 @@ class SyncCoordinatorTest {
             drainTasks()
             assertTrue("Mid-flight session loss must block subscribed_podcasts commit", localStore.getSubscribedPodcasts().isEmpty())
         }
+
+    @Test
+    fun `enrichAndReconcileEpisodes preserves non-idempotent offline PLAY_NEXT plus REMOVE order without double replay`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 8_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(upNextServerModified = 100L, sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+
+            val epA = makeQueuedEpisode("A", 0, podcastUuid = "pod-a", durationSec = 600L)
+            val epB = makeQueuedEpisode("B", 1, podcastUuid = "pod-b", durationSec = 600L)
+            val epC = makeQueuedEpisode("C", 2, podcastUuid = "pod-c", durationSec = 600L)
+            localStore.replaceQueue(listOf(epA, epB, epC))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            // Apply non-idempotent sequence offline: PLAY_NEXT(C) -> [A, C, B], then REMOVE(A) -> [C, B]
+            nowMs += 1_000L
+            assertTrue(coordinator.playNext(epC))
+            nowMs += 1_000L
+            assertTrue(coordinator.removeFromUpNext("A"))
+            drainTasks()
+            assertEquals(listOf("C", "B"), localStore.getQueue().map { it.uuid })
+
+            val beforeTxCount = localStore.transactionCount
+            api.onSyncUpNext = { UpNextSyncResult.NotModified }
+            api.userEpisodesByPodcast["pod-c"] = listOf(
+                UserPodcastEpisodeDto(uuid = "C", duration = 600.0, playedUpTo = 120.0, playingStatus = 2),
+            )
+            // Reset queue to [A, B, C] and clear outbox, then run syncNow where user mutates during fetchUserPodcastEpisodes:
+            localStore.replaceQueue(listOf(epA, epB, epC))
+            localStore.deleteOutboxEntries(localStore.getOutboxEntries().map { it.id })
+            localStore.replaceFeed(
+                listOf(
+                    makeFeedEpisode("C", podcastUuid = "pod-c", durationSec = 600L, playedUpToMs = 0L),
+                ),
+            )
+            var mutatedDuringEnrich = false
+            val baseApi = object : com.epod.podcasts.api.PocketCastsApi by api {
+                override suspend fun fetchUserPodcastEpisodes(podcastUuid: String): List<UserPodcastEpisodeDto> {
+                    if (!mutatedDuringEnrich) {
+                        mutatedDuringEnrich = true
+                        nowMs += 1_000L
+                        coordinator.playNext(epC)
+                        nowMs += 1_000L
+                        coordinator.removeFromUpNext("A")
+                    }
+                    return api.fetchUserPodcastEpisodes(podcastUuid)
+                }
+            }
+            val coordinator2 = SyncCoordinator(
+                api = baseApi,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+            network.setState(isConnected = true, isUnmeteredWifi = true)
+            val syncRes = coordinator2.syncNow(silent = false, includeFeed = false, forceEpisodeReconcile = true)
+            assertTrue(syncRes.isSuccess)
+            drainTasks()
+
+            assertTrue("Expected offline mutations to run during enrich phase", mutatedDuringEnrich)
+            assertEquals(
+                "enrichAndReconcileEpisodes must preserve [C, B] without replaying pending Up Next mutations twice",
+                listOf("C", "B"),
+                localStore.getQueue().map { it.uuid },
+            )
+            assertTrue(
+                "enrichAndReconcileEpisodes must batch queue + feed updates in localStore.withTransaction",
+                localStore.transactionCount > beforeTxCount,
+            )
+        }
+
+    @Test
+    fun `recordPlaybackProgress rejects signed-out state and stale session epoch without mutating local store`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            var nowMs = 9_000_000L
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "a@epod.dev", "u1"))
+            val api = FakePocketCastsApi(authStore)
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(sessionOwnerUserUuid = "u1")
+            val downloads = FakeEpisodeDownloadController()
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            localStore.replaceQueue(listOf(makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1", playedUpToMs = 10_000L)))
+
+            val coordinator = SyncCoordinator(
+                api = api,
+                authStore = authStore,
+                localStore = localStore,
+                appPreferences = prefs,
+                downloadController = downloads,
+                networkMonitor = network,
+                scope = backgroundScope,
+                ioDispatcher = dispatcher,
+                clockMs = { nowMs },
+            )
+
+            // Stale expectedSessionEpoch must be rejected without touching DB or outbox
+            coordinator.recordPlaybackProgress(
+                uuid = "ep-1",
+                positionMs = 99_000L,
+                durationMs = 600_000L,
+                flushRemote = true,
+                expectedSessionEpoch = 999L,
+            )
+            drainTasks()
+            assertEquals(10_000L, localStore.getEpisode("ep-1")?.playedUpToMs)
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+
+            // Signed-out state must be rejected without touching DB, interaction timestamp, or outbox
+            authStore.clear()
+            drainTasks()
+            localStore.replaceQueue(listOf(makeQueuedEpisode("ep-1", 0, podcastUuid = "pod-1", playedUpToMs = 10_000L)))
+            val interactionBefore = prefs.lastLocalInteractionEpochMs
+            coordinator.recordPlaybackProgress(
+                uuid = "ep-1",
+                positionMs = 123_000L,
+                durationMs = 600_000L,
+                flushRemote = true,
+            )
+            drainTasks()
+            assertEquals(10_000L, localStore.getEpisode("ep-1")?.playedUpToMs)
+            assertEquals(interactionBefore, prefs.lastLocalInteractionEpochMs)
+            assertTrue(localStore.getOutboxEntries().isEmpty())
+        }
 }

@@ -335,6 +335,7 @@ class AudioPlayerController internal constructor(
     private var suppressPausePersistence: Boolean = false
     private var lastFlushedOutgoingSnapshot: Triple<String, Long, Long>? = null
     private var corruptLocalFallbackAttemptedForUuid: String? = null
+    private val pendingPersistJobs = java.util.concurrent.CopyOnWriteArraySet<Job>()
 
     private val _playbackStateFlow = MutableStateFlow(
         PlaybackState(playbackSpeed = appPreferences.playbackSpeedFlow.value),
@@ -353,14 +354,12 @@ class AudioPlayerController internal constructor(
                     val snapshotUuid = loadedEpisodeUuid
                     val posMs = player.currentPositionMs.coerceAtLeast(0L)
                     val durMs = effectiveDurationMs(player)
-                    appScope.launch(mainDispatcher) {
-                        persistProgressForUuid(
-                            uuid = snapshotUuid,
-                            posMs = posMs,
-                            durMs = durMs,
-                            flushRemote = true,
-                        )
-                    }
+                    launchPersistProgress(
+                        uuid = snapshotUuid,
+                        posMs = posMs,
+                        durMs = durMs,
+                        flushRemote = true,
+                    )
                 }
             }
         }
@@ -387,14 +386,12 @@ class AudioPlayerController internal constructor(
                 }
                 val snapshotUuid = loadedEpisodeUuid
                 val durMs = effectiveDurationMs(player)
-                appScope.launch(mainDispatcher) {
-                    persistProgressForUuid(
-                        uuid = snapshotUuid,
-                        posMs = clamped,
-                        durMs = durMs,
-                        flushRemote = true,
-                    )
-                }
+                launchPersistProgress(
+                    uuid = snapshotUuid,
+                    posMs = clamped,
+                    durMs = durMs,
+                    flushRemote = true,
+                )
             }
         }
 
@@ -1012,6 +1009,7 @@ class AudioPlayerController internal constructor(
                 artworkUpdateJob?.cancel()
                 artworkUpdateJob = null
                 stopCheckpointLoop()
+                cancelPendingPersistJobs()
                 suppressPausePersistence = true
                 try {
                     mediaPlayer?.stop()
@@ -1073,6 +1071,7 @@ class AudioPlayerController internal constructor(
         artworkUpdateJob?.cancel()
         artworkUpdateJob = null
         stopCheckpointLoop()
+        cancelPendingPersistJobs()
         audioFocusManager?.release()
         audioFocusManager = null
         mediaPlayer?.release()
@@ -1154,14 +1153,12 @@ class AudioPlayerController internal constructor(
         lastFlushedOutgoingSnapshot = null
 
         if (outgoingSnapshot != null && !alreadyFlushedOutgoing) {
-            appScope.launch(mainDispatcher) {
-                persistProgressForUuid(
-                    uuid = outgoingSnapshot.first,
-                    posMs = outgoingSnapshot.second,
-                    durMs = outgoingSnapshot.third,
-                    flushRemote = true,
-                )
-            }
+            launchPersistProgress(
+                uuid = outgoingSnapshot.first,
+                posMs = outgoingSnapshot.second,
+                durMs = outgoingSnapshot.third,
+                flushRemote = true,
+            )
         }
 
         prepareJob = appScope.launch(mainDispatcher) {
@@ -1464,13 +1461,45 @@ class AudioPlayerController internal constructor(
         checkpointJob = null
     }
 
+    private fun launchPersistProgress(
+        uuid: String?,
+        posMs: Long,
+        durMs: Long,
+        flushRemote: Boolean,
+    ) {
+        if (uuid == null || !isLoggedInProvider()) return
+        lateinit var job: Job
+        job = appScope.launch(mainDispatcher) {
+            try {
+                persistProgressForUuid(
+                    uuid = uuid,
+                    posMs = posMs,
+                    durMs = durMs,
+                    flushRemote = flushRemote,
+                )
+            } finally {
+                pendingPersistJobs.remove(job)
+            }
+        }
+        pendingPersistJobs.add(job)
+        if (job.isCompleted) {
+            pendingPersistJobs.remove(job)
+        }
+    }
+
+    private fun cancelPendingPersistJobs() {
+        val snapshot = pendingPersistJobs.toList()
+        pendingPersistJobs.clear()
+        snapshot.forEach { it.cancel() }
+    }
+
     private suspend fun persistProgressForUuid(
         uuid: String?,
         posMs: Long,
         durMs: Long,
         flushRemote: Boolean,
     ) {
-        if (uuid == null) return
+        if (uuid == null || !isLoggedInProvider()) return
         if (flushRemote) {
             lastRemoteFlushEpochMs = clockMs()
         }

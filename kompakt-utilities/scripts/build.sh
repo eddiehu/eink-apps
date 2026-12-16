@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$APP_DIR/.." && pwd)"
 
 VERSION_CODE=""
 VERSION_NAME=""
+RELEASE_SIGNING=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version-code)
@@ -25,8 +26,12 @@ while [ $# -gt 0 ]; do
       VERSION_NAME="$2"
       shift 2
       ;;
+    --release-signing)
+      RELEASE_SIGNING=1
+      shift
+      ;;
     -h|--help)
-      echo "Usage: ./kompakt-utilities/scripts/build.sh [--version-code <N>] [--version-name <vN>]"
+      echo "Usage: ./kompakt-utilities/scripts/build.sh [--version-code <N>] [--version-name <vN>] [--release-signing]"
       exit 0
       ;;
     *)
@@ -102,11 +107,12 @@ javac -source 11 -target 11 \
 (cd "$BUILD" && zip -q -u unaligned.apk classes.dex)
 "$BT/zipalign" -f 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
 
-# Signing: kompakt-utilities/keystore.properties -> EPOD_KEYSTORE_* -> local debug fallback
+# Signing: kompakt-utilities/keystore.properties -> EPOD_KEYSTORE_* -> persistent local debug fallback
 KS_FILE=""
 KS_PASS=""
 KEY_ALIAS=""
 KEY_PASS=""
+CONFIGURED_SIGNING=0
 
 KS_PROPS="$APP_DIR/keystore.properties"
 if [ ! -f "$KS_PROPS" ] && [ -f "$REPO_ROOT/podcasts/keystore.properties" ]; then
@@ -114,6 +120,7 @@ if [ ! -f "$KS_PROPS" ] && [ -f "$REPO_ROOT/podcasts/keystore.properties" ]; the
 fi
 
 if [ -f "$KS_PROPS" ]; then
+  CONFIGURED_SIGNING=1
   PROPS_DIR="$(cd "$(dirname "$KS_PROPS")" && pwd)"
   RAW_STORE="$(grep -E '^storeFile=' "$KS_PROPS" | head -n 1 | cut -d= -f2- || true)"
   KS_PASS="$(grep -E '^storePassword=' "$KS_PROPS" | head -n 1 | cut -d= -f2- || true)"
@@ -127,24 +134,37 @@ if [ -f "$KS_PROPS" ]; then
     fi
   fi
 elif [ -n "${EPOD_KEYSTORE_FILE:-}" ]; then
+  CONFIGURED_SIGNING=1
   KS_FILE="$EPOD_KEYSTORE_FILE"
   KS_PASS="${EPOD_KEYSTORE_PASSWORD:-}"
   KEY_ALIAS="${EPOD_KEY_ALIAS:-}"
   KEY_PASS="${EPOD_KEY_PASSWORD:-}"
 fi
 
-if [ -z "$KS_FILE" ] || [ ! -f "$KS_FILE" ]; then
-  KS_FILE="$BUILD/debug.jks"
+if [ "$CONFIGURED_SIGNING" -eq 1 ]; then
+  if [ -z "$KS_FILE" ] || [ ! -f "$KS_FILE" ]; then
+    echo "Error: Configured keystore file not found: ${KS_FILE:-<empty>}" >&2
+    exit 1
+  fi
+elif [ "$RELEASE_SIGNING" -eq 1 ]; then
+  echo "Error: --release-signing requires keystore.properties or EPOD_KEYSTORE_FILE." >&2
+  exit 1
+else
+  DEBUG_KS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/epod-kompakt-utilities"
+  mkdir -p "$DEBUG_KS_DIR"
+  KS_FILE="$DEBUG_KS_DIR/debug.jks"
   KS_PASS="utilities"
   KEY_ALIAS="utilities"
   KEY_PASS="utilities"
-  keytool -genkeypair -noprompt \
-    -keystore "$KS_FILE" \
-    -storepass "$KS_PASS" \
-    -keypass "$KEY_PASS" \
-    -alias "$KEY_ALIAS" \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Utilities, O=epod, C=US" >/dev/null 2>&1
+  if [ ! -f "$KS_FILE" ]; then
+    keytool -genkeypair -noprompt \
+      -keystore "$KS_FILE" \
+      -storepass "$KS_PASS" \
+      -keypass "$KEY_PASS" \
+      -alias "$KEY_ALIAS" \
+      -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=Utilities, O=epod, C=US" >/dev/null 2>&1
+  fi
 fi
 
 OUT_APK="$BUILD/utilities.apk"

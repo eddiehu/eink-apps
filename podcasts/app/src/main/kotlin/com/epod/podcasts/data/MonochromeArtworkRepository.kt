@@ -466,6 +466,7 @@ class MonochromeArtworkRepository(
         const val THUMBNAIL_ARTWORK_DIMENSION_PX = 200
         const val HI_DPI_THUMBNAIL_ARTWORK_DIMENSION_PX = 480
         const val HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 128 * 1024 * 1024
+        const val MIN_HI_DPI_MEMORY_BITMAP_CACHE_BYTES = 16 * 1024 * 1024
         const val METADATA_ARTWORK_DIMENSION_PX = 480
         const val METADATA_PNG_CACHE_MAX_BYTES = 256 * 1024
         const val MAX_CONCURRENT_THUMBNAIL_LOADS = 4
@@ -475,6 +476,23 @@ class MonochromeArtworkRepository(
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
+
+        fun resolveMemoryBitmapCacheBytes(
+            minDisplayDimPx: Int,
+            maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+        ): Int {
+            val isKompaktDisplay = minDisplayDimPx in 1..KOMPAKT_ARTWORK_DIMENSION_PX
+            if (isKompaktDisplay) {
+                return MonochromeArtworkCache.DEFAULT_MEMORY_BITMAP_CACHE_BYTES
+            }
+            val safeMaxHeap = if (maxHeapBytes > 0L) maxHeapBytes else HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong()
+            return (safeMaxHeap / 3L)
+                .coerceIn(
+                    MIN_HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong(),
+                    HI_DPI_MEMORY_BITMAP_CACHE_BYTES.toLong(),
+                )
+                .toInt()
+        }
 
         fun defaultPreviewSuffixTag(thumbnailDimensionPx: Int): String =
             if (thumbnailDimensionPx <= THUMBNAIL_ARTWORK_DIMENSION_PX) {

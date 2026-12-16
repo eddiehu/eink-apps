@@ -163,6 +163,47 @@ fun isLocalOrPrivateInetAddress(address: InetAddress): Boolean {
                     includeZeroNet = true,
                 )
             }
+            // NAT64 Well-Known Prefix 64:ff9b::/96 (RFC 6052) and Local-Use Prefix 64:ff9b:1::/48 (RFC 8215)
+            val isNat64Prefix = first == 0x00 &&
+                second == 0x64 &&
+                (bytes[2].toInt() and 0xFF) == 0xFF &&
+                (bytes[3].toInt() and 0xFF) == 0x9B
+            if (isNat64Prefix) {
+                if (bytes[4].toInt() == 0 && (bytes[5].toInt() and 0xFF) == 0x01) {
+                    return true
+                }
+                if ((4 until 12).all { bytes[it].toInt() == 0 }) {
+                    return isPrivateOrReservedIpv4Octets(
+                        bytes[12].toInt() and 0xFF,
+                        bytes[13].toInt() and 0xFF,
+                        bytes[14].toInt() and 0xFF,
+                        includeZeroNet = true,
+                    )
+                }
+            }
+            // SIIT IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+            val isSiitTranslated = (0 until 8).all { bytes[it].toInt() == 0 } &&
+                (bytes[8].toInt() and 0xFF) == 0xFF &&
+                (bytes[9].toInt() and 0xFF) == 0xFF &&
+                bytes[10].toInt() == 0 &&
+                bytes[11].toInt() == 0
+            if (isSiitTranslated) {
+                return isPrivateOrReservedIpv4Octets(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    includeZeroNet = true,
+                )
+            }
+            // 6to4 2002::/16 (RFC 3056) embeds IPv4 in bytes[2..5]
+            if (first == 0x20 && second == 0x02) {
+                return isPrivateOrReservedIpv4Octets(
+                    bytes[2].toInt() and 0xFF,
+                    bytes[3].toInt() and 0xFF,
+                    bytes[4].toInt() and 0xFF,
+                    includeZeroNet = true,
+                )
+            }
             false
         }
         else -> true

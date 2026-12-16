@@ -111,13 +111,50 @@ class EpisodeDownloadManager(
 
     private class DownloadHttpException(val code: Int) : IOException("Download HTTP $code")
 
+    private class ActiveDownloadHandle(
+        val uuid: String,
+        val cancelled: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        @Volatile var call: okhttp3.Call? = null,
+    )
+
+    private data class PendingDownloadStateUpdate(
+        val uuid: String,
+        val status: DownloadStatus,
+        val progressPct: Int,
+        val localAudioPath: String?,
+    )
+
+    private enum class DownloadAttemptResult {
+        COMPLETED_OR_SKIPPED,
+        CANCELLED_AND_REQUEUED,
+        FAILED_OR_PAUSED,
+    }
+
     private val reconcileMutex = Mutex()
     private val cancelledUuids = ConcurrentHashMap.newKeySet<String>()
     private val failureStateByUuid = ConcurrentHashMap<String, DownloadFailureState>()
     private var downloadQueueJob: Job? = null
 
+    private val activeDownloadLock = Any()
+
     @Volatile
-    private var activeDownloadUuid: String? = null
+    private var activeDownloadHandle: ActiveDownloadHandle? = null
+
+    private val activeDownloadUuid: String?
+        get() = activeDownloadHandle?.uuid
+
+    private fun cancelActiveDownloadIf(predicate: (String) -> Boolean) {
+        val callToCancel = synchronized(activeDownloadLock) {
+            val handle = activeDownloadHandle
+            if (handle != null && predicate(handle.uuid)) {
+                handle.cancelled.set(true)
+                handle.call
+            } else {
+                null
+            }
+        }
+        callToCancel?.cancel()
+    }
 
     private val _storageStatsFlow = MutableStateFlow(StorageStats(0, 0L))
     override val storageStatsFlow: StateFlow<StorageStats> = _storageStatsFlow.asStateFlow()
@@ -150,6 +187,7 @@ class EpisodeDownloadManager(
 
     override suspend fun deleteEpisodeFiles(episodeUuid: String) = withContext(ioDispatcher) {
         cancelledUuids.add(episodeUuid)
+        cancelActiveDownloadIf { it == episodeUuid }
         failureStateByUuid.remove(episodeUuid)
         runCatching { audioFileFor(episodeUuid).delete() }
         runCatching { partFileFor(episodeUuid).delete() }
@@ -230,11 +268,13 @@ class EpisodeDownloadManager(
                 cancelledUuids.removeAll(allowedUuids)
                 failureStateByUuid.keys.retainAll(allowedUuids)
                 activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
+                cancelActiveDownloadIf { it !in allowedUuids }
 
                 // 1. Single directory snapshot: prune orphaned files and index ready .audio files + storage stats
                 val (readyAudioByStem, snapshotStats) = pruneAndSnapshotDirectory(allowedStems)
 
                 // 2. Sync DB status for episodes on disk and recover transient FAILED / orphaned DOWNLOADING states
+                val pendingUpdates = ArrayList<PendingDownloadStateUpdate>()
                 for (episode in queue) {
                     val readyAudioFile = readyAudioByStem[stemByUuid[episode.uuid]]
                     if (readyAudioFile != null) {
@@ -242,11 +282,13 @@ class EpisodeDownloadManager(
                         if (episode.downloadStatus != DownloadStatus.DOWNLOADED ||
                             episode.localAudioPath != readyAudioFile.absolutePath
                         ) {
-                            localStore.updateDownloadState(
-                                uuid = episode.uuid,
-                                status = DownloadStatus.DOWNLOADED,
-                                progressPct = 100,
-                                localAudioPath = readyAudioFile.absolutePath,
+                            pendingUpdates.add(
+                                PendingDownloadStateUpdate(
+                                    uuid = episode.uuid,
+                                    status = DownloadStatus.DOWNLOADED,
+                                    progressPct = 100,
+                                    localAudioPath = readyAudioFile.absolutePath,
+                                ),
                             )
                         }
                     } else if (
@@ -254,12 +296,26 @@ class EpisodeDownloadManager(
                         (episode.downloadStatus == DownloadStatus.FAILED && isEligibleForRetry(episode.uuid)) ||
                         (episode.downloadStatus == DownloadStatus.DOWNLOADING && activeDownloadUuid != episode.uuid)
                     ) {
-                        localStore.updateDownloadState(
-                            uuid = episode.uuid,
-                            status = DownloadStatus.PENDING,
-                            progressPct = 0,
-                            localAudioPath = null,
+                        pendingUpdates.add(
+                            PendingDownloadStateUpdate(
+                                uuid = episode.uuid,
+                                status = DownloadStatus.PENDING,
+                                progressPct = 0,
+                                localAudioPath = null,
+                            ),
                         )
+                    }
+                }
+                if (pendingUpdates.isNotEmpty()) {
+                    localStore.withTransaction {
+                        for (update in pendingUpdates) {
+                            localStore.updateDownloadState(
+                                uuid = update.uuid,
+                                status = update.status,
+                                progressPct = update.progressPct,
+                                localAudioPath = update.localAudioPath,
+                            )
+                        }
                     }
                 }
                 _storageStatsFlow.value = snapshotStats
@@ -290,6 +346,7 @@ class EpisodeDownloadManager(
             val allowedStems = allowedUuids.mapTo(mutableSetOf()) { SafeKey.toSafeFileStem(it) }
             cancelledUuids.removeAll(allowedUuids)
             activeDownloadUuid?.takeIf { it !in allowedUuids }?.let(cancelledUuids::add)
+            cancelActiveDownloadIf { it !in allowedUuids }
             val (_, stats) = pruneAndSnapshotDirectory(allowedStems)
             _storageStatsFlow.value = stats
         }
@@ -298,6 +355,7 @@ class EpisodeDownloadManager(
 
     private suspend fun drainPendingDownloads() {
         val attemptedThisPass = mutableSetOf<String>()
+        val requeuedRetriesByUuid = HashMap<String, Int>()
         while (networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
             currentCoroutineContext().ensureActive()
             val queue = localStore.getQueue().sortedBy { it.queuePosition }
@@ -319,7 +377,14 @@ class EpisodeDownloadManager(
             }
 
             attemptedThisPass.add(nextTarget.uuid)
-            downloadSingleEpisode(nextTarget)
+            val attemptResult = downloadSingleEpisode(nextTarget)
+            if (attemptResult == DownloadAttemptResult.CANCELLED_AND_REQUEUED) {
+                val retries = (requeuedRetriesByUuid[nextTarget.uuid] ?: 0) + 1
+                requeuedRetriesByUuid[nextTarget.uuid] = retries
+                if (retries <= 2) {
+                    attemptedThisPass.remove(nextTarget.uuid)
+                }
+            }
         }
         refreshStorageStats()
     }
@@ -332,7 +397,7 @@ class EpisodeDownloadManager(
         EXCEEDED_MAX_BYTES,
     }
 
-    private suspend fun downloadSingleEpisode(episode: QueuedEpisodeEntity): Boolean {
+    private suspend fun downloadSingleEpisode(episode: QueuedEpisodeEntity): DownloadAttemptResult {
         val uuid = episode.uuid
         episodesDir.mkdirs()
         val audioFile = audioFileFor(uuid)
@@ -342,36 +407,50 @@ class EpisodeDownloadManager(
         if (audioFile.exists() && audioFile.length() > 0L) {
             failureStateByUuid.remove(uuid)
             localStore.updateDownloadState(uuid, DownloadStatus.DOWNLOADED, 100, audioFile.absolutePath)
-            return true
+            return DownloadAttemptResult.COMPLETED_OR_SKIPPED
         }
 
         val parsedUrl = episode.enclosureUrl.trim().toHttpUrlOrNull()
         if (parsedUrl == null) {
             recordFailure(uuid, permanent = true)
             localStore.updateDownloadState(uuid, DownloadStatus.FAILED, 0, null)
-            return false
+            return DownloadAttemptResult.FAILED_OR_PAUSED
         }
 
-        activeDownloadUuid = uuid
+        val attemptHandle = ActiveDownloadHandle(uuid)
+        synchronized(activeDownloadLock) {
+            activeDownloadHandle = attemptHandle
+        }
         localStore.updateDownloadState(uuid, DownloadStatus.DOWNLOADING, 0, null)
+
+        fun isAttemptCancelled(): Boolean = attemptHandle.cancelled.get() || uuid in cancelledUuids
+
+        suspend fun cleanupCancelledAttempt(): DownloadAttemptResult {
+            val wasRequeuedAfterCancel = attemptHandle.cancelled.get() && uuid !in cancelledUuids
+            partFile.delete()
+            partMetaFile.delete()
+            audioFile.delete()
+            cancelledUuids.remove(uuid)
+            val stillInQueue = localStore.getEpisode(uuid) != null
+            if (stillInQueue) {
+                localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
+                if (wasRequeuedAfterCancel) {
+                    return DownloadAttemptResult.CANCELLED_AND_REQUEUED
+                }
+            }
+            return DownloadAttemptResult.COMPLETED_OR_SKIPPED
+        }
 
         return try {
             var attempt = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
-                if (uuid in cancelledUuids) {
-                    partFile.delete()
-                    partMetaFile.delete()
-                    audioFile.delete()
-                    cancelledUuids.remove(uuid)
-                    if (localStore.getEpisode(uuid) != null) {
-                        localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
-                    }
-                    return true
+                if (isAttemptCancelled()) {
+                    return cleanupCancelledAttempt()
                 }
                 if (!networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
                     localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
-                    return false
+                    return DownloadAttemptResult.FAILED_OR_PAUSED
                 }
 
                 var existingBytes = if (partFile.exists()) partFile.length() else 0L
@@ -394,6 +473,18 @@ class EpisodeDownloadManager(
                 }
 
                 val call = httpClient.newCall(requestBuilder.build())
+                val preCancelled = synchronized(activeDownloadLock) {
+                    if (isAttemptCancelled()) {
+                        attemptHandle.cancelled.set(true)
+                        true
+                    } else {
+                        attemptHandle.call = call
+                        false
+                    }
+                }
+                if (preCancelled) {
+                    return cleanupCancelledAttempt()
+                }
                 @OptIn(InternalCoroutinesApi::class)
                 val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
                     if (cause != null) {
@@ -402,6 +493,9 @@ class EpisodeDownloadManager(
                 }
                 val outcome = try {
                     call.execute().use { response ->
+                        if (isAttemptCancelled()) {
+                            return@use StreamAttemptOutcome.CANCELLED_EPISODE
+                        }
                         if (response.code == 416 && existingBytes > 0L && attempt == 0) {
                             // Stale/complete .part offset rejected -> delete .part and immediately retry once from byte 0
                             partFile.delete()
@@ -476,7 +570,7 @@ class EpisodeDownloadManager(
                                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE_BYTES)
                                 while (true) {
                                     currentCoroutineContext().ensureActive()
-                                    if (uuid in cancelledUuids) {
+                                    if (isAttemptCancelled()) {
                                         streamOutcome = StreamAttemptOutcome.CANCELLED_EPISODE
                                         break
                                     }
@@ -513,6 +607,9 @@ class EpisodeDownloadManager(
                                 }
                             }
                         }
+                        if (streamOutcome == StreamAttemptOutcome.COMPLETED && isAttemptCancelled()) {
+                            streamOutcome = StreamAttemptOutcome.CANCELLED_EPISODE
+                        }
                         if (streamOutcome == StreamAttemptOutcome.COMPLETED) {
                             if (bytesWritten <= 0L || partFile.length() <= 0L) {
                                 partFile.delete()
@@ -534,9 +631,18 @@ class EpisodeDownloadManager(
                     }
                 } catch (io: IOException) {
                     currentCoroutineContext().ensureActive()
-                    throw io
+                    if (isAttemptCancelled()) {
+                        StreamAttemptOutcome.CANCELLED_EPISODE
+                    } else {
+                        throw io
+                    }
                 } finally {
                     cancelHandle?.dispose()
+                    synchronized(activeDownloadLock) {
+                        if (attemptHandle.call === call) {
+                            attemptHandle.call = null
+                        }
+                    }
                 }
 
                 when (outcome) {
@@ -545,38 +651,27 @@ class EpisodeDownloadManager(
                         continue
                     }
                     StreamAttemptOutcome.CANCELLED_EPISODE -> {
-                        partFile.delete()
-                        partMetaFile.delete()
-                        audioFile.delete()
-                        cancelledUuids.remove(uuid)
-                        if (localStore.getEpisode(uuid) != null) {
-                            localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
-                        }
-                        return true
+                        return cleanupCancelledAttempt()
                     }
                     StreamAttemptOutcome.PAUSED_BY_NETWORK -> {
                         localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
-                        return false
+                        return DownloadAttemptResult.FAILED_OR_PAUSED
                     }
                     StreamAttemptOutcome.EXCEEDED_MAX_BYTES -> {
                         partFile.delete()
                         partMetaFile.delete()
                         recordFailure(uuid, permanent = true)
                         localStore.updateDownloadState(uuid, DownloadStatus.FAILED, 0, null)
-                        return false
+                        return DownloadAttemptResult.FAILED_OR_PAUSED
                     }
                     StreamAttemptOutcome.COMPLETED -> break
                 }
             }
 
             // Re-verify the episode wasn't removed/marked played while downloading
-            val stillInQueue = localStore.getEpisode(uuid) != null && uuid !in cancelledUuids
+            val stillInQueue = localStore.getEpisode(uuid) != null && !isAttemptCancelled()
             if (!stillInQueue) {
-                partFile.delete()
-                partMetaFile.delete()
-                audioFile.delete()
-                cancelledUuids.remove(uuid)
-                return true
+                return cleanupCancelledAttempt()
             }
 
             if (audioFile.exists()) {
@@ -597,10 +692,10 @@ class EpisodeDownloadManager(
             )
             refreshStorageStats()
             onEpisodeDownloaded?.invoke(uuid, audioFile)
-            true
+            DownloadAttemptResult.COMPLETED_OR_SKIPPED
         } catch (ce: CancellationException) {
             withContext(NonCancellable) {
-                if (uuid in cancelledUuids) {
+                if (isAttemptCancelled()) {
                     partFile.delete()
                     partMetaFile.delete()
                     audioFile.delete()
@@ -611,24 +706,19 @@ class EpisodeDownloadManager(
             }
             throw ce
         } catch (err: Exception) {
-            if (uuid in cancelledUuids) {
-                partFile.delete()
-                partMetaFile.delete()
-                audioFile.delete()
-                cancelledUuids.remove(uuid)
-                if (localStore.getEpisode(uuid) != null) {
-                    localStore.updateDownloadState(uuid, DownloadStatus.PENDING, 0, null)
-                }
-                true
+            if (isAttemptCancelled()) {
+                cleanupCancelledAttempt()
             } else {
                 val permanent = err is DownloadHttpException && err.code in PERMANENT_HTTP_FAILURE_CODES
                 recordFailure(uuid, permanent = permanent)
                 localStore.updateDownloadState(uuid, DownloadStatus.FAILED, 0, null)
-                false
+                DownloadAttemptResult.FAILED_OR_PAUSED
             }
         } finally {
-            if (activeDownloadUuid == uuid) {
-                activeDownloadUuid = null
+            synchronized(activeDownloadLock) {
+                if (activeDownloadHandle === attemptHandle) {
+                    activeDownloadHandle = null
+                }
             }
         }
     }

@@ -1622,10 +1622,17 @@ class PodcastsViewModel(
                 val stack = _browseStack.value
                 if (stack.size > 1) {
                     val popped = stack.dropLast(1)
+                    val newTop = popped.lastOrNull()
+                    val resolvedEpisodeCandidate = if (newTop is AppRoute.EpisodeDetail &&
+                        _episodeDetailTarget.value?.candidate?.uuid != newTop.episodeUuid
+                    ) {
+                        resolveCandidateForEpisode(newTop.episodeUuid, newTop.podcastUuid)
+                    } else {
+                        null
+                    }
                     _browseStack.value = popped
                     updateProtectedDetailTargetsFromStack(popped)
                     syncDetailStateWithBrowseStack(popped)
-                    val newTop = popped.lastOrNull()
                     when (newTop) {
                         is AppRoute.PodcastDetail -> {
                             if (hasLoadedFullPodcastDetail(newTop.podcastUuid)) {
@@ -1639,7 +1646,8 @@ class PodcastsViewModel(
                         }
                         is AppRoute.EpisodeDetail -> {
                             if (_episodeDetailTarget.value?.candidate?.uuid != newTop.episodeUuid) {
-                                resolveCandidateForEpisode(newTop.episodeUuid, newTop.podcastUuid)?.let { cand ->
+                                (resolvedEpisodeCandidate
+                                    ?: resolveCandidateForEpisode(newTop.episodeUuid, newTop.podcastUuid))?.let { cand ->
                                     _episodeDetailTarget.value = EpisodeDetailTarget(
                                         candidate = cand,
                                         publishedEpochMs = parsePublishedEpochMs(cand.publishedIso),

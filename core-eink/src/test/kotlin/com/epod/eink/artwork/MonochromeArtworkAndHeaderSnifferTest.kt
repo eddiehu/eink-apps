@@ -429,4 +429,67 @@ class MonochromeArtworkAndHeaderSnifferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `MonochromeArtworkCache clearCache bumps generation and clears RAM after disk deletion`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = Files.createTempDirectory("artwork_cache_clear_post_delete_test").toFile()
+        try {
+            val cache = MonochromeArtworkCache(
+                cacheDir = dir,
+                ioDispatcher = dispatcher,
+                bitmapDecoder = { null },
+            )
+            val preExistingFile = cache.cachedFileFor("key-raced")
+            preExistingFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+            var genAfterPreLockBump = -1L
+            var fileExistedAtPreLockCallback = false
+            var fileExistedAtPostDeleteCallback = true
+            var callbackCount = 0
+            val ramMirror = mutableMapOf<String, ByteArray>()
+
+            val clearJob = async {
+                cache.clearCache {
+                    callbackCount++
+                    if (callbackCount == 1) {
+                        genAfterPreLockBump = cache.currentGeneration()
+                        fileExistedAtPreLockCallback = preExistingFile.exists()
+                    } else {
+                        fileExistedAtPostDeleteCallback = preExistingFile.exists()
+                        ramMirror.clear()
+                    }
+                }
+            }
+
+            // Simulate a concurrent reader that starts AFTER the pre-lock generation bump
+            // and reads the still-present file before maintenanceMutex deletes it.
+            val midClearGen = cache.currentGeneration()
+            assertTrue(preExistingFile.exists())
+            val racedBytes = cache.readBoundedFileBytes(preExistingFile)
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4), racedBytes)
+            ramMirror["mono:key-raced"] = racedBytes!!
+
+            testScheduler.advanceUntilIdle()
+            clearJob.await()
+
+            assertEquals(2, callbackCount)
+            assertTrue("File should still exist at pre-lock callback", fileExistedAtPreLockCallback)
+            assertFalse("File must be deleted before post-delete callback", fileExistedAtPostDeleteCallback)
+            assertFalse(preExistingFile.exists())
+            assertTrue("clearCache must bump generation again after disk deletion", cache.currentGeneration() > genAfterPreLockBump)
+            assertFalse("Mid-clear generation must be invalidated after clearCache completes", cache.isGenerationCurrent(midClearGen))
+            assertTrue("Post-delete clear callback must wipe entries inserted during clear window", ramMirror.isEmpty())
+            assertNull(
+                cache.decodeAndCacheBitmap(
+                    memKey = "mono:key-raced",
+                    expectedGeneration = midClearGen,
+                    isExactModeMatch = true,
+                    bytes = racedBytes,
+                ),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

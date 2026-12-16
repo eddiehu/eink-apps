@@ -11,6 +11,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * On-device thumbnail generator for FileTransferServer using Android API 28+ framework decoders.
@@ -60,7 +61,9 @@ public final class MediaThumbnailProvider implements FileTransferServer.Thumbnai
 
         boolean acquired = false;
         try {
-            decodeSemaphore.acquire();
+            if (!decodeSemaphore.tryAcquire(3, TimeUnit.SECONDS)) {
+                return null;
+            }
             acquired = true;
 
             cached = cache.get(key);

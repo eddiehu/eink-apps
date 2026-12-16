@@ -341,11 +341,12 @@ class MonochromeArtworkCache(
         }
         withContext(ioDispatcher) {
             maintenanceMutex.withLock {
+                cacheDir.listFiles()?.forEach { it.delete() }
                 synchronized(ramCacheLock) {
+                    artworkGeneration.incrementAndGet()
                     memoryBitmapCache.clear()
                     onClearedLocked?.invoke()
                 }
-                cacheDir.listFiles()?.forEach { it.delete() }
             }
         }
     }

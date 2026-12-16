@@ -723,50 +723,54 @@ class SharedPrefsAppPreferences private constructor(
 
     private fun ensureArchivePaginationFlowInitialized() {
         if (archiveCanLoadMoreInitialized) return
-        synchronized(paginationFlowLock) {
-            if (!archiveCanLoadMoreInitialized) {
-                val key = canLoadMoreKey(TabSlot.LATER)
-                val resolved = if (prefs.contains(key)) {
-                    prefs.getBoolean(key, false)
-                } else {
-                    val stateFile = tabSyncStateFile(TabSlot.LATER)
-                    val hasStoredState = (stateFile != null && stateFile.exists()) ||
-                        prefs.contains(tabSyncStateKey(TabSlot.LATER))
-                    if (hasStoredState) {
-                        val computed = computeCanLoadMoreArchive(get(TabSlot.LATER))
-                        prefs.edit().putBoolean(key, computed).apply()
-                        computed
+        synchronized(tabSyncStateLock) {
+            synchronized(paginationFlowLock) {
+                if (!archiveCanLoadMoreInitialized) {
+                    val key = canLoadMoreKey(TabSlot.LATER)
+                    val resolved = if (prefs.contains(key)) {
+                        prefs.getBoolean(key, false)
                     } else {
-                        computeCanLoadMoreArchive(null)
+                        val stateFile = tabSyncStateFile(TabSlot.LATER)
+                        val hasStoredState = (stateFile != null && stateFile.exists()) ||
+                            prefs.contains(tabSyncStateKey(TabSlot.LATER))
+                        if (hasStoredState) {
+                            val computed = computeCanLoadMoreArchive(get(TabSlot.LATER))
+                            prefs.edit().putBoolean(key, computed).apply()
+                            computed
+                        } else {
+                            computeCanLoadMoreArchive(null)
+                        }
                     }
+                    _canLoadMoreArchiveFlow.value = resolved
+                    archiveCanLoadMoreInitialized = true
                 }
-                _canLoadMoreArchiveFlow.value = resolved
-                archiveCanLoadMoreInitialized = true
             }
         }
     }
 
     private fun ensureFeedPaginationFlowInitialized() {
         if (feedCanLoadMoreInitialized) return
-        synchronized(paginationFlowLock) {
-            if (!feedCanLoadMoreInitialized) {
-                val key = canLoadMoreKey(TabSlot.FEED)
-                val resolved = if (prefs.contains(key)) {
-                    prefs.getBoolean(key, true)
-                } else {
-                    val stateFile = tabSyncStateFile(TabSlot.FEED)
-                    val hasStoredState = (stateFile != null && stateFile.exists()) ||
-                        prefs.contains(tabSyncStateKey(TabSlot.FEED))
-                    if (hasStoredState) {
-                        val computed = computeCanLoadMoreFeed(get(TabSlot.FEED))
-                        prefs.edit().putBoolean(key, computed).apply()
-                        computed
+        synchronized(tabSyncStateLock) {
+            synchronized(paginationFlowLock) {
+                if (!feedCanLoadMoreInitialized) {
+                    val key = canLoadMoreKey(TabSlot.FEED)
+                    val resolved = if (prefs.contains(key)) {
+                        prefs.getBoolean(key, true)
                     } else {
-                        computeCanLoadMoreFeed(null)
+                        val stateFile = tabSyncStateFile(TabSlot.FEED)
+                        val hasStoredState = (stateFile != null && stateFile.exists()) ||
+                            prefs.contains(tabSyncStateKey(TabSlot.FEED))
+                        if (hasStoredState) {
+                            val computed = computeCanLoadMoreFeed(get(TabSlot.FEED))
+                            prefs.edit().putBoolean(key, computed).apply()
+                            computed
+                        } else {
+                            computeCanLoadMoreFeed(null)
+                        }
                     }
+                    _canLoadMoreFeedFlow.value = resolved
+                    feedCanLoadMoreInitialized = true
                 }
-                _canLoadMoreFeedFlow.value = resolved
-                feedCanLoadMoreInitialized = true
             }
         }
     }

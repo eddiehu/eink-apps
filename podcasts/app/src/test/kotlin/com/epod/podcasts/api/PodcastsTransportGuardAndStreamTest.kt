@@ -483,4 +483,49 @@ class PodcastsTransportGuardAndStreamTest {
         override fun writeTimeoutMillis(): Int = 1000
         override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
     }
+
+    @Test
+    fun `PodcastsGuardedDns blocks local hosts and private IPs before socket connect and default client disables SSL redirects`() {
+        val publicAddr = InetAddress.getByAddress("cdn.example.com", byteArrayOf(93, 184.toByte(), 216.toByte(), 34))
+        val privateAddr = InetAddress.getByAddress("rebind.example.com", byteArrayOf(127, 0, 0, 1))
+        val nat64PrivateAddr = InetAddress.getByName("64:ff9b::169.254.169.254")
+        val dns = PodcastsGuardedDns(
+            delegate = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = when (hostname) {
+                    "only-private.example" -> listOf(privateAddr, nat64PrivateAddr)
+                    "mixed.example" -> listOf(privateAddr, publicAddr)
+                    else -> listOf(publicAddr)
+                }
+            },
+        )
+
+        // Direct local/private hostname rejected before delegate
+        assertTrue(runCatching { dns.lookup("localhost") }.exceptionOrNull() is java.net.UnknownHostException)
+        assertTrue(runCatching { dns.lookup("169.254.169.254") }.exceptionOrNull() is java.net.UnknownHostException)
+        // Hostname resolving solely to private/NAT64-private IPs rejected
+        assertTrue(runCatching { dns.lookup("only-private.example") }.exceptionOrNull() is java.net.UnknownHostException)
+        // Mixed resolution strips private IP and keeps only public IP
+        assertEquals(listOf(publicAddr), dns.lookup("mixed.example"))
+        // Public resolution succeeds
+        assertEquals(listOf(publicAddr), dns.lookup("cdn.example.com"))
+
+        // Production default client disables cross-scheme SSL redirects and attaches PodcastsGuardedDns
+        val prodClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = false)
+        try {
+            assertFalse(prodClient.followSslRedirects)
+            assertTrue(prodClient.dns is PodcastsGuardedDns)
+        } finally {
+            prodClient.dispatcher.executorService.shutdown()
+            prodClient.connectionPool.evictAll()
+        }
+
+        // Test loopback client allows SSL redirects for local MockWebServer testing
+        val testClient = PocketCastsApiClient.defaultBaseHttpClient(allowLoopbackHttpForTest = true)
+        try {
+            assertTrue(testClient.followSslRedirects)
+        } finally {
+            testClient.dispatcher.executorService.shutdown()
+            testClient.connectionPool.evictAll()
+        }
+    }
 }

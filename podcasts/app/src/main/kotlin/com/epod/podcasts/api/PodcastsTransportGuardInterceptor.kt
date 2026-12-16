@@ -4,9 +4,32 @@ import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.isLocalOrPrivateInetAddress
 import com.epod.common.isLoopbackHost
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.Response
+
+/**
+ * Pre-connect DNS guard that blocks local/private hostnames and strips/rejects resolved local or
+ * private IPs before any TCP socket connection is attempted.
+ */
+class PodcastsGuardedDns(
+    private val delegate: Dns = Dns.SYSTEM,
+) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        if (isLocalOrPrivateHost(hostname, failClosedOnBlank = true)) {
+            throw UnknownHostException("Blocked local or private host: $hostname")
+        }
+        val resolved = delegate.lookup(hostname)
+        val allowed = resolved.filterNot { isLocalOrPrivateInetAddress(it) }
+        if (allowed.isEmpty()) {
+            throw UnknownHostException("Blocked local or private IP resolution for host: $hostname")
+        }
+        return allowed
+    }
+}
 
 /**
  * Marker tag attached to credentialed POST requests (login, token refresh, authenticated API POSTs)

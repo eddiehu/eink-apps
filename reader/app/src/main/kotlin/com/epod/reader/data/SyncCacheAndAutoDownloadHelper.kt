@@ -7,6 +7,7 @@ import com.epod.reader.backends.api.capabilitiesFor
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
@@ -38,6 +39,16 @@ internal class SyncCacheAndAutoDownloadHelper(
     private val nowMs: () -> Long,
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
+    private val markNeedsReauthIfCurrent: suspend (TabSlot, Long, AccountRecord) -> Boolean = { tab, epoch, acc ->
+        if (isTabValid(tab, epoch, acc.id) &&
+            accountStore.accountFor(acc.id)?.credentials == acc.credentials
+        ) {
+            accountStore.markNeedsReauth(acc.id, true)
+            true
+        } else {
+            false
+        }
+    },
     private val updateTabStatus: (TabSlot, (TabSyncStatus) -> TabSyncStatus) -> Unit,
     private val purgeRemoteDeletedDocument: suspend (String, TabSlot, Long, AccountId) -> Unit,
     private val cacheConfig: RssOfflineCacheConfig = RssOfflineCacheConfig.DEFAULT,
@@ -494,6 +505,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                     return
                 }
                 val preloadedHtml = preloadedHtmlById[article.id]
+                val accountSnapshot = accountStore.accountFor(accountId)
                 var shouldAbortRemoteArticleDownloads = false
                 try {
                     downloadManager.downloadArticle(
@@ -506,8 +518,8 @@ internal class SyncCacheAndAutoDownloadHelper(
                     if (preloadedHtml == null) shouldAbortRemoteArticleDownloads = true
                 } catch (_: BackendException.Unauthorized) {
                     if (preloadedHtml == null) {
-                        if (isTabValid(tab, callerEpoch, accountId)) {
-                            accountStore.markNeedsReauth(accountId, true)
+                        if (accountSnapshot != null) {
+                            markNeedsReauthIfCurrent(tab, callerEpoch, accountSnapshot)
                         }
                         shouldAbortRemoteArticleDownloads = true
                     }
@@ -575,6 +587,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                     }
                     var shouldAbortRemoteBookDownloads = false
                     if (willDownloadEpub) {
+                        val accountSnapshot = accountStore.accountFor(accountId)
                         val downloaded = try {
                             downloadManager.downloadDocument(
                                 doc = book,
@@ -583,8 +596,8 @@ internal class SyncCacheAndAutoDownloadHelper(
                         } catch (err: CancellationException) {
                             throw err
                         } catch (_: BackendException.Unauthorized) {
-                            if (isTabValid(tab, callerEpoch, accountId)) {
-                                accountStore.markNeedsReauth(accountId, true)
+                            if (accountSnapshot != null) {
+                                markNeedsReauthIfCurrent(tab, callerEpoch, accountSnapshot)
                             }
                             shouldAbortRemoteBookDownloads = true
                             null
@@ -683,6 +696,7 @@ internal class SyncCacheAndAutoDownloadHelper(
                                     downloadManager.scanLocalBookSeriesMetadataForBatch(current)
                                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                             } else {
+                                val accountSnapshot = accountStore.accountFor(accountId)
                                 try {
                                     downloadManager.sniffRemoteBookSeriesMetadataForBatch(
                                         doc = current,
@@ -691,8 +705,8 @@ internal class SyncCacheAndAutoDownloadHelper(
                                 } catch (err: CancellationException) {
                                     throw err
                                 } catch (_: BackendException.Unauthorized) {
-                                    if (isTabValid(tab, callerEpoch, accountId)) {
-                                        accountStore.markNeedsReauth(accountId, true)
+                                    if (accountSnapshot != null) {
+                                        markNeedsReauthIfCurrent(tab, callerEpoch, accountSnapshot)
                                     }
                                     shouldAbortRemoteSeriesScans = true
                                     null

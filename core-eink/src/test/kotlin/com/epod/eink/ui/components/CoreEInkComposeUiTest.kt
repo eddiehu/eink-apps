@@ -11,7 +11,10 @@ import android.os.Build
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -813,5 +816,46 @@ class CoreEInkComposeUiTest {
         newestFirst = false
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Podcast").assertIsDisplayed()
+    }
+
+    @Test
+    fun `EInkScrollableList near-end fires once when isLoadingMore flips false without retry loop on unchanged itemCount`() {
+        var isLoadingMore by mutableStateOf(true)
+        var nearEndCalls = 0
+        val items = (0 until 5).map { "Item $it" }
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkScrollableList(
+                    items = items,
+                    modifier = Modifier.fillMaxSize(),
+                    nearEndThreshold = 2,
+                    isLoadingMore = isLoadingMore,
+                    onNearEnd = { nearEndCalls++ },
+                ) { _, item ->
+                    BasicText(
+                        text = item,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp),
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // All 5 items are visible (near end), but isLoadingMore == true suppresses onNearEnd
+        assertEquals(0, nearEndCalls)
+
+        // When initial load completes (isLoadingMore -> false), near-end fires once
+        isLoadingMore = false
+        composeRule.waitForIdle()
+        assertEquals(1, nearEndCalls)
+
+        // Simulated failed load (isLoadingMore true -> false with unchanged itemCount) must NOT retry-loop
+        isLoadingMore = true
+        composeRule.waitForIdle()
+        isLoadingMore = false
+        composeRule.waitForIdle()
+        assertEquals(1, nearEndCalls)
     }
 }

@@ -52,6 +52,16 @@ internal class SyncMutationDelegate(
     private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
     private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean,
+    private val markNeedsReauthIfCurrent: suspend (TabSlot, Long, AccountRecord) -> Boolean = { tab, epoch, acc ->
+        if (isTabBoundToAccount(tab, epoch, acc.id) &&
+            accountStore.accountFor(acc.id)?.credentials == acc.credentials
+        ) {
+            accountStore.markNeedsReauth(acc.id, true)
+            true
+        } else {
+            false
+        }
+    },
     private val updateTabStatus: (TabSlot, (TabSyncStatus) -> TabSyncStatus) -> Unit,
     private val flushOutboxIfIdleForTab: suspend (TabSlot, Long, AccountId) -> Boolean,
     private val onFeedDisconnected: (() -> Unit)?,
@@ -665,8 +675,7 @@ internal class SyncMutationDelegate(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: BackendException.Unauthorized) {
-                accountStore.markNeedsReauth(account.id, true)
-                if (isTabBoundToAccount(tabSlot, callerEpoch, accountId)) {
+                if (markNeedsReauthIfCurrent(tabSlot, callerEpoch, account)) {
                     updateTabStatus(tabSlot) { st ->
                         st.copy(
                             needsReauth = true,

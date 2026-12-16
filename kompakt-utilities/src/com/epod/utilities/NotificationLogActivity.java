@@ -43,9 +43,12 @@ public class NotificationLogActivity extends Activity {
     private int currentTab = TAB_ALL;
     private String expandedKey = null;
     private boolean clearArmed = false;
+    private List<NotificationLogStore.Entry> cachedActiveEntries = Collections.emptyList();
+    private int activeSnapshotGen = 0;
 
     private final Runnable notifListener = () -> {
         clearArmed = false;
+        refreshActiveSnapshotAsync();
         render();
     };
 
@@ -60,14 +63,27 @@ public class NotificationLogActivity extends Activity {
         super.onResume();
         UtilitiesNotificationListener.addListener(notifListener);
         clearArmed = false;
+        refreshActiveSnapshotAsync();
         render();
     }
 
     @Override
     protected void onPause() {
         UtilitiesNotificationListener.removeListener(notifListener);
+        activeSnapshotGen++;
         clearArmed = false;
         super.onPause();
+    }
+
+    private void refreshActiveSnapshotAsync() {
+        final int gen = ++activeSnapshotGen;
+        UtilitiesNotificationListener.loadActiveSnapshotAsync(this, snapshot -> {
+            if (gen != activeSnapshotGen || isFinishing() || isDestroyed()) {
+                return;
+            }
+            cachedActiveEntries = snapshot != null ? snapshot : Collections.emptyList();
+            render();
+        });
     }
 
     private View buildUi() {
@@ -196,6 +212,9 @@ public class NotificationLogActivity extends Activity {
                 expandedKey = null;
             }
             clearArmed = false;
+            if (tabId == TAB_ACTIVE) {
+                refreshActiveSnapshotAsync();
+            }
             render();
             if (tabChanged) {
                 listView.setSelection(0);
@@ -220,7 +239,7 @@ public class NotificationLogActivity extends Activity {
         NotificationLogStore store = UtilitiesNotificationListener.getStore(this);
         List<NotificationLogStore.Entry> allEntries = store.getEntries(false);
         List<NotificationLogStore.Entry> pingEntries = store.getEntries(true);
-        List<NotificationLogStore.Entry> activeEntries = UtilitiesNotificationListener.getActiveSnapshot(this);
+        List<NotificationLogStore.Entry> activeEntries = cachedActiveEntries;
 
         UiKit.styleToggle(tabAllBtn, currentTab == TAB_ALL,
                 "All (" + allEntries.size() + ")", "All (" + allEntries.size() + ")");
@@ -266,10 +285,46 @@ public class NotificationLogActivity extends Activity {
         return "No notifications logged yet.";
     }
 
-    private View buildEntryCard(NotificationLogStore.Entry entry, long nowMs, TimeZone tz) {
-        String id = entryIdentity(entry);
-        boolean expanded = id.equals(expandedKey);
+    private static final class EntryViewHolder {
+        final LinearLayout card;
+        final TextView appView;
+        final TextView tagView;
+        final TextView timeView;
+        final TextView titleView;
+        final TextView textView;
+        final LinearLayout expandedContainer;
+        final TextView packageLine;
+        final TextView channelLine;
+        final TextView importanceLine;
+        final TextView appSettingsBtn;
 
+        EntryViewHolder(
+                LinearLayout card,
+                TextView appView,
+                TextView tagView,
+                TextView timeView,
+                TextView titleView,
+                TextView textView,
+                LinearLayout expandedContainer,
+                TextView packageLine,
+                TextView channelLine,
+                TextView importanceLine,
+                TextView appSettingsBtn) {
+            this.card = card;
+            this.appView = appView;
+            this.tagView = tagView;
+            this.timeView = timeView;
+            this.titleView = titleView;
+            this.textView = textView;
+            this.expandedContainer = expandedContainer;
+            this.packageLine = packageLine;
+            this.channelLine = channelLine;
+            this.importanceLine = importanceLine;
+            this.appSettingsBtn = appSettingsBtn;
+        }
+    }
+
+    private EntryViewHolder createEntryViewHolder() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UiKit.makeBorderBox(this, 6));
@@ -277,19 +332,12 @@ public class NotificationLogActivity extends Activity {
         card.setLayoutParams(new AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        card.setOnClickListener(v -> {
-            expandedKey = expanded ? null : id;
-            clearArmed = false;
-            render();
-        });
-
         // Header line: App Label + tag + timestamp
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView appView = UiKit.makeText(this, UiKit.FONT_BODY, true);
-        appView.setText(!entry.appLabel.isEmpty() ? entry.appLabel : entry.packageName);
         appView.setSingleLine(true);
         appView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
@@ -297,93 +345,151 @@ public class NotificationLogActivity extends Activity {
         appLp.rightMargin = UiKit.dp(this, 4);
         header.addView(appView, appLp);
 
-        String tagLabel = buildTagLabel(entry);
-        if (!tagLabel.isEmpty()) {
-            TextView tagView = makeTagPill(tagLabel, entry.audibleConfirmed);
-            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tagLp.rightMargin = UiKit.dp(this, 6);
-            header.addView(tagView, tagLp);
-        }
+        TextView tagView = UiKit.makeText(this, UiKit.FONT_BADGE, true);
+        tagView.setFontFeatureSettings("tnum");
+        tagView.setPadding(UiKit.dp(this, 5), UiKit.dp(this, 1), UiKit.dp(this, 5), UiKit.dp(this, 1));
+        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tagLp.rightMargin = UiKit.dp(this, 6);
+        header.addView(tagView, tagLp);
 
         TextView timeView = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
-        timeView.setText(NotificationLogStore.formatTimestamp(entry.timestampMs, nowMs, tz));
         timeView.setFontFeatureSettings("tnum");
         header.addView(timeView);
 
         card.addView(header);
 
-        if (!entry.title.isEmpty()) {
-            TextView titleView = UiKit.makeText(this, UiKit.FONT_BODY, true);
-            titleView.setText(entry.title);
-            if (!expanded) {
-                titleView.setSingleLine(true);
-                titleView.setEllipsize(TextUtils.TruncateAt.END);
+        TextView titleView = UiKit.makeText(this, UiKit.FONT_BODY, true);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tLp.topMargin = UiKit.dp(this, 2);
+        card.addView(titleView, tLp);
+
+        TextView textView = UiKit.makeText(this, UiKit.FONT_BODY, false);
+        LinearLayout.LayoutParams txLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        txLp.topMargin = UiKit.dp(this, 1);
+        card.addView(textView, txLp);
+
+        LinearLayout expandedContainer = new LinearLayout(this);
+        expandedContainer.setOrientation(LinearLayout.VERTICAL);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.BLACK);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1));
+        divLp.topMargin = UiKit.dp(this, 6);
+        divLp.bottomMargin = UiKit.dp(this, 6);
+        expandedContainer.addView(divider, divLp);
+
+        TextView packageLine = makeMetaLineView();
+        expandedContainer.addView(packageLine);
+        TextView channelLine = makeMetaLineView();
+        expandedContainer.addView(channelLine);
+        TextView importanceLine = makeMetaLineView();
+        expandedContainer.addView(importanceLine);
+
+        TextView appSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 6);
+        appSettingsBtn.setText("App Notification Settings");
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = UiKit.dp(this, 6);
+        expandedContainer.addView(appSettingsBtn, btnLp);
+
+        card.addView(expandedContainer);
+
+        EntryViewHolder holder = new EntryViewHolder(
+                card, appView, tagView, timeView, titleView, textView,
+                expandedContainer, packageLine, channelLine, importanceLine, appSettingsBtn);
+        card.setTag(holder);
+        return holder;
+    }
+
+    private void bindEntryViewHolder(EntryViewHolder holder, NotificationLogStore.Entry entry, long nowMs, TimeZone tz) {
+        String id = entryIdentity(entry);
+        boolean expanded = id.equals(expandedKey);
+
+        holder.card.setOnClickListener(v -> {
+            expandedKey = expanded ? null : id;
+            if (clearArmed) {
+                clearArmed = false;
+                UiKit.styleToggle(clearBtn, false, "Confirm Clear", "Clear");
             }
-            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            tLp.topMargin = UiKit.dp(this, 2);
-            card.addView(titleView, tLp);
+            adapter.notifyDataSetChanged();
+        });
+
+        holder.appView.setText(!entry.appLabel.isEmpty() ? entry.appLabel : entry.packageName);
+
+        String tagLabel = buildTagLabel(entry);
+        if (tagLabel.isEmpty()) {
+            holder.tagView.setVisibility(View.GONE);
+        } else {
+            holder.tagView.setVisibility(View.VISIBLE);
+            styleTagPill(holder.tagView, tagLabel, entry.audibleConfirmed);
         }
 
-        if (!entry.text.isEmpty()) {
-            TextView textView = UiKit.makeText(this, UiKit.FONT_BODY, false);
-            textView.setText(entry.text);
+        holder.timeView.setText(NotificationLogStore.formatTimestamp(entry.timestampMs, nowMs, tz));
+
+        if (entry.title.isEmpty()) {
+            holder.titleView.setVisibility(View.GONE);
+        } else {
+            holder.titleView.setVisibility(View.VISIBLE);
+            holder.titleView.setText(entry.title);
             if (!expanded) {
-                textView.setMaxLines(2);
-                textView.setEllipsize(TextUtils.TruncateAt.END);
+                holder.titleView.setSingleLine(true);
+                holder.titleView.setEllipsize(TextUtils.TruncateAt.END);
+            } else {
+                holder.titleView.setSingleLine(false);
+                holder.titleView.setMaxLines(Integer.MAX_VALUE);
+                holder.titleView.setEllipsize(null);
             }
-            LinearLayout.LayoutParams txLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            txLp.topMargin = UiKit.dp(this, 1);
-            card.addView(textView, txLp);
+        }
+
+        if (entry.text.isEmpty()) {
+            holder.textView.setVisibility(View.GONE);
+        } else {
+            holder.textView.setVisibility(View.VISIBLE);
+            holder.textView.setText(entry.text);
+            if (!expanded) {
+                holder.textView.setMaxLines(2);
+                holder.textView.setEllipsize(TextUtils.TruncateAt.END);
+            } else {
+                holder.textView.setMaxLines(Integer.MAX_VALUE);
+                holder.textView.setEllipsize(null);
+            }
         }
 
         if (expanded) {
-            View divider = new View(this);
-            divider.setBackgroundColor(Color.BLACK);
-            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1));
-            divLp.topMargin = UiKit.dp(this, 6);
-            divLp.bottomMargin = UiKit.dp(this, 6);
-            card.addView(divider, divLp);
-
-            addMetaLine(card, "Package: " + (entry.packageName.isEmpty() ? "?" : entry.packageName));
-            addMetaLine(card, "Channel: " + formatChannel(entry));
-            addMetaLine(card, "Importance: "
+            holder.expandedContainer.setVisibility(View.VISIBLE);
+            holder.packageLine.setText("Package: " + (entry.packageName.isEmpty() ? "?" : entry.packageName));
+            holder.channelLine.setText("Channel: " + formatChannel(entry));
+            holder.importanceLine.setText("Importance: "
                     + NotificationLogStore.formatImportance(entry.importance)
                     + " • " + formatAlertStatus(entry));
-
-            if (!entry.packageName.isEmpty()) {
-                TextView appSettingsBtn = UiKit.makeButton(this, UiKit.FONT_BUTTON, 6);
-                appSettingsBtn.setText("App Notification Settings");
-                appSettingsBtn.setOnClickListener(v ->
+            if (entry.packageName.isEmpty()) {
+                holder.appSettingsBtn.setVisibility(View.GONE);
+                holder.appSettingsBtn.setOnClickListener(null);
+            } else {
+                holder.appSettingsBtn.setVisibility(View.VISIBLE);
+                holder.appSettingsBtn.setOnClickListener(v ->
                         UiKit.openAppNotificationSettings(this, entry.packageName));
-                LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                btnLp.topMargin = UiKit.dp(this, 6);
-                card.addView(appSettingsBtn, btnLp);
             }
+        } else {
+            holder.expandedContainer.setVisibility(View.GONE);
         }
-
-        return card;
     }
 
-    private void addMetaLine(LinearLayout parent, String text) {
+    private TextView makeMetaLineView() {
         TextView tv = UiKit.makeText(this, UiKit.FONT_CAPTION, false);
-        tv.setText(text);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = UiKit.dp(this, 2);
-        parent.addView(tv, lp);
+        tv.setLayoutParams(lp);
+        return tv;
     }
 
-    private TextView makeTagPill(String label, boolean inverted) {
-        TextView tv = UiKit.makeText(this, UiKit.FONT_BADGE, true);
+    private void styleTagPill(TextView tv, String label, boolean inverted) {
         tv.setText(label);
-        tv.setFontFeatureSettings("tnum");
-        tv.setPadding(UiKit.dp(this, 5), UiKit.dp(this, 1), UiKit.dp(this, 5), UiKit.dp(this, 1));
-
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(UiKit.dp(this, 3));
         if (inverted) {
@@ -395,7 +501,6 @@ public class NotificationLogActivity extends Activity {
             tv.setTextColor(Color.BLACK);
         }
         tv.setBackground(bg);
-        return tv;
     }
 
     private static String buildTagLabel(NotificationLogStore.Entry entry) {
@@ -478,7 +583,14 @@ public class NotificationLogActivity extends Activity {
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            return buildEntryCard(items.get(position), nowMs, tz);
+            EntryViewHolder holder;
+            if (convertView != null && convertView.getTag() instanceof EntryViewHolder) {
+                holder = (EntryViewHolder) convertView.getTag();
+            } else {
+                holder = createEntryViewHolder();
+            }
+            bindEntryViewHolder(holder, items.get(position), nowMs, tz);
+            return holder.card;
         }
     }
 }

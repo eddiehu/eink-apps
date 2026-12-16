@@ -100,6 +100,16 @@ internal class SyncOutboxProcessor(
     private val currentTabEpoch: (TabSlot) -> Long,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
     private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean = isTabValid,
+    private val markNeedsReauthIfCurrent: suspend (TabSlot, Long, AccountRecord) -> Boolean = { tab, epoch, acc ->
+        if (isTabBoundToAccount(tab, epoch, acc.id) &&
+            accountStore.accountFor(acc.id)?.credentials == acc.credentials
+        ) {
+            accountStore.markNeedsReauth(acc.id, true)
+            true
+        } else {
+            false
+        }
+    },
     private val nowMs: () -> Long,
     private val downloadManager: ContentDownloadManager? = null,
     private val onDocumentSavedToLater: (
@@ -382,12 +392,12 @@ internal class SyncOutboxProcessor(
                 } catch (err: Exception) {
                     if (err is CancellationException) throw err
                     if (err is BackendException.Unauthorized) {
-                        accountStore.markNeedsReauth(account.id, true)
+                        val markedReauth = markNeedsReauthIfCurrent(tab, callerEpoch, account)
                         return@withLock OutboxFlushOutcome(
                             allSucceeded = false,
-                            lastErrorMessage = err.message,
+                            lastErrorMessage = if (markedReauth) err.message else null,
                             hadDroppedFailure = false,
-                            unauthorized = true,
+                            unauthorized = markedReauth,
                         )
                     }
                     val failure = outboxDbMutex.withLock {
@@ -709,12 +719,12 @@ internal class SyncOutboxProcessor(
                         if (err is CancellationException) throw err
                         // Short-circuit immediately on 401/Unauthorized without incrementing attempts or dropping rows
                         if (err is BackendException.Unauthorized) {
-                            accountStore.markNeedsReauth(account.id, true)
+                            val markedReauth = markNeedsReauthIfCurrent(tab, callerEpoch, account)
                             return@withLock OutboxFlushOutcome(
                                 allSucceeded = false,
-                                lastErrorMessage = err.message,
+                                lastErrorMessage = if (markedReauth) err.message else null,
                                 hadDroppedFailure = false,
-                                unauthorized = true,
+                                unauthorized = markedReauth,
                             )
                         }
                         val failure = outboxDbMutex.withLock {

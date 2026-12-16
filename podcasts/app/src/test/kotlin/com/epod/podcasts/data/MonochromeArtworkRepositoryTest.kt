@@ -666,6 +666,46 @@ class MonochromeArtworkRepositoryTest {
             assertFalse(repo.cachedFileFor("pod-fallback", colorMode = true, isPreview = true).exists())
         }
 
+    @Test
+    fun `resolveMemoryBitmapCacheBytes preserves 4 MiB on Kompakt and scales hi-DPI budget safely by heap size`() {
+        val mib = 1024L * 1024L
+        assertEquals(
+            4 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 480,
+                maxHeapBytes = 512L * mib,
+            ),
+        )
+        assertEquals(
+            ((128L * mib) / 3L).toInt(),
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 128L * mib,
+            ),
+        )
+        assertEquals(
+            ((256L * mib) / 3L).toInt(),
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 256L * mib,
+            ),
+        )
+        assertEquals(
+            128 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 512L * mib,
+            ),
+        )
+        assertEquals(
+            16 * 1024 * 1024,
+            MonochromeArtworkRepository.resolveMemoryBitmapCacheBytes(
+                minDisplayDimPx = 1080,
+                maxHeapBytes = 32L * mib,
+            ),
+        )
+    }
+
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
         size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 }

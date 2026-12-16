@@ -412,4 +412,80 @@ class CustomFontStoreTest {
         assertTrue("Expected <= 12 bytes read for rejected typ1 SFNT header, got $typ1BytesRead", typ1BytesRead <= 12)
         assertTrue(cacheDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
     }
+
+    @Test
+    fun rescanFolder_corruptOrUnreadableReplacementDoesNotOverwriteExistingCachedFileBeforeSniffSucceeds() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val cacheDir = tempFolder.newFolder("cache_preserve_on_corrupt")
+        val prefs = EphemeralMemorySharedPreferences()
+        val source = FakeTreeSource()
+
+        val uri = "content://tree/preserve"
+        source.validTreeUris += uri
+        source.folderNames[uri] = "PreserveFonts"
+        source.rootDocIds[uri] = "root"
+
+        val validBytes = buildMinimalSfnt(family1 = "Preserve Serif")
+        source.childrenByKey[uri to "root"] = listOf(
+            CustomFontTreeEntry("doc1", "PreserveSerif.ttf", isDirectory = false, reportedSize = validBytes.size.toLong()),
+        )
+        source.streamsByKey[uri to "doc1"] = validBytes
+
+        val store = CustomFontStore(cacheDir, prefs, dispatcher, source)
+        val initial = store.selectFolder(TestTreeUri(uri))
+        assertEquals(listOf("Preserve Serif"), initial.userFonts.map { it.displayName })
+        val cachedFontFile = cacheDir.listFiles { f -> f.name.endsWith(".ttf") }.orEmpty().single()
+        assertTrue(cachedFontFile.exists())
+        val originalCachedBytes = cachedFontFile.readBytes()
+
+        // Corrupt replacement passes the 12-byte SFNT header check (valid magic + 1 table)
+        // but fails full OpenTypeTableSniffer.sniff because the table directory is truncated/invalid.
+        val corruptWithValidHeader = byteArrayOf(
+            0x00, 0x01, 0x00, 0x00, // SFNT_TTF
+            0x00, 0x01,             // numTables = 1
+            0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, // truncated table record
+        )
+        source.streamsByKey[uri to "doc1"] = corruptWithValidHeader
+
+        var observedOriginalIntactAfterCorrupt = false
+        var observedOriginalIntactAfterUnreadable = false
+        val inspectingSource = object : CustomFontTreeSource by source {
+            override fun openInputStream(treeUri: Uri, docId: String): InputStream? {
+                when (docId) {
+                    "doc_unreadable" -> {
+                        observedOriginalIntactAfterCorrupt =
+                            cachedFontFile.exists() && cachedFontFile.readBytes().contentEquals(originalCachedBytes)
+                        return null
+                    }
+                    "doc_check" -> {
+                        observedOriginalIntactAfterUnreadable =
+                            cachedFontFile.exists() && cachedFontFile.readBytes().contentEquals(originalCachedBytes)
+                        return null
+                    }
+                }
+                return source.openInputStream(treeUri, docId)
+            }
+        }
+        source.childrenByKey[uri to "root"] = listOf(
+            CustomFontTreeEntry("doc1", "PreserveSerif.ttf", isDirectory = false, reportedSize = corruptWithValidHeader.size.toLong()),
+            CustomFontTreeEntry("doc_unreadable", "PreserveSerif.ttf", isDirectory = false, reportedSize = 100L),
+            CustomFontTreeEntry("doc_check", "Check.ttf", isDirectory = false, reportedSize = 100L),
+        )
+
+        val storeWithInspect = CustomFontStore(cacheDir, prefs, dispatcher, inspectingSource)
+        storeWithInspect.warmFromCache()
+        assertEquals(listOf("Preserve Serif"), storeWithInspect.state.value.userFonts.map { it.displayName })
+
+        storeWithInspect.rescanFolder()
+        assertTrue(
+            "Existing valid cached font file must remain intact after corrupt replacement fails sniffing",
+            observedOriginalIntactAfterCorrupt,
+        )
+        assertTrue(
+            "Existing valid cached font file must remain intact after unreadable replacement stream",
+            observedOriginalIntactAfterUnreadable,
+        )
+        assertTrue(cacheDir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
+    }
 }

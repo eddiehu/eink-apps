@@ -43,11 +43,24 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private BroadcastReceiver screenReceiver;
 
     private final Runnable backLongPressRunnable = () -> {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) {
+            backDown = false;
+            backLongPressed = false;
+            return;
+        }
         if (backDown && Prefs.isQuickBrightnessEnabled(this)) {
             backLongPressed = true;
             toggleBrightnessPopup();
         }
     };
+
+    private void resetBackKeyState() {
+        handler.removeCallbacks(backLongPressRunnable);
+        backDown = false;
+        backLongPressed = false;
+        swallowingWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+    }
 
     private final Runnable backlightTimeoutRunnable = () -> {
         if (!Prefs.isBacklightTimeoutEnabled(this)) return;
@@ -113,6 +126,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
+        resetBackKeyState();
         dismissPopup();
         removeWakeShield();
     }
@@ -120,12 +134,12 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         instance = null;
+        resetBackKeyState();
         dismissPopup();
         removeWakeShield();
         removeTouchWatcher();
         unregisterScreenReceiver();
         cancelBacklightTimeout();
-        handler.removeCallbacks(backLongPressRunnable);
         super.onDestroy();
     }
 
@@ -339,10 +353,10 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
                 if (intent == null) return;
                 String action = intent.getAction();
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    resetBackKeyState();
                     dismissPopup();
                     removeWakeShield();
                     cancelBacklightTimeout();
-                    swallowingWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN;
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     wakeBacklightFromTimeout();
                     scheduleBacklightTimeout();

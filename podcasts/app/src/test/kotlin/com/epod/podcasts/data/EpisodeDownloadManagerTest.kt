@@ -1267,4 +1267,109 @@ class EpisodeDownloadManagerTest {
         assertEquals(DownloadStatus.DOWNLOADED, localStore.getEpisode("ep-reset")?.downloadStatus)
         assertEquals(100L, File(tempDir, "ep-reset.audio").length())
     }
+
+    @Test
+    fun `cancelling in-flight download and immediately re-queueing exits cleanly without FAILED and downloads cleanly`() =
+        runBlocking {
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            val firstRequestEntered = CountDownLatch(1)
+            val firstCallCancelled = CountDownLatch(1)
+            val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val recordedStatuses = java.util.concurrent.CopyOnWriteArrayList<DownloadStatus>()
+            val observingStore = object : PodcastLocalStore by localStore {
+                override suspend fun updateDownloadState(
+                    uuid: String,
+                    status: DownloadStatus,
+                    progressPct: Int,
+                    localAudioPath: String?,
+                ) {
+                    if (uuid == "ep-requeue") {
+                        recordedStatuses.add(status)
+                    }
+                    localStore.updateDownloadState(uuid, status, progressPct, localAudioPath)
+                }
+            }
+
+            val server = okhttp3.mockwebserver.MockWebServer()
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    val callNum = requestCount.incrementAndGet()
+                    return if (callNum == 1) {
+                        firstRequestEntered.countDown()
+                        // Slow throttled response so deleteEpisodeFiles cancels it mid-flight
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "audio/mpeg")
+                            .setBody(okio.Buffer().write(ByteArray(128 * 1024) { 'A'.code.toByte() }))
+                            .throttleBody(1024, 500, TimeUnit.MILLISECONDS)
+                    } else {
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "audio/mpeg")
+                            .setBody(okio.Buffer().write(ByteArray(2048) { 'B'.code.toByte() }))
+                    }
+                }
+            }
+            server.start()
+
+            val client = OkHttpClient.Builder()
+                .eventListener(
+                    object : okhttp3.EventListener() {
+                        override fun canceled(call: okhttp3.Call) {
+                            firstCallCancelled.countDown()
+                        }
+                    },
+                )
+                .build()
+
+            val testJob = Job()
+            val testScope = CoroutineScope(testJob + Dispatchers.IO)
+            try {
+                val manager = EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = observingStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = client,
+                    scope = testScope,
+                    ioDispatcher = Dispatchers.IO,
+                )
+
+                val ep = QueuedEpisodeEntity(
+                    uuid = "ep-requeue",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = server.url("/ep-requeue.mp3").toString(),
+                )
+                localStore.replaceQueue(listOf(ep))
+                manager.reconcileWithQueue(listOf(ep))
+
+                assertTrue("First download request should start", firstRequestEntered.await(3, TimeUnit.SECONDS))
+                // Cancel & delete files, then immediately re-queue the exact same UUID
+                manager.deleteEpisodeFiles("ep-requeue")
+                localStore.replaceQueue(listOf(ep))
+                manager.reconcileWithQueue(listOf(ep))
+
+                assertTrue("Expected active OkHttp call to be cancelled immediately", firstCallCancelled.await(3, TimeUnit.SECONDS))
+
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-requeue" }?.downloadStatus == DownloadStatus.DOWNLOADED
+                    }
+                }
+                assertFalse(
+                    "Cancelled in-flight attempt must never mark re-queued episode FAILED; saw $recordedStatuses",
+                    DownloadStatus.FAILED in recordedStatuses,
+                )
+                assertEquals(2048L, File(tempDir, "ep-requeue.audio").length())
+            } finally {
+                testJob.cancel()
+                server.shutdown()
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
 }

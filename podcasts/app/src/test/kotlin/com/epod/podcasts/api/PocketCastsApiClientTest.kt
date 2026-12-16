@@ -1176,4 +1176,66 @@ class PocketCastsApiClientTest {
                 slowServer.shutdown()
             }
         }
+
+    @Test
+    fun `fetchPodcastMetadata cancels underlying HTTP call and propagates CancellationException without issuing fallback`() =
+        runTest {
+            val authStore = InMemoryAuthStore()
+            val requestStarted = CountDownLatch(1)
+            val releaseServer = CountDownLatch(1)
+            val callCancelled = CountDownLatch(1)
+            val requestedPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val slowServer = MockWebServer()
+            slowServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requestedPaths.add(request.path.orEmpty())
+                    requestStarted.countDown()
+                    releaseServer.await(5, TimeUnit.SECONDS)
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"podcast":{"uuid":"pod-cancel","title":"Slow Show","episodes":[]}}""")
+                }
+            }
+            slowServer.start()
+            val observingClient = baseHttpClient.newBuilder()
+                .eventListener(
+                    object : okhttp3.EventListener() {
+                        override fun canceled(call: okhttp3.Call) {
+                            callCancelled.countDown()
+                        }
+                    },
+                )
+                .build()
+            try {
+                val baseUrl = slowServer.url("/").toString().trimEnd('/')
+                val client = PocketCastsApiClient(
+                    authStore = authStore,
+                    baseHttpClient = observingClient,
+                    apiBaseUrl = baseUrl,
+                    cacheBaseUrl = baseUrl,
+                    staticBaseUrl = baseUrl,
+                )
+                var caughtCancellation = false
+                val job = launch(Dispatchers.Default) {
+                    try {
+                        client.fetchPodcastMetadata(podcastUuid = "pod-cancel", episodeUuid = "ep-cancel")
+                    } catch (_: CancellationException) {
+                        caughtCancellation = true
+                    }
+                }
+                assertTrue("Server should receive first candidate request", requestStarted.await(5, TimeUnit.SECONDS))
+                job.cancel()
+                job.join()
+                assertTrue("Expected OkHttp call.cancel() on coroutine cancellation", callCancelled.await(5, TimeUnit.SECONDS))
+                assertTrue("Expected CancellationException propagation", caughtCancellation)
+                assertEquals(
+                    "Cancelling first candidate must NOT issue fallback /mobile/podcast/full request",
+                    listOf("/mobile/podcast/findbyepisode/pod-cancel/ep-cancel"),
+                    requestedPaths,
+                )
+            } finally {
+                releaseServer.countDown()
+                slowServer.shutdown()
+            }
+        }
 }

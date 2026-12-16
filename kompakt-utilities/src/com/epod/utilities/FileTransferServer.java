@@ -35,10 +35,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -70,7 +73,9 @@ public final class FileTransferServer {
     }
 
     private static final int WORKER_THREADS = 8;
+    private static final int MAX_QUEUED_CONNECTIONS = 32;
     private static final int SOCKET_TIMEOUT_MS = 30_000;
+    private static final int DEFAULT_HEADER_TIMEOUT_MS = 10_000;
     private static final int STREAM_BUFFER_SIZE = 64 * 1024;
     private static final int MAX_HEADER_BYTES = 16 * 1024;
     private static final int MAX_TEXT_BODY_BYTES = 64 * 1024;
@@ -101,8 +106,10 @@ public final class FileTransferServer {
     private volatile String sharedText = "";
     private volatile boolean running = false;
     private volatile int boundPort = -1;
+    private volatile int headerTimeoutMs = DEFAULT_HEADER_TIMEOUT_MS;
     private volatile ThumbnailProvider thumbnailProvider;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
+    private final Set<Socket> activeSockets = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     private ServerSocket serverSocket;
     private ExecutorService executor;
@@ -161,14 +168,20 @@ public final class FileTransferServer {
         this.running = true;
 
         final AtomicInteger threadCounter = new AtomicInteger(1);
-        this.executor = Executors.newFixedThreadPool(WORKER_THREADS, new ThreadFactory() {
-            @Override
-            public Thread newThread(Runnable r) {
-                Thread t = new Thread(r, "epod-ft-worker-" + threadCounter.getAndIncrement());
-                t.setDaemon(true);
-                return t;
-            }
-        });
+        this.executor = new ThreadPoolExecutor(
+                WORKER_THREADS,
+                WORKER_THREADS,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_QUEUED_CONNECTIONS),
+                new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "epod-ft-worker-" + threadCounter.getAndIncrement());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
 
         this.acceptThread = new Thread(this::acceptLoop, "epod-ft-accept");
         this.acceptThread.setDaemon(true);
@@ -184,6 +197,10 @@ public final class FileTransferServer {
             }
             serverSocket = null;
         }
+        for (Socket s : activeSockets) {
+            closeQuietly(s);
+        }
+        activeSockets.clear();
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -212,6 +229,10 @@ public final class FileTransferServer {
 
     public void setThumbnailProvider(ThumbnailProvider provider) {
         this.thumbnailProvider = provider;
+    }
+
+    void setHeaderTimeoutMsForTest(int timeoutMs) {
+        this.headerTimeoutMs = Math.max(50, timeoutMs);
     }
 
     public void setPin(String pinOrNull) {
@@ -250,7 +271,9 @@ public final class FileTransferServer {
                     pool.execute(() -> handleConnection(client));
                 } catch (RejectedExecutionException e) {
                     closeQuietly(client);
-                    break;
+                    if (!running || pool.isShutdown()) {
+                        break;
+                    }
                 }
             } catch (SocketException e) {
                 if (!running) {
@@ -265,23 +288,31 @@ public final class FileTransferServer {
     }
 
     private void handleConnection(Socket socket) {
-        activeRequests.incrementAndGet();
+        boolean countedActive = false;
+        activeSockets.add(socket);
         try {
-            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+            if (!running) {
+                return;
+            }
+            int hdrTimeout = this.headerTimeoutMs;
+            socket.setSoTimeout(hdrTimeout);
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), STREAM_BUFFER_SIZE);
             OutputStream out = socket.getOutputStream();
 
             HttpRequest req;
             try {
-                req = readRequestHead(in);
+                req = readRequestHead(socket, in, hdrTimeout);
             } catch (HttpStatusException e) {
                 sendJsonError(out, e.status, e.reason, e.getMessage(), false);
                 return;
             }
-            if (req == null) {
+            if (req == null || !running) {
                 return;
             }
 
+            socket.setSoTimeout(SOCKET_TIMEOUT_MS);
+            activeRequests.incrementAndGet();
+            countedActive = true;
             notifyActivity();
 
             String clientIp = socket.getInetAddress() != null
@@ -292,8 +323,11 @@ public final class FileTransferServer {
         } catch (SocketTimeoutException ignored) {
         } catch (IOException ignored) {
         } finally {
-            activeRequests.decrementAndGet();
-            notifyActivity();
+            activeSockets.remove(socket);
+            if (countedActive) {
+                activeRequests.decrementAndGet();
+                notifyActivity();
+            }
             closeQuietly(socket);
         }
     }
@@ -311,6 +345,16 @@ public final class FileTransferServer {
             throws IOException {
         String method = req.method;
         String path = req.path;
+
+        String rawHost = req.headers.get("host");
+        if (rawHost != null && !isAllowedHostHeader(rawHost, this.boundPort)) {
+            sendJsonError(out, 403, "Forbidden", "Forbidden Host header", path.startsWith("/api/"));
+            return;
+        }
+        if ("POST".equals(method) && !isAllowedPostOrigin(req, rawHost, this.boundPort)) {
+            sendJsonError(out, 403, "Forbidden", "Cross-site POST forbidden", path.startsWith("/api/"));
+            return;
+        }
 
         if ("GET".equals(method) && "/".equals(path)) {
             boolean locked = isPinEnabled();
@@ -812,8 +856,11 @@ public final class FileTransferServer {
         ChunkedOutputStream chunkedOut = new ChunkedOutputStream(out);
         Set<String> usedTopNames = new HashSet<>();
         Set<String> activeDirCanons = new HashSet<>();
+        Set<String> writtenEntryPaths = new HashSet<>();
         byte[] buf = new byte[STREAM_BUFFER_SIZE];
-        try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(chunkedOut, STREAM_BUFFER_SIZE))) {
+        BufferedOutputStream bufferedOut = new BufferedOutputStream(chunkedOut, STREAM_BUFFER_SIZE);
+        ZipOutputStream zos = new ZipOutputStream(bufferedOut);
+        try {
             for (File target : targets) {
                 String entryName = target.getName();
                 if (!usedTopNames.add(entryName)) {
@@ -822,9 +869,17 @@ public final class FileTransferServer {
                             ? rel
                             : pickUniqueZipName(entryName, usedTopNames);
                 }
-                addToZip(zos, target, entryName, activeDirCanons, buf);
+                addToZip(zos, target, entryName, activeDirCanons, writtenEntryPaths, buf);
             }
             zos.finish();
+            zos.flush();
+            bufferedOut.flush();
+            chunkedOut.finish();
+        } finally {
+            try {
+                zos.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -844,7 +899,12 @@ public final class FileTransferServer {
     }
 
     private void addToZip(
-            ZipOutputStream zos, File file, String entryPath, Set<String> activeDirCanons, byte[] buf)
+            ZipOutputStream zos,
+            File file,
+            String entryPath,
+            Set<String> activeDirCanons,
+            Set<String> writtenEntryPaths,
+            byte[] buf)
             throws IOException {
         if (!file.exists()) {
             return;
@@ -862,25 +922,31 @@ public final class FileTransferServer {
                 return;
             }
             try {
-                ZipEntry dirEntry = new ZipEntry(entryPath + "/");
-                long mtime = file.lastModified();
-                if (mtime > 0) {
-                    dirEntry.setTime(mtime);
+                String dirEntryName = entryPath + "/";
+                if (writtenEntryPaths.add(dirEntryName)) {
+                    ZipEntry dirEntry = new ZipEntry(dirEntryName);
+                    long mtime = file.lastModified();
+                    if (mtime > 0) {
+                        dirEntry.setTime(mtime);
+                    }
+                    zos.putNextEntry(dirEntry);
+                    zos.closeEntry();
                 }
-                zos.putNextEntry(dirEntry);
-                zos.closeEntry();
 
                 File[] children = file.listFiles();
                 if (children != null) {
                     Arrays.sort(children, Comparator.comparing(File::getName));
                     for (File child : children) {
-                        addToZip(zos, child, entryPath + "/" + child.getName(), activeDirCanons, buf);
+                        addToZip(zos, child, entryPath + "/" + child.getName(), activeDirCanons, writtenEntryPaths, buf);
                     }
                 }
             } finally {
                 activeDirCanons.remove(canon);
             }
         } else if (file.isFile()) {
+            if (!writtenEntryPaths.add(entryPath)) {
+                return;
+            }
             ZipEntry fileEntry = new ZipEntry(entryPath);
             long mtime = file.lastModified();
             if (mtime > 0) {
@@ -1075,6 +1141,9 @@ public final class FileTransferServer {
         if (text.getBytes(StandardCharsets.UTF_8).length > MAX_TEXT_BODY_BYTES) {
             throw new HttpStatusException(413, "Payload Too Large", "Text exceeds 64 KB limit");
         }
+        if (!running) {
+            throw new HttpStatusException(503, "Service Unavailable", "Server stopping");
+        }
         this.sharedText = text;
         if (callback != null) {
             try {
@@ -1214,13 +1283,207 @@ public final class FileTransferServer {
         return (slash < 0) ? "" : relPath.substring(0, slash);
     }
 
+    // ==================== Host / Origin CSRF & DNS Rebinding Guards ====================
+
+    private static boolean isAllowedHostHeader(String rawHost, int expectedPort) {
+        String[] parsed = parseHostPort(rawHost);
+        if (parsed == null) {
+            return false;
+        }
+        String host = parsed[0];
+        String portStr = parsed[1];
+        if (!isLocalhostOrIpLiteral(host)) {
+            return false;
+        }
+        if (portStr != null) {
+            int port = parseStrictPort(portStr);
+            if (port <= 0 || (expectedPort > 0 && port != expectedPort)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAllowedPostOrigin(HttpRequest req, String rawHost, int expectedPort) {
+        String secFetchSite = req.headers.get("sec-fetch-site");
+        if (secFetchSite != null) {
+            String normalizedSfs = secFetchSite.trim().toLowerCase(Locale.US);
+            if ("cross-site".equals(normalizedSfs)) {
+                return false;
+            }
+        }
+        String rawOrigin = req.headers.get("origin");
+        if (rawOrigin == null) {
+            return true;
+        }
+        String origin = rawOrigin.trim();
+        if (origin.isEmpty() || "null".equalsIgnoreCase(origin)) {
+            return false;
+        }
+        String originLower = origin.toLowerCase(Locale.US);
+        String schemePrefix;
+        int defaultOriginPort;
+        if (originLower.startsWith("http://")) {
+            schemePrefix = "http://";
+            defaultOriginPort = 80;
+        } else if (originLower.startsWith("https://")) {
+            schemePrefix = "https://";
+            defaultOriginPort = 443;
+        } else {
+            return false;
+        }
+        String authority = origin.substring(schemePrefix.length());
+        if (authority.endsWith("/")) {
+            authority = authority.substring(0, authority.length() - 1);
+        }
+        if (authority.indexOf('/') >= 0 || authority.indexOf('?') >= 0 || authority.indexOf('#') >= 0) {
+            return false;
+        }
+        String[] originHostPort = parseHostPort(authority);
+        if (originHostPort == null || !isLocalhostOrIpLiteral(originHostPort[0])) {
+            return false;
+        }
+        int originPort = (originHostPort[1] != null) ? parseStrictPort(originHostPort[1]) : defaultOriginPort;
+        if (originPort <= 0) {
+            return false;
+        }
+        if (rawHost == null) {
+            return expectedPort <= 0 || originPort == expectedPort;
+        }
+        String[] hostParsed = parseHostPort(rawHost);
+        if (hostParsed == null) {
+            return false;
+        }
+        int hostPort = (hostParsed[1] != null)
+                ? parseStrictPort(hostParsed[1])
+                : (expectedPort > 0 ? expectedPort : 80);
+        return originHostPort[0].equalsIgnoreCase(hostParsed[0]) && originPort == hostPort;
+    }
+
+    private static String[] parseHostPort(String rawAuthority) {
+        if (rawAuthority == null) {
+            return null;
+        }
+        String s = rawAuthority.trim();
+        if (s.isEmpty() || s.indexOf(' ') >= 0 || s.indexOf('\t') >= 0 || s.indexOf('@') >= 0) {
+            return null;
+        }
+        if (s.startsWith("[")) {
+            int close = s.indexOf(']');
+            if (close <= 1) {
+                return null;
+            }
+            String ipv6 = s.substring(1, close);
+            if (!isStrictIpv6Literal(ipv6)) {
+                return null;
+            }
+            String rest = s.substring(close + 1);
+            if (rest.isEmpty()) {
+                return new String[]{"[" + ipv6.toLowerCase(Locale.US) + "]", null};
+            }
+            if (!rest.startsWith(":") || rest.length() <= 1) {
+                return null;
+            }
+            return new String[]{"[" + ipv6.toLowerCase(Locale.US) + "]", rest.substring(1)};
+        }
+        int firstColon = s.indexOf(':');
+        if (firstColon < 0) {
+            return new String[]{s.toLowerCase(Locale.US), null};
+        }
+        if (s.indexOf(':', firstColon + 1) >= 0) {
+            return null;
+        }
+        String host = s.substring(0, firstColon).toLowerCase(Locale.US);
+        String port = s.substring(firstColon + 1);
+        if (host.isEmpty() || port.isEmpty()) {
+            return null;
+        }
+        return new String[]{host, port};
+    }
+
+    private static boolean isLocalhostOrIpLiteral(String normalizedHost) {
+        if ("localhost".equals(normalizedHost)) {
+            return true;
+        }
+        if (normalizedHost.startsWith("[") && normalizedHost.endsWith("]")) {
+            return isStrictIpv6Literal(normalizedHost.substring(1, normalizedHost.length() - 1));
+        }
+        return isStrictIpv4Literal(normalizedHost);
+    }
+
+    private static boolean isStrictIpv4Literal(String host) {
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3) {
+                return false;
+            }
+            int val = 0;
+            for (int i = 0; i < p.length(); i++) {
+                char c = p.charAt(i);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+                val = val * 10 + (c - '0');
+            }
+            if (val > 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isStrictIpv6Literal(String addr) {
+        if (addr.length() < 2 || addr.length() > 45 || addr.indexOf(':') < 0) {
+            return false;
+        }
+        for (int i = 0; i < addr.length(); i++) {
+            char c = addr.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex && c != ':' && c != '.') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int parseStrictPort(String portStr) {
+        if (portStr == null || portStr.isEmpty() || portStr.length() > 5) {
+            return -1;
+        }
+        int val = 0;
+        for (int i = 0; i < portStr.length(); i++) {
+            char c = portStr.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            val = val * 10 + (c - '0');
+        }
+        return (val >= 1 && val <= 65535) ? val : -1;
+    }
+
     // ==================== HTTP I/O ====================
 
-    private static HttpRequest readRequestHead(BufferedInputStream in) throws IOException, HttpStatusException {
+    private static HttpRequest readRequestHead(Socket socket, BufferedInputStream in, int maxHeaderWaitMs)
+            throws IOException, HttpStatusException {
         ByteArrayOutputStream headerBuf = new ByteArrayOutputStream(512);
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxHeaderWaitMs);
         int state = 0; // matches \r\n\r\n
-        int b;
-        while ((b = in.read()) != -1) {
+        while (true) {
+            if (in.available() == 0) {
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    throw new SocketTimeoutException("Request header deadline exceeded");
+                }
+                int remainingMs = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (remainingNanos + 999_999L) / 1_000_000L));
+                socket.setSoTimeout(remainingMs);
+            }
+            int b = in.read();
+            if (b == -1) {
+                break;
+            }
             headerBuf.write(b);
             if (headerBuf.size() > MAX_HEADER_BYTES) {
                 throw new HttpStatusException(431, "Request Header Fields Too Large", "Headers exceed 16 KB limit");
@@ -2460,7 +2723,7 @@ public final class FileTransferServer {
 
     // ==================== Internal Types ====================
 
-    private static final class ChunkedOutputStream extends OutputStream {
+    static final class ChunkedOutputStream extends OutputStream {
         private final OutputStream out;
         private final byte[] oneByte = new byte[1];
         private boolean finished = false;
@@ -2505,7 +2768,7 @@ public final class FileTransferServer {
 
         @Override
         public void close() throws IOException {
-            finish();
+            out.flush();
         }
     }
 

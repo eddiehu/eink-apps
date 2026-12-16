@@ -174,6 +174,18 @@ class SyncCoordinator internal constructor(
             accountStore.accountFor(expectedAccountId) != null
     }
 
+    private suspend fun markNeedsReauthIfCurrent(
+        tab: TabSlot,
+        callerEpoch: Long,
+        account: AccountRecord,
+    ): Boolean {
+        if (!isTabBoundToAccount(tab, callerEpoch, account.id)) return false
+        val liveAccount = accountStore.accountFor(account.id) ?: return false
+        if (liveAccount.credentials != account.credentials) return false
+        accountStore.markNeedsReauth(account.id, true)
+        return true
+    }
+
     private val reconciler = CatalogReconciler(
         downloadManager = downloadManager,
         nowMs = nowMs,
@@ -192,6 +204,7 @@ class SyncCoordinator internal constructor(
         currentTabEpoch = { tab -> tabEpochs.getValue(tab).get() },
         isTabValid = ::isTabValid,
         isTabBoundToAccount = ::isTabBoundToAccount,
+        markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
         nowMs = nowMs,
         downloadManager = downloadManager,
         onDocumentSavedToLater = { savedRemoteId, savedDoc, account, callerEpoch ->
@@ -222,6 +235,7 @@ class SyncCoordinator internal constructor(
             nowMs = nowMs,
             runInTransaction = runInTransaction,
             isTabValid = ::isTabValid,
+            markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
             updateTabStatus = ::updateTabStatus,
             purgeRemoteDeletedDocument = { docId, tab, epoch, accId ->
                 mutationDelegate.purgeRemoteDeletedDocument(docId, tab, epoch, accId)
@@ -277,6 +291,7 @@ class SyncCoordinator internal constructor(
             runInTransaction = runInTransaction,
             isTabValid = ::isTabValid,
             isTabBoundToAccount = ::isTabBoundToAccount,
+            markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
             updateTabStatus = ::updateTabStatus,
             flushOutboxIfIdleForTab = { tab, epoch, accId ->
                 cacheHelper.flushOutboxIfIdleForTab(tab, epoch, accId)
@@ -310,6 +325,7 @@ class SyncCoordinator internal constructor(
             nowMs = nowMs,
             isTabValid = ::isTabValid,
             isTabBoundToAccount = ::isTabBoundToAccount,
+            markNeedsReauthIfCurrent = ::markNeedsReauthIfCurrent,
             updateTabStatus = ::updateTabStatus,
         )
     }
@@ -1252,15 +1268,24 @@ class SyncCoordinator internal constructor(
                     } catch (err: Exception) {
                         if (err is CancellationException) throw err
                         if (err is BackendException.Unauthorized) {
-                            accountStore.markNeedsReauth(account.id, true)
-                            updateTabStatus(tab) {
-                                it.copy(
-                                    providerDisplayName = providerLabel,
-                                    isSyncing = false,
-                                    needsReauth = true,
-                                    errorMessage = err.message,
-                                    syncProgress = SyncProgress(),
-                                )
+                            if (markNeedsReauthIfCurrent(tab, startEpoch, account)) {
+                                updateTabStatus(tab) {
+                                    it.copy(
+                                        providerDisplayName = providerLabel,
+                                        isSyncing = false,
+                                        needsReauth = true,
+                                        errorMessage = err.message,
+                                        syncProgress = SyncProgress(),
+                                    )
+                                }
+                            } else if (isTabBoundToAccount(tab, startEpoch, account.id)) {
+                                updateTabStatus(tab) {
+                                    it.copy(
+                                        providerDisplayName = providerLabel,
+                                        isSyncing = false,
+                                        syncProgress = SyncProgress(),
+                                    )
+                                }
                             }
                         } else if (isTabBoundToAccount(tab, startEpoch, account.id)) {
                             updateTabStatus(tab) {
@@ -1508,6 +1533,8 @@ class SyncCoordinator internal constructor(
 
     fun onAccountReauthenticated(tab: TabSlot, accountId: AccountId) {
         if (accountStore.bindingFor(tab) != accountId) return
+        tabEpochs.getValue(tab).incrementAndGet()
+        activeTabJobs.remove(tab)?.cancel()
         downloadManager.invalidateTabDownloads(tab)
         if (tab == TabSlot.FEED) {
             backfillDelegate.invalidateFeedBackfill()

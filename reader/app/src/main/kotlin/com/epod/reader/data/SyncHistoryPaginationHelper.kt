@@ -5,6 +5,7 @@ import com.epod.reader.backends.api.BackendRegistry
 import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.TabSyncStateStore
 import com.epod.reader.backends.model.AccountId
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BackendSyncResult
 import com.epod.reader.backends.model.NormalizedArticleLocation
@@ -40,6 +41,16 @@ internal class SyncHistoryPaginationHelper(
     private val nowMs: () -> Long,
     private val isTabValid: (TabSlot, Long, AccountId) -> Boolean,
     private val isTabBoundToAccount: (TabSlot, Long, AccountId) -> Boolean,
+    private val markNeedsReauthIfCurrent: suspend (TabSlot, Long, AccountRecord) -> Boolean = { tab, epoch, acc ->
+        if (isTabBoundToAccount(tab, epoch, acc.id) &&
+            accountStore.accountFor(acc.id)?.credentials == acc.credentials
+        ) {
+            accountStore.markNeedsReauth(acc.id, true)
+            true
+        } else {
+            false
+        }
+    },
     private val updateTabStatus: (TabSlot, (TabSyncStatus) -> TabSyncStatus) -> Unit,
 ) {
     suspend fun loadMoreHistoryForTab(tab: TabSlot): Int = withContext(ioDispatcher) {
@@ -243,21 +254,22 @@ internal class SyncHistoryPaginationHelper(
                 appliedCount
             } catch (err: Exception) {
                 if (err is CancellationException) throw err
-                if (err is BackendException.Unauthorized) {
-                    accountStore.markNeedsReauth(account.id, true)
-                }
+                val markedReauth = err is BackendException.Unauthorized &&
+                    markNeedsReauthIfCurrent(tab, callerEpoch, account)
                 if (err is BackendException.PermanentProtocol && err.statusCode == 400) {
                     outboxDbMutex.withLock {
-                        val staleState = tabSyncStateStore.get(tab)
-                        if (staleState != null) {
-                            tabSyncStateStore.save(
-                                tab,
-                                staleState.copy(
-                                    historyCursor = null,
-                                    historyPaginationInitialized = false,
-                                    historyExhausted = false,
-                                ),
-                            )
+                        if (isTabBoundToAccount(tab, callerEpoch, accountId)) {
+                            val staleState = tabSyncStateStore.get(tab)
+                            if (staleState != null) {
+                                tabSyncStateStore.save(
+                                    tab,
+                                    staleState.copy(
+                                        historyCursor = null,
+                                        historyPaginationInitialized = false,
+                                        historyExhausted = false,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -266,9 +278,13 @@ internal class SyncHistoryPaginationHelper(
                     updateTabStatus(tab) {
                         it.copy(
                             isLoadingMoreHistory = false,
-                            needsReauth = err is BackendException.Unauthorized || it.needsReauth,
+                            needsReauth = markedReauth || it.needsReauth,
                             canLoadMoreHistory = cacheHelper.computeCanLoadMore(tab, refreshedState),
-                            errorMessage = err.message ?: "Failed to load ${tab.label} history",
+                            errorMessage = if (err is BackendException.Unauthorized && !markedReauth) {
+                                it.errorMessage
+                            } else {
+                                err.message ?: "Failed to load ${tab.label} history"
+                            },
                         )
                     }
                 }
