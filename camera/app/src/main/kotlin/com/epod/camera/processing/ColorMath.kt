@@ -348,7 +348,7 @@ object ColorMath {
 
     /**
      * Computes ISO-coupled grain amplitude in sRGB `[0, 1]` units.
-     * Base ISO 100 maps to `1.0x`; higher ISOs scale logarithmically up to `2.2x`.
+     * Base ISO 100 maps to `1.0x`; ISO scaling is clamped to `0.8x..1.65x`.
      */
     fun effectiveGrainStrength(
         recipeStrength: Float,
@@ -359,7 +359,7 @@ object ColorMath {
         if (level == GrainLevel.OFF || recipeStrength <= 0f || recipeAmp <= 0f) return 0f
         val safeIso = iso.coerceIn(50, 6400).toFloat()
         val stopsAbove100 = ln(safeIso / 100f) / LN_2
-        val isoFactor = (1.0f + 0.35f * stopsAbove100).coerceIn(0.75f, 2.2f)
+        val isoFactor = (1.0f + 0.22f * stopsAbove100).coerceIn(0.8f, 1.65f)
         return recipeStrength * (recipeAmp / 128f) * level.multiplier * isoFactor
     }
 

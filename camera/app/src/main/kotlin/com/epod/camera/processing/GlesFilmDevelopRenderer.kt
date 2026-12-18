@@ -538,8 +538,10 @@ internal object GlesFilmDevelopRenderer {
             float v = texture(uTexV, vUv).r;
             vec3 rgb = yuvToRgb(y, u, v);
             vec3 lin = (uUseLog == 1) ? invLog(rgb) : srgbToLin(rgb);
-            vec3 hi = clamp((lin - uThresh) / max(0.0001, 1.0 - uThresh), 0.0, 1.0);
-            fragColor = vec4(hi * uTint, 1.0);
+            float luma = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+            float t = clamp((luma - uThresh) / max(0.0001, 1.0 - uThresh), 0.0, 1.0);
+            float excess = t * t;
+            fragColor = vec4(lin * excess * uTint, 1.0);
         }
     """.trimIndent()
 
@@ -600,7 +602,8 @@ internal object GlesFilmDevelopRenderer {
             vec3 rgb = yuvToRgb(y, u, v);
             vec3 lin = (uUseLog == 1) ? invLog(rgb) : srgbToLin(rgb);
             if (uHasBloom == 1) {
-                lin = clamp(lin + texture(uTexBloom, uv).rgb, 0.0, 1.0);
+                vec3 bloom = texture(uTexBloom, uv).rgb;
+                lin = clamp(lin + bloom * (1.0 - lin * 0.7), 0.0, 1.0);
             }
             vec3 srgb = linToSrgb(lin);
             if (uVignetteAngle > 0.0) {

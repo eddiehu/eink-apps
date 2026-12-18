@@ -160,11 +160,7 @@ class ColorMathTest {
 
     @Test
     fun `bundled 33x33x33 cube assets parse cleanly`() {
-        val dir = listOf(
-            File("src/main/assets/luts"),
-            File("camera/app/src/main/assets/luts"),
-        ).firstOrNull { it.isDirectory }
-            ?: File("src/main/assets/luts")
+        val dir = resolveBundledLutDir()
         assertTrue("Missing bundled LUT directory: ${dir.absolutePath}", dir.isDirectory)
         val expected = listOf("gold200.cube", "classic_chrome.cube", "proccd.cube", "trix400.cube")
         for (name in expected) {
@@ -174,6 +170,54 @@ class ColorMathTest {
             assertEquals(33, lut.size)
         }
     }
+
+    @Test
+    fun `bundled cube LUTs have deep black floors highlight headroom and stock separation`() {
+        val dir = resolveBundledLutDir()
+        val luts = listOf("gold200.cube", "classic_chrome.cube", "proccd.cube", "trix400.cube")
+            .associateWith { name -> File(dir, name).inputStream().use { CubeLut.parse(it) } }
+
+        val out = FloatArray(3)
+        for ((name, lut) in luts) {
+            lut.sampleTetrahedral(0f, 0f, 0f, out)
+            val blackLuma = 0.2126f * out[0] + 0.7152f * out[1] + 0.0722f * out[2]
+            assertTrue("$name black floor luma too high: $blackLuma", blackLuma < 0.05f)
+
+            lut.sampleTetrahedral(1f, 1f, 1f, out)
+            val whiteLuma = 0.2126f * out[0] + 0.7152f * out[1] + 0.0722f * out[2]
+            assertTrue("$name highlight headroom luma too low: $whiteLuma", whiteLuma > 0.95f)
+        }
+
+        val goldMid = FloatArray(3).also { luts.getValue("gold200.cube").sampleTetrahedral(0.5f, 0.5f, 0.5f, it) }
+        val chromeMid = FloatArray(3).also { luts.getValue("classic_chrome.cube").sampleTetrahedral(0.5f, 0.5f, 0.5f, it) }
+        val proccdMid = FloatArray(3).also { luts.getValue("proccd.cube").sampleTetrahedral(0.5f, 0.5f, 0.5f, it) }
+
+        val goldSkin = FloatArray(3).also { luts.getValue("gold200.cube").sampleTetrahedral(0.75f, 0.5625f, 0.4375f, it) }
+        val chromeSkin = FloatArray(3).also { luts.getValue("classic_chrome.cube").sampleTetrahedral(0.75f, 0.5625f, 0.4375f, it) }
+
+        // Gold 200 is noticeably warmer (higher R - B) than Classic Chrome.
+        assertTrue((goldMid[0] - goldMid[2]) > (chromeMid[0] - chromeMid[2]) + 0.02f)
+        assertTrue((goldSkin[0] - goldSkin[2]) > (chromeSkin[0] - chromeSkin[2]) + 0.05f)
+
+        // ProCCD 2004 is distinct from both Gold 200 and Classic Chrome.
+        assertTrue((goldMid[0] - goldMid[2]) - (proccdMid[0] - proccdMid[2]) > 0.03f)
+        assertTrue(proccdMid[1] > chromeMid[1] + 0.015f)
+        val goldHi = FloatArray(3).also { luts.getValue("gold200.cube").sampleTetrahedral(1f, 1f, 1f, it) }
+        val proccdHi = FloatArray(3).also { luts.getValue("proccd.cube").sampleTetrahedral(1f, 1f, 1f, it) }
+        assertTrue(proccdHi[2] > goldHi[2] + 0.05f)
+
+        // Tri-X 400 remains monochrome even on saturated input.
+        val trixSat = FloatArray(3).also { luts.getValue("trix400.cube").sampleTetrahedral(0.8f, 0.3f, 0.2f, it) }
+        val spread = maxOf(trixSat[0], trixSat[1], trixSat[2]) - minOf(trixSat[0], trixSat[1], trixSat[2])
+        assertTrue("Tri-X should stay monochrome, got ${trixSat.toList()}", spread < 0.03f)
+    }
+
+    private fun resolveBundledLutDir(): File =
+        listOf(
+            File("src/main/assets/luts"),
+            File("camera/app/src/main/assets/luts"),
+        ).firstOrNull { it.isDirectory }
+            ?: File("src/main/assets/luts")
 
     @Test
     fun `full-range BT601 YUV to RGB converts neutrals and primaries`() {
@@ -229,6 +273,24 @@ class ColorMathTest {
         val normal = ColorMath.effectiveGrainStrength(0.24f, 26f, GrainLevel.NORMAL, 200)
         val strong = ColorMath.effectiveGrainStrength(0.24f, 26f, GrainLevel.STRONG, 200)
         assertTrue(subtle < normal && normal < strong)
+    }
+
+    @Test
+    fun `effectiveGrainStrength enforces 0_8f to 1_65f ISO scaling bounds`() {
+        fun factorAt(iso: Int): Float {
+            val base = ColorMath.effectiveGrainStrength(0.15f, 18f, GrainLevel.NORMAL, 100)
+            return ColorMath.effectiveGrainStrength(0.15f, 18f, GrainLevel.NORMAL, iso) / base
+        }
+
+        assertEquals(0.8f, factorAt(25), 1e-5f)
+        assertEquals(0.8f, factorAt(50), 1e-5f)
+        assertEquals(1.0f, factorAt(100), 1e-5f)
+        assertEquals(1.22f, factorAt(200), 1e-4f)
+        assertEquals(1.44f, factorAt(400), 1e-4f)
+        assertEquals(1.65f, factorAt(800), 1e-5f)
+        assertEquals(1.65f, factorAt(1600), 1e-5f)
+        assertEquals(1.65f, factorAt(6400), 1e-5f)
+        assertEquals(1.65f, factorAt(12800), 1e-5f)
     }
 
     @Test

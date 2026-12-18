@@ -239,4 +239,114 @@ class CpuFilmDevelopEngineTest {
         assertEquals(null, FilmRecipes.NEUTRAL.lutAssetPath)
         assertTrue(FilmStock.TRIX_400.isMonochrome)
     }
+
+    @Test
+    fun `luminance soft-knee bloom prevents red skin halo while blooming white highlights`() {
+        val width = 32
+        val height = 32
+        val halfW = width / 2
+        val engine = CpuFilmDevelopEngine(tileSize = 32)
+
+        // Bright red-dominant skin in linear space: R=0.88 exceeds both ProCCD (0.74) and Gold (0.80)
+        // thresholds, but luminance (~0.62) stays below both thresholds -> zero bloom bleed.
+        val skinFrame = splitVerticalLinearI420(
+            width = width,
+            height = height,
+            leftLinearRgb = floatArrayOf(0.88f, 0.56f, 0.44f),
+            rightLinearRgb = floatArrayOf(0f, 0f, 0f),
+        )
+        // Pure white highlight: luminance = 1.0 > threshold -> blooms onto adjacent black pixels.
+        val whiteFrame = splitVerticalLinearI420(
+            width = width,
+            height = height,
+            leftLinearRgb = floatArrayOf(1f, 1f, 1f),
+            rightLinearRgb = floatArrayOf(0f, 0f, 0f),
+        )
+
+        for (recipe in listOf(FilmRecipes.PROCCD_2004, FilmRecipes.GOLD_200)) {
+            val noBloomRecipe = recipe.copy(bloomSigmaQuarterPx = 0f)
+            val noBloomSkinOut = engine.developToArgbPixels(
+                i420 = skinFrame,
+                width = width,
+                height = height,
+                recipe = noBloomRecipe,
+                lut = null,
+                grainLevel = GrainLevel.OFF,
+                tonemapLogApplied = false,
+                iso = 100,
+            )
+            val skinOut = engine.developToArgbPixels(
+                i420 = skinFrame,
+                width = width,
+                height = height,
+                recipe = recipe,
+                lut = null,
+                grainLevel = GrainLevel.OFF,
+                tonemapLogApplied = false,
+                iso = 100,
+            )
+            assertArrayEquals("${recipe.stock} red-dominant skin must produce zero bloom", noBloomSkinOut, skinOut)
+
+            val whiteOut = engine.developToArgbPixels(
+                i420 = whiteFrame,
+                width = width,
+                height = height,
+                recipe = recipe,
+                lut = null,
+                grainLevel = GrainLevel.OFF,
+                tonemapLogApplied = false,
+                iso = 100,
+            )
+            val adjPixel = whiteOut[(height / 2) * width + halfW]
+            val adjR = (adjPixel shr 16) and 0xFF
+            val adjG = (adjPixel shr 8) and 0xFF
+            val adjB = adjPixel and 0xFF
+            assertTrue(
+                "${recipe.stock} white highlight should bloom onto adjacent dark pixel, got ($adjR,$adjG,$adjB)",
+                adjR > 5 && adjG > 5 && adjB > 5,
+            )
+        }
+    }
+
+    private fun splitVerticalLinearI420(
+        width: Int,
+        height: Int,
+        leftLinearRgb: FloatArray,
+        rightLinearRgb: FloatArray,
+    ): ByteArray {
+        fun linearToYuvBytes(lin: FloatArray): Triple<Byte, Byte, Byte> {
+            val r = ColorMath.linearToSrgb(lin[0])
+            val g = ColorMath.linearToSrgb(lin[1])
+            val b = ColorMath.linearToSrgb(lin[2])
+            val y = ColorMath.floatToU8(0.299f * r + 0.587f * g + 0.114f * b).toByte()
+            val u = ColorMath.floatToU8(0.5f - 0.168736f * r - 0.331264f * g + 0.5f * b).toByte()
+            val v = ColorMath.floatToU8(0.5f + 0.5f * r - 0.418688f * g - 0.081312f * b).toByte()
+            return Triple(y, u, v)
+        }
+
+        val (ly, lu, lv) = linearToYuvBytes(leftLinearRgb)
+        val (ry, ru, rv) = linearToYuvBytes(rightLinearRgb)
+        val ySize = width * height
+        val cw = width / 2
+        val ch = height / 2
+        val cSize = cw * ch
+        val halfW = width / 2
+        val halfCw = cw / 2
+        val data = ByteArray(ySize + cSize * 2)
+        for (y in 0 until height) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                data[rowOff + x] = if (x < halfW) ly else ry
+            }
+        }
+        for (cy in 0 until ch) {
+            val cRowOff = cy * cw
+            for (cx in 0 until cw) {
+                val left = cx < halfCw
+                data[ySize + cRowOff + cx] = if (left) lu else ru
+                data[ySize + cSize + cRowOff + cx] = if (left) lv else rv
+            }
+        }
+        return data
+    }
 }

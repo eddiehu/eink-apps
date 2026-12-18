@@ -167,9 +167,9 @@ class CpuFilmDevelopEngine(
                         val bx = (gx + 0.5f) * 0.25f - 0.5f
                         val by = (gy + 0.5f) * 0.25f - 0.5f
                         sampleBilinearRgb(bloom, bloomW, bloomH, bx, by, lutOut)
-                        r = (r + lutOut[0]).coerceIn(0f, 1f)
-                        g = (g + lutOut[1]).coerceIn(0f, 1f)
-                        b = (b + lutOut[2]).coerceIn(0f, 1f)
+                        r = (r + lutOut[0] * (1f - r * 0.7f)).coerceIn(0f, 1f)
+                        g = (g + lutOut[1] * (1f - g * 0.7f)).coerceIn(0f, 1f)
+                        b = (b + lutOut[2] * (1f - b * 0.7f)).coerceIn(0f, 1f)
                     }
 
                     var rs = ColorMath.linearToSrgbFast(r)
@@ -260,10 +260,13 @@ class CpuFilmDevelopEngine(
                 val r = if (tonemapLogApplied) ColorMath.inverseLogFast(rgb[0]) else ColorMath.srgbToLinearFast(rgb[0])
                 val g = if (tonemapLogApplied) ColorMath.inverseLogFast(rgb[1]) else ColorMath.srgbToLinearFast(rgb[1])
                 val b = if (tonemapLogApplied) ColorMath.inverseLogFast(rgb[2]) else ColorMath.srgbToLinearFast(rgb[2])
+                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                val t = ((luma - thresh) * invRange).coerceIn(0f, 1f)
+                val excess = t * t
                 val idx = rowOff + bx * 3
-                buf[idx] = ((r - thresh) * invRange).coerceIn(0f, 1f) * recipe.bloomR
-                buf[idx + 1] = ((g - thresh) * invRange).coerceIn(0f, 1f) * recipe.bloomG
-                buf[idx + 2] = ((b - thresh) * invRange).coerceIn(0f, 1f) * recipe.bloomB
+                buf[idx] = r * excess * recipe.bloomR
+                buf[idx + 1] = g * excess * recipe.bloomG
+                buf[idx + 2] = b * excess * recipe.bloomB
             }
         }
 
