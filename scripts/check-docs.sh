@@ -19,6 +19,7 @@ AGENTS_FILES = [
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
+    "camera/AGENTS.md",
     "kompakt-utilities/AGENTS.md",
     "music/AGENTS.md",
 ]
@@ -26,6 +27,7 @@ README_FILES = [
     "README.md",
     "reader/README.md",
     "podcasts/README.md",
+    "camera/README.md",
     "kompakt-utilities/README.md",
     "music/README.md",
 ]
@@ -33,11 +35,13 @@ TOKEN_CHECK_DOCS = [
     "README.md",
     "reader/README.md",
     "podcasts/README.md",
+    "camera/README.md",
     "AGENTS.md",
     "core-eink/AGENTS.md",
     "reader/AGENTS.md",
     "reader/backends/AGENTS.md",
     "podcasts/AGENTS.md",
+    "camera/AGENTS.md",
     "kompakt-utilities/AGENTS.md",
     "kompakt-utilities/README.md",
 ]
@@ -108,6 +112,7 @@ module_map_targets = [
     ("reader/AGENTS.md", [repo_root / "reader" / "app" / "src" / "main" / "kotlin", repo_root / "reader" / "app" / "src" / "test" / "kotlin"]),
     ("reader/backends/AGENTS.md", [repo_root / "reader" / "backends" / "src" / "main" / "kotlin", repo_root / "reader" / "backends" / "src" / "test" / "kotlin"]),
     ("podcasts/AGENTS.md", [repo_root / "podcasts" / "app" / "src" / "main" / "kotlin", repo_root / "podcasts" / "app" / "src" / "test" / "kotlin"]),
+    ("camera/AGENTS.md", [repo_root / "camera" / "app" / "src" / "main" / "kotlin", repo_root / "camera" / "app" / "src" / "test" / "kotlin"]),
 ]
 for agents_rel, kt_roots in module_map_targets:
     agents_path = repo_root / agents_rel

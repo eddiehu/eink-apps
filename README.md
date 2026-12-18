@@ -9,6 +9,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 | [`core-eink/`](./core-eink/) | `com.epod.eink` | Active | Shared composite Android library (E-Ink theme, primitives, glyphs, Settings/Dev Settings scaffolds, security, storage, monochrome artwork) |
 | [`podcasts/`](./podcasts/) | `com.epod.podcasts` | Active | Pocket Casts Up Next queue player with auto-downloads, Media3 background audio, and 3-tier chapters/show notes |
 | [`reader/`](./reader/) | `com.epod.reader` | Active | Multi-backend RSS, Read-Later & Books e-reader (Readwise, Feedbin v2, Google Reader API) with native `StaticLayout` pagination, EPUB support, and reading telemetry |
+| [`camera/`](./camera/) | `com.epod.camera` | Active | Point-and-shoot film-simulation camera (5 stocks, instant raw queue, GLES 3.0 / tiled CPU LUT development to `DCIM/Film/`, paged E-Ink gallery) |
 | [`kompakt-utilities/`](./kompakt-utilities/) | `com.epod.utilities` | Active | Zero-dependency (~112 KB APK) Kompakt companion: File Transfer (Wi-Fi / hotspot QR + Text Drop), Quick Brightness (`1–255` long-press Back sheet), Screen Sleep (`60s–10m` lock overlay), Wi-Fi Sleep, and Notification Log |
 | [`music/`](./music/) | `com.epod.music` | Planned | Lightweight streaming music player placeholder |
 
@@ -25,6 +26,7 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 # Build, install, and launch over USB / Wi-Fi / Tailscale adb
 ./podcasts/scripts/adb-deploy.sh [--debug] [ip:port]
 ./reader/scripts/adb-deploy.sh [--debug] [ip:port]
+./camera/scripts/adb-deploy.sh [--debug] [ip:port]
 ./kompakt-utilities/scripts/adb-deploy.sh [ip:port]
 
 # Trigger a GitHub Actions Obtainium release
@@ -36,4 +38,5 @@ Minimal, high-contrast Android apps engineered for **Mudita Kompakt** (4.3" Cart
 (cd core-eink && ./gradlew testDebugUnitTest lintDebug)
 (cd podcasts && ./gradlew testDebugUnitTest lintDebug)
 (cd reader && ./gradlew testDebugUnitTest lintDebug)
+(cd camera && ./gradlew testDebugUnitTest lintDebug)
 ```

@@ -1,5 +1,6 @@
 package com.epod.camera.data
 
+import android.annotation.SuppressLint
 import android.app.RecoverableSecurityException
 import android.content.ContentResolver
 import android.content.ContentUris
@@ -137,6 +138,7 @@ class AndroidMediaStoreGateway(
         return results
     }
 
+    @SuppressLint("NewApi") // Guarded by `sdkInt >= Build.VERSION_CODES.Q` / `R` for JVM testability
     override fun findByDisplayName(displayName: String): List<ExistingMediaRow> {
         if (sdkInt < Build.VERSION_CODES.Q) return emptyList()
         val projection = arrayOf(
@@ -208,6 +210,7 @@ class AndroidMediaStoreGateway(
         resolver.update(Uri.parse(uri), values, null, null)
     }
 
+    @SuppressLint("NewApi") // Guarded by `sdkInt >= Build.VERSION_CODES.Q`
     override fun deleteByUri(uri: String): DeleteMediaResult {
         val parsed = Uri.parse(uri)
         if (parsed.scheme == "file") {

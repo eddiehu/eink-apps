@@ -1,0 +1,12 @@
+Lcom/epod/camera/**;
+HSPLcom/epod/camera/CameraApplication;->**(**)**
+HSPLcom/epod/camera/AppContainer;->**(**)**
+HSPLcom/epod/camera/MainActivity;->**(**)**
+HSPLcom/epod/camera/MainActivityKt;->**(**)**
+Lcom/epod/eink/**;
+HSPLcom/epod/eink/system/PerformanceDiagnostics;->**(**)**
+HSPLcom/epod/eink/system/PerformanceSnapshot;->**(**)**
+HSPLcom/epod/camera/ui/**;->**(**)**
+HSPLcom/epod/camera/camera/**;->**(**)**
+HSPLcom/epod/camera/data/**;->**(**)**
+HSPLcom/epod/camera/processing/**;->**(**)**

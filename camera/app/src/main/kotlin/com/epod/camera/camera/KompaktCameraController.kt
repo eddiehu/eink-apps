@@ -251,6 +251,14 @@ suspend fun runCaptureLockSequence(
     )
 }
 
+interface CameraCaptureGateway {
+    val stateFlow: StateFlow<CameraState>
+    val selectedPreviewSizeFlow: StateFlow<Size>
+    val lastErrorFlow: StateFlow<String?>
+    fun updatePreviewParams(params: CaptureParams)
+    suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta>
+}
+
 /**
  * Camera2 controller for Mudita Kompakt:
  * - State machine (`CLOSED`/`OPENING`/`OPEN`/`CAPTURING`/`CLOSING`) + generation token + `Semaphore(1)`.
@@ -265,7 +273,7 @@ class KompaktCameraController(
     private val context: Context,
     private val queueStore: CaptureQueueStore,
     private val clockMs: () -> Long = System::currentTimeMillis,
-) {
+) : CameraCaptureGateway {
     private val appContext = context.applicationContext
     private val cameraManager: CameraManager? =
         appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -275,13 +283,13 @@ class KompaktCameraController(
     private val deviceOrientationDeg = AtomicInteger(0)
 
     private val _stateFlow = MutableStateFlow(CameraState.CLOSED)
-    val stateFlow: StateFlow<CameraState> = _stateFlow.asStateFlow()
+    override val stateFlow: StateFlow<CameraState> = _stateFlow.asStateFlow()
 
     private val _selectedPreviewSizeFlow = MutableStateFlow(Size(640, 480))
-    val selectedPreviewSizeFlow: StateFlow<Size> = _selectedPreviewSizeFlow.asStateFlow()
+    override val selectedPreviewSizeFlow: StateFlow<Size> = _selectedPreviewSizeFlow.asStateFlow()
 
     private val _lastErrorFlow = MutableStateFlow<String?>(null)
-    val lastErrorFlow: StateFlow<String?> = _lastErrorFlow.asStateFlow()
+    override val lastErrorFlow: StateFlow<String?> = _lastErrorFlow.asStateFlow()
 
     @Volatile private var cameraThread: HandlerThread? = null
     @Volatile private var cameraHandler: Handler? = null
@@ -353,7 +361,7 @@ class KompaktCameraController(
         }
     }
 
-    fun updatePreviewParams(params: CaptureParams) {
+    override fun updatePreviewParams(params: CaptureParams) {
         currentParams = params
         val handler = cameraHandler ?: return
         handler.post { applyRepeatingPreview() }
@@ -573,7 +581,7 @@ class KompaktCameraController(
      * `CONTROL_AF_TRIGGER_CANCEL` in `finally`), then offloads `.i420` streaming + best-effort
      * thumbnail generation to [ioExecutor].
      */
-    suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta> {
+    override suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta> {
         val gen = generation.get()
         val device = cameraDevice ?: return Result.failure(IllegalStateException("Camera not open"))
         val session = captureSession ?: return Result.failure(IllegalStateException("Session not ready"))

@@ -1,7 +1,7 @@
 # eink-apps Agent Instructions
 
 ## Toolchain & Fast Verification
-- **`scripts/verify.sh` Wrapper**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, keeps unit/lint separate from Roborazzi (so `isRoborazziRun` never skips unit tests), and stops daemons between modules on `all` to prevent OOM:
+- **`scripts/verify.sh`**: Exports `JAVA_HOME`/`ANDROID_HOME`/`PATH`, splits unit/lint from Roborazzi (`isRoborazziRun`), stops daemons on `all` to avoid OOM:
   ```bash
   ./scripts/verify.sh core-eink                     # default: --unit --lint
   ./scripts/verify.sh reader --unit --lint --screenshots
@@ -25,7 +25,7 @@
 ## Runtime, Battery & Security Invariants
 - **0 Hz Screen-Off**: Gate UI tickers/polling on `Lifecycle.State.RESUMED` + `PowerManager.isInteractive`.
 - **Cold Start**: Keep `Application.onCreate()` non-blocking (`AppContainer.prewarmAsync()` on `Dispatchers.IO`); keep `reportFullyDrawn()` after Frame 1 in `MainActivity`.
-- **Auth Safety**: `EncryptedSharedPreferencesFactory` (backing Reader `DefaultAccountStore` and Podcasts `AuthStore`) uses `EncryptedSharedPreferences` + Keystore recovery (`delete`+recreate) + `EphemeralMemorySharedPreferences`—no plaintext disk fallback.
+- **Auth Safety**: `EncryptedSharedPreferencesFactory` (Reader `DefaultAccountStore`, Podcasts `AuthStore`) uses `EncryptedSharedPreferences` + Keystore recovery + `EphemeralMemorySharedPreferences`—no plaintext disk fallback.
 - **Unified Signing**: `debug`/`release` share `epod` signing (`keystore.properties`/`EPOD_KEYSTORE_*`) for seamless `adb`/Obtainium upgrades.
 - **Launcher Icons (`LauncherIconManager`)**: `install(app)` in `Application.onCreate()`, stop-deferred `scheduleApply` (atomic `DONT_KILL_APP` API 33+ / enable-first API 28–32), `reconcileOnStartup`; `anydpi-v26` + 5-density PNGs for all 8 aliases.
 - **Mudita E-Ink Mode (`MuditaDisplayModeController`)**: On Mudita Kompakt in foreground E-Ink mode, sets `IMeinkService` tx `5` (Settings `CLEAR` `3`, Reader `FormattingSheet` per-tab `QUALITY` `4`; IME->`CONTRAST` `1`; Dev Settings read-only) off Main; cancels pause/focus/screen-off.
@@ -33,10 +33,10 @@
 ## Unit-Test & Screenshot Patterns
 - Inject `CoroutineDispatcher`, clocks (`nowMs`/`clockMs`), `OkHttpClient`/`Call.Factory`. Never `runBlocking` in single-threaded `StandardTestDispatcher` tests (use queued gate); `Test` timeout 2m (5m Roborazzi); headless `--no-daemon` needs `-Dkotlin.compiler.execution.strategy=in-process`.
 - JVM unit tests set `isReturnDefaultValues = true` (`BitmapFactory`->`null`); test images via `ImageHeaderSniffer` or fakes.
-- **JVM Screenshots & UI Matrix (Roborazzi + Robolectric)**: `com.epod.*.screenshot.*` targets `w320dp-h533dp-hdpi` (SDK 34), prewarms via `prewarmComposeFontFamily`, runs separately (`*roborazzi*`). Cover E-Ink Day/Night, Non-E-Ink Tonal & `140%` font scale on new/reworked screens, plus Compose UI tests for stateful flows (tabs, strips, dismissals, toasts).
+- **JVM Screenshots & UI Matrix**: `com.epod.*.screenshot.*` targets `w320dp-h533dp-hdpi` (SDK 34), prewarms `prewarmComposeFontFamily`, runs via `*roborazzi*`. Cover E-Ink Day/Night, Tonal & `140%` scale + Compose UI tests for stateful flows.
 
 ## Progressive Context Pointers
-- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`kompakt-utilities/AGENTS.md`](./kompakt-utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
+- Module invariants: [`core-eink/AGENTS.md`](./core-eink/AGENTS.md), [`reader/AGENTS.md`](./reader/AGENTS.md), [`podcasts/AGENTS.md`](./podcasts/AGENTS.md), [`camera/AGENTS.md`](./camera/AGENTS.md), [`kompakt-utilities/AGENTS.md`](./kompakt-utilities/AGENTS.md), [`music/AGENTS.md`](./music/AGENTS.md).
 - Device ops & releases: [`.agents/skills/epod-device-ops/SKILL.md`](./.agents/skills/epod-device-ops/SKILL.md).
 
 ## Documentation & Context Maintenance

@@ -7,6 +7,7 @@ import com.epod.camera.camera.KompaktCameraController
 import com.epod.camera.data.AndroidMediaStoreGateway
 import com.epod.camera.data.CameraSettingsStore
 import com.epod.camera.data.CaptureQueueStore
+import com.epod.camera.data.GalleryArtworkLoader
 import com.epod.camera.data.MediaStoreGalleryRepository
 import com.epod.camera.processing.AndroidDevelopJobScheduler
 import com.epod.camera.processing.DevelopCoordinator
@@ -66,6 +67,13 @@ class AppContainer(context: Context) {
                 val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             },
+        )
+    }
+
+    val artworkLoader: GalleryArtworkLoader by lazy {
+        GalleryArtworkLoader(
+            context = appContext,
+            cache = artworkCache,
         )
     }
 
