@@ -197,4 +197,237 @@ class DevelopCoordinatorTest {
             repoScope.cancel()
         }
     }
+
+    @Test
+    fun `transient failures break loop on retries 1 and 2 then drop on 3rd failure with temp cleanup`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_retry"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "shot-fail", 1000L)
+            enqueueDummy(store, "shot-next", 2000L)
+            var failCommit = true
+            val gateway = object : MediaStoreGateway {
+                override val sdkInt: Int = 31
+                val committedNames = mutableListOf<String>()
+                override fun queryDeveloped(): List<GalleryItem.Developed> = emptyList()
+                override fun findByDisplayName(displayName: String): List<ExistingMediaRow> = emptyList()
+                override fun insertPendingJpeg(displayName: String, timestampMs: Long, width: Int, height: Int): String {
+                    if (failCommit && displayName.contains("shotfail")) {
+                        throw IllegalStateException("transient commit failure")
+                    }
+                    committedNames.add(displayName)
+                    return "content://media/$displayName"
+                }
+                override fun openOutputStream(uri: String): OutputStream = ByteArrayOutputStream()
+                override fun markNotPending(uri: String, sizeBytes: Long) = Unit
+                override fun deleteByUri(uri: String): DeleteMediaResult = DeleteMediaResult.Deleted
+                override fun legacyDcimFilmDir(): File = File(tmp.root, "dcim_retry")
+                override fun scanLegacyFile(file: File) = Unit
+                override fun registerObserver(onChange: () -> Unit): () -> Unit = {}
+            }
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            val createdTemps = mutableListOf<File>()
+            val coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File {
+                        return File(tmp.root, "dev_${meta.id}_${createdTemps.size}.jpg").apply {
+                            writeBytes(byteArrayOf(1, 2, 3))
+                            createdTemps.add(this)
+                        }
+                    }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            // 1st transient failure: retryCount becomes 1, loop breaks before shot-next
+            val r1 = coordinator.drainQueue(allowForeground = false)
+            assertEquals(0, r1.developedCount)
+            assertEquals(0, r1.droppedCount)
+            assertTrue(r1.hadTransientFailure)
+            assertTrue(r1.needsReschedule)
+            assertEquals(2, r1.remainingPending)
+            assertTrue(createdTemps.all { !it.exists() })
+
+            // 2nd transient failure: retryCount becomes 2, still breaks and requests reschedule
+            val r2 = coordinator.drainQueue(allowForeground = false)
+            assertEquals(0, r2.developedCount)
+            assertEquals(0, r2.droppedCount)
+            assertTrue(r2.hadTransientFailure)
+            assertTrue(r2.needsReschedule)
+            assertEquals(2, r2.remainingPending)
+            assertTrue(createdTemps.all { !it.exists() })
+
+            // 3rd failure: retryCount reaches MAX_RETRY_COUNT (3) -> drops shot-fail and continues to shot-next
+            val r3 = coordinator.drainQueue(allowForeground = false)
+            assertEquals(1, r3.developedCount)
+            assertEquals(1, r3.droppedCount)
+            assertFalse(r3.hadTransientFailure)
+            assertFalse(r3.needsReschedule)
+            assertEquals(0, r3.remainingPending)
+            assertEquals(listOf("FILM_${MediaStoreGalleryRepository.buildDisplayName(2000L, "shot-next").removePrefix("FILM_")}"), gateway.committedNames)
+            assertTrue(createdTemps.all { !it.exists() })
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `corrupt i420 payload is dropped and remaining shots continue`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_corrupt"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "corrupt-1", 1000L)
+            enqueueDummy(store, "valid-2", 2000L)
+            // Truncate corrupt-1's .i420 payload on disk so length != meta.i420Bytes
+            store.i420FileFor("corrupt-1").writeBytes(byteArrayOf(1, 2))
+
+            val gateway = FakeGateway(File(tmp.root, "dcim_corrupt"))
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            val developedIds = mutableListOf<String>()
+            val coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File {
+                        developedIds.add(meta.id)
+                        return File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(9)) }
+                    }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            val res = coordinator.drainQueue(allowForeground = false)
+            assertEquals(1, res.developedCount)
+            assertEquals(1, res.droppedCount)
+            assertEquals(0, res.remainingPending)
+            assertEquals(listOf("valid-2"), developedIds)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `isStopped mid-drain interrupts cleanly and requests reschedule`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_stop"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "s1", 1000L)
+            enqueueDummy(store, "s2", 2000L)
+            val gateway = FakeGateway(File(tmp.root, "dcim_stop"))
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            var checks = 0
+            val coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File =
+                        File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(1)) }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            val res = coordinator.drainQueue(allowForeground = false, isStopped = { checks++ >= 1 })
+            assertEquals(1, res.developedCount)
+            assertTrue(res.interruptedByStop)
+            assertEquals(1, res.remainingPending)
+            assertTrue(res.needsReschedule)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `post-commit cancelAndDelete rolls back committed MediaStore row`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_rollback"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "post-del", 1000L)
+            lateinit var coordinator: DevelopCoordinator
+            val gateway = object : MediaStoreGateway {
+                override val sdkInt: Int = 31
+                val deletedUris = mutableListOf<String>()
+                override fun queryDeveloped(): List<GalleryItem.Developed> = emptyList()
+                override fun findByDisplayName(displayName: String): List<ExistingMediaRow> = emptyList()
+                override fun insertPendingJpeg(displayName: String, timestampMs: Long, width: Int, height: Int): String =
+                    "content://media/$displayName"
+                override fun openOutputStream(uri: String): OutputStream = ByteArrayOutputStream()
+                override fun markNotPending(uri: String, sizeBytes: Long) {
+                    // Simulate user deleting the shot right before commit returns
+                    coordinator.cancelAndDelete("post-del")
+                }
+                override fun deleteByUri(uri: String): DeleteMediaResult {
+                    deletedUris.add(uri)
+                    return DeleteMediaResult.Deleted
+                }
+                override fun legacyDcimFilmDir(): File = File(tmp.root, "dcim_rb")
+                override fun scanLegacyFile(file: File) = Unit
+                override fun registerObserver(onChange: () -> Unit): () -> Unit = {}
+            }
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File =
+                        File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(4, 5)) }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            val res = coordinator.drainQueue(allowForeground = false)
+            assertEquals(0, res.developedCount)
+            assertEquals(1, res.droppedCount)
+            assertEquals(1, gateway.deletedUris.size)
+            assertEquals(0, store.pendingCount)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `developNow cancels pending background job and drains even when viewfinder open`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_now"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "now-1", 1000L)
+            val gateway = FakeGateway(File(tmp.root, "dcim_now"))
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            val scheduler = FakeScheduler()
+            val guard = ForegroundViewfinderGuard().apply { onViewfinderOpened() }
+            val coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File =
+                        File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(2)) }
+                },
+                viewfinderGuard = guard,
+                jobScheduler = scheduler,
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            val job = coordinator.developNow()
+            assertEquals(1, scheduler.cancelCount)
+            job.join()
+            assertEquals(0, store.pendingCount)
+            assertEquals(1, gateway.committedNames.size)
+        } finally {
+            repoScope.cancel()
+        }
+    }
 }

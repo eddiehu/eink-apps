@@ -195,7 +195,7 @@ private fun StockPickerRow(
                 style = EInkTypography.caption.copy(
                     color = rowColors.secondaryForeground,
                 ),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

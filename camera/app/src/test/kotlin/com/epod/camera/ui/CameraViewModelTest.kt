@@ -1,6 +1,10 @@
 package com.epod.camera.ui
 
+import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.util.Size
+import androidx.test.core.app.ApplicationProvider
 import com.epod.camera.camera.CameraCaptureGateway
 import com.epod.camera.camera.CameraState
 import com.epod.camera.camera.CaptureParams
@@ -42,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -54,7 +59,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class CameraViewModelTest {
 
@@ -127,27 +137,39 @@ class CameraViewModelTest {
     }
 
     private class FakeCameraGateway : CameraCaptureGateway {
-        private val _state = MutableStateFlow(CameraState.OPEN)
+        val _state = MutableStateFlow(CameraState.OPEN)
         private val _size = MutableStateFlow(Size(640, 480))
         private val _err = MutableStateFlow<String?>(null)
+        val previewParamUpdates = mutableListOf<CaptureParams>()
+        var captureCalls = 0
+        var captureResult: Result<QueuedShotMeta> = Result.failure(IllegalStateException("unused"))
         override val stateFlow: StateFlow<CameraState> = _state.asStateFlow()
         override val selectedPreviewSizeFlow: StateFlow<Size> = _size.asStateFlow()
         override val lastErrorFlow: StateFlow<String?> = _err.asStateFlow()
-        override fun updatePreviewParams(params: CaptureParams) = Unit
-        override suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta> =
-            Result.failure(IllegalStateException("unused"))
+        override fun updatePreviewParams(params: CaptureParams) {
+            previewParamUpdates.add(params)
+        }
+        override suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta> {
+            captureCalls++
+            return captureResult
+        }
     }
 
     private class FakeMediaGateway(private val legacyDir: File) : MediaStoreGateway {
         override val sdkInt: Int = 31
         val developed = mutableListOf<GalleryItem.Developed>()
+        var deleteResultProvider: (String) -> DeleteMediaResult = { DeleteMediaResult.Deleted }
+        val deletedUris = mutableListOf<String>()
         override fun queryDeveloped(): List<GalleryItem.Developed> = developed.toList()
         override fun findByDisplayName(displayName: String): List<ExistingMediaRow> = emptyList()
         override fun insertPendingJpeg(displayName: String, timestampMs: Long, width: Int, height: Int): String =
             "content://media/$displayName"
         override fun openOutputStream(uri: String): OutputStream = ByteArrayOutputStream()
         override fun markNotPending(uri: String, sizeBytes: Long) = Unit
-        override fun deleteByUri(uri: String): DeleteMediaResult = DeleteMediaResult.Deleted
+        override fun deleteByUri(uri: String): DeleteMediaResult {
+            deletedUris.add(uri)
+            return deleteResultProvider(uri)
+        }
         override fun legacyDcimFilmDir(): File = legacyDir
         override fun scanLegacyFile(file: File) = Unit
         override fun registerObserver(onChange: () -> Unit): () -> Unit = {}
@@ -277,6 +299,263 @@ class CameraViewModelTest {
             assertFalse(vm.uiState.value.isStockPickerOpen)
             assertEquals(CameraRoute.Viewfinder, vm.uiState.value.route)
             assertFalse(vm.navigateBack())
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `capture guards block unready states and failure message auto-clears`() = runTest(testDispatcher) {
+        val repoScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val queueStore = CaptureQueueStore(File(tmp.root, "q_cap"), availableBytesProvider = { 128L * 1024 * 1024 })
+            val galleryRepo = MediaStoreGalleryRepository(queueStore, FakeMediaGateway(File(tmp.root, "dcim_cap")), repoScope, testDispatcher)
+            val coordinator = DevelopCoordinator(
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File = File(tmp.root, "x.jpg")
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = object : DevelopJobScheduler {
+                    override fun schedule() = Unit
+                    override fun cancel() = Unit
+                },
+                scope = repoScope,
+                ioDispatcher = testDispatcher,
+            )
+            val gateway = FakeCameraGateway()
+            gateway.captureResult = Result.failure(IllegalStateException("Sensor busy"))
+            val vm = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = gateway,
+                ioDispatcher = testDispatcher,
+            )
+
+            // 1. Permission DENIED blocks capture
+            vm.triggerCapture()
+            advanceUntilIdle()
+            assertEquals(0, gateway.captureCalls)
+            assertEquals(0, vm.uiState.value.captureFlashCounter)
+
+            // 2. Camera CLOSED blocks capture even when permission GRANTED
+            vm.setPermissionState(CameraPermissionState.GRANTED)
+            gateway._state.value = CameraState.CLOSED
+            vm.triggerCapture()
+            advanceUntilIdle()
+            assertEquals(0, gateway.captureCalls)
+
+            // 3. Stock picker open blocks capture
+            gateway._state.value = CameraState.OPEN
+            vm.openStockPicker()
+            vm.triggerCapture()
+            advanceUntilIdle()
+            assertEquals(0, gateway.captureCalls)
+            vm.dismissStockPicker()
+
+            // 4. Non-Viewfinder route blocks capture
+            vm.openGallery()
+            vm.triggerCapture()
+            advanceUntilIdle()
+            assertEquals(0, gateway.captureCalls)
+            vm.navigateBack()
+
+            // 5. Ready on Viewfinder fires capture, increments counter, shows failure and auto-clears
+            vm.triggerCapture()
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(1, vm.uiState.value.captureFlashCounter)
+            assertEquals(1, gateway.captureCalls)
+            assertEquals("Sensor busy", vm.uiState.value.statusMessage)
+
+            advanceTimeBy(2_500L)
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(null, vm.uiState.value.statusMessage)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `parameter setters immediately push non-stale params to cameraGateway`() = runTest(testDispatcher) {
+        val repoScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val queueStore = CaptureQueueStore(File(tmp.root, "q_params"), availableBytesProvider = { 128L * 1024 * 1024 })
+            val galleryRepo = MediaStoreGalleryRepository(queueStore, FakeMediaGateway(File(tmp.root, "dcim_params")), repoScope, testDispatcher)
+            val coordinator = DevelopCoordinator(
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File = File(tmp.root, "x.jpg")
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = object : DevelopJobScheduler {
+                    override fun schedule() = Unit
+                    override fun cancel() = Unit
+                },
+                scope = repoScope,
+                ioDispatcher = testDispatcher,
+            )
+            val gateway = FakeCameraGateway()
+            val vm = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = gateway,
+                ioDispatcher = testDispatcher,
+            )
+
+            // Do NOT advance coroutines between updates — verify fresh values come straight from settings flows
+            vm.cycleFlashMode()
+            vm.cycleEvBias()
+            vm.setGrainLevel(GrainLevel.STRONG)
+            vm.setWbPreset(WbPreset.TUNGSTEN)
+
+            assertEquals(4, gateway.previewParamUpdates.size)
+            assertEquals(FlashMode.AUTO, gateway.previewParamUpdates[0].flashMode)
+            assertEquals(EvBias.PLUS_HALF, gateway.previewParamUpdates[1].evBias)
+            assertEquals(GrainLevel.STRONG, gateway.previewParamUpdates[2].grainLevel)
+            assertEquals(WbPreset.TUNGSTEN, gateway.previewParamUpdates[3].wbPreset)
+            assertEquals(FlashMode.AUTO, gateway.previewParamUpdates[3].flashMode)
+            assertEquals(EvBias.PLUS_HALF, gateway.previewParamUpdates[3].evBias)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `deleteGalleryItem handles Queued and Developed consent retry PermissionDenied and Failed`() = runTest(testDispatcher) {
+        val repoScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val queueStore = CaptureQueueStore(File(tmp.root, "q_delvm"), availableBytesProvider = { 128L * 1024 * 1024 })
+            val mediaGateway = FakeMediaGateway(File(tmp.root, "dcim_delvm"))
+            val galleryRepo = MediaStoreGalleryRepository(queueStore, mediaGateway, repoScope, testDispatcher)
+            val coordinator = DevelopCoordinator(
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File = File(tmp.root, "x.jpg")
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = object : DevelopJobScheduler {
+                    override fun schedule() = Unit
+                    override fun cancel() = Unit
+                },
+                scope = repoScope,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = FakeCameraGateway(),
+                ioDispatcher = testDispatcher,
+            )
+
+            val meta = QueuedShotMeta("q-1", "gold200", "normal", 4, 4, 24L, false, 100, 1000L, 0, 1000L, "auto")
+            queueStore.enqueueYuv(
+                meta,
+                YuvPlaneInput(ByteBuffer.allocate(16), 4, 1),
+                YuvPlaneInput(ByteBuffer.allocate(4), 2, 1),
+                YuvPlaneInput(ByteBuffer.allocate(4), 2, 1),
+            )
+            advanceUntilIdle()
+            val queued = vm.uiState.value.galleryItems.filterIsInstance<GalleryItem.Queued>().single()
+            vm.deleteGalleryItem(queued)
+            advanceUntilIdle()
+            assertEquals(0, queueStore.pendingCount)
+
+            val dev = GalleryItem.Developed("media:10", "content://media/10", "FILM_10.jpg", 2000L, 4, 4)
+            mediaGateway.developed.add(dev)
+            galleryRepo.refreshDeveloped()
+            advanceUntilIdle()
+
+            // RequiresUserConsent -> granted retries delete and succeeds
+            val appCtx = ApplicationProvider.getApplicationContext<Application>()
+            val sender = PendingIntent.getActivity(appCtx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE).intentSender
+            var attempts = 0
+            mediaGateway.deleteResultProvider = {
+                attempts++
+                if (attempts == 1) DeleteMediaResult.RequiresUserConsent(sender) else DeleteMediaResult.Deleted
+            }
+            vm.deleteGalleryItem(dev)
+            testDispatcher.scheduler.runCurrent()
+            vm.onDeleteConsentResult(granted = true)
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(2, attempts)
+            assertEquals(listOf("content://media/10", "content://media/10"), mediaGateway.deletedUris)
+
+            // PermissionDenied shows status message
+            mediaGateway.deleteResultProvider = { DeleteMediaResult.PermissionDenied }
+            vm.deleteGalleryItem(dev)
+            testDispatcher.scheduler.runCurrent()
+            assertEquals("Storage permission required to delete", vm.uiState.value.statusMessage)
+
+            // Failed shows error message
+            mediaGateway.deleteResultProvider = { DeleteMediaResult.Failed("I/O error") }
+            vm.deleteGalleryItem(dev)
+            testDispatcher.scheduler.runCurrent()
+            assertEquals("I/O error", vm.uiState.value.statusMessage)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `nested settings returnTo preserves origin route through font picker and dev settings`() = runTest(testDispatcher) {
+        val repoScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val queueStore = CaptureQueueStore(File(tmp.root, "q_nav"), availableBytesProvider = { 128L * 1024 * 1024 })
+            val galleryRepo = MediaStoreGalleryRepository(queueStore, FakeMediaGateway(File(tmp.root, "dcim_nav")), repoScope, testDispatcher)
+            val coordinator = DevelopCoordinator(
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File = File(tmp.root, "x.jpg")
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = object : DevelopJobScheduler {
+                    override fun schedule() = Unit
+                    override fun cancel() = Unit
+                },
+                scope = repoScope,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = FakeCameraGateway(),
+                ioDispatcher = testDispatcher,
+            )
+
+            vm.openGallery()
+            vm.openSettings()
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.Settings(CameraRoute.Gallery), vm.uiState.value.route)
+
+            vm.openUiFontPicker()
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.UiFontPicker(CameraRoute.Gallery), vm.uiState.value.route)
+            assertTrue(vm.navigateBack())
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.Settings(CameraRoute.Gallery), vm.uiState.value.route)
+
+            vm.openDevSettings()
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.DevSettings(CameraRoute.Gallery), vm.uiState.value.route)
+            assertTrue(vm.navigateBack())
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.Settings(CameraRoute.Gallery), vm.uiState.value.route)
+
+            assertTrue(vm.navigateBack())
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.Gallery, vm.uiState.value.route)
         } finally {
             repoScope.cancel()
         }

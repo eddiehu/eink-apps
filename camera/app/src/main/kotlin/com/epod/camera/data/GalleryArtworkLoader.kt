@@ -231,9 +231,10 @@ class GalleryArtworkLoader(
         targetMaxPx: Int,
     ): Bitmap? {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream()?.use { stream ->
+        val boundsStream = openStream() ?: return null
+        boundsStream.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
+        }
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
         val sampleSize = MonochromeLuminanceConverter.computePowerOfTwoSampleSize(

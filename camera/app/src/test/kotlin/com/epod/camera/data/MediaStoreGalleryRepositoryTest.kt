@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,7 +37,15 @@ class MediaStoreGalleryRepositoryTest {
         val scannedFiles = mutableListOf<File>()
         var observerRegistered = false
 
-        override fun queryDeveloped(): List<GalleryItem.Developed> = developedRows.toList()
+        val writtenBytes = LinkedHashMap<String, ByteArrayOutputStream>()
+        val markedSizes = mutableListOf<Pair<String, Long>>()
+        var queryCount = 0
+        var triggerObserver: (() -> Unit)? = null
+
+        override fun queryDeveloped(): List<GalleryItem.Developed> {
+            queryCount++
+            return developedRows.toList()
+        }
         override fun findByDisplayName(displayName: String): List<ExistingMediaRow> = existingRows
         override fun insertPendingJpeg(displayName: String, timestampMs: Long, width: Int, height: Int): String {
             insertedNames.add(displayName)
@@ -44,10 +53,11 @@ class MediaStoreGalleryRepositoryTest {
         }
         override fun openOutputStream(uri: String): OutputStream {
             if (failWrite) throw IOException("disk full")
-            return ByteArrayOutputStream()
+            return ByteArrayOutputStream().also { writtenBytes[uri] = it }
         }
         override fun markNotPending(uri: String, sizeBytes: Long) {
             markedNotPending.add(uri)
+            markedSizes.add(uri to sizeBytes)
         }
         override fun deleteByUri(uri: String): DeleteMediaResult {
             deletedUris.add(uri)
@@ -59,7 +69,11 @@ class MediaStoreGalleryRepositoryTest {
         }
         override fun registerObserver(onChange: () -> Unit): () -> Unit {
             observerRegistered = true
-            return { observerRegistered = false }
+            triggerObserver = onChange
+            return {
+                observerRegistered = false
+                triggerObserver = null
+            }
         }
     }
 
@@ -157,5 +171,63 @@ class MediaStoreGalleryRepositoryTest {
         assertTrue(gw.observerRegistered)
         repo.stopObserving()
         assertFalse(gw.observerRegistered)
+    }
+
+    @Test
+    fun `fresh API 29+ commit writes exact bytes and marks not pending`() = withRepoScope { scope ->
+        val store = CaptureQueueStore(File(tmp.root, "q_fresh"), availableBytesProvider = { 128L * 1024 * 1024 })
+        val gw = MockGateway(sdkInt = 31, legacyDir = File(tmp.root, "dcim_fresh"))
+        val repo = MediaStoreGalleryRepository(store, gw, scope, Dispatchers.IO)
+        val payload = byteArrayOf(10, 20, 30, 40, 50)
+        val jpg = File(tmp.root, "fresh.jpg").apply { writeBytes(payload) }
+
+        val m = meta()
+        val uri = repo.commitDevelopedJpeg(m, jpg)
+        val expectedName = MediaStoreGalleryRepository.buildDisplayName(m.timestampMs, m.id)
+        assertEquals("content://media/$expectedName", uri)
+        assertEquals(listOf(expectedName), gw.insertedNames)
+        assertTrue(payload.contentEquals(gw.writtenBytes[uri]?.toByteArray()))
+        assertEquals(listOf(uri to payload.size.toLong()), gw.markedSizes)
+    }
+
+    @Test
+    fun `deleteDeveloped Deleted removes item from developedFlow and itemsFlow`() = withRepoScope { scope ->
+        val store = CaptureQueueStore(File(tmp.root, "q_del"), availableBytesProvider = { 128L * 1024 * 1024 })
+        val gw = MockGateway(sdkInt = 31, legacyDir = File(tmp.root, "dcim_del"))
+        val item1 = GalleryItem.Developed("media:1", "content://media/1", "a.jpg", 1000L, 4, 4)
+        val item2 = GalleryItem.Developed("media:2", "content://media/2", "b.jpg", 2000L, 4, 4)
+        gw.developedRows.addAll(listOf(item1, item2))
+
+        val repo = MediaStoreGalleryRepository(store, gw, scope, Dispatchers.IO)
+        repo.refreshDeveloped()
+        assertEquals(2, repo.developedFlow.value.size)
+
+        val result = repo.deleteDeveloped("content://media/1")
+        assertEquals(DeleteMediaResult.Deleted, result)
+        assertEquals(listOf("media:2"), repo.developedFlow.value.map { it.id })
+    }
+
+    @Test
+    fun `ContentObserver onChange debounces burst refreshes into a single query`() = withRepoScope { scope ->
+        val store = CaptureQueueStore(File(tmp.root, "q_obs"), availableBytesProvider = { 128L * 1024 * 1024 })
+        val gw = MockGateway(sdkInt = 31, legacyDir = File(tmp.root, "dcim_obs"))
+        val repo = MediaStoreGalleryRepository(store, gw, scope, Dispatchers.IO)
+
+        repo.startObserving()
+        // Wait for initial startObserving refresh
+        for (i in 0 until 20) {
+            if (gw.queryCount >= 1) break
+            delay(15)
+        }
+        val baseline = gw.queryCount
+
+        // Burst 5 rapid observer notifications
+        repeat(5) {
+            gw.triggerObserver?.invoke()
+            delay(20)
+        }
+        delay(MediaStoreGalleryRepository.OBSERVER_DEBOUNCE_MS + 120L)
+        assertEquals(baseline + 1, gw.queryCount)
+        repo.stopObserving()
     }
 }

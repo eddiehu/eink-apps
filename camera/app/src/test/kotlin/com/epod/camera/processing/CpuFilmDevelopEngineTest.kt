@@ -135,10 +135,107 @@ class CpuFilmDevelopEngineTest {
     }
 
     @Test
-    fun `all 5 film recipes are defined and ProCCD has zero or reduced softening`() {
+    fun `unaligned non-uniform frame with bloom vignette grain and non-identity LUT matches single-strip vs multi-strip`() {
+        val width = 30
+        val height = 26
+        val ySize = width * height
+        val cw = width / 2
+        val ch = height / 2
+        val cSize = cw * ch
+        val i420 = ByteArray(ySize + cSize * 2)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                i420[y * width + x] = ((x * 7 + y * 9) % 240 + 10).toByte()
+            }
+        }
+        for (cy in 0 until ch) {
+            for (cx in 0 until cw) {
+                val idx = cy * cw + cx
+                i420[ySize + idx] = (96 + (cx * 5 + cy * 3) % 64).toByte()
+                i420[ySize + cSize + idx] = (104 + (cx * 3 + cy * 7) % 56).toByte()
+            }
+        }
+
+        // Build non-identity asymmetric 3D LUT (3x3x3)
+        val size = 3
+        val lutData = FloatArray(size * size * size * 3)
+        val inv = 1f / (size - 1)
+        var cursor = 0
+        for (b in 0 until size) {
+            for (g in 0 until size) {
+                for (r in 0 until size) {
+                    val rf = r * inv
+                    val gf = g * inv
+                    val bf = b * inv
+                    lutData[cursor++] = (0.85f * rf + 0.12f * gf).coerceIn(0f, 1f)
+                    lutData[cursor++] = (0.90f * gf + 0.05f * bf).coerceIn(0f, 1f)
+                    lutData[cursor++] = (0.80f * bf + 0.15f * rf).coerceIn(0f, 1f)
+                }
+            }
+        }
+        val lut = CubeLut(
+            size = size,
+            title = "non-identity",
+            domainMin = floatArrayOf(0f, 0f, 0f),
+            domainMax = floatArrayOf(1f, 1f, 1f),
+            data = lutData,
+        )
+
+        val multiStrip = CpuFilmDevelopEngine(tileSize = 8).developToArgbPixels(
+            i420 = i420,
+            width = width,
+            height = height,
+            recipe = FilmRecipes.GOLD_200,
+            lut = lut,
+            grainLevel = GrainLevel.NORMAL,
+            tonemapLogApplied = true,
+            iso = 400,
+            seed = 777,
+        )
+        val singleStrip = CpuFilmDevelopEngine(tileSize = 64).developToArgbPixels(
+            i420 = i420,
+            width = width,
+            height = height,
+            recipe = FilmRecipes.GOLD_200,
+            lut = lut,
+            grainLevel = GrainLevel.NORMAL,
+            tonemapLogApplied = true,
+            iso = 400,
+            seed = 777,
+        )
+        assertArrayEquals(singleStrip, multiStrip)
+    }
+
+    @Test
+    fun `sampleBilinearRgb clamps top-left and bottom-right edge coordinates properly`() {
+        val engine = CpuFilmDevelopEngine()
+        // 2x2 quarter-res bloom buffer with distinct values at every corner
+        val buf = floatArrayOf(
+            0.2f, 0.3f, 0.4f, // (0,0)
+            0.8f, 0.1f, 0.5f, // (1,0)
+            0.1f, 0.9f, 0.2f, // (0,1)
+            0.6f, 0.7f, 0.9f, // (1,1)
+        )
+        val out = FloatArray(3)
+        // Top-left 2px of full-res maps to fx = -0.375f, fy = -0.375f
+        engine.sampleBilinearRgb(buf, 2, 2, -0.375f, -0.375f, out)
+        assertEquals(0.2f, out[0], 1e-6f)
+        assertEquals(0.3f, out[1], 1e-6f)
+        assertEquals(0.4f, out[2], 1e-6f)
+
+        // Bottom-right beyond (w-1, h-1) clamps cleanly to (1, 1)
+        engine.sampleBilinearRgb(buf, 2, 2, 1.8f, 2.3f, out)
+        assertEquals(0.6f, out[0], 1e-6f)
+        assertEquals(0.7f, out[1], 1e-6f)
+        assertEquals(0.9f, out[2], 1e-6f)
+    }
+
+    @Test
+    fun `all 5 film recipes are defined and ProCCD keeps bloom enabled`() {
         assertEquals(5, FilmStock.entries.size)
         assertEquals(5, FilmRecipes.ALL.size)
-        assertTrue(FilmRecipes.PROCCD_2004.softenSigma <= 0.35f)
+        assertTrue(FilmRecipes.PROCCD_2004.hasBloom)
+        assertTrue(FilmRecipes.PROCCD_2004.bloomSigmaQuarterPx > 0f)
         assertEquals(null, FilmRecipes.NEUTRAL.lutAssetPath)
         assertTrue(FilmStock.TRIX_400.isMonochrome)
     }

@@ -195,7 +195,7 @@ class CameraScreenshotTest {
 
     @Test
     fun viewfinder_gridAndPending_einkDay() {
-        renderViewfinder(gridEnabled = true, pendingCount = 4, flashMode = FlashMode.AUTO, evBias = EvBias.PLUS_ONE)
+        renderViewfinder(gridEnabled = true, pendingCount = 4, flashMode = FlashMode.AUTO, evBias = EvBias.PLUS_HALF)
         composeRule.onRoot().captureRoboImage()
     }
 

@@ -95,7 +95,7 @@ object CameraConfigResolver {
         hasFlashUnit && (flashMode == FlashMode.AUTO || flashMode == FlashMode.ON)
 
     fun computeAeCompensationIndex(
-        evStops: Int,
+        evStops: Float,
         stepNumerator: Int,
         stepDenominator: Int,
         minIndex: Int,

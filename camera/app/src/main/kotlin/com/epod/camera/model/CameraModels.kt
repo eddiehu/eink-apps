@@ -112,25 +112,29 @@ enum class FlashMode(
 enum class EvBias(
     val storageKey: String,
     val label: String,
-    val stops: Int,
+    val stops: Float,
 ) {
-    MINUS_ONE("-1", "-1 EV", -1),
-    ZERO("0", "0 EV", 0),
-    PLUS_ONE("+1", "+1 EV", 1),
+    MINUS_HALF("-0.5", "-0.5 EV", -0.5f),
+    ZERO("0", "0 EV", 0f),
+    PLUS_HALF("+0.5", "+0.5 EV", 0.5f),
     ;
 
     fun next(): EvBias = when (this) {
-        MINUS_ONE -> ZERO
-        ZERO -> PLUS_ONE
-        PLUS_ONE -> MINUS_ONE
+        MINUS_HALF -> ZERO
+        ZERO -> PLUS_HALF
+        PLUS_HALF -> MINUS_HALF
     }
 
     companion object {
         val DEFAULT: EvBias = ZERO
 
         fun fromStorageKey(raw: String?): EvBias {
-            val key = raw?.trim() ?: return DEFAULT
-            return entries.firstOrNull { it.storageKey == key } ?: DEFAULT
+            val key = raw?.trim()?.lowercase(Locale.US) ?: return DEFAULT
+            return when (key) {
+                "-1", "minus_one" -> MINUS_HALF
+                "+1", "plus_one" -> PLUS_HALF
+                else -> entries.firstOrNull { it.storageKey == key } ?: DEFAULT
+            }
         }
     }
 }

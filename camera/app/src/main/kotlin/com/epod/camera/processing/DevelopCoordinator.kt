@@ -115,8 +115,6 @@ class DevelopCoordinator(
         queueStore.deleteShot(shotId)
     }
 
-    fun isCancelled(shotId: String): Boolean = shotId in cancelledShotIds
-
     fun onViewfinderResumed() {
         viewfinderGuard.onViewfinderOpened()
         jobScheduler.cancel()

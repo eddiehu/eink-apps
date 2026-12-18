@@ -17,6 +17,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.runtime.CompositionLocalProvider
 import com.epod.camera.model.EvBias
 import com.epod.camera.model.FilmStock
 import com.epod.camera.model.FlashMode
@@ -103,7 +107,8 @@ class CameraUiTest {
 
         composeRule.onNodeWithText("0 EV").performClick()
         composeRule.waitForIdle()
-        assertEquals(EvBias.PLUS_ONE, ev)
+        assertEquals(EvBias.PLUS_HALF, ev)
+        composeRule.onNodeWithText("+0.5 EV").assertIsDisplayed()
 
         composeRule.onNodeWithText("GOLD 200").performClick()
         composeRule.waitForIdle()
@@ -276,5 +281,61 @@ class CameraUiTest {
         pending = 0
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Develop now").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `viewfinder does not refire capture flash or haptic on remount with nonzero counter`() {
+        var hapticCalls = 0
+        val fakeHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                hapticCalls++
+            }
+        }
+        var showViewfinder by mutableStateOf(true)
+        var counter by mutableStateOf(2)
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptic) {
+                EInkTheme(nightMode = false) {
+                    if (showViewfinder) {
+                        ViewfinderScreen(
+                            stock = FilmStock.GOLD_200,
+                            flashMode = FlashMode.OFF,
+                            evBias = EvBias.ZERO,
+                            gridEnabled = false,
+                            pendingCount = 0,
+                            permissionState = CameraPermissionState.GRANTED,
+                            isCameraReady = true,
+                            isCapturing = false,
+                            captureFlashCounter = counter,
+                            statusMessage = null,
+                            onCycleFlash = {},
+                            onCycleEv = {},
+                            onOpenSettings = {},
+                            onOpenGallery = {},
+                            onShutterClick = {},
+                            onOpenStockPicker = {},
+                            onRetryPermission = {},
+                            onOpenAppSettings = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Initial mount at counter=2 must NOT fire haptic
+        assertEquals(0, hapticCalls)
+
+        // Incrementing while mounted fires once
+        counter = 3
+        composeRule.waitForIdle()
+        assertEquals(1, hapticCalls)
+
+        // Unmount and remount at counter=3 must NOT re-fire
+        showViewfinder = false
+        composeRule.waitForIdle()
+        showViewfinder = true
+        composeRule.waitForIdle()
+        assertEquals(1, hapticCalls)
     }
 }

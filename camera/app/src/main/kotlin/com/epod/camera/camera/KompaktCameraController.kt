@@ -94,7 +94,6 @@ class KompaktCameraController(
     @Volatile private var captureSession: CameraCaptureSession? = null
     @Volatile private var imageReader: ImageReader? = null
     @Volatile private var previewSurface: Surface? = null
-    @Volatile private var activeSurfaceTexture: SurfaceTexture? = null
     @Volatile private var currentParams: CaptureParams = CaptureParams(
         stock = FilmStock.DEFAULT,
         grainLevel = GrainLevel.DEFAULT,
@@ -174,7 +173,6 @@ class KompaktCameraController(
     @SuppressLint("MissingPermission")
     fun open(surfaceTexture: SurfaceTexture, params: CaptureParams) {
         currentParams = params
-        activeSurfaceTexture = surfaceTexture
         val gen = generation.incrementAndGet()
         val handler = ensureCameraHandler()
         if (orientationListener.canDetectOrientation()) {

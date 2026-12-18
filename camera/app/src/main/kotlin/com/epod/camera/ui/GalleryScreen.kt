@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,7 +44,6 @@ import com.epod.eink.ui.components.EInkPagerBar
 import com.epod.eink.ui.components.EInkScrollableGrid
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.InstantPageFlipContainer
-import com.epod.eink.ui.components.computePagerBarReserveDp
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
@@ -223,13 +223,15 @@ fun GalleryScreen(
                                             val idx = row * GALLERY_COLUMNS + col
                                             val item = pageItems.getOrNull(idx)
                                             if (item != null) {
-                                                GalleryTile(
-                                                    item = item,
-                                                    cachedThumbnailLookup = cachedThumbnailLookup,
-                                                    thumbnailLoader = thumbnailLoader,
-                                                    onClick = { onSelectItem(item) },
-                                                    modifier = Modifier.size(cellSize),
-                                                )
+                                                key(item.id) {
+                                                    GalleryTile(
+                                                        item = item,
+                                                        cachedThumbnailLookup = cachedThumbnailLookup,
+                                                        thumbnailLoader = thumbnailLoader,
+                                                        onClick = { onSelectItem(item) },
+                                                        modifier = Modifier.size(cellSize),
+                                                    )
+                                                }
                                             } else {
                                                 Spacer(modifier = Modifier.size(cellSize))
                                             }
@@ -267,7 +269,11 @@ private fun GalleryTile(
     val style = EInkTheme.style
     val initialBitmap = remember(item.id) { cachedThumbnailLookup(item) }
     val bitmap by produceState(initialValue = initialBitmap, item.id) {
-        value = cachedThumbnailLookup(item) ?: thumbnailLoader(item)
+        val cached = cachedThumbnailLookup(item)
+        value = cached
+        if (cached == null) {
+            value = thumbnailLoader(item)
+        }
     }
     val label = item.stockLabel ?: "Photo"
     val contentDesc = if (item is GalleryItem.Queued) {

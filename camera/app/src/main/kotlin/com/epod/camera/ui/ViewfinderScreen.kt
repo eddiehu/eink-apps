@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,9 +94,11 @@ fun ViewfinderScreen(
     val style = EInkTheme.style
     val haptics = LocalHapticFeedback.current
     var showCaptureFlash by remember { mutableStateOf(false) }
+    var lastHandled by remember { mutableIntStateOf(captureFlashCounter) }
 
     LaunchedEffect(captureFlashCounter) {
-        if (captureFlashCounter > 0) {
+        if (captureFlashCounter > lastHandled) {
+            lastHandled = captureFlashCounter
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             showCaptureFlash = true
             delay(CAPTURE_FLASH_OVERLAY_MS)

@@ -6,7 +6,7 @@
   ./scripts/verify.sh core-eink                     # default: --unit --lint
   ./scripts/verify.sh reader --unit --lint --screenshots
   ./scripts/verify.sh podcasts --record --tests 'com.epod.podcasts.screenshot.*'
-  ./scripts/verify.sh all                           # core-eink -> reader -> podcasts (auto --stop-daemons)
+  ./scripts/verify.sh all                           # core-eink -> reader -> podcasts -> camera -> kompakt-utilities (auto --stop-daemons)
   ```
 - **Scoped Verification**: For `core-eink` asset/font-only edits, run `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` plus `--compile` on `reader` and `podcasts`.
 - Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP, Compose), Java 17, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. `core-common/` (`:core-common`, `com.epod.common`) hosts pure-JVM host-guard, bounded-reader, HTML-entity & URL-redactor utils; `core-eink/` (`:core-eink`, `com.epod.eink`) hosts security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.

@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.epod.camera.model.FlashMode
-import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
@@ -204,14 +203,6 @@ fun TrashIcon(
     modifier: Modifier = Modifier,
 ) {
     TrashGlyph(color = color, modifier = modifier)
-}
-
-@Composable
-fun BackArrowIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    BackArrowGlyph(color = color, modifier = modifier)
 }
 
 @Composable

@@ -68,7 +68,7 @@ class CameraSettingsStoreTest {
 
         store.setStock(FilmStock.TRIX_400)
         store.setFlashMode(FlashMode.AUTO)
-        store.setEvBias(EvBias.PLUS_ONE)
+        store.setEvBias(EvBias.PLUS_HALF)
         store.setGrainLevel(GrainLevel.STRONG)
         store.setWbPreset(WbPreset.TUNGSTEN)
         store.setGridEnabled(true)
@@ -79,11 +79,27 @@ class CameraSettingsStoreTest {
         val reloaded = CameraSettingsStore(prefs = prefs)
         assertEquals(FilmStock.TRIX_400, reloaded.stockFlow.value)
         assertEquals(FlashMode.AUTO, reloaded.flashModeFlow.value)
-        assertEquals(EvBias.PLUS_ONE, reloaded.evBiasFlow.value)
+        assertEquals(EvBias.PLUS_HALF, reloaded.evBiasFlow.value)
         assertEquals(GrainLevel.STRONG, reloaded.grainLevelFlow.value)
         assertEquals(WbPreset.TUNGSTEN, reloaded.wbPresetFlow.value)
         assertTrue(reloaded.gridEnabledFlow.value)
         assertEquals(NightModeSetting.ON, reloaded.nightModeSettingFlow.value)
         assertEquals(LauncherIconStyle.BLACK, reloaded.launcherIconStyleFlow.value)
+    }
+
+    @Test
+    fun `legacy EV storage keys migrate cleanly to half-stop presets`() {
+        assertEquals(EvBias.MINUS_HALF, EvBias.fromStorageKey("-1"))
+        assertEquals(EvBias.MINUS_HALF, EvBias.fromStorageKey("minus_one"))
+        assertEquals(EvBias.PLUS_HALF, EvBias.fromStorageKey("+1"))
+        assertEquals(EvBias.PLUS_HALF, EvBias.fromStorageKey("PLUS_ONE"))
+        assertEquals(EvBias.MINUS_HALF, EvBias.fromStorageKey("-0.5"))
+        assertEquals(EvBias.PLUS_HALF, EvBias.fromStorageKey("+0.5"))
+        assertEquals(EvBias.ZERO, EvBias.fromStorageKey("unknown"))
+
+        val prefs = InMemoryPrefs()
+        prefs.edit().putString("ev_bias", "minus_one").apply()
+        val store = CameraSettingsStore(prefs = prefs)
+        assertEquals(EvBias.MINUS_HALF, store.evBiasFlow.value)
     }
 }

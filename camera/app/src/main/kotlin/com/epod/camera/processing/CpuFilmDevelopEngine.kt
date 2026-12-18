@@ -351,7 +351,7 @@ class CpuFilmDevelopEngine(
         }
     }
 
-    private fun sampleBilinearRgb(buf: FloatArray, w: Int, h: Int, fx: Float, fy: Float, out: FloatArray) {
+    internal fun sampleBilinearRgb(buf: FloatArray, w: Int, h: Int, fx: Float, fy: Float, out: FloatArray) {
         val cx = fx.coerceIn(0f, (w - 1).toFloat())
         val cy = fy.coerceIn(0f, (h - 1).toFloat())
         val x0 = floor(cx).toInt()

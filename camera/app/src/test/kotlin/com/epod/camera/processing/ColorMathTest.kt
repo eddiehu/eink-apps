@@ -111,9 +111,61 @@ class ColorMathTest {
     }
 
     @Test
+    fun `tetrahedral interpolation matches asymmetric LUT and non-0-1 domain across all 6 tetrahedra`() {
+        val size = 2
+        val data = FloatArray(size * size * size * 3)
+        // Asymmetric corner values: distinct linear-plus-cross-channel mapping
+        var idx = 0
+        for (b in 0 until size) {
+            for (g in 0 until size) {
+                for (r in 0 until size) {
+                    val rf = r.toFloat()
+                    val gf = g.toFloat()
+                    val bf = b.toFloat()
+                    data[idx++] = (0.7f * rf + 0.2f * gf + 0.1f * bf).coerceIn(0f, 1f)
+                    data[idx++] = (0.1f * rf + 0.6f * gf + 0.3f * bf).coerceIn(0f, 1f)
+                    data[idx++] = (0.25f * rf + 0.15f * gf + 0.55f * bf).coerceIn(0f, 1f)
+                }
+            }
+        }
+        val lut = CubeLut(
+            size = 2,
+            title = "asymmetric",
+            domainMin = floatArrayOf(0.1f, 0.2f, 0.3f),
+            domainMax = floatArrayOf(0.9f, 0.8f, 0.7f),
+            data = data,
+        )
+        val out = FloatArray(3)
+        // 6 normalized permutations (0.8, 0.5, 0.2) mapped through [domainMin, domainMax]
+        val perms = listOf(
+            floatArrayOf(0.8f, 0.5f, 0.2f),
+            floatArrayOf(0.8f, 0.2f, 0.5f),
+            floatArrayOf(0.5f, 0.8f, 0.2f),
+            floatArrayOf(0.2f, 0.8f, 0.5f),
+            floatArrayOf(0.5f, 0.2f, 0.8f),
+            floatArrayOf(0.2f, 0.5f, 0.8f),
+        )
+        for (p in perms) {
+            val rIn = 0.1f + p[0] * (0.9f - 0.1f)
+            val gIn = 0.2f + p[1] * (0.8f - 0.2f)
+            val bIn = 0.3f + p[2] * (0.7f - 0.3f)
+            lut.sampleTetrahedral(rIn, gIn, bIn, out)
+            // Because our 2x2x2 corner function is affine, exact tetrahedral interpolation
+            // must equal the affine combination of normalized coordinates!
+            assertEquals(0.7f * p[0] + 0.2f * p[1] + 0.1f * p[2], out[0], 1e-4f)
+            assertEquals(0.1f * p[0] + 0.6f * p[1] + 0.3f * p[2], out[1], 1e-4f)
+            assertEquals(0.25f * p[0] + 0.15f * p[1] + 0.55f * p[2], out[2], 1e-4f)
+        }
+    }
+
+    @Test
     fun `bundled 33x33x33 cube assets parse cleanly`() {
-        val dir = File("src/main/assets/luts")
-        if (!dir.isDirectory) return
+        val dir = listOf(
+            File("src/main/assets/luts"),
+            File("camera/app/src/main/assets/luts"),
+        ).firstOrNull { it.isDirectory }
+            ?: File("src/main/assets/luts")
+        assertTrue("Missing bundled LUT directory: ${dir.absolutePath}", dir.isDirectory)
         val expected = listOf("gold200.cube", "classic_chrome.cube", "proccd.cube", "trix400.cube")
         for (name in expected) {
             val file = File(dir, name)
