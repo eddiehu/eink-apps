@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -220,9 +221,7 @@ final class UiKit {
             public void run() {
                 copiedFlashActive = false;
                 lastCopiedEndpoint = null;
-                if (isCopyableState(latestState)) {
-                    labelView.setText("IP:Port");
-                }
+                labelView.setText("IP:Port");
             }
         };
 
@@ -257,16 +256,19 @@ final class UiKit {
             labelView.setTextColor(Color.BLACK);
             labelView.setTypeface(Typeface.DEFAULT_BOLD);
             labelView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
-            labelView.setVisibility(View.GONE);
+            labelView.setMaxLines(1);
+            labelView.setEllipsize(TextUtils.TruncateAt.END);
             copyZone.addView(labelView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             valueView = new TextView(context);
+            valueView.setText("Disabled");
             valueView.setTextColor(Color.BLACK);
             valueView.setTypeface(Typeface.DEFAULT_BOLD);
             valueView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
             valueView.setFontFeatureSettings("tnum");
-            valueView.setMaxLines(2);
+            valueView.setMaxLines(1);
+            valueView.setEllipsize(TextUtils.TruncateAt.END);
             copyZone.addView(valueView, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -291,13 +293,11 @@ final class UiKit {
             boolean copyable = isCopyableState(state);
             if (!copyable) {
                 clearCopiedFlash();
-                labelView.setVisibility(View.GONE);
                 if (state == null || !state.adbEnabled) {
-                    valueView.setText("IP:Port: Disabled");
+                    valueView.setText("Disabled");
                 } else {
-                    String formatted = WirelessAdbPolicy.formatEndpoint(
-                            state.displayIp, state.port, state.wifiConnected);
-                    valueView.setText("IP:Port: " + formatted);
+                    valueView.setText(WirelessAdbPolicy.formatEndpoint(
+                            state.displayIp, state.port, state.wifiConnected));
                 }
                 beamView.setVisibility(View.GONE);
                 return;
@@ -307,7 +307,6 @@ final class UiKit {
             if (copiedFlashActive && !endpoint.equals(lastCopiedEndpoint)) {
                 clearCopiedFlash();
             }
-            labelView.setVisibility(View.VISIBLE);
             labelView.setText(copiedFlashActive ? "IP:Port \u00b7 Copied" : "IP:Port");
             valueView.setText(endpoint);
 
@@ -327,9 +326,7 @@ final class UiKit {
             handler.removeCallbacks(copiedResetRunnable);
             copiedFlashActive = false;
             lastCopiedEndpoint = null;
-            if (isCopyableState(latestState)) {
-                labelView.setText("IP:Port");
-            }
+            labelView.setText("IP:Port");
         }
 
         private void onCopyClicked() {
