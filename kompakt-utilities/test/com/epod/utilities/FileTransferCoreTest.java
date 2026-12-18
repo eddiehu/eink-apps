@@ -449,6 +449,12 @@ public final class FileTransferCoreTest {
                     "SPA must contain /api/thumb?path=, &inline=1, and loading=\"lazy\"");
             assertTrue(!html.toLowerCase(java.util.Locale.US).contains("grid"),
                     "SPA must remain list view only without any grid toggle");
+            assertTrue(html.contains("table-layout:fixed")
+                            && html.contains("overflow-wrap:anywhere")
+                            && html.contains("@media (max-width:680px)")
+                            && html.contains("entry-row")
+                            && html.contains("size-empty"),
+                    "SPA must include responsive narrow-screen row layout and safe text wrapping");
 
             // 2. Security checks on POST /api/download-zip
             assertEquals(403, request("POST", base + "/api/download-zip", "application/json",
