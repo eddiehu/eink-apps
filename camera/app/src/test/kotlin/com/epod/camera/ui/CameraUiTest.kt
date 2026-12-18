@@ -9,18 +9,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import com.epod.camera.model.EvBias
 import com.epod.camera.model.FilmStock
 import com.epod.camera.model.FlashMode
@@ -68,7 +70,6 @@ class CameraUiTest {
                         stock = stock,
                         flashMode = flash,
                         evBias = ev,
-                        gridEnabled = false,
                         pendingCount = 2,
                         permissionState = CameraPermissionState.GRANTED,
                         isCameraReady = true,
@@ -110,15 +111,16 @@ class CameraUiTest {
         assertEquals(EvBias.PLUS_HALF, ev)
         composeRule.onNodeWithText("+0.5 EV").assertIsDisplayed()
 
-        composeRule.onNodeWithText("GOLD 200").performClick()
+        composeRule.onNodeWithText("GLD").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("FILM STOCK").assertIsDisplayed()
+        composeRule.onNodeWithText("TX4").assertIsDisplayed()
         composeRule.onNodeWithText("Tri-X 400").performClick()
         composeRule.waitForIdle()
 
         assertEquals(FilmStock.TRIX_400, stock)
         assertFalse(pickerOpen)
-        composeRule.onNodeWithText("TRI-X").assertIsDisplayed()
+        composeRule.onNodeWithText("TX4").assertIsDisplayed()
     }
 
     @Test
@@ -248,7 +250,6 @@ class CameraUiTest {
                     isDeveloping = false,
                     grainLevel = GrainLevel.NORMAL,
                     wbPreset = WbPreset.AUTO,
-                    gridEnabled = false,
                     onBack = {},
                     onSetNightModeSetting = {},
                     onSetNonEInkMode = {},
@@ -264,7 +265,6 @@ class CameraUiTest {
                     onDevelopNow = { developCalls++ },
                     onSetGrainLevel = {},
                     onSetWbPreset = {},
-                    onSetGridEnabled = {},
                     onOpenDevSettings = {},
                 )
             }
@@ -272,6 +272,7 @@ class CameraUiTest {
 
         composeRule.onNodeWithText("ACCOUNT").assertDoesNotExist()
         composeRule.onNodeWithText("Sign Out").assertDoesNotExist()
+        composeRule.onNodeWithText("RULE-OF-THIRDS GRID").assertDoesNotExist()
         composeRule.onNodeWithText("3 pending").assertIsDisplayed()
 
         composeRule.onNodeWithText("Develop now").performClick()
@@ -302,7 +303,6 @@ class CameraUiTest {
                             stock = FilmStock.GOLD_200,
                             flashMode = FlashMode.OFF,
                             evBias = EvBias.ZERO,
-                            gridEnabled = false,
                             pendingCount = 0,
                             permissionState = CameraPermissionState.GRANTED,
                             isCameraReady = true,
@@ -337,5 +337,197 @@ class CameraUiTest {
         showViewfinder = true
         composeRule.waitForIdle()
         assertEquals(1, hapticCalls)
+    }
+
+    @Test
+    fun `viewfinder queue button triggers onDevelopNow and disables while developing`() {
+        var developCalls = 0
+        var isDeveloping by mutableStateOf(false)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ViewfinderScreen(
+                    stock = FilmStock.GOLD_200,
+                    flashMode = FlashMode.OFF,
+                    evBias = EvBias.ZERO,
+                    pendingCount = 3,
+                    permissionState = CameraPermissionState.GRANTED,
+                    isCameraReady = true,
+                    isCapturing = false,
+                    captureFlashCounter = 0,
+                    statusMessage = null,
+                    onCycleFlash = {},
+                    onCycleEv = {},
+                    onOpenSettings = {},
+                    onOpenGallery = {},
+                    onShutterClick = {},
+                    onOpenStockPicker = {},
+                    onRetryPermission = {},
+                    onOpenAppSettings = {},
+                    isDeveloping = isDeveloping,
+                    onDevelopNow = { developCalls++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("\u20223").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Develop 3 queued photos").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, developCalls)
+
+        isDeveloping = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("\u2026").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Developing 3 queued photos").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `viewfinder flash and EV buttons retain equal width across modes`() {
+        var flash by mutableStateOf(FlashMode.OFF)
+        var ev by mutableStateOf(EvBias.MINUS_HALF)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ViewfinderScreen(
+                    stock = FilmStock.GOLD_200,
+                    flashMode = flash,
+                    evBias = ev,
+                    pendingCount = 0,
+                    permissionState = CameraPermissionState.GRANTED,
+                    isCameraReady = true,
+                    isCapturing = false,
+                    captureFlashCounter = 0,
+                    statusMessage = null,
+                    onCycleFlash = { flash = flash.next() },
+                    onCycleEv = { ev = ev.next() },
+                    onOpenSettings = {},
+                    onOpenGallery = {},
+                    onShutterClick = {},
+                    onOpenStockPicker = {},
+                    onRetryPermission = {},
+                    onOpenAppSettings = {},
+                )
+            }
+        }
+
+        val flashWidths = FlashMode.entries.map { mode ->
+            flash = mode
+            composeRule.waitForIdle()
+            composeRule.onNodeWithContentDescription("Flash: ${mode.label}").fetchSemanticsNode().size.width
+        }
+        assertEquals(flashWidths.first(), flashWidths[1])
+        assertEquals(flashWidths.first(), flashWidths[2])
+
+        val evWidths = EvBias.entries.map { bias ->
+            ev = bias
+            composeRule.waitForIdle()
+            composeRule.onNodeWithContentDescription("Exposure: ${bias.label}").fetchSemanticsNode().size.width
+        }
+        assertEquals(evWidths.first(), evWidths[1])
+        assertEquals(evWidths.first(), evWidths[2])
+    }
+
+    @Test
+    fun `viewfinder gallery button shows thumbnail bitmap when provided and falls back when null`() {
+        val sampleBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.RGB_565).apply {
+            eraseColor(Color.GRAY)
+        }
+        val item = GalleryItem.Developed(
+            id = "media:1",
+            contentUri = "content://media/1",
+            displayName = "FILM_1.jpg",
+            timestampMs = 1_797_552_000_000L,
+            width = 640,
+            height = 480,
+            stockLabel = "Gold 200",
+        )
+        var latestItem by mutableStateOf<GalleryItem?>(null)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                ViewfinderScreen(
+                    stock = FilmStock.GOLD_200,
+                    flashMode = FlashMode.OFF,
+                    evBias = EvBias.ZERO,
+                    pendingCount = 0,
+                    permissionState = CameraPermissionState.GRANTED,
+                    isCameraReady = true,
+                    isCapturing = false,
+                    captureFlashCounter = 0,
+                    statusMessage = null,
+                    onCycleFlash = {},
+                    onCycleEv = {},
+                    onOpenSettings = {},
+                    onOpenGallery = {},
+                    onShutterClick = {},
+                    onOpenStockPicker = {},
+                    onRetryPermission = {},
+                    onOpenAppSettings = {},
+                    latestGalleryItem = latestItem,
+                    cachedThumbnailLookup = { sampleBmp },
+                    thumbnailLoader = { sampleBmp },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gallery_thumbnail_image", useUnmergedTree = true).assertDoesNotExist()
+
+        latestItem = item
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gallery_thumbnail_image", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `viewfinder capture flash overlay renders when captureFlashCounter increments`() {
+        var hapticCalls = 0
+        val fakeHaptic = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                hapticCalls++
+            }
+        }
+        var counter by mutableStateOf(0)
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides fakeHaptic) {
+                EInkTheme(nightMode = false) {
+                    ViewfinderScreen(
+                        stock = FilmStock.GOLD_200,
+                        flashMode = FlashMode.OFF,
+                        evBias = EvBias.ZERO,
+                        pendingCount = 0,
+                        permissionState = CameraPermissionState.GRANTED,
+                        isCameraReady = true,
+                        isCapturing = false,
+                        captureFlashCounter = counter,
+                        statusMessage = null,
+                        onCycleFlash = {},
+                        onCycleEv = {},
+                        onOpenSettings = {},
+                        onOpenGallery = {},
+                        onShutterClick = {},
+                        onOpenStockPicker = {},
+                        onRetryPermission = {},
+                        onOpenAppSettings = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("capture_flash_overlay").assertDoesNotExist()
+
+        composeRule.mainClock.autoAdvance = false
+        Snapshot.withMutableSnapshot { counter = 1 }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+        assertEquals(1, hapticCalls)
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithTag("capture_flash_overlay", useUnmergedTree = true).assertExists()
+
+        composeRule.mainClock.advanceTimeBy(250L)
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("capture_flash_overlay", useUnmergedTree = true).assertDoesNotExist()
     }
 }

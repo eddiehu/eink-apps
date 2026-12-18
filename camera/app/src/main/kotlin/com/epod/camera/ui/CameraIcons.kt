@@ -155,6 +155,109 @@ fun FlashGlyph(
 }
 
 @Composable
+fun FilmRollCanisterGlyph(
+    strokeColor: Color,
+    fillColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(48.dp, 46.dp) else modifier) {
+        val stroke = 1.6.dp.toPx()
+        val w = size.width
+        val h = size.height
+
+        val bodyLeft = w * 0.10f
+        val bodyRight = w * 0.78f
+        val bodyTop = h * 0.24f
+        val bodyBottom = h * 0.86f
+        val bodyCenterX = (bodyLeft + bodyRight) * 0.5f
+
+        val capLeft = w * 0.06f
+        val capRight = w * 0.82f
+        val topCapTop = h * 0.16f
+        val botCapBottom = h * 0.94f
+
+        val spoolWidth = w * 0.22f
+        val spoolLeft = bodyCenterX - spoolWidth * 0.5f
+        val spoolTop = h * 0.06f
+
+        val tongueRight = w * 0.94f
+        val tonguePath = Path().apply {
+            moveTo(bodyRight, h * 0.44f)
+            lineTo(tongueRight, h * 0.55f)
+            lineTo(tongueRight, h * 0.78f)
+            lineTo(bodyRight, h * 0.78f)
+            close()
+        }
+
+        // Protruding film leader tongue on the right side
+        drawPath(path = tonguePath, color = fillColor)
+        drawPath(
+            path = tonguePath,
+            color = strokeColor,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        // Centered top spool knob
+        drawRoundRect(
+            color = fillColor,
+            topLeft = Offset(spoolLeft, spoolTop),
+            size = Size(spoolWidth, topCapTop - spoolTop),
+            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+        )
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(spoolLeft, spoolTop),
+            size = Size(spoolWidth, topCapTop - spoolTop),
+            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+            style = Stroke(width = stroke),
+        )
+
+        // Main canister body box for the stock code label
+        drawRect(
+            color = fillColor,
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyRight - bodyLeft, bodyBottom - bodyTop),
+        )
+        drawRect(
+            color = strokeColor,
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyRight - bodyLeft, bodyBottom - bodyTop),
+            style = Stroke(width = stroke),
+        )
+
+        // Top & bottom horizontal rim caps
+        val capRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+        drawRoundRect(
+            color = fillColor,
+            topLeft = Offset(capLeft, topCapTop),
+            size = Size(capRight - capLeft, bodyTop - topCapTop),
+            cornerRadius = capRadius,
+        )
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(capLeft, topCapTop),
+            size = Size(capRight - capLeft, bodyTop - topCapTop),
+            cornerRadius = capRadius,
+            style = Stroke(width = stroke),
+        )
+
+        drawRoundRect(
+            color = fillColor,
+            topLeft = Offset(capLeft, bodyBottom),
+            size = Size(capRight - capLeft, botCapBottom - bodyBottom),
+            cornerRadius = capRadius,
+        )
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(capLeft, bodyBottom),
+            size = Size(capRight - capLeft, botCapBottom - bodyBottom),
+            cornerRadius = capRadius,
+            style = Stroke(width = stroke),
+        )
+    }
+}
+
+@Composable
 fun GalleryGridGlyph(
     color: Color,
     modifier: Modifier = Modifier,

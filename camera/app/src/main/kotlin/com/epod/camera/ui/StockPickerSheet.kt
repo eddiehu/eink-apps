@@ -3,6 +3,7 @@ package com.epod.camera.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.epod.camera.model.FilmStock
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
+import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSheetHandle
@@ -181,15 +183,37 @@ private fun StockPickerRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            BasicText(
-                text = stock.displayName,
-                style = EInkTypography.button.copy(
-                    color = rowColors.foreground,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BasicText(
+                    text = stock.displayName,
+                    style = EInkTypography.button.copy(
+                        color = rowColors.foreground,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, rowColors.secondaryForeground, EInkButtonShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        text = stock.rollCode,
+                        style = EInkTypography.caption.copy(
+                            color = rowColors.secondaryForeground,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
             BasicText(
                 text = stock.note,
                 style = EInkTypography.caption.copy(

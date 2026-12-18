@@ -9,8 +9,6 @@ import com.epod.camera.model.WbPreset
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.ui.theme.NightModeSetting
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraSettingsStoreTest {
@@ -64,14 +62,12 @@ class CameraSettingsStoreTest {
         assertEquals(EvBias.ZERO, store.evBiasFlow.value)
         assertEquals(GrainLevel.NORMAL, store.grainLevelFlow.value)
         assertEquals(WbPreset.AUTO, store.wbPresetFlow.value)
-        assertFalse(store.gridEnabledFlow.value)
 
         store.setStock(FilmStock.TRIX_400)
         store.setFlashMode(FlashMode.AUTO)
         store.setEvBias(EvBias.PLUS_HALF)
         store.setGrainLevel(GrainLevel.STRONG)
         store.setWbPreset(WbPreset.TUNGSTEN)
-        store.setGridEnabled(true)
         store.setNightModeSetting(NightModeSetting.ON)
         store.setLauncherIconStyle(LauncherIconStyle.BLACK)
         assertEquals(LauncherIconStyle.BLACK, lastIconStyle)
@@ -82,7 +78,6 @@ class CameraSettingsStoreTest {
         assertEquals(EvBias.PLUS_HALF, reloaded.evBiasFlow.value)
         assertEquals(GrainLevel.STRONG, reloaded.grainLevelFlow.value)
         assertEquals(WbPreset.TUNGSTEN, reloaded.wbPresetFlow.value)
-        assertTrue(reloaded.gridEnabledFlow.value)
         assertEquals(NightModeSetting.ON, reloaded.nightModeSettingFlow.value)
         assertEquals(LauncherIconStyle.BLACK, reloaded.launcherIconStyleFlow.value)
     }
@@ -98,7 +93,7 @@ class CameraSettingsStoreTest {
         assertEquals(EvBias.ZERO, EvBias.fromStorageKey("unknown"))
 
         val prefs = InMemoryPrefs()
-        prefs.edit().putString("ev_bias", "minus_one").apply()
+        prefs.edit().putString("ev_bias", "minus_one").putBoolean("grid_enabled", true).apply()
         val store = CameraSettingsStore(prefs = prefs)
         assertEquals(EvBias.MINUS_HALF, store.evBiasFlow.value)
     }

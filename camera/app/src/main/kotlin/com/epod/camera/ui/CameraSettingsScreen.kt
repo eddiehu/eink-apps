@@ -19,15 +19,14 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDropdownSettingRow
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
-import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val CAMERA_SETTINGS_ESTIMATED_HEIGHT_DP = 404f
-internal const val CAMERA_SETTINGS_GAP_COUNT = 10
+internal const val CAMERA_SETTINGS_ESTIMATED_HEIGHT_DP = 352f
+internal const val CAMERA_SETTINGS_GAP_COUNT = 9
 
 @Composable
 fun CameraSettingsScreen(
@@ -45,7 +44,6 @@ fun CameraSettingsScreen(
     isDeveloping: Boolean,
     grainLevel: GrainLevel,
     wbPreset: WbPreset,
-    gridEnabled: Boolean,
     onBack: () -> Unit,
     onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit,
@@ -61,7 +59,6 @@ fun CameraSettingsScreen(
     onDevelopNow: () -> Unit,
     onSetGrainLevel: (GrainLevel) -> Unit,
     onSetWbPreset: (WbPreset) -> Unit,
-    onSetGridEnabled: (Boolean) -> Unit,
     onOpenDevSettings: () -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
@@ -151,14 +148,6 @@ fun CameraSettingsScreen(
                 optionLabel = { it.label },
                 onSelectOption = onSetWbPreset,
                 minHeight = 32.dp,
-            )
-
-            EInkSwitchSettingRow(
-                title = "RULE-OF-THIRDS GRID",
-                checked = gridEnabled,
-                onCheckedChange = onSetGridEnabled,
-                minHeight = 32.dp,
-                contentDescription = "Rule-of-Thirds Grid",
             )
         },
     )

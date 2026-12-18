@@ -89,7 +89,6 @@ class CameraViewModelTest {
         private val _ev = MutableStateFlow(EvBias.DEFAULT)
         private val _grain = MutableStateFlow(GrainLevel.DEFAULT)
         private val _wb = MutableStateFlow(WbPreset.DEFAULT)
-        private val _grid = MutableStateFlow(false)
         private val _night = MutableStateFlow(NightModeSetting.AUTO)
         private val _darkIcon = MutableStateFlow(false)
         private val _iconStyle = MutableStateFlow(LauncherIconStyle.WHITE)
@@ -106,7 +105,6 @@ class CameraViewModelTest {
         override val evBiasFlow = _ev.asStateFlow()
         override val grainLevelFlow = _grain.asStateFlow()
         override val wbPresetFlow = _wb.asStateFlow()
-        override val gridEnabledFlow = _grid.asStateFlow()
         override val nightModeSettingFlow = _night.asStateFlow()
         override val darkAppIconFlow = _darkIcon.asStateFlow()
         override val launcherIconStyleFlow = _iconStyle.asStateFlow()
@@ -123,7 +121,6 @@ class CameraViewModelTest {
         override fun setEvBias(bias: EvBias) { _ev.value = bias }
         override fun setGrainLevel(level: GrainLevel) { _grain.value = level }
         override fun setWbPreset(preset: WbPreset) { _wb.value = preset }
-        override fun setGridEnabled(enabled: Boolean) { _grid.value = enabled }
         override fun setNightModeSetting(setting: NightModeSetting) { _night.value = setting }
         override fun setDarkAppIcon(darkIcon: Boolean) { _darkIcon.value = darkIcon }
         override fun setLauncherIconStyle(style: LauncherIconStyle) { _iconStyle.value = style }

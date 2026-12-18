@@ -21,14 +21,12 @@ interface CameraPreferences : EInkAppearancePreferences {
     val evBiasFlow: StateFlow<EvBias>
     val grainLevelFlow: StateFlow<GrainLevel>
     val wbPresetFlow: StateFlow<WbPreset>
-    val gridEnabledFlow: StateFlow<Boolean>
 
     fun setStock(stock: FilmStock)
     fun setFlashMode(mode: FlashMode)
     fun setEvBias(bias: EvBias)
     fun setGrainLevel(level: GrainLevel)
     fun setWbPreset(preset: WbPreset)
-    fun setGridEnabled(enabled: Boolean)
 }
 
 class CameraSettingsStore private constructor(
@@ -74,16 +72,12 @@ class CameraSettingsStore private constructor(
     private val _wbPresetFlow = MutableStateFlow(
         WbPreset.fromStorageKey(prefs.getString(KEY_WB_PRESET, null)),
     )
-    private val _gridEnabledFlow = MutableStateFlow(
-        prefs.getBoolean(KEY_GRID_ENABLED, false),
-    )
 
     override val stockFlow: StateFlow<FilmStock> = _stockFlow.asStateFlow()
     override val flashModeFlow: StateFlow<FlashMode> = _flashModeFlow.asStateFlow()
     override val evBiasFlow: StateFlow<EvBias> = _evBiasFlow.asStateFlow()
     override val grainLevelFlow: StateFlow<GrainLevel> = _grainLevelFlow.asStateFlow()
     override val wbPresetFlow: StateFlow<WbPreset> = _wbPresetFlow.asStateFlow()
-    override val gridEnabledFlow: StateFlow<Boolean> = _gridEnabledFlow.asStateFlow()
 
     override fun setStock(stock: FilmStock) {
         prefs.edit().putString(KEY_STOCK, stock.id).apply()
@@ -110,11 +104,6 @@ class CameraSettingsStore private constructor(
         _wbPresetFlow.value = preset
     }
 
-    override fun setGridEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_GRID_ENABLED, enabled).apply()
-        _gridEnabledFlow.value = enabled
-    }
-
     companion object {
         const val PREFS_NAME = "epod_camera_preferences"
         private const val KEY_STOCK = "film_stock"
@@ -122,6 +111,5 @@ class CameraSettingsStore private constructor(
         private const val KEY_EV_BIAS = "ev_bias"
         private const val KEY_GRAIN_LEVEL = "grain_level"
         private const val KEY_WB_PRESET = "wb_preset"
-        private const val KEY_GRID_ENABLED = "grid_enabled"
     }
 }

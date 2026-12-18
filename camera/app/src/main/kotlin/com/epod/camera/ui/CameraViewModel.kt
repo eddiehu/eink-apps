@@ -84,7 +84,6 @@ data class CameraUiState(
     val evBias: EvBias = EvBias.DEFAULT,
     val grainLevel: GrainLevel = GrainLevel.DEFAULT,
     val wbPreset: WbPreset = WbPreset.DEFAULT,
-    val gridEnabled: Boolean = false,
     val cameraState: CameraState = CameraState.CLOSED,
     val isCapturing: Boolean = false,
     val captureFlashCounter: Int = 0,
@@ -166,7 +165,6 @@ private data class CameraPrefsSnapshot(
     val evBias: EvBias,
     val grainLevel: GrainLevel,
     val wbPreset: WbPreset,
-    val gridEnabled: Boolean,
 )
 
 class CameraViewModel(
@@ -241,8 +239,7 @@ class CameraViewModel(
         combine(
             settings.grainLevelFlow,
             settings.wbPresetFlow,
-            settings.gridEnabledFlow,
-        ) { grain, wb, grid -> Triple(grain, wb, grid) },
+        ) { grain, wb -> Pair(grain, wb) },
     ) { left, right ->
         CameraPrefsSnapshot(
             stock = left.first,
@@ -250,7 +247,6 @@ class CameraViewModel(
             evBias = left.third,
             grainLevel = right.first,
             wbPreset = right.second,
-            gridEnabled = right.third,
         )
     }
 
@@ -287,7 +283,6 @@ class CameraViewModel(
             evBias = cam.evBias,
             grainLevel = cam.grainLevel,
             wbPreset = cam.wbPreset,
-            gridEnabled = cam.gridEnabled,
             cameraState = camState,
             isCapturing = local.isCapturing,
             captureFlashCounter = local.captureFlashCounter,
@@ -583,10 +578,6 @@ class CameraViewModel(
     fun setWbPreset(preset: WbPreset) {
         settings.setWbPreset(preset)
         pushCameraPreviewParams()
-    }
-
-    fun setGridEnabled(enabled: Boolean) {
-        settings.setGridEnabled(enabled)
     }
 
     fun setNightModeSetting(setting: NightModeSetting) = settings.setNightModeSetting(setting)

@@ -21,8 +21,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -120,7 +125,7 @@ class MainActivity : ComponentActivity() {
         muditaDisplayModeController = displayModeController
         val viewModelFactory = CameraViewModel.Factory(container)
 
-        val applySystemBars: (Boolean, Int) -> Unit = { nightMode, backgroundArgb ->
+        val applySystemBars: (Boolean, Int, Boolean) -> Unit = { nightMode, backgroundArgb, showStatusBar ->
             @Suppress("DEPRECATION")
             run {
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -129,6 +134,13 @@ class MainActivity : ComponentActivity() {
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             controller.isAppearanceLightStatusBars = !nightMode
             controller.isAppearanceLightNavigationBars = !nightMode
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showStatusBar) {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            }
         }
 
         setContent {
@@ -149,7 +161,7 @@ class MainActivity : ComponentActivity() {
                     nonEInkMode = bootstrapNonEInkMode,
                     lightColorTheme = bootstrapLightTheme,
                     darkColorTheme = bootstrapDarkTheme,
-                    onApplySystemBars = applySystemBars,
+                    onApplySystemBars = { nightMode, bgArgb -> applySystemBars(nightMode, bgArgb, false) },
                 )
             } else {
                 val viewModel: CameraViewModel = viewModel(factory = viewModelFactory)
@@ -211,6 +223,12 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         muditaDisplayModeController?.onWindowFocusChanged(hasFocus)
+        if (hasFocus && activeViewModel?.uiState?.value?.route == CameraRoute.Viewfinder) {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -325,7 +343,7 @@ private fun CameraAppShell(
     onFirstFrameDrawn: () -> Unit,
     onRetryPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int) -> Unit,
+    onApplySystemBars: (nightMode: Boolean, backgroundArgb: Int, showStatusBar: Boolean) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val previewSize by container.cameraController.selectedPreviewSizeFlow.collectAsStateWithLifecycle()
@@ -419,9 +437,10 @@ private fun CameraAppShell(
     ) {
         val colors = EInkTheme.colors
         val bgArgb = colors.background.toArgb()
+        val showStatusBar = state.route != CameraRoute.Viewfinder
 
-        LaunchedEffect(colors.isNightMode, bgArgb) {
-            onApplySystemBars(colors.isNightMode, bgArgb)
+        LaunchedEffect(colors.isNightMode, bgArgb, showStatusBar) {
+            onApplySystemBars(colors.isNightMode, bgArgb, showStatusBar)
         }
 
         BackHandler(enabled = state.route != CameraRoute.Viewfinder || state.isStockPickerOpen) {
@@ -436,9 +455,15 @@ private fun CameraAppShell(
         )
         val appliedHorizontalCutoutDp = with(hostDensity) { nonImmersiveCutout.horizontalPx.toDp() }
         val shellCutoutInsets = rememberEInkShellCutoutInsets(cutoutState = cutoutState)
+        val contentInsets = if (showStatusBar) {
+            shellCutoutInsets
+        } else {
+            WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+        }
         val style = EInkTheme.style
-        val statusBarTopPx = shellCutoutInsets.getTop(hostDensity)
-        val paintStatusBarSurface = style.isTonal &&
+        val statusBarTopPx = contentInsets.getTop(hostDensity)
+        val paintStatusBarSurface = showStatusBar &&
+            style.isTonal &&
             state.kompaktPreviewMode == KompaktPreviewMode.OFF &&
             statusBarTopPx > 0
 
@@ -458,7 +483,7 @@ private fun CameraAppShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(shellCutoutInsets)
+                    .windowInsetsPadding(contentInsets)
                     .imePadding(),
             ) {
                 KompaktPreviewContainer(
@@ -480,7 +505,6 @@ private fun CameraAppShell(
                                         stock = state.stock,
                                         flashMode = state.flashMode,
                                         evBias = state.evBias,
-                                        gridEnabled = state.gridEnabled,
                                         pendingCount = state.pendingCount,
                                         permissionState = state.permissionState,
                                         isCameraReady = state.cameraState == com.epod.camera.camera.CameraState.OPEN ||
@@ -496,6 +520,11 @@ private fun CameraAppShell(
                                         onOpenStockPicker = viewModel::openStockPicker,
                                         onRetryPermission = onRetryPermission,
                                         onOpenAppSettings = onOpenAppSettings,
+                                        isDeveloping = state.isDeveloping,
+                                        onDevelopNow = viewModel::developNow,
+                                        latestGalleryItem = state.galleryItems.firstOrNull(),
+                                        cachedThumbnailLookup = { viewModel.peekCachedBitmapOrNull(it, isPreview = true) },
+                                        thumbnailLoader = { viewModel.loadBitmap(it, isPreview = true) },
                                         previewContent = { previewMod ->
                                             AndroidView(
                                                 modifier = previewMod,
@@ -675,7 +704,6 @@ private fun CameraSettingsContent(
         isDeveloping = state.isDeveloping,
         grainLevel = state.grainLevel,
         wbPreset = state.wbPreset,
-        gridEnabled = state.gridEnabled,
         onBack = { viewModel.navigateBack() },
         onSetNightModeSetting = viewModel::setNightModeSetting,
         onSetNonEInkMode = viewModel::setNonEInkMode,
@@ -691,7 +719,6 @@ private fun CameraSettingsContent(
         onDevelopNow = viewModel::developNow,
         onSetGrainLevel = viewModel::setGrainLevel,
         onSetWbPreset = viewModel::setWbPreset,
-        onSetGridEnabled = viewModel::setGridEnabled,
         onOpenDevSettings = viewModel::openDevSettings,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
     )

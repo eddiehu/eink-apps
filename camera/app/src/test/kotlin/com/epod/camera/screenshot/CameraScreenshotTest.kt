@@ -128,12 +128,14 @@ class CameraScreenshotTest {
         nightMode: Boolean = false,
         nonEInkMode: Boolean = false,
         uiFontScalePercent: Int = 100,
-        gridEnabled: Boolean = false,
         pendingCount: Int = 0,
+        isDeveloping: Boolean = false,
         permissionState: CameraPermissionState = CameraPermissionState.GRANTED,
         stock: FilmStock = FilmStock.GOLD_200,
         flashMode: FlashMode = FlashMode.OFF,
         evBias: EvBias = EvBias.ZERO,
+        latestGalleryItem: GalleryItem? = null,
+        thumbnailBitmap: Bitmap? = null,
     ) {
         composeRule.setContent {
             EInkTheme(
@@ -145,7 +147,6 @@ class CameraScreenshotTest {
                     stock = stock,
                     flashMode = flashMode,
                     evBias = evBias,
-                    gridEnabled = gridEnabled,
                     pendingCount = pendingCount,
                     permissionState = permissionState,
                     isCameraReady = permissionState == CameraPermissionState.GRANTED,
@@ -160,6 +161,10 @@ class CameraScreenshotTest {
                     onOpenStockPicker = {},
                     onRetryPermission = {},
                     onOpenAppSettings = {},
+                    isDeveloping = isDeveloping,
+                    latestGalleryItem = latestGalleryItem,
+                    cachedThumbnailLookup = { thumbnailBitmap },
+                    thumbnailLoader = { thumbnailBitmap },
                     previewContent = { mod ->
                         Box(modifier = mod.background(androidx.compose.ui.graphics.Color(0xFF3A3A3A)))
                     },
@@ -189,13 +194,31 @@ class CameraScreenshotTest {
 
     @Test
     fun viewfinder_largeScale140_einkDay() {
-        renderViewfinder(uiFontScalePercent = 140, pendingCount = 3, gridEnabled = true)
+        val sampleItem = sampleGalleryItems(2)[1]
+        val thumb = deterministicSampleBitmap(5)
+        renderViewfinder(
+            uiFontScalePercent = 140,
+            pendingCount = 3,
+            flashMode = FlashMode.AUTO,
+            evBias = EvBias.PLUS_HALF,
+            latestGalleryItem = sampleItem,
+            thumbnailBitmap = thumb,
+        )
         composeRule.onRoot().captureRoboImage()
     }
 
     @Test
-    fun viewfinder_gridAndPending_einkDay() {
-        renderViewfinder(gridEnabled = true, pendingCount = 4, flashMode = FlashMode.AUTO, evBias = EvBias.PLUS_HALF)
+    fun viewfinder_pendingAndThumbnail_einkDay() {
+        val sampleItem = sampleGalleryItems(2)[1]
+        val thumb = deterministicSampleBitmap(2)
+        renderViewfinder(
+            pendingCount = 4,
+            flashMode = FlashMode.AUTO,
+            evBias = EvBias.PLUS_HALF,
+            stock = FilmStock.CLASSIC_CHROME,
+            latestGalleryItem = sampleItem,
+            thumbnailBitmap = thumb,
+        )
         composeRule.onRoot().captureRoboImage()
     }
 
@@ -220,7 +243,6 @@ class CameraScreenshotTest {
                         stock = FilmStock.GOLD_200,
                         flashMode = FlashMode.OFF,
                         evBias = EvBias.ZERO,
-                        gridEnabled = false,
                         pendingCount = 1,
                         permissionState = CameraPermissionState.GRANTED,
                         isCameraReady = true,
@@ -501,7 +523,6 @@ class CameraScreenshotTest {
                     isDeveloping = false,
                     grainLevel = GrainLevel.NORMAL,
                     wbPreset = WbPreset.AUTO,
-                    gridEnabled = false,
                     onBack = {},
                     onSetNightModeSetting = {},
                     onSetNonEInkMode = {},
@@ -517,7 +538,6 @@ class CameraScreenshotTest {
                     onDevelopNow = {},
                     onSetGrainLevel = {},
                     onSetWbPreset = {},
-                    onSetGridEnabled = {},
                     onOpenDevSettings = {},
                 )
             }

@@ -5,7 +5,7 @@ Minimal point-and-shoot film-simulation camera engineered for **Mudita Kompakt**
 ## Highlights
 
 - **Pure Free Shoot**: Switch film stocks between any two shots—no artificial roll locking or counters.
-- **Zero-Lag Capture Queue**: Captures raw `YUV_420_888` frames directly to an atomic private queue (`filesDir/queue/`) so shutter response stays instant, then develops oldest-first in the background (`JobScheduler`) or on demand from Settings (`Develop now`).
+- **Zero-Lag Capture Queue**: Captures raw `YUV_420_888` frames directly to an atomic private queue (`filesDir/queue/`) so shutter response stays instant, then develops oldest-first in the background (`JobScheduler`) or on demand from the viewfinder queue button (`•N`) or Settings (`Develop now`).
 - **5 Film Stocks**:
   - **Neutral** — Calibrated unsharpened output with optional film grain.
   - **Gold 200** — Warm sunlit highlights, olive greens, subtle red halation.
