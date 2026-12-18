@@ -36,6 +36,7 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +51,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 sealed interface CameraRoute {
@@ -95,6 +98,7 @@ data class CameraUiState(
     val storageSummary: String = "0 queued · 0.0 MB",
     val keepRawCaptures: Boolean = false,
     val rawCaptureCount: Int = 0,
+    val rawCaptureTotalBytes: Long = 0L,
     val rawCaptureSummary: String = "0 saved · 0.0 MB",
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val nonEInkMode: Boolean = false,
@@ -131,6 +135,7 @@ internal data class CameraLocalState(
     val statusMessage: String? = null,
     val storageSummary: String = "0 queued · 0.0 MB",
     val rawCaptureCount: Int = 0,
+    val rawCaptureTotalBytes: Long = 0L,
     val rawCaptureSummary: String = "0 saved · 0.0 MB",
 )
 
@@ -193,6 +198,9 @@ class CameraViewModel(
     @Volatile
     private var pendingDeleteUri: String? = null
     private var statusClearJob: Job? = null
+    private var refreshStatsJob: Job? = null
+    private val storageOpsMutex = Mutex()
+    private val clearRequestedSeq = AtomicLong(0L)
 
     private val appearanceFlow = combine(
         combine(
@@ -303,6 +311,7 @@ class CameraViewModel(
             storageSummary = local.storageSummary,
             keepRawCaptures = cam.keepRawCaptures,
             rawCaptureCount = local.rawCaptureCount,
+            rawCaptureTotalBytes = local.rawCaptureTotalBytes,
             rawCaptureSummary = local.rawCaptureSummary,
             nightModeSetting = app.nightModeSetting,
             nonEInkMode = app.nonEInkMode,
@@ -608,11 +617,16 @@ class CameraViewModel(
 
     fun clearRawCaptures() {
         val store = rawCaptureArchiveStore ?: return
+        clearRequestedSeq.incrementAndGet()
+        refreshStatsJob?.cancel()
         viewModelScope.launch {
-            withContext(ioDispatcher) {
-                store.clearAll()
+            storageOpsMutex.withLock {
+                val stats = withContext(ioDispatcher) {
+                    store.clearAll()
+                    computeStorageStats()
+                }
+                applyStorageStats(stats)
             }
-            refreshStorageStats()
         }
     }
 
@@ -632,29 +646,57 @@ class CameraViewModel(
     }
 
     fun refreshStorageStats() {
-        viewModelScope.launch {
-            val stats = withContext(ioDispatcher) {
-                val pending = queueStore.pendingCount
-                val queueBytes = directorySizeBytes(queueStore.queueDir)
-                val cacheBytes = artworkLoader?.totalDiskBytes() ?: 0L
-                val totalMb = (queueBytes + cacheBytes).toDouble() / (1024.0 * 1024.0)
-                val storageSummary = String.format(Locale.US, "%d queued · %.1f MB", pending, totalMb)
-                val rawStats = rawCaptureArchiveStore?.stats()
-                val rawCount = rawStats?.count ?: 0
-                val rawSummary = if (rawCaptureArchiveStore != null && rawStats != null) {
-                    rawCaptureArchiveStore.formatSummary(rawStats)
-                } else {
-                    "0 saved · 0.0 MB"
+        val startClearSeq = clearRequestedSeq.get()
+        refreshStatsJob?.cancel()
+        refreshStatsJob = viewModelScope.launch {
+            storageOpsMutex.withLock {
+                val stats = withContext(ioDispatcher) {
+                    computeStorageStats()
                 }
-                Triple(storageSummary, rawCount, rawSummary)
+                if (clearRequestedSeq.get() == startClearSeq) {
+                    applyStorageStats(stats)
+                }
             }
-            localState.update {
-                it.copy(
-                    storageSummary = stats.first,
-                    rawCaptureCount = stats.second,
-                    rawCaptureSummary = stats.third,
-                )
-            }
+        }
+    }
+
+    private data class ComputedStorageStats(
+        val storageSummary: String,
+        val rawCount: Int,
+        val rawTotalBytes: Long,
+        val rawSummary: String,
+    )
+
+    private fun computeStorageStats(): ComputedStorageStats {
+        val pending = queueStore.pendingCount
+        val queueBytes = directorySizeBytes(queueStore.queueDir)
+        val cacheBytes = artworkLoader?.totalDiskBytes() ?: 0L
+        val totalMb = (queueBytes + cacheBytes).toDouble() / (1024.0 * 1024.0)
+        val storageSummary = String.format(Locale.US, "%d queued · %.1f MB", pending, totalMb)
+        val rawStats = rawCaptureArchiveStore?.stats()
+        val rawCount = rawStats?.count ?: 0
+        val rawTotalBytes = rawStats?.totalBytes ?: 0L
+        val rawSummary = if (rawCaptureArchiveStore != null && rawStats != null) {
+            rawCaptureArchiveStore.formatSummary(rawStats)
+        } else {
+            "0 saved · 0.0 MB"
+        }
+        return ComputedStorageStats(
+            storageSummary = storageSummary,
+            rawCount = rawCount,
+            rawTotalBytes = rawTotalBytes,
+            rawSummary = rawSummary,
+        )
+    }
+
+    private fun applyStorageStats(stats: ComputedStorageStats) {
+        localState.update {
+            it.copy(
+                storageSummary = stats.storageSummary,
+                rawCaptureCount = stats.rawCount,
+                rawCaptureTotalBytes = stats.rawTotalBytes,
+                rawCaptureSummary = stats.rawSummary,
+            )
         }
     }
 

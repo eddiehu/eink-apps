@@ -123,4 +123,64 @@ class RawDevelopCliTest {
             abs(autoRed - expectedAuto) <= 3 && abs(noLogRed - logByte) <= 3 && autoRed != noLogRed,
         )
     }
+
+    @Test
+    fun `rotateArgbPixels maps asymmetric pixel coordinates accurately for 0, 90, 180, and 270`() {
+        // 3x2 asymmetric grid:
+        // (0,0)=1  (1,0)=2  (2,0)=3
+        // (0,1)=4  (1,1)=5  (2,1)=6
+        val src = intArrayOf(1, 2, 3, 4, 5, 6)
+
+        val (p0, w0, h0) = rotateArgbPixels(src, 3, 2, 0)
+        assertEquals(3, w0)
+        assertEquals(2, h0)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), p0.toList())
+
+        // 90 CW -> 2x3:
+        // 4 1
+        // 5 2
+        // 6 3
+        val (p90, w90, h90) = rotateArgbPixels(src, 3, 2, 90)
+        assertEquals(2, w90)
+        assertEquals(3, h90)
+        assertEquals(listOf(4, 1, 5, 2, 6, 3), p90.toList())
+
+        // 180 CW -> 3x2:
+        // 6 5 4
+        // 3 2 1
+        val (p180, w180, h180) = rotateArgbPixels(src, 3, 2, 180)
+        assertEquals(3, w180)
+        assertEquals(2, h180)
+        assertEquals(listOf(6, 5, 4, 3, 2, 1), p180.toList())
+
+        // 270 CW -> 2x3:
+        // 3 6
+        // 2 5
+        // 1 4
+        val (p270, w270, h270) = rotateArgbPixels(src, 3, 2, 270)
+        assertEquals(2, w270)
+        assertEquals(3, h270)
+        assertEquals(listOf(3, 6, 2, 5, 1, 4), p270.toList())
+    }
+
+    @Test
+    fun `writeJpeg94 truncates cleanly when overwriting a larger existing JPEG file`() {
+        val dest = File(tmp.root, "overwrite.jpg")
+        // Write a much larger oversized dummy file with non-JPEG trailing bytes first
+        dest.writeBytes(ByteArray(32 * 1024) { 0x55 })
+        val oversizedLen = dest.length()
+
+        val smallImg = AwtImageBridge.createRgbImage(8, 8, IntArray(64) { 0x00808080 })
+        AwtImageBridge.writeJpeg94(smallImg, dest)
+
+        val newBytes = dest.readBytes()
+        assertTrue("Expected file to shrink from $oversizedLen, got ${newBytes.size}", newBytes.size < 4096)
+        assertEquals(0xFF.toByte(), newBytes[0])
+        assertEquals(0xD8.toByte(), newBytes[1])
+        assertEquals(0xFF.toByte(), newBytes[newBytes.size - 2])
+        assertEquals(0xD9.toByte(), newBytes[newBytes.size - 1])
+        val decoded = AwtImageBridge.readJpeg(dest)
+        assertEquals(8, decoded.width)
+        assertEquals(8, decoded.height)
+    }
 }

@@ -164,6 +164,7 @@ fun CameraRawCaptureDevSection(
     onSetKeepRawCaptures: (Boolean) -> Unit,
     onClearRawCaptures: () -> Unit,
     modifier: Modifier = Modifier,
+    rawCaptureTotalBytes: Long = 0L,
 ) {
     val colors = EInkTheme.colors
     EInkSettingSection(
@@ -193,7 +194,7 @@ fun CameraRawCaptureDevSection(
         EInkButton(
             text = "Clear Raw Captures",
             onClick = onClearRawCaptures,
-            enabled = rawCaptureCount > 0,
+            enabled = rawCaptureCount > 0 || rawCaptureTotalBytes > 0L,
             minHeight = 40.dp,
             modifier = Modifier.fillMaxWidth(),
         )

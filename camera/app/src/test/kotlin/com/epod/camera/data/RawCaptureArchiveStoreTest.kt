@@ -156,4 +156,32 @@ class RawCaptureArchiveStoreTest {
         assertEquals("0 saved · 0.0 MB", store.formatSummary(store.stats()))
         assertTrue(rawDir.listFiles().orEmpty().isEmpty())
     }
+
+    @Test
+    fun `unsafe and path-traversal shotIds stay strictly inside rawDir`() {
+        val rawDir = File(tmp.root, "raw_safe")
+        val srcFile = File(tmp.root, "src.i420").apply { writeBytes(ByteArray(24) { 9 }) }
+        val store = RawCaptureArchiveStore(
+            rawDirProvider = { rawDir },
+            availableBytesProvider = { 128L * 1024L * 1024L },
+        )
+
+        val unsafeIds = listOf("../escape", "a/b", "___")
+        unsafeIds.forEachIndexed { idx, badId ->
+            assertTrue(
+                "Expected archive to succeed safely for $badId",
+                store.archive(sampleMeta(id = badId, timestampMs = 1_797_552_000_000L + idx * 1000L), srcFile),
+            )
+        }
+
+        val canonicalRaw = rawDir.canonicalFile
+        val files = rawDir.listFiles().orEmpty()
+        assertEquals(6, files.size)
+        for (file in files) {
+            assertEquals(canonicalRaw, file.canonicalFile.parentFile)
+            assertTrue(file.name.startsWith("RAW_"))
+        }
+        assertFalse(File(tmp.root, "escape.i420").exists())
+        assertEquals(3, store.stats().count)
+    }
 }

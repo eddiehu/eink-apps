@@ -36,19 +36,33 @@ data class RawCaptureStats(
  * Any failure cleans up partial files for the current shot and returns `false` without throwing.
  */
 class RawCaptureArchiveStore(
-    val rawDir: File,
-    private val availableBytesProvider: (File) -> Long = { dir ->
-        dir.mkdirs()
-        runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
-    },
+    private val rawDirProvider: () -> File,
+    private val availableBytesProvider: (File) -> Long = Companion::defaultAvailableBytes,
     private val minFreeBytes: Long = MIN_FREE_BYTES,
 ) {
+    constructor(
+        rawDir: File,
+        availableBytesProvider: (File) -> Long = Companion::defaultAvailableBytes,
+        minFreeBytes: Long = MIN_FREE_BYTES,
+    ) : this(
+        rawDirProvider = { rawDir },
+        availableBytesProvider = availableBytesProvider,
+        minFreeBytes = minFreeBytes,
+    )
+
     private val ioLock = ReentrantLock()
+    private var resolvedRawDir: File? = null
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         prettyPrint = true
     }
+
+    val rawDir: File
+        get() = ioLock.withLock { rawDirLocked() }
+
+    private fun rawDirLocked(): File =
+        resolvedRawDir ?: rawDirProvider().also { resolvedRawDir = it }
 
     fun archive(meta: QueuedShotMeta, i420File: File): Boolean = ioLock.withLock {
         if (!i420File.isFile || !i420File.canRead()) {
@@ -58,17 +72,18 @@ class RawCaptureArchiveStore(
         var i420Dest: File? = null
         var jsonDest: File? = null
         try {
-            if (!rawDir.exists() && !rawDir.mkdirs()) {
+            val dir = rawDirLocked()
+            if (!dir.exists() && !dir.mkdirs()) {
                 return false
             }
-            if (availableBytesProvider(rawDir) < minFreeBytes) {
+            if (availableBytesProvider(dir) < minFreeBytes) {
                 return false
             }
 
             val stem = buildFileStem(meta.timestampMs, meta.id)
-            tmpFile = SafeKey.resolveChildFile(rawDir, stem, I420_TMP_SUFFIX)
-            i420Dest = SafeKey.resolveChildFile(rawDir, stem, I420_SUFFIX)
-            jsonDest = SafeKey.resolveChildFile(rawDir, stem, JSON_SUFFIX)
+            tmpFile = SafeKey.resolveChildFile(dir, stem, I420_TMP_SUFFIX)
+            i420Dest = SafeKey.resolveChildFile(dir, stem, I420_SUFFIX)
+            jsonDest = SafeKey.resolveChildFile(dir, stem, JSON_SUFFIX)
 
             FileInputStream(i420File).use { input ->
                 FileOutputStream(tmpFile).use { output ->
@@ -88,8 +103,9 @@ class RawCaptureArchiveStore(
     }
 
     fun stats(): RawCaptureStats = ioLock.withLock {
-        if (!rawDir.isDirectory) return RawCaptureStats(count = 0, totalBytes = 0L)
-        val files = rawDir.listFiles().orEmpty()
+        val dir = rawDirLocked()
+        if (!dir.isDirectory) return RawCaptureStats(count = 0, totalBytes = 0L)
+        val files = dir.listFiles().orEmpty()
         var count = 0
         var totalBytes = 0L
         for (file in files) {
@@ -103,8 +119,9 @@ class RawCaptureArchiveStore(
     }
 
     fun clearAll(): Int = ioLock.withLock {
-        if (!rawDir.isDirectory) return 0
-        val files = rawDir.listFiles().orEmpty()
+        val dir = rawDirLocked()
+        if (!dir.isDirectory) return 0
+        val files = dir.listFiles().orEmpty()
         val removedStems = HashSet<String>()
 
         // Delete .json commit markers first, then .i420 payloads, then .tmp leftovers.
@@ -158,6 +175,11 @@ class RawCaptureArchiveStore(
         const val JSON_SUFFIX = ".json"
         private const val TMP_SUFFIX = ".tmp"
         private const val COPY_BUFFER_BYTES = 64 * 1024
+
+        private fun defaultAvailableBytes(dir: File): Long {
+            dir.mkdirs()
+            return runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
+        }
 
         fun buildFileStem(timestampMs: Long, shotId: String): String {
             val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {

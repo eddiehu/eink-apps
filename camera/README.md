@@ -31,5 +31,5 @@ Minimal point-and-shoot film-simulation camera engineered for **Mudita Kompakt**
 ./camera/scripts/perf-check.sh [ip:port]
 
 # Re-develop archived .i420 + .json raw captures locally on JVM (enable "KEEP RAW CAPTURES" in Dev Settings)
-./camera/scripts/redevelop-raw.sh [--pull [adb-serial]] <input-dir> [output-dir] [--stocks neutral,gold200,classic_chrome,proccd,trix400] [--grain off|subtle|normal|strong] [--tonemap-log auto|true|false]
+./camera/scripts/redevelop-raw.sh [--pull|--pull=<adb-serial>] [--serial <adb-serial>] <input-dir> [output-dir] [--stocks neutral,gold200,classic_chrome,proccd,trix400] [--grain off|subtle|normal|strong] [--tonemap-log auto|true|false]
 ```

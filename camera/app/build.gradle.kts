@@ -206,11 +206,9 @@ tasks.withType<Test>().configureEach {
 tasks.register<JavaExec>("redevelopRaw") {
     group = "verification"
     description = "Develops archived .i420 + .json captures using the pure-JVM CPU film engine."
-    dependsOn("compileDebugUnitTestKotlin")
     mainClass.set("com.epod.camera.tools.RawDevelopCliKt")
     systemProperty("java.awt.headless", "true")
     doFirst {
-        classpath = tasks.named<Test>("testDebugUnitTest").get().classpath
         val rawArgsProp = (project.findProperty("rawArgs") as? String)?.trim()
         if (!rawArgsProp.isNullOrEmpty()) {
             args(rawArgsProp.split(Regex("\\s+")))
@@ -236,5 +234,13 @@ tasks.register<JavaExec>("redevelopRaw") {
             }
             args(builtArgs)
         }
+    }
+}
+
+afterEvaluate {
+    val unitTestTask = tasks.named<Test>("testDebugUnitTest")
+    tasks.named<JavaExec>("redevelopRaw") {
+        dependsOn("compileDebugUnitTestKotlin")
+        classpath(unitTestTask.map { it.classpath })
     }
 }

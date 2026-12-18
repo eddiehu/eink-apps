@@ -670,6 +670,7 @@ private fun CameraAppShell(
                                             keepRawCaptures = state.keepRawCaptures,
                                             rawCaptureSummary = state.rawCaptureSummary,
                                             rawCaptureCount = state.rawCaptureCount,
+                                            rawCaptureTotalBytes = state.rawCaptureTotalBytes,
                                             onSetKeepRawCaptures = viewModel::setKeepRawCaptures,
                                             onClearRawCaptures = viewModel::clearRawCaptures,
                                         )

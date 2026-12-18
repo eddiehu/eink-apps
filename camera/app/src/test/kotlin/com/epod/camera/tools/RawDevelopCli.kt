@@ -9,6 +9,10 @@ import com.epod.camera.processing.CpuFilmDevelopEngine
 import com.epod.camera.processing.CubeLut
 import java.io.Closeable
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -62,7 +66,11 @@ fun main(args: Array<String>) {
             "Developed ${summary.shotCount} shot(s) into ${summary.outputFiles.size} file(s).",
         )
     } catch (t: Throwable) {
-        System.err.println("Error: ${t.message}")
+        var root: Throwable = t
+        while (root is InvocationTargetException && root.targetException != null) {
+            root = root.targetException
+        }
+        System.err.println("Error: ${root.message ?: root::class.java.simpleName}")
         exitProcess(1)
     }
 }
@@ -148,6 +156,9 @@ fun developRawDirectory(config: RawDevelopConfig): RawDevelopSummary {
         if (!i420File.isFile) continue
 
         val meta = cliJson.decodeFromString<QueuedShotMeta>(jsonFile.readText())
+        require(meta.width > 0 && meta.height > 0 && meta.width % 2 == 0 && meta.height % 2 == 0) {
+            "I420 dimensions must be positive even integers for ${jsonFile.name}: ${meta.width}x${meta.height}"
+        }
         val expectedBytes = CaptureQueueStore.expectedI420Bytes(meta.width, meta.height)
         require(i420File.length() >= expectedBytes) {
             "I420 payload too small for ${i420File.name}: ${i420File.length()} < $expectedBytes"
@@ -453,6 +464,9 @@ internal object AwtImageBridge {
     }
 
     fun writeJpeg94(image: Any, dest: File) {
+        val parent = dest.parentFile ?: File(".")
+        parent.mkdirs()
+        val tempFile = File.createTempFile(".${dest.name}.", ".tmp", parent)
         val getWriters = imageIoClass.getMethod("getImageWritersByFormatName", String::class.java)
         val writers = getWriters.invoke(null, "jpeg") as Iterator<*>
         check(writers.hasNext()) { "No JPEG ImageWriter available" }
@@ -467,7 +481,7 @@ internal object AwtImageBridge {
                 imageWriteParamClass.getMethod("setCompressionQuality", Float::class.javaPrimitiveType)
                     .invoke(param, 0.94f)
             }
-            val stream = fileImageOutputStreamClass.getConstructor(File::class.java).newInstance(dest)
+            val stream = fileImageOutputStreamClass.getConstructor(File::class.java).newInstance(tempFile)
             (stream as Closeable).use {
                 imageWriterClass.getMethod("setOutput", Any::class.java).invoke(writer, stream)
                 val iioImage = iioImageClass.getConstructor(
@@ -483,6 +497,26 @@ internal object AwtImageBridge {
                 ).invoke(writer, null, iioImage, param)
                 imageOutputStreamClass.getMethod("flush").invoke(stream)
             }
+            try {
+                Files.move(
+                    tempFile.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tempFile.toPath(),
+                    dest.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            if (t is InvocationTargetException && t.targetException != null) {
+                throw t.targetException
+            }
+            throw t
         } finally {
             disposeWriter.invoke(writer)
         }

@@ -605,15 +605,40 @@ class CameraViewModelTest {
             advanceUntilIdle()
             assertTrue(vm.uiState.value.keepRawCaptures)
 
+            vm.setKeepRawCaptures(false)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.keepRawCaptures)
+
             vm.refreshStorageStats()
             advanceUntilIdle()
             assertEquals(1, vm.uiState.value.rawCaptureCount)
+            assertTrue(vm.uiState.value.rawCaptureTotalBytes > 0L)
             assertTrue(vm.uiState.value.rawCaptureSummary.startsWith("1 saved · "))
 
+            // Overlap refreshStorageStats() and clearRawCaptures(): clear must win cleanly
+            vm.refreshStorageStats()
             vm.clearRawCaptures()
             advanceUntilIdle()
             assertEquals(0, vm.uiState.value.rawCaptureCount)
+            assertEquals(0L, vm.uiState.value.rawCaptureTotalBytes)
             assertEquals("0 saved · 0.0 MB", vm.uiState.value.rawCaptureSummary)
+
+            // Verify null rawCaptureArchiveStore stays safe on refresh & clear
+            val vmNoRaw = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = FakeCameraGateway(),
+                ioDispatcher = testDispatcher,
+                rawCaptureArchiveStore = null,
+            )
+            vmNoRaw.refreshStorageStats()
+            vmNoRaw.clearRawCaptures()
+            advanceUntilIdle()
+            assertEquals(0, vmNoRaw.uiState.value.rawCaptureCount)
+            assertEquals(0L, vmNoRaw.uiState.value.rawCaptureTotalBytes)
+            assertEquals("0 saved · 0.0 MB", vmNoRaw.uiState.value.rawCaptureSummary)
         } finally {
             repoScope.cancel()
         }

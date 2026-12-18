@@ -62,8 +62,10 @@ class AppContainer(context: Context) {
 
     val rawCaptureArchiveStore: RawCaptureArchiveStore by lazy {
         RawCaptureArchiveStore(
-            rawDir = appContext.getExternalFilesDir("raw_captures")
-                ?: File(appContext.filesDir, "raw_captures"),
+            rawDirProvider = {
+                appContext.getExternalFilesDir("raw_captures")
+                    ?: File(appContext.filesDir, "raw_captures")
+            },
         )
     }
 

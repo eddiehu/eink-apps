@@ -12,8 +12,10 @@ Usage: ./camera/scripts/redevelop-raw.sh <input-dir> [output-dir] [options]
 Develops archived .i420 + .json raw captures locally on JVM using CpuFilmDevelopEngine.
 
 Options:
-  --pull [adb-serial]         Pull /sdcard/Android/data/com.epod.camera/files/raw_captures/.
+  --pull                      Pull /sdcard/Android/data/com.epod.camera/files/raw_captures/.
                               into <input-dir> via adb before developing
+  --pull=<adb-serial>         Pull from explicit adb serial/endpoint before developing
+  --serial <adb-serial>       Explicit adb serial/endpoint for --pull
   --stocks <csv>              Comma-separated stocks (default: neutral,gold200,classic_chrome,proccd,trix400)
   --grain <level>             Override grain: off|subtle|normal|strong
   --tonemap-log <mode>        Override log curve: auto|true|false (default: auto)
@@ -43,21 +45,17 @@ while [ $# -gt 0 ]; do
       ;;
     --pull)
       PULL=1
-      if [ $# -ge 2 ] && [[ "$2" != -* ]]; then
-        # Treat $2 as adb-serial if input-dir is already captured OR $2 looks like a serial
-        # (contains ':' or starts with 'emulator-') or there are more positional args ahead.
-        if [ "${#POSITIONAL[@]}" -ge 1 ] || [[ "$2" == *:* ]] || [[ "$2" == emulator-* ]] || { [ $# -ge 3 ] && [[ "$3" != -* ]]; }; then
-          ADB_SERIAL="$2"
-          shift 2
-          continue
-        fi
-      fi
       shift
       ;;
     --pull=*)
       PULL=1
       ADB_SERIAL="${1#*=}"
       shift
+      ;;
+    --serial)
+      [ $# -ge 2 ] || { echo "Error: --serial requires a value" >&2; exit 1; }
+      ADB_SERIAL="$2"
+      shift 2
       ;;
     --stocks)
       [ $# -ge 2 ] || { echo "Error: --stocks requires a value" >&2; exit 1; }
@@ -138,7 +136,7 @@ if [ "$PULL" -eq 1 ]; then
     exit 1
   }
   connect_and_select_adb_target "$ADB_BIN" "$ADB_SERIAL"
-  "$ADB_BIN" pull "/sdcard/Android/data/com.epod.camera/files/raw_captures/." "$ABS_INPUT_DIR"
+  "$ADB_BIN" ${ADB_ARGS[@]+"${ADB_ARGS[@]}"} pull "/sdcard/Android/data/com.epod.camera/files/raw_captures/." "$ABS_INPUT_DIR"
 fi
 
 GRADLE_PROPS=(

@@ -562,6 +562,7 @@ class CameraUiTest {
     fun `dev settings raw capture section toggles switch and gates Clear Raw Captures`() {
         var keepRaw by mutableStateOf(false)
         var rawCount by mutableIntStateOf(0)
+        var rawTotalBytes by mutableStateOf(0L)
         var clearCalls = 0
 
         composeRule.setContent {
@@ -576,12 +577,14 @@ class CameraUiTest {
                     extraSections = {
                         CameraRawCaptureDevSection(
                             keepRawCaptures = keepRaw,
-                            rawCaptureSummary = "$rawCount saved · ${if (rawCount == 0) "0.0" else "12.0"} MB",
+                            rawCaptureSummary = "$rawCount saved · ${if (rawTotalBytes == 0L) "0.0" else "12.0"} MB",
                             rawCaptureCount = rawCount,
+                            rawCaptureTotalBytes = rawTotalBytes,
                             onSetKeepRawCaptures = { keepRaw = it },
                             onClearRawCaptures = {
                                 clearCalls++
                                 rawCount = 0
+                                rawTotalBytes = 0L
                             },
                         )
                     },
@@ -597,6 +600,11 @@ class CameraUiTest {
         composeRule.waitForIdle()
         assertEquals(true, keepRaw)
 
+        // Even with rawCount == 0 (e.g. leftover .tmp/.json files), nonzero rawTotalBytes enables Clear
+        rawTotalBytes = 1024L
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsEnabled()
+
         rawCount = 1
         composeRule.waitForIdle()
         composeRule.onNodeWithText("1 saved · 12.0 MB").performScrollTo().assertIsDisplayed()
@@ -604,6 +612,7 @@ class CameraUiTest {
         composeRule.waitForIdle()
         assertEquals(1, clearCalls)
         assertEquals(0, rawCount)
+        assertEquals(0L, rawTotalBytes)
         composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsNotEnabled()
     }
 }
