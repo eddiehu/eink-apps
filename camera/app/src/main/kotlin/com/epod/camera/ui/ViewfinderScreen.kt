@@ -406,41 +406,34 @@ fun ViewfinderScreen(
                         contentAlignment = Alignment.CenterEnd,
                     ) {
                         val density = LocalDensity.current
-                        val codeFontSize = with(density) { 10.dp.toSp() }
-                        val codeLineHeight = with(density) { 12.dp.toSp() }
-                        val canisterFill = if (style.isTonal) colors.surfaceElevated else colors.background
+                        val codeFontSize = with(density) { 12.dp.toSp() }
+                        val codeLineHeight = with(density) { 14.dp.toSp() }
 
-                        Box(
-                            modifier = Modifier
-                                .size(width = 48.dp, height = 46.dp)
-                                .eInkClickable(
-                                    role = Role.Button,
-                                    contentDescription = "Film Stock: ${stock.displayName}",
-                                    onClick = onOpenStockPicker,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            FilmRollCanisterGlyph(
-                                strokeColor = colors.ink,
-                                fillColor = canisterFill,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        EInkIconButton(
+                            contentDescription = "Film Stock: ${stock.displayName}",
+                            onClick = onOpenStockPicker,
+                            buttonSize = 46.dp,
+                            modifier = Modifier.size(46.dp),
+                        ) { fg ->
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = 5.dp, end = 11.dp, top = 11.dp, bottom = 6.dp),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                FilmstripFrameGlyph(
+                                    color = fg,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                                 BasicText(
                                     text = stock.rollCode,
                                     style = EInkTypography.caption.copy(
-                                        color = colors.ink,
-                                        fontWeight = FontWeight.Bold,
+                                        color = fg,
+                                        fontWeight = FontWeight.ExtraBold,
                                         fontSize = codeFontSize,
                                         lineHeight = codeLineHeight,
                                     ),
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Clip,
                                 )
                             }
                         }

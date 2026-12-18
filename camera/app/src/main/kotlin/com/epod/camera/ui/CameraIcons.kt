@@ -155,104 +155,51 @@ fun FlashGlyph(
 }
 
 @Composable
-fun FilmRollCanisterGlyph(
-    strokeColor: Color,
-    fillColor: Color,
+fun FilmstripFrameGlyph(
+    color: Color,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = if (modifier === Modifier) Modifier.size(48.dp, 46.dp) else modifier) {
-        val stroke = 1.6.dp.toPx()
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(46.dp) else modifier) {
         val w = size.width
         val h = size.height
+        val holeW = w * (4f / 46f)
+        val holeH = h * (3f / 46f)
+        val holeRadius = CornerRadius(0.8.dp.toPx(), 0.8.dp.toPx())
+        val topHoleY = h * (4.5f / 46f)
+        val botHoleY = h * (38.5f / 46f)
+        val holeXs = floatArrayOf(9f, 17f, 25f, 33f)
 
-        val bodyLeft = w * 0.10f
-        val bodyRight = w * 0.78f
-        val bodyTop = h * 0.24f
-        val bodyBottom = h * 0.86f
-        val bodyCenterX = (bodyLeft + bodyRight) * 0.5f
-
-        val capLeft = w * 0.06f
-        val capRight = w * 0.82f
-        val topCapTop = h * 0.16f
-        val botCapBottom = h * 0.94f
-
-        val spoolWidth = w * 0.22f
-        val spoolLeft = bodyCenterX - spoolWidth * 0.5f
-        val spoolTop = h * 0.06f
-
-        val tongueRight = w * 0.94f
-        val tonguePath = Path().apply {
-            moveTo(bodyRight, h * 0.44f)
-            lineTo(tongueRight, h * 0.55f)
-            lineTo(tongueRight, h * 0.78f)
-            lineTo(bodyRight, h * 0.78f)
-            close()
+        for (rawX in holeXs) {
+            val x = w * (rawX / 46f)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, topHoleY),
+                size = Size(holeW, holeH),
+                cornerRadius = holeRadius,
+            )
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, botHoleY),
+                size = Size(holeW, holeH),
+                cornerRadius = holeRadius,
+            )
         }
 
-        // Protruding film leader tongue on the right side
-        drawPath(path = tonguePath, color = fillColor)
-        drawPath(
-            path = tonguePath,
-            color = strokeColor,
-            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        val lineStroke = 1.2.dp.toPx()
+        val insetX = 1.5.dp.toPx()
+        val topLineY = h * (10.5f / 46f)
+        val botLineY = h * (35.5f / 46f)
+        drawLine(
+            color = color,
+            start = Offset(insetX, topLineY),
+            end = Offset(w - insetX, topLineY),
+            strokeWidth = lineStroke,
         )
-
-        // Centered top spool knob
-        drawRoundRect(
-            color = fillColor,
-            topLeft = Offset(spoolLeft, spoolTop),
-            size = Size(spoolWidth, topCapTop - spoolTop),
-            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
-        )
-        drawRoundRect(
-            color = strokeColor,
-            topLeft = Offset(spoolLeft, spoolTop),
-            size = Size(spoolWidth, topCapTop - spoolTop),
-            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
-            style = Stroke(width = stroke),
-        )
-
-        // Main canister body box for the stock code label
-        drawRect(
-            color = fillColor,
-            topLeft = Offset(bodyLeft, bodyTop),
-            size = Size(bodyRight - bodyLeft, bodyBottom - bodyTop),
-        )
-        drawRect(
-            color = strokeColor,
-            topLeft = Offset(bodyLeft, bodyTop),
-            size = Size(bodyRight - bodyLeft, bodyBottom - bodyTop),
-            style = Stroke(width = stroke),
-        )
-
-        // Top & bottom horizontal rim caps
-        val capRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-        drawRoundRect(
-            color = fillColor,
-            topLeft = Offset(capLeft, topCapTop),
-            size = Size(capRight - capLeft, bodyTop - topCapTop),
-            cornerRadius = capRadius,
-        )
-        drawRoundRect(
-            color = strokeColor,
-            topLeft = Offset(capLeft, topCapTop),
-            size = Size(capRight - capLeft, bodyTop - topCapTop),
-            cornerRadius = capRadius,
-            style = Stroke(width = stroke),
-        )
-
-        drawRoundRect(
-            color = fillColor,
-            topLeft = Offset(capLeft, bodyBottom),
-            size = Size(capRight - capLeft, botCapBottom - bodyBottom),
-            cornerRadius = capRadius,
-        )
-        drawRoundRect(
-            color = strokeColor,
-            topLeft = Offset(capLeft, bodyBottom),
-            size = Size(capRight - capLeft, botCapBottom - bodyBottom),
-            cornerRadius = capRadius,
-            style = Stroke(width = stroke),
+        drawLine(
+            color = color,
+            start = Offset(insetX, botLineY),
+            end = Offset(w - insetX, botLineY),
+            strokeWidth = lineStroke,
         )
     }
 }
