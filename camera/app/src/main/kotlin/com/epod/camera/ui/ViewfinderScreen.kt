@@ -211,7 +211,7 @@ fun ViewfinderScreen(
                                 "Develop $pendingCount queued photos"
                             },
                             onClick = onDevelopNow,
-                            filled = isDeveloping,
+                            filled = false,
                             enabled = !isDeveloping,
                             buttonSize = 36.dp,
                             modifier = Modifier.size(36.dp),
@@ -222,13 +222,25 @@ fun ViewfinderScreen(
                                 pendingCount >= 10 -> "$pendingCount"
                                 else -> "\u2022$pendingCount"
                             }
-                            BasicText(
-                                text = queueLabel,
-                                style = EInkTypography.caption.copy(
+                            val density = LocalDensity.current
+                            val queueTextStyle = if (queueLabel.length >= 3) {
+                                EInkTypography.caption.copy(
+                                    color = fg,
+                                    fontSize = with(density) { 11.dp.toSp() },
+                                    lineHeight = with(density) { 13.dp.toSp() },
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                )
+                            } else {
+                                EInkTypography.caption.copy(
                                     color = fg,
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum",
-                                ),
+                                )
+                            }
+                            BasicText(
+                                text = queueLabel,
+                                style = queueTextStyle,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Clip,
