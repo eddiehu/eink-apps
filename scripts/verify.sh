@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/verify.sh <core-eink|reader|podcasts|kompakt-utilities|all> [options]
+Usage: ./scripts/verify.sh <core-eink|reader|podcasts|camera|kompakt-utilities|all> [options]
 
 Options:
   --unit           Run non-screenshot unit tests (qualified per-module tasks; test.sh for kompakt-utilities)
@@ -32,12 +32,12 @@ case "$1" in
     usage
     exit 0
     ;;
-  core-eink|reader|podcasts|kompakt-utilities|all)
+  core-eink|reader|podcasts|camera|kompakt-utilities|all)
     TARGET="$1"
     shift
     ;;
   *)
-    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, kompakt-utilities, or all)" >&2
+    echo "Error: unknown module '$1' (expected core-eink, reader, podcasts, camera, kompakt-utilities, or all)" >&2
     usage >&2
     exit 1
     ;;
@@ -113,7 +113,7 @@ if [ -n "${ANDROID_HOME:-}" ]; then
 fi
 
 if [ "$TARGET" = "all" ]; then
-  MODULES=(core-eink reader podcasts kompakt-utilities)
+  MODULES=(core-eink reader podcasts camera kompakt-utilities)
   STOP_DAEMONS=1
 else
   MODULES=("$TARGET")
@@ -141,12 +141,12 @@ if "com.epod.common" in flt:
 if mod == "reader" and "com.epod.reader.backends" in flt:
     print(":reader-backends:test|" + str(repo_root / "reader" / "backends"))
     sys.exit(0)
-if "com.epod.reader." in flt or "com.epod.podcasts." in flt:
+if "com.epod.reader." in flt or "com.epod.podcasts." in flt or "com.epod.camera." in flt:
     print(":app:testDebugUnitTest|" + str(repo_root / mod / "app"))
     sys.exit(0)
 
 PKG_SEGMENTS = {
-    "com", "epod", "reader", "podcasts", "common", "backends",
+    "com", "epod", "reader", "podcasts", "camera", "common", "backends",
     "data", "ui", "api", "engine", "playback", "screens",
     "components", "screenshot", "testutil",
 }

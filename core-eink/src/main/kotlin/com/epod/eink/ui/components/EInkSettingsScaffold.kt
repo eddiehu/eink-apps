@@ -219,6 +219,7 @@ fun EInkSettingsScaffold(
     appliedHorizontalCutoutDp: Dp = 0.dp,
     onOpenAccounts: (() -> Unit)? = null,
     accountsButtonLabel: String = "Accounts",
+    showAccountSection: Boolean = true,
     appSpecificSections: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
@@ -520,6 +521,7 @@ fun EInkSettingsScaffold(
 
                 EInkDivider(thickness = 1.dp)
 
+                if (showAccountSection) {
                 val accountSpec = resolveSettingsAccountSectionSpec(
                     onOpenAccounts = onOpenAccounts,
                     accountsButtonLabel = accountsButtonLabel,
@@ -592,6 +594,7 @@ fun EInkSettingsScaffold(
                             )
                         }
                     }
+                }
                 }
 
                 // Always pinned last at the bottom of Settings
