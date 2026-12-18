@@ -62,12 +62,14 @@ class CameraSettingsStoreTest {
         assertEquals(EvBias.ZERO, store.evBiasFlow.value)
         assertEquals(GrainLevel.NORMAL, store.grainLevelFlow.value)
         assertEquals(WbPreset.AUTO, store.wbPresetFlow.value)
+        assertEquals(false, store.keepRawCapturesFlow.value)
 
         store.setStock(FilmStock.TRIX_400)
         store.setFlashMode(FlashMode.AUTO)
         store.setEvBias(EvBias.PLUS_HALF)
         store.setGrainLevel(GrainLevel.STRONG)
         store.setWbPreset(WbPreset.TUNGSTEN)
+        store.setKeepRawCaptures(true)
         store.setNightModeSetting(NightModeSetting.ON)
         store.setLauncherIconStyle(LauncherIconStyle.BLACK)
         assertEquals(LauncherIconStyle.BLACK, lastIconStyle)
@@ -78,6 +80,7 @@ class CameraSettingsStoreTest {
         assertEquals(EvBias.PLUS_HALF, reloaded.evBiasFlow.value)
         assertEquals(GrainLevel.STRONG, reloaded.grainLevelFlow.value)
         assertEquals(WbPreset.TUNGSTEN, reloaded.wbPresetFlow.value)
+        assertEquals(true, reloaded.keepRawCapturesFlow.value)
         assertEquals(NightModeSetting.ON, reloaded.nightModeSettingFlow.value)
         assertEquals(LauncherIconStyle.BLACK, reloaded.launcherIconStyleFlow.value)
     }

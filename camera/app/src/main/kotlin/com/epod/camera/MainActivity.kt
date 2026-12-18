@@ -56,6 +56,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.camera.camera.CameraConfigResolver
 import com.epod.camera.ui.CameraPermissionState
+import com.epod.camera.ui.CameraRawCaptureDevSection
 import com.epod.camera.ui.CameraRoute
 import com.epod.camera.ui.CameraSettingsScreen
 import com.epod.camera.ui.CameraUiState
@@ -664,6 +665,16 @@ private fun CameraAppShell(
                                     muditaKompaktMode = state.muditaKompaktMode,
                                     onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
                                     eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+                                    extraSections = {
+                                        CameraRawCaptureDevSection(
+                                            keepRawCaptures = state.keepRawCaptures,
+                                            rawCaptureSummary = state.rawCaptureSummary,
+                                            rawCaptureCount = state.rawCaptureCount,
+                                            rawCaptureTotalBytes = state.rawCaptureTotalBytes,
+                                            onSetKeepRawCaptures = viewModel::setKeepRawCaptures,
+                                            onClearRawCaptures = viewModel::clearRawCaptures,
+                                        )
+                                    },
                                 )
                             }
                         }

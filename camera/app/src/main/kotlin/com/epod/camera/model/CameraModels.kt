@@ -180,6 +180,9 @@ data class QueuedShotMeta(
     val timestampMs: Long,
     val wbMode: String,
     val retryCount: Int = 0,
+    val evBias: String = EvBias.DEFAULT.storageKey,
+    val flashMode: String = FlashMode.DEFAULT.storageKey,
+    val tonemapModeResult: Int = -1,
 ) {
     val filmStock: FilmStock
         get() = FilmStock.fromId(stockId)

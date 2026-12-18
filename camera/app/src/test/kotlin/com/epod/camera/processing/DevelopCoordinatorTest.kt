@@ -430,4 +430,103 @@ class DevelopCoordinatorTest {
             repoScope.cancel()
         }
     }
+
+    @Test
+    fun `raw archival runs before queue deletion when enabled and skips when disabled`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_raw"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "raw-on", 1000L)
+            enqueueDummy(store, "raw-off", 2000L)
+            val gateway = FakeGateway(File(tmp.root, "dcim_raw"))
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+
+            var archiveEnabled = true
+            val archived = mutableListOf<Triple<String, Int, Boolean>>()
+            val coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File =
+                        File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(5)) }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+                shouldArchiveRaw = { archiveEnabled },
+                onArchiveRaw = { meta, file ->
+                    archived += Triple(meta.id, store.pendingCount, file.isFile)
+                    // Flip off after first shot so second shot verifies disabled path
+                    archiveEnabled = false
+                },
+            )
+
+            val res = coordinator.drainQueue(allowForeground = false)
+            assertEquals(2, res.developedCount)
+            assertEquals(0, store.pendingCount)
+            assertEquals(listOf(Triple("raw-on", 2, true)), archived)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `raw archival is skipped for cancelled shot and swallows archive exceptions safely`() = runBlocking {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = CaptureQueueStore(File(tmp.root, "q_raw_err"), availableBytesProvider = { 128L * 1024 * 1024 })
+            enqueueDummy(store, "cancel-shot", 1000L)
+            enqueueDummy(store, "throw-shot", 2000L)
+
+            lateinit var coordinator: DevelopCoordinator
+            val gateway = object : MediaStoreGateway {
+                override val sdkInt: Int = 31
+                val committedNames = mutableListOf<String>()
+                override fun queryDeveloped(): List<GalleryItem.Developed> = emptyList()
+                override fun findByDisplayName(displayName: String): List<ExistingMediaRow> = emptyList()
+                override fun insertPendingJpeg(displayName: String, timestampMs: Long, width: Int, height: Int): String {
+                    committedNames.add(displayName)
+                    return "content://media/$displayName"
+                }
+                override fun openOutputStream(uri: String): OutputStream = ByteArrayOutputStream()
+                override fun markNotPending(uri: String, sizeBytes: Long) {
+                    if (uri.contains("cancelsh")) {
+                        coordinator.cancelAndDelete("cancel-shot")
+                    }
+                }
+                override fun deleteByUri(uri: String): DeleteMediaResult = DeleteMediaResult.Deleted
+                override fun legacyDcimFilmDir(): File = File(tmp.root, "dcim_raw_err")
+                override fun scanLegacyFile(file: File) = Unit
+                override fun registerObserver(onChange: () -> Unit): () -> Unit = {}
+            }
+            val repo = MediaStoreGalleryRepository(store, gateway, repoScope, Dispatchers.IO)
+            val archiveCalls = mutableListOf<String>()
+            coordinator = DevelopCoordinator(
+                queueStore = store,
+                galleryRepository = repo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File =
+                        File(tmp.root, "dev_${meta.id}.jpg").apply { writeBytes(byteArrayOf(6)) }
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = FakeScheduler(),
+                scope = this,
+                ioDispatcher = Dispatchers.IO,
+                shouldArchiveRaw = { true },
+                onArchiveRaw = { meta, _ ->
+                    archiveCalls += meta.id
+                    error("disk full")
+                },
+            )
+
+            val res = coordinator.drainQueue(allowForeground = false)
+            assertEquals(1, res.developedCount)
+            assertEquals(1, res.droppedCount)
+            assertEquals(0, store.pendingCount)
+            assertEquals(listOf("throw-shot"), archiveCalls)
+        } finally {
+            repoScope.cancel()
+        }
+    }
 }

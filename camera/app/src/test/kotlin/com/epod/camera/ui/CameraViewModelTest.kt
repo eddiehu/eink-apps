@@ -14,6 +14,7 @@ import com.epod.camera.data.DeleteMediaResult
 import com.epod.camera.data.ExistingMediaRow
 import com.epod.camera.data.MediaStoreGalleryRepository
 import com.epod.camera.data.MediaStoreGateway
+import com.epod.camera.data.RawCaptureArchiveStore
 import com.epod.camera.data.YuvPlaneInput
 import com.epod.camera.model.EvBias
 import com.epod.camera.model.FilmStock
@@ -99,12 +100,14 @@ class CameraViewModelTest {
         private val _fontScale = MutableStateFlow(EInkUiFontScale.DEFAULT_PERCENT)
         private val _wifi = MutableStateFlow(true)
         private val _preview = MutableStateFlow(KompaktPreviewMode.OFF)
+        private val _keepRaw = MutableStateFlow(false)
 
         override val stockFlow = _stock.asStateFlow()
         override val flashModeFlow = _flash.asStateFlow()
         override val evBiasFlow = _ev.asStateFlow()
         override val grainLevelFlow = _grain.asStateFlow()
         override val wbPresetFlow = _wb.asStateFlow()
+        override val keepRawCapturesFlow = _keepRaw.asStateFlow()
         override val nightModeSettingFlow = _night.asStateFlow()
         override val darkAppIconFlow = _darkIcon.asStateFlow()
         override val launcherIconStyleFlow = _iconStyle.asStateFlow()
@@ -131,6 +134,7 @@ class CameraViewModelTest {
         override fun setUiFontScalePercent(percent: Int) { _fontScale.value = percent }
         override fun setWifiOnlyDownloads(wifiOnly: Boolean) { _wifi.value = wifiOnly }
         override fun setKompaktPreviewMode(mode: KompaktPreviewMode) { _preview.value = mode }
+        override fun setKeepRawCaptures(enabled: Boolean) { _keepRaw.value = enabled }
     }
 
     private class FakeCameraGateway : CameraCaptureGateway {
@@ -553,6 +557,88 @@ class CameraViewModelTest {
             assertTrue(vm.navigateBack())
             testDispatcher.scheduler.runCurrent()
             assertEquals(CameraRoute.Gallery, vm.uiState.value.route)
+        } finally {
+            repoScope.cancel()
+        }
+    }
+
+    @Test
+    fun `raw capture toggle, storage stats refresh, and clearRawCaptures update state`() = runTest(testDispatcher) {
+        val repoScope = CoroutineScope(SupervisorJob() + testDispatcher)
+        try {
+            val queueStore = CaptureQueueStore(File(tmp.root, "q_rawvm"), availableBytesProvider = { 128L * 1024 * 1024 })
+            val galleryRepo = MediaStoreGalleryRepository(queueStore, FakeMediaGateway(File(tmp.root, "dcim_rawvm")), repoScope, testDispatcher)
+            val rawStore = RawCaptureArchiveStore(
+                rawDir = File(tmp.root, "raw_vm"),
+                availableBytesProvider = { 128L * 1024 * 1024 },
+            )
+            val srcFile = File(tmp.root, "shot.i420").apply { writeBytes(ByteArray(24) { 4 }) }
+            val meta = QueuedShotMeta("raw-vm-1", "gold200", "normal", 4, 4, 24L, true, 100, 1000L, 0, 1_797_552_000_000L, "auto")
+            assertTrue(rawStore.archive(meta, srcFile))
+
+            val coordinator = DevelopCoordinator(
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developer = object : ShotDeveloper {
+                    override suspend fun developToTempJpeg(meta: QueuedShotMeta, i420File: File): File = File(tmp.root, "x.jpg")
+                },
+                viewfinderGuard = ForegroundViewfinderGuard(),
+                jobScheduler = object : DevelopJobScheduler {
+                    override fun schedule() = Unit
+                    override fun cancel() = Unit
+                },
+                scope = repoScope,
+                ioDispatcher = testDispatcher,
+            )
+            val vm = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = FakeCameraGateway(),
+                ioDispatcher = testDispatcher,
+                rawCaptureArchiveStore = rawStore,
+            )
+
+            assertFalse(vm.uiState.value.keepRawCaptures)
+            vm.setKeepRawCaptures(true)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.keepRawCaptures)
+
+            vm.setKeepRawCaptures(false)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.keepRawCaptures)
+
+            vm.refreshStorageStats()
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.rawCaptureCount)
+            assertTrue(vm.uiState.value.rawCaptureTotalBytes > 0L)
+            assertTrue(vm.uiState.value.rawCaptureSummary.startsWith("1 saved · "))
+
+            // Overlap refreshStorageStats() and clearRawCaptures(): clear must win cleanly
+            vm.refreshStorageStats()
+            vm.clearRawCaptures()
+            advanceUntilIdle()
+            assertEquals(0, vm.uiState.value.rawCaptureCount)
+            assertEquals(0L, vm.uiState.value.rawCaptureTotalBytes)
+            assertEquals("0 saved · 0.0 MB", vm.uiState.value.rawCaptureSummary)
+
+            // Verify null rawCaptureArchiveStore stays safe on refresh & clear
+            val vmNoRaw = CameraViewModel(
+                settings = FakeCameraPrefs(),
+                queueStore = queueStore,
+                galleryRepository = galleryRepo,
+                developCoordinator = coordinator,
+                cameraGateway = FakeCameraGateway(),
+                ioDispatcher = testDispatcher,
+                rawCaptureArchiveStore = null,
+            )
+            vmNoRaw.refreshStorageStats()
+            vmNoRaw.clearRawCaptures()
+            advanceUntilIdle()
+            assertEquals(0, vmNoRaw.uiState.value.rawCaptureCount)
+            assertEquals(0L, vmNoRaw.uiState.value.rawCaptureTotalBytes)
+            assertEquals("0 saved · 0.0 MB", vmNoRaw.uiState.value.rawCaptureSummary)
         } finally {
             repoScope.cancel()
         }

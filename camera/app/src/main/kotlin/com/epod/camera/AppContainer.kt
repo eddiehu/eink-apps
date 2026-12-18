@@ -9,6 +9,7 @@ import com.epod.camera.data.CameraSettingsStore
 import com.epod.camera.data.CaptureQueueStore
 import com.epod.camera.data.GalleryArtworkLoader
 import com.epod.camera.data.MediaStoreGalleryRepository
+import com.epod.camera.data.RawCaptureArchiveStore
 import com.epod.camera.processing.AndroidDevelopJobScheduler
 import com.epod.camera.processing.DevelopCoordinator
 import com.epod.camera.processing.FilmDevelopEngine
@@ -59,6 +60,15 @@ class AppContainer(context: Context) {
         CaptureQueueStore(queueDir = File(appContext.filesDir, "queue"))
     }
 
+    val rawCaptureArchiveStore: RawCaptureArchiveStore by lazy {
+        RawCaptureArchiveStore(
+            rawDirProvider = {
+                appContext.getExternalFilesDir("raw_captures")
+                    ?: File(appContext.filesDir, "raw_captures")
+            },
+        )
+    }
+
     val artworkCache: MonochromeArtworkCache by lazy {
         MonochromeArtworkCache(
             cacheDir = File(appContext.cacheDir, "gallery_artwork"),
@@ -96,6 +106,8 @@ class AppContainer(context: Context) {
             viewfinderGuard = viewfinderGuard,
             jobScheduler = AndroidDevelopJobScheduler(appContext),
             scope = appScope,
+            shouldArchiveRaw = { settingsStore.keepRawCapturesFlow.value },
+            onArchiveRaw = { meta, file -> rawCaptureArchiveStore.archive(meta, file) },
         )
     }
 
