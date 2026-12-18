@@ -5,8 +5,8 @@
 - Root:`baseline-prof.txt`,`CameraApplication`,`AppContainer`,`MainActivity`.
 - `model/`:`CameraModels`,`FilmRecipes` + `assets/luts/{gold200,classic_chrome,proccd,trix400}.cube`.
 - `data/`:`CameraSettingsStore`,`CaptureQueueStore`,`MediaStoreGalleryRepository`,`GalleryArtworkLoader`.
-- `camera/`:`KompaktCameraController`.
-- `processing/`:`ColorMath`,`FilmDevelopEngine`,`CpuFilmDevelopEngine`,`DevelopCoordinator`,`DevelopJobService`.
+- `camera/`:`CameraConfig`,`KompaktCameraController`.
+- `processing/`:`ColorMath`,`FilmDevelopEngine`,`GlesFilmDevelopRenderer`,`CpuFilmDevelopEngine`,`DevelopCoordinator`,`DevelopJobService`.
 - `ui/`:`CameraViewModel`,`CameraIcons`,`ViewfinderScreen`,`StockPickerSheet`,`GalleryScreen`,`PhotoViewerScreen`,`CameraSettingsScreen`.
 - `test/`:`KompaktCameraControllerTest`,`CameraSettingsStoreTest`,`CaptureQueueStoreTest`,`MediaStoreGalleryRepositoryTest`,`ColorMathTest`,`CpuFilmDevelopEngineTest`,`DevelopCoordinatorTest`,`CameraScreenshotTest`,`CameraUiTest`,`CameraViewModelTest`.
 
