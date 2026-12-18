@@ -18,7 +18,8 @@ import kotlinx.coroutines.launch
  */
 class DevelopJobService : JobService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val stopped = AtomicBoolean(false)
+    @Volatile
+    private var activeStopFlag: AtomicBoolean? = null
     @Volatile
     private var activeJob: Job? = null
 
@@ -27,7 +28,10 @@ class DevelopJobService : JobService() {
             jobFinished(params, false)
             return false
         }
-        stopped.set(false)
+        activeStopFlag?.set(true)
+        activeJob?.cancel()
+        val runStopped = AtomicBoolean(false)
+        activeStopFlag = runStopped
         val coordinator = app.container.developCoordinator
         activeJob = serviceScope.launch {
             var reschedule = false
@@ -36,13 +40,13 @@ class DevelopJobService : JobService() {
                 app.container.captureQueueStore.recoverAndRefresh()
                 val result = coordinator.drainQueue(
                     allowForeground = false,
-                    isStopped = { stopped.get() },
+                    isStopped = { runStopped.get() },
                 )
-                reschedule = result.needsReschedule || stopped.get()
+                reschedule = result.needsReschedule || runStopped.get()
             } catch (_: Throwable) {
                 reschedule = app.container.captureQueueStore.pendingCount > 0
             } finally {
-                if (!stopped.get()) {
+                if (!runStopped.get()) {
                     jobFinished(params, reschedule)
                 }
             }
@@ -51,14 +55,17 @@ class DevelopJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        stopped.set(true)
+        activeStopFlag?.set(true)
+        activeStopFlag = null
         activeJob?.cancel()
         activeJob = null
-        return true
+        val pending = (application as? CameraApplication)?.container?.captureQueueStore?.pendingCount ?: 0
+        return pending > 0
     }
 
     override fun onDestroy() {
-        stopped.set(true)
+        activeStopFlag?.set(true)
+        activeStopFlag = null
         serviceScope.cancel()
         super.onDestroy()
     }

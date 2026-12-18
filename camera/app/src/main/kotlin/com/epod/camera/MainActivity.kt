@@ -100,9 +100,7 @@ class MainActivity : ComponentActivity() {
     private val deleteConsentLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            activeViewModel?.refreshGalleryAfterConsent()
-        }
+        activeViewModel?.onDeleteConsentResult(result.resultCode == Activity.RESULT_OK)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,6 +166,8 @@ class MainActivity : ComponentActivity() {
                     viewModel.deleteConsentRequests.collect { intentSender ->
                         runCatching {
                             deleteConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                        }.onFailure {
+                            viewModel.onDeleteConsentResult(false)
                         }
                     }
                 }
@@ -392,7 +392,7 @@ private fun CameraAppShell(
         val st = surfaceTexture
         if (shouldRunCamera && st != null) {
             container.developCoordinator.onViewfinderResumed()
-            container.cameraController.open(st, viewModel.uiState.value.activeCaptureParams)
+            container.cameraController.open(st, viewModel.currentCaptureParams())
         } else {
             container.cameraController.close()
             container.developCoordinator.onViewfinderPaused()
@@ -595,6 +595,7 @@ private fun CameraAppShell(
                                     previewLoader = { item ->
                                         viewModel.loadBitmap(item, isPreview = false)
                                     },
+                                    stockLabelLoader = viewModel::loadStockLabel,
                                     onBack = { viewModel.navigateBack() },
                                     onDeleteConfirmed = viewModel::deleteGalleryItem,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,

@@ -99,6 +99,7 @@ class DevelopCoordinator(
     private val developMutex = Mutex()
     private val tombstoneLock = Any()
     private val cancelledShotIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sweptTempDir = AtomicBoolean(false)
 
     private val _isDevelopingFlow = MutableStateFlow(false)
     val isDevelopingFlow: StateFlow<Boolean> = _isDevelopingFlow.asStateFlow()
@@ -152,6 +153,9 @@ class DevelopCoordinator(
         var hadTransient = false
 
         try {
+            if (sweptTempDir.compareAndSet(false, true)) {
+                runCatching { developer.sweepTempFiles() }
+            }
             while (true) {
                 if (isStopped()) {
                     interruptedStop = true

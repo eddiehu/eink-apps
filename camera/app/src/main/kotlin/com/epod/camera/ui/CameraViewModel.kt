@@ -184,6 +184,8 @@ class CameraViewModel(
     private val _deleteConsentRequests = MutableSharedFlow<IntentSender>(extraBufferCapacity = 4)
     val deleteConsentRequests: SharedFlow<IntentSender> = _deleteConsentRequests.asSharedFlow()
 
+    @Volatile
+    private var pendingDeleteUri: String? = null
     private var statusClearJob: Job? = null
 
     private val appearanceFlow = combine(
@@ -316,7 +318,19 @@ class CameraViewModel(
         viewModelScope.launch {
             galleryRepository.itemsFlow.collect { items ->
                 reconcilePhotoViewerWithItems(items)
-                artworkLoader?.pruneOrphanedFiles(items)
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                galleryRepository.itemsFlow,
+                galleryRepository.hasLoadedDevelopedFlow,
+                queueStore.hasLoadedFlow,
+            ) { items, hasLoadedDeveloped, hasLoadedQueue ->
+                Triple(items, hasLoadedDeveloped, hasLoadedQueue)
+            }.collect { (items, hasLoadedDeveloped, hasLoadedQueue) ->
+                if (hasLoadedDeveloped && hasLoadedQueue) {
+                    artworkLoader?.pruneOrphanedFiles(items)
+                }
             }
         }
         viewModelScope.launch {
@@ -387,25 +401,37 @@ class CameraViewModel(
         localState.update { it.copy(isStockPickerOpen = false) }
     }
 
+    fun currentCaptureParams(): CaptureParams = CaptureParams(
+        stock = settings.stockFlow.value,
+        grainLevel = settings.grainLevelFlow.value,
+        flashMode = settings.flashModeFlow.value,
+        evBias = settings.evBiasFlow.value,
+        wbPreset = settings.wbPresetFlow.value,
+    )
+
     fun triggerCapture() {
-        val state = uiState.value
-        if (state.route != CameraRoute.Viewfinder ||
-            state.isStockPickerOpen ||
-            state.permissionState != CameraPermissionState.GRANTED ||
-            state.isCapturing ||
-            state.cameraState != CameraState.OPEN
-        ) {
-            return
+        var started = false
+        localState.update { state ->
+            if (state.route == CameraRoute.Viewfinder &&
+                !state.isStockPickerOpen &&
+                state.permissionState == CameraPermissionState.GRANTED &&
+                !state.isCapturing &&
+                cameraGateway.stateFlow.value == CameraState.OPEN
+            ) {
+                started = true
+                state.copy(
+                    isCapturing = true,
+                    captureFlashCounter = state.captureFlashCounter + 1,
+                )
+            } else {
+                started = false
+                state
+            }
         }
-        localState.update {
-            it.copy(
-                isCapturing = true,
-                captureFlashCounter = it.captureFlashCounter + 1,
-            )
-        }
+        if (!started) return
         viewModelScope.launch {
             try {
-                val params = uiState.value.activeCaptureParams
+                val params = currentCaptureParams()
                 val result = cameraGateway.captureStill(params)
                 result.onFailure { err ->
                     showStatusMessage(err.message ?: "Capture failed")
@@ -441,22 +467,50 @@ class CameraViewModel(
         viewModelScope.launch {
             when (item) {
                 is GalleryItem.Queued -> {
-                    developCoordinator.cancelAndDelete(item.meta.id)
-                }
-                is GalleryItem.Developed -> {
-                    when (val res = galleryRepository.deleteDeveloped(item.contentUri)) {
-                        DeleteMediaResult.Deleted -> Unit
-                        is DeleteMediaResult.RequiresUserConsent -> {
-                            _deleteConsentRequests.tryEmit(res.intentSender)
-                        }
-                        DeleteMediaResult.PermissionDenied -> {
-                            showStatusMessage("Storage permission required to delete")
-                        }
-                        is DeleteMediaResult.Failed -> {
-                            showStatusMessage(res.message)
-                        }
+                    withContext(ioDispatcher) {
+                        developCoordinator.cancelAndDelete(item.meta.id)
                     }
                 }
+                is GalleryItem.Developed -> {
+                    handleDevelopedDeleteResult(
+                        contentUri = item.contentUri,
+                        result = galleryRepository.deleteDeveloped(item.contentUri),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onDeleteConsentResult(granted: Boolean) {
+        val uri = pendingDeleteUri
+        pendingDeleteUri = null
+        if (!granted || uri == null) return
+        viewModelScope.launch {
+            val result = galleryRepository.deleteDeveloped(uri)
+            if (result is DeleteMediaResult.Deleted) {
+                galleryRepository.refreshDeveloped()
+            } else {
+                handleDevelopedDeleteResult(uri, result)
+            }
+        }
+    }
+
+    private fun handleDevelopedDeleteResult(contentUri: String, result: DeleteMediaResult) {
+        when (result) {
+            DeleteMediaResult.Deleted -> {
+                if (pendingDeleteUri == contentUri) pendingDeleteUri = null
+            }
+            is DeleteMediaResult.RequiresUserConsent -> {
+                pendingDeleteUri = contentUri
+                _deleteConsentRequests.tryEmit(result.intentSender)
+            }
+            DeleteMediaResult.PermissionDenied -> {
+                if (pendingDeleteUri == contentUri) pendingDeleteUri = null
+                showStatusMessage("Storage permission required to delete")
+            }
+            is DeleteMediaResult.Failed -> {
+                if (pendingDeleteUri == contentUri) pendingDeleteUri = null
+                showStatusMessage(result.message)
             }
         }
     }
@@ -581,9 +635,11 @@ class CameraViewModel(
     suspend fun loadBitmap(item: GalleryItem, isPreview: Boolean): Bitmap? =
         artworkLoader?.loadBitmap(item, isPreview = isPreview)
 
+    suspend fun loadStockLabel(item: GalleryItem.Developed): String? =
+        item.stockLabel ?: artworkLoader?.readStockLabel(item)
+
     private fun pushCameraPreviewParams() {
-        val s = uiState.value
-        cameraGateway.updatePreviewParams(s.activeCaptureParams)
+        cameraGateway.updatePreviewParams(currentCaptureParams())
     }
 
     private fun showStatusMessage(message: String) {

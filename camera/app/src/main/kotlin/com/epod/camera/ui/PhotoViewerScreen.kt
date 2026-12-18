@@ -58,10 +58,22 @@ fun PhotoViewerScreen(
     onDeleteConfirmed: (GalleryItem) -> Unit,
     modifier: Modifier = Modifier,
     appliedHorizontalCutoutDp: Dp = 0.dp,
+    stockLabelLoader: suspend (GalleryItem.Developed) -> String? = { it.stockLabel },
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     var confirmDelete by remember(item?.id) { mutableStateOf(false) }
+    val resolvedStockLabel by produceState(
+        initialValue = item?.stockLabel,
+        key1 = item?.id,
+        key2 = (item as? GalleryItem.Developed)?.contentUri,
+    ) {
+        value = when (item) {
+            null -> null
+            is GalleryItem.Queued -> item.stockLabel
+            is GalleryItem.Developed -> item.stockLabel ?: stockLabelLoader(item)
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -79,7 +91,7 @@ fun PhotoViewerScreen(
                 horizontalPadding = screenPadding.topBarHorizontalDp,
                 leftContent = {
                     EInkBackButton(
-                        label = item?.stockLabel ?: "Photo",
+                        label = resolvedStockLabel ?: "Photo",
                         onClick = onBack,
                     )
                 },
@@ -127,7 +139,7 @@ fun PhotoViewerScreen(
                     if (loaded != null) {
                         Image(
                             bitmap = loaded.asImageBitmap(),
-                            contentDescription = item.stockLabel ?: "Film photo",
+                            contentDescription = resolvedStockLabel ?: "Film photo",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -219,7 +231,7 @@ fun PhotoViewerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         BasicText(
-                            text = item.stockLabel ?: "Film",
+                            text = resolvedStockLabel ?: "Film",
                             style = EInkTypography.button.copy(color = colors.ink),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

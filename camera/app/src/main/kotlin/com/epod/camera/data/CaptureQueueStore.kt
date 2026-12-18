@@ -11,6 +11,8 @@ import java.nio.ByteBuffer
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,7 +49,7 @@ class CaptureQueueStore(
     },
     private val minFreeBytes: Long = MIN_FREE_BYTES,
 ) {
-    private val lock = Any()
+    private val ioLock = ReentrantLock()
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -55,6 +57,9 @@ class CaptureQueueStore(
 
     private val _queueFlow = MutableStateFlow<List<QueuedShotMeta>>(emptyList())
     val queueFlow: StateFlow<List<QueuedShotMeta>> = _queueFlow.asStateFlow()
+
+    private val _hasLoadedFlow = MutableStateFlow(false)
+    val hasLoadedFlow: StateFlow<Boolean> = _hasLoadedFlow.asStateFlow()
 
     val pendingCount: Int
         get() = _queueFlow.value.size
@@ -104,51 +109,57 @@ class CaptureQueueStore(
         val finalI420 = i420FileFor(committedMeta.id)
         val thumbFile = thumbFileFor(committedMeta.id)
         val metaFile = metaFileFor(committedMeta.id)
+        val maxStride = maxOf(yPlane.rowStride, uPlane.rowStride, vPlane.rowStride)
+        val strideBuf = if (yPlane.pixelStride > 1 || uPlane.pixelStride > 1 || vPlane.pixelStride > 1) {
+            ByteArray(maxStride)
+        } else {
+            null
+        }
 
-        try {
-            val rowBuf = ByteArray(committedMeta.width)
-            BufferedOutputStream(FileOutputStream(tmpFile), STREAM_BUFFER_BYTES).use { out ->
-                writePlane(out, yPlane, committedMeta.width, committedMeta.height, rowBuf)
-                val chromaW = committedMeta.width / 2
-                val chromaH = committedMeta.height / 2
-                writePlane(out, uPlane, chromaW, chromaH, rowBuf)
-                writePlane(out, vPlane, chromaW, chromaH, rowBuf)
-                out.flush()
+        return ioLock.withLock {
+            try {
+                val rowBuf = ByteArray(committedMeta.width)
+                BufferedOutputStream(FileOutputStream(tmpFile), STREAM_BUFFER_BYTES).use { out ->
+                    writePlane(out, yPlane, committedMeta.width, committedMeta.height, rowBuf, strideBuf)
+                    val chromaW = committedMeta.width / 2
+                    val chromaH = committedMeta.height / 2
+                    writePlane(out, uPlane, chromaW, chromaH, rowBuf, strideBuf)
+                    writePlane(out, vPlane, chromaW, chromaH, rowBuf, strideBuf)
+                    out.flush()
+                }
+                moveAtomically(tmpFile, finalI420)
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                runCatching { finalI420.delete() }
+                throw t
             }
-            moveAtomically(tmpFile, finalI420)
-        } catch (t: Throwable) {
-            runCatching { tmpFile.delete() }
-            runCatching { finalI420.delete() }
-            throw t
-        }
 
-        if (thumbPngBytes != null && thumbPngBytes.isNotEmpty()) {
-            runCatching {
-                SafeKey.writeBytesAtomically(thumbFile, thumbPngBytes, syncFd = false)
+            if (thumbPngBytes != null && thumbPngBytes.isNotEmpty()) {
+                runCatching {
+                    SafeKey.writeBytesAtomically(thumbFile, thumbPngBytes, syncFd = false)
+                }
             }
-        }
 
-        try {
-            SafeKey.writeTextAtomically(metaFile, json.encodeToString(committedMeta), syncFd = false)
-        } catch (t: Throwable) {
-            runCatching { metaFile.delete() }
-            runCatching { finalI420.delete() }
-            runCatching { thumbFile.delete() }
-            throw t
-        }
+            try {
+                SafeKey.writeTextAtomically(metaFile, json.encodeToString(committedMeta), syncFd = false)
+            } catch (t: Throwable) {
+                runCatching { metaFile.delete() }
+                runCatching { finalI420.delete() }
+                runCatching { thumbFile.delete() }
+                throw t
+            }
 
-        synchronized(lock) {
             val updated = (_queueFlow.value.filterNot { it.id == committedMeta.id } + committedMeta)
                 .sortedWith(NEWEST_FIRST)
             _queueFlow.value = updated
+            committedMeta
         }
-        return committedMeta
     }
 
     /**
      * Deletes a queued shot with `.json` removed **first**, followed by `.i420` and `.thumb.png`.
      */
-    fun deleteShot(id: String) {
+    fun deleteShot(id: String) = ioLock.withLock {
         val metaFile = runCatching { metaFileFor(id) }.getOrNull()
         val i420File = runCatching { i420FileFor(id) }.getOrNull()
         val thumbFile = runCatching { thumbFileFor(id) }.getOrNull()
@@ -156,33 +167,25 @@ class CaptureQueueStore(
         runCatching { metaFile?.delete() }
         runCatching { i420File?.delete() }
         runCatching { thumbFile?.delete() }
-        synchronized(lock) {
-            _queueFlow.value = _queueFlow.value.filterNot { it.id == id }
-        }
+        _queueFlow.value = _queueFlow.value.filterNot { it.id == id }
     }
 
     /**
      * Increments [QueuedShotMeta.retryCount] on transient failure. Deletes the shot if it hits
      * [MAX_RETRY_COUNT] (poison-pill guard) and returns `false`; returns `true` if kept for retry.
      */
-    fun recordTransientFailure(id: String): Boolean {
-        val current = synchronized(lock) {
-            _queueFlow.value.firstOrNull { it.id == id }
-        } ?: return false
+    fun recordTransientFailure(id: String): Boolean = ioLock.withLock {
+        val current = _queueFlow.value.firstOrNull { it.id == id } ?: return false
         val nextCount = current.retryCount + 1
         if (nextCount >= MAX_RETRY_COUNT) {
             deleteShot(id)
             return false
         }
         val updated = current.copy(retryCount = nextCount)
-        return try {
+        try {
             SafeKey.writeTextAtomically(metaFileFor(id), json.encodeToString(updated), syncFd = false)
-            synchronized(lock) {
-                if (_queueFlow.value.any { it.id == id }) {
-                    _queueFlow.value = (_queueFlow.value.filterNot { it.id == id } + updated)
-                        .sortedWith(NEWEST_FIRST)
-                }
-            }
+            _queueFlow.value = (_queueFlow.value.filterNot { it.id == id } + updated)
+                .sortedWith(NEWEST_FIRST)
             true
         } catch (_: Throwable) {
             deleteShot(id)
@@ -194,7 +197,7 @@ class CaptureQueueStore(
      * Scans [queueDir], prunes `*.tmp` files, orphans without `.json`, malformed `.json` files,
      * corrupt `.i420` payloads (missing or size mismatch), and shots exceeding [MAX_RETRY_COUNT].
      */
-    fun recoverAndRefresh(): List<QueuedShotMeta> {
+    fun recoverAndRefresh(): List<QueuedShotMeta> = ioLock.withLock {
         queueDir.mkdirs()
         val files = queueDir.listFiles().orEmpty()
 
@@ -236,9 +239,13 @@ class CaptureQueueStore(
                 i420.length() == parsed.i420Bytes
 
             if (!payloadValid) {
-                // Delete commit marker first, then siblings.
+                // Delete commit marker first, then siblings matching this file's own stem.
                 runCatching { file.delete() }
-                runCatching { i420?.delete() }
+                if (stem != expectedStem) {
+                    runCatching { File(queueDir, "$stem$I420_SUFFIX").delete() }
+                } else {
+                    runCatching { i420?.delete() }
+                }
                 runCatching { File(queueDir, "$stem$THUMB_SUFFIX").delete() }
                 continue
             }
@@ -261,10 +268,9 @@ class CaptureQueueStore(
         }
 
         val sorted = validMetas.sortedWith(NEWEST_FIRST)
-        synchronized(lock) {
-            _queueFlow.value = sorted
-        }
-        return sorted
+        _queueFlow.value = sorted
+        _hasLoadedFlow.value = true
+        sorted
     }
 
     private fun writePlane(
@@ -273,12 +279,14 @@ class CaptureQueueStore(
         width: Int,
         height: Int,
         rowBuf: ByteArray,
+        strideBuf: ByteArray?,
     ) {
         val dup = plane.buffer.duplicate()
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         require(pixelStride >= 1) { "pixelStride must be >= 1, got $pixelStride" }
-        require(rowStride >= (width - 1) * pixelStride + 1) {
+        val rowBytes = (width - 1) * pixelStride + 1
+        require(rowStride >= rowBytes) {
             "rowStride $rowStride too small for width=$width pixelStride=$pixelStride"
         }
         if (pixelStride == 1) {
@@ -288,11 +296,13 @@ class CaptureQueueStore(
                 out.write(rowBuf, 0, width)
             }
         } else {
+            val scratch = strideBuf ?: ByteArray(rowStride)
             for (row in 0 until height) {
-                val base = row * rowStride
-                var src = base
+                dup.position(row * rowStride)
+                dup.get(scratch, 0, rowBytes)
+                var src = 0
                 for (col in 0 until width) {
-                    rowBuf[col] = dup.get(src)
+                    rowBuf[col] = scratch[src]
                     src += pixelStride
                 }
                 out.write(rowBuf, 0, width)

@@ -4,14 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
-import android.graphics.Matrix
-import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
@@ -38,233 +35,28 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeout
 
-enum class CameraState {
-    CLOSED,
-    OPENING,
-    OPEN,
-    CAPTURING,
-    CLOSING,
-}
-
-data class CaptureParams(
-    val stock: FilmStock,
-    val grainLevel: GrainLevel,
-    val flashMode: FlashMode,
-    val evBias: EvBias,
-    val wbPreset: WbPreset,
-)
-
-data class CameraSize(val width: Int, val height: Int) {
-    val area: Long get() = width.toLong() * height.toLong()
-    val aspect: Float get() = if (height > 0) width.toFloat() / height.toFloat() else 0f
-}
-
-data class SelectedSizes(
-    val capture: CameraSize,
-    val preview: CameraSize,
-)
-
-/**
- * Pure-JVM configuration and capture-sequence helpers extracted from [KompaktCameraController]
- * so HAL fallback rules, fixed-focus guards, and timeout sequencing are unit-testable.
- */
-object CameraConfigResolver {
-    const val MAX_CAPTURE_WIDTH = 3264
-    const val MAX_CAPTURE_HEIGHT = 2448
-    const val TARGET_PREVIEW_WIDTH = 640
-    const val TARGET_PREVIEW_HEIGHT = 480
-    private const val TARGET_ASPECT_4_3 = 4f / 3f
-    private const val ASPECT_TOLERANCE = 0.08f
-
-    fun selectCaptureAndPreviewSizes(
-        yuvSizes: List<CameraSize>,
-        previewSizes: List<CameraSize>,
-    ): SelectedSizes {
-        val validYuv = yuvSizes.filter { it.width > 0 && it.height > 0 && it.width % 2 == 0 && it.height % 2 == 0 }
-        val boundedYuv = validYuv.filter { it.width <= MAX_CAPTURE_WIDTH && it.height <= MAX_CAPTURE_HEIGHT }
-        val fourThreeYuv = boundedYuv.filter { abs(it.aspect - TARGET_ASPECT_4_3) <= ASPECT_TOLERANCE }
-        val capture = fourThreeYuv.maxByOrNull { it.area }
-            ?: boundedYuv.maxByOrNull { it.area }
-            ?: validYuv.minByOrNull { it.area }
-            ?: CameraSize(640, 480)
-
-        val validPreview = previewSizes.filter { it.width > 0 && it.height > 0 }
-        val matchingAspectPreview = validPreview.filter { abs(it.aspect - capture.aspect) <= ASPECT_TOLERANCE }
-        val previewPool = matchingAspectPreview.ifEmpty { validPreview }
-        val preview = previewPool.minByOrNull { s ->
-            val dw = s.width - TARGET_PREVIEW_WIDTH
-            val dh = s.height - TARGET_PREVIEW_HEIGHT
-            dw * dw + dh * dh
-        } ?: CameraSize(TARGET_PREVIEW_WIDTH, TARGET_PREVIEW_HEIGHT)
-
-        return SelectedSizes(capture = capture, preview = preview)
-    }
-
-    fun shouldApplyLogTonemap(availableModes: IntArray?, maxCurvePoints: Int?): Boolean {
-        val modes = availableModes ?: return false
-        val maxPts = maxCurvePoints ?: 0
-        return modes.contains(CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE) && maxPts >= 2
-    }
-
-    fun isFixedFocus(minFocusDistance: Float?): Boolean =
-        minFocusDistance == null || minFocusDistance <= 0f
-
-    fun needsAePrecapture(flashMode: FlashMode, hasFlashUnit: Boolean): Boolean =
-        hasFlashUnit && (flashMode == FlashMode.AUTO || flashMode == FlashMode.ON)
-
-    fun computeAeCompensationIndex(
-        evStops: Int,
-        stepNumerator: Int,
-        stepDenominator: Int,
-        minIndex: Int,
-        maxIndex: Int,
-    ): Int {
-        if (stepNumerator <= 0 || stepDenominator <= 0) return 0
-        val step = stepNumerator.toFloat() / stepDenominator.toFloat()
-        val raw = kotlin.math.round(evStops / step).toInt()
-        return raw.coerceIn(minIndex, maxIndex)
-    }
-
-    fun wbPresetToAwbMode(preset: WbPreset): Int = when (preset) {
-        WbPreset.AUTO -> CaptureRequest.CONTROL_AWB_MODE_AUTO
-        WbPreset.DAYLIGHT -> CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
-        WbPreset.SHADE -> CaptureRequest.CONTROL_AWB_MODE_SHADE
-        WbPreset.TUNGSTEN -> CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT
-    }
-
-    fun computePreviewTransform(
-        viewWidth: Int,
-        viewHeight: Int,
-        bufferWidth: Int,
-        bufferHeight: Int,
-        displayRotation: Int,
-    ): Matrix {
-        val matrix = Matrix()
-        if (viewWidth <= 0 || viewHeight <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return matrix
-        val viewRect = RectF(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
-        val bufferRect = RectF(0f, 0f, bufferHeight.toFloat(), bufferWidth.toFloat())
-        val centerX = viewRect.centerX()
-        val centerY = viewRect.centerY()
-        if (displayRotation == Surface.ROTATION_90 || displayRotation == Surface.ROTATION_270) {
-            bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
-            matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
-            val scale = max(
-                viewHeight.toFloat() / bufferHeight.toFloat(),
-                viewWidth.toFloat() / bufferWidth.toFloat(),
-            )
-            matrix.postScale(scale, scale, centerX, centerY)
-            matrix.postRotate((90 * (displayRotation - 2)).toFloat(), centerX, centerY)
-        } else {
-            val scaleX = viewWidth.toFloat() / bufferHeight.toFloat()
-            val scaleY = viewHeight.toFloat() / bufferWidth.toFloat()
-            val scale = max(scaleX, scaleY)
-            matrix.setScale(
-                (bufferHeight * scale) / viewWidth,
-                (bufferWidth * scale) / viewHeight,
-                centerX,
-                centerY,
-            )
-            if (displayRotation == Surface.ROTATION_180) {
-                matrix.postRotate(180f, centerX, centerY)
-            }
-        }
-        return matrix
-    }
-}
-
-interface CaptureSequenceOps {
-    suspend fun awaitAfLock(): Boolean
-    suspend fun awaitAePrecapture(): Boolean
-    suspend fun cancelAfTrigger()
-}
-
-data class CaptureSequenceOutcome(
-    val afAttempted: Boolean,
-    val afLocked: Boolean,
-    val aePrecaptureAttempted: Boolean,
-    val aePrecaptureReady: Boolean,
-    val afCancelled: Boolean,
-)
-
-/**
- * Pure coroutine sequencer enforcing fixed-focus guard, AE precapture for flash AUTO/ON,
- * bounded timeouts (`1500 ms` AF + `1000 ms` precapture), and guaranteed `CONTROL_AF_TRIGGER_CANCEL`
- * in `finally`.
- */
-suspend fun runCaptureLockSequence(
-    isFixedFocus: Boolean,
-    needsAePrecapture: Boolean,
-    ops: CaptureSequenceOps,
-    afTimeoutMs: Long = KompaktCameraController.AF_LOCK_TIMEOUT_MS,
-    aeTimeoutMs: Long = KompaktCameraController.AE_PRECAPTURE_TIMEOUT_MS,
-): CaptureSequenceOutcome {
-    var afAttempted = false
-    var afLocked = false
-    var aeAttempted = false
-    var aeReady = false
-    var afCancelled = false
-    try {
-        if (!isFixedFocus) {
-            afAttempted = true
-            afLocked = try {
-                withTimeout(afTimeoutMs) { ops.awaitAfLock() }
-            } catch (_: TimeoutCancellationException) {
-                false
-            }
-        }
-        if (needsAePrecapture) {
-            aeAttempted = true
-            aeReady = try {
-                withTimeout(aeTimeoutMs) { ops.awaitAePrecapture() }
-            } catch (_: TimeoutCancellationException) {
-                false
-            }
-        }
-    } finally {
-        if (afAttempted) {
-            runCatching { ops.cancelAfTrigger() }
-            afCancelled = true
-        }
-    }
-    return CaptureSequenceOutcome(
-        afAttempted = afAttempted,
-        afLocked = afLocked,
-        aePrecaptureAttempted = aeAttempted,
-        aePrecaptureReady = aeReady,
-        afCancelled = afCancelled,
-    )
-}
-
-interface CameraCaptureGateway {
-    val stateFlow: StateFlow<CameraState>
-    val selectedPreviewSizeFlow: StateFlow<Size>
-    val lastErrorFlow: StateFlow<String?>
-    fun updatePreviewParams(params: CaptureParams)
-    suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta>
-}
-
 /**
  * Camera2 controller for Mudita Kompakt:
- * - State machine (`CLOSED`/`OPENING`/`OPEN`/`CAPTURING`/`CLOSING`) + generation token + `Semaphore(1)`.
- * - Dedicated `HandlerThread` (never `join()`ed on Main).
+ * - State machine (`CLOSED`/`OPENING`/`OPEN`/`CAPTURING`/`CLOSING`) serialized on a single
+ *   dedicated `HandlerThread` (never `join()`ed on Main) plus monotonic `generation` token.
  * - Bounded IO executor for `.i420` writes off `cameraHandler` (`ImageReader.maxImages = 3`).
  * - Single `PREVIEW + YUV_420_888` session queried from `StreamConfigurationMap`.
+ * - Shared repeating-request [CameraCaptureSession.CaptureCallback] observing `CONTROL_AF_STATE`
+ *   and `CONTROL_AE_STATE` across frames; `CONTROL_AF_TRIGGER_CANCEL` runs in `finally` after the
+ *   still capture completes or fails.
  * - Preview on `TONEMAP_MODE_FAST`; still capture uses `EDGE_MODE_OFF`, `NOISE_REDUCTION_MODE_MINIMAL`,
  *   and clamped `min(33, maxCurvePoints)` `TONEMAP_MODE_CONTRAST_CURVE` when supported, recording
  *   actual `tonemapLogApplied` from [CaptureResult].
@@ -274,11 +66,16 @@ class KompaktCameraController(
     private val queueStore: CaptureQueueStore,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : CameraCaptureGateway {
+    private class CaptureResultWaiter(
+        val deferred: CompletableDeferred<Boolean>,
+        val isReady: (CaptureResult) -> Boolean,
+    )
+
     private val appContext = context.applicationContext
     private val cameraManager: CameraManager? =
         appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
 
-    private val openCloseLock = Semaphore(1)
+    private val handlerLock = Any()
     private val generation = AtomicLong(0L)
     private val deviceOrientationDeg = AtomicInteger(0)
 
@@ -319,6 +116,25 @@ class KompaktCameraController(
     @Volatile private var captureSize: Size = Size(640, 480)
 
     private val pendingCaptureImage = AtomicReference<CompletableDeferred<Image>?>(null)
+    private val activeResultWaiter = AtomicReference<CaptureResultWaiter?>(null)
+
+    private val repeatingCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureProgressed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            partialResult: CaptureResult,
+        ) {
+            checkResultWaiter(partialResult)
+        }
+
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            checkResultWaiter(result)
+        }
+    }
 
     private val ioExecutor: ExecutorService = ThreadPoolExecutor(
         1,
@@ -336,14 +152,23 @@ class KompaktCameraController(
         }
     }
 
-    private fun ensureCameraHandler(): Handler {
+    private fun checkResultWaiter(result: CaptureResult) {
+        val waiter = activeResultWaiter.get() ?: return
+        if (waiter.isReady(result)) {
+            if (activeResultWaiter.compareAndSet(waiter, null)) {
+                waiter.deferred.complete(true)
+            }
+        }
+    }
+
+    private fun ensureCameraHandler(): Handler = synchronized(handlerLock) {
         val existing = cameraHandler
         if (existing != null) return existing
         val thread = HandlerThread("epod-camera2").apply { start() }
         val handler = Handler(thread.looper)
         cameraThread = thread
         cameraHandler = handler
-        return handler
+        handler
     }
 
     @SuppressLint("MissingPermission")
@@ -384,40 +209,38 @@ class KompaktCameraController(
     /** Stops the background camera thread safely (never calls `join()` on Main). */
     fun release() {
         close()
-        val thread = cameraThread
-        cameraThread = null
-        cameraHandler = null
+        val thread = synchronized(handlerLock) {
+            val t = cameraThread
+            cameraThread = null
+            cameraHandler = null
+            t
+        }
         thread?.quitSafely()
         ioExecutor.shutdown()
     }
 
     @SuppressLint("MissingPermission")
     private fun openInternal(surfaceTexture: SurfaceTexture, gen: Long) {
-        if (!openCloseLock.tryAcquire(OPEN_CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-            _lastErrorFlow.value = "Camera open timed out"
-            _stateFlow.value = CameraState.CLOSED
-            return
-        }
+        // Close any lingering session/device/surfaces before opening a fresh camera handle.
+        closeResourcesInternal()
         try {
-            if (generation.get() != gen) {
-                openCloseLock.release()
-                return
-            }
+            if (generation.get() != gen) return
             val manager = cameraManager ?: run {
                 _lastErrorFlow.value = "CameraManager unavailable"
                 _stateFlow.value = CameraState.CLOSED
-                openCloseLock.release()
                 return
             }
             val cameraId = selectRearCameraId(manager) ?: run {
                 _lastErrorFlow.value = "No rear camera found"
                 _stateFlow.value = CameraState.CLOSED
-                openCloseLock.release()
                 return
             }
             val chars = manager.getCameraCharacteristics(cameraId)
             cacheCharacteristics(chars)
-            surfaceTexture.setDefaultBufferSize(_selectedPreviewSizeFlow.value.width, _selectedPreviewSizeFlow.value.height)
+            surfaceTexture.setDefaultBufferSize(
+                _selectedPreviewSizeFlow.value.width,
+                _selectedPreviewSizeFlow.value.height,
+            )
 
             _stateFlow.value = CameraState.OPENING
             _lastErrorFlow.value = null
@@ -425,26 +248,32 @@ class KompaktCameraController(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
-                        openCloseLock.release()
                         if (generation.get() != gen) {
                             runCatching { device.close() }
                             return
                         }
+                        closeResourcesInternal()
                         cameraDevice = device
                         createCaptureSession(device, surfaceTexture, gen)
                     }
 
                     override fun onDisconnected(device: CameraDevice) {
-                        openCloseLock.release()
-                        runCatching { device.close() }
-                        if (cameraDevice === device) cameraDevice = null
-                        if (generation.get() == gen) _stateFlow.value = CameraState.CLOSED
+                        if (cameraDevice === device) {
+                            closeResourcesInternal()
+                        } else {
+                            runCatching { device.close() }
+                        }
+                        if (generation.get() == gen) {
+                            _stateFlow.value = CameraState.CLOSED
+                        }
                     }
 
                     override fun onError(device: CameraDevice, error: Int) {
-                        openCloseLock.release()
-                        runCatching { device.close() }
-                        if (cameraDevice === device) cameraDevice = null
+                        if (cameraDevice === device) {
+                            closeResourcesInternal()
+                        } else {
+                            runCatching { device.close() }
+                        }
                         if (generation.get() == gen) {
                             _lastErrorFlow.value = "Camera error ($error)"
                             _stateFlow.value = CameraState.CLOSED
@@ -454,39 +283,42 @@ class KompaktCameraController(
                 cameraHandler,
             )
         } catch (t: Throwable) {
-            openCloseLock.release()
+            closeResourcesInternal()
             _lastErrorFlow.value = t.message ?: "Failed to open camera"
             _stateFlow.value = CameraState.CLOSED
         }
     }
 
     private fun closeInternal(expectedGen: Long) {
-        val acquired = runCatching {
-            openCloseLock.tryAcquire(OPEN_CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        }.getOrDefault(false)
-        try {
-            pendingCaptureImage.getAndSet(null)?.cancel()
-            runCatching { captureSession?.close() }
-            captureSession = null
-            runCatching { cameraDevice?.close() }
-            cameraDevice = null
-            runCatching { imageReader?.close() }
-            imageReader = null
-            runCatching { previewSurface?.release() }
-            previewSurface = null
-            if (generation.get() == expectedGen) {
-                _stateFlow.value = CameraState.CLOSED
-            }
-        } finally {
-            if (acquired) openCloseLock.release()
+        closeResourcesInternal()
+        if (generation.get() == expectedGen) {
+            _stateFlow.value = CameraState.CLOSED
         }
+    }
+
+    private fun closeResourcesInternal() {
+        activeResultWaiter.getAndSet(null)?.deferred?.complete(false)
+        pendingCaptureImage.getAndSet(null)?.cancel()
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
     }
 
     @Suppress("DEPRECATION")
     private fun createCaptureSession(device: CameraDevice, surfaceTexture: SurfaceTexture, gen: Long) {
-        val handler = cameraHandler ?: return
+        val handler = cameraHandler ?: run {
+            closeResourcesInternal()
+            return
+        }
+        var reader: ImageReader? = null
+        var surface: Surface? = null
         try {
-            val reader = ImageReader.newInstance(
+            reader = ImageReader.newInstance(
                 captureSize.width,
                 captureSize.height,
                 ImageFormat.YUV_420_888,
@@ -503,7 +335,7 @@ class KompaktCameraController(
                 handler,
             )
             imageReader = reader
-            val surface = Surface(surfaceTexture)
+            surface = Surface(surfaceTexture)
             previewSurface = surface
 
             device.createCaptureSession(
@@ -520,17 +352,31 @@ class KompaktCameraController(
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        if (generation.get() == gen) {
-                            _lastErrorFlow.value = "Camera session configure failed"
-                            _stateFlow.value = CameraState.CLOSED
+                        runCatching { session.close() }
+                        if (cameraDevice === device || generation.get() == gen) {
+                            closeResourcesInternal()
+                            if (generation.get() == gen) {
+                                _lastErrorFlow.value = "Camera session configure failed"
+                                _stateFlow.value = CameraState.CLOSED
+                            }
+                        } else {
+                            runCatching { reader?.close() }
+                            runCatching { surface?.release() }
                         }
                     }
                 },
                 handler,
             )
         } catch (t: Throwable) {
-            _lastErrorFlow.value = t.message ?: "Failed to configure camera session"
-            _stateFlow.value = CameraState.CLOSED
+            if (imageReader !== reader) runCatching { reader?.close() }
+            if (previewSurface !== surface) runCatching { surface?.release() }
+            if (cameraDevice === device || generation.get() == gen) {
+                closeResourcesInternal()
+                if (generation.get() == gen) {
+                    _lastErrorFlow.value = t.message ?: "Failed to configure camera session"
+                    _stateFlow.value = CameraState.CLOSED
+                }
+            }
         }
     }
 
@@ -550,7 +396,7 @@ class KompaktCameraController(
             )
             builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
             applyCommonExposureAndWb(builder, params)
-            session.setRepeatingRequest(builder.build(), null, handler)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, handler)
         }
     }
 
@@ -577,9 +423,9 @@ class KompaktCameraController(
     }
 
     /**
-     * Runs a single still capture (AF/AE lock with timeouts, flat/log `YUV_420_888` still,
-     * `CONTROL_AF_TRIGGER_CANCEL` in `finally`), then offloads `.i420` streaming + best-effort
-     * thumbnail generation to [ioExecutor].
+     * Runs a single still capture (AF/AE lock with timeouts, flat/log `YUV_420_888` still while AF
+     * stays locked, `CONTROL_AF_TRIGGER_CANCEL` in `finally` after the still completes/fails), then
+     * offloads `.i420` streaming + best-effort thumbnail generation to [ioExecutor].
      */
     override suspend fun captureStill(params: CaptureParams): Result<QueuedShotMeta> {
         val gen = generation.get()
@@ -589,13 +435,15 @@ class KompaktCameraController(
         val surface = previewSurface ?: return Result.failure(IllegalStateException("Preview surface missing"))
         val handler = cameraHandler ?: return Result.failure(IllegalStateException("Camera handler missing"))
 
-        if (_stateFlow.value != CameraState.OPEN) {
+        if (!_stateFlow.compareAndSet(CameraState.OPEN, CameraState.CAPTURING)) {
             return Result.failure(IllegalStateException("Camera busy (${_stateFlow.value})"))
         }
-        _stateFlow.value = CameraState.CAPTURING
 
         try {
             val needsPrecapture = CameraConfigResolver.needsAePrecapture(params.flashMode, hasFlashUnit)
+            var capturedImage: Image? = null
+            var capturedResult: TotalCaptureResult? = null
+
             runCaptureLockSequence(
                 isFixedFocus = fixedFocus,
                 needsAePrecapture = needsPrecapture,
@@ -651,70 +499,73 @@ class KompaktCameraController(
                         session.capture(cancelBuilder.build(), null, handler)
                     }
                 },
-            )
-
-            if (generation.get() != gen) {
-                return Result.failure(IllegalStateException("Camera closed during capture"))
-            }
-
-            val imageDeferred = CompletableDeferred<Image>()
-            pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
-            val resultDeferred = CompletableDeferred<TotalCaptureResult>()
-
-            val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            stillBuilder.addTarget(reader.surface)
-            stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            stillBuilder.set(
-                CaptureRequest.CONTROL_AF_MODE,
-                if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
-            )
-            stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
-            stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
-            val curve = logTonemapCurve
-            if (supportsLogTonemap && curve != null) {
-                stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
-                stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
-            } else {
-                stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
-            }
-            applyCommonExposureAndWb(stillBuilder, params)
-
-            session.capture(
-                stillBuilder.build(),
-                object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureCompleted(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        result: TotalCaptureResult,
-                    ) {
-                        resultDeferred.complete(result)
+                onLocked = {
+                    if (generation.get() != gen) {
+                        throw IllegalStateException("Camera closed during capture")
                     }
+                    val imageDeferred = CompletableDeferred<Image>()
+                    pendingCaptureImage.getAndSet(imageDeferred)?.cancel()
+                    val resultDeferred = CompletableDeferred<TotalCaptureResult>()
 
-                    override fun onCaptureFailed(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        failure: CaptureFailure,
-                    ) {
-                        resultDeferred.completeExceptionally(
-                            IllegalStateException("Still capture failed (${failure.reason})"),
-                        )
+                    val stillBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                    stillBuilder.addTarget(reader.surface)
+                    stillBuilder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    stillBuilder.set(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        if (fixedFocus) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                    )
+                    stillBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                    stillBuilder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+                    val curve = logTonemapCurve
+                    if (supportsLogTonemap && curve != null) {
+                        stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                        stillBuilder.set(CaptureRequest.TONEMAP_CURVE, curve)
+                    } else {
+                        stillBuilder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
                     }
+                    applyCommonExposureAndWb(stillBuilder, params)
+
+                    session.capture(
+                        stillBuilder.build(),
+                        object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                result: TotalCaptureResult,
+                            ) {
+                                resultDeferred.complete(result)
+                            }
+
+                            override fun onCaptureFailed(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                failure: CaptureFailure,
+                            ) {
+                                resultDeferred.completeExceptionally(
+                                    IllegalStateException("Still capture failed (${failure.reason})"),
+                                )
+                            }
+                        },
+                        handler,
+                    )
+
+                    capturedImage = try {
+                        withTimeout(STILL_IMAGE_TIMEOUT_MS) { imageDeferred.await() }
+                    } catch (t: Throwable) {
+                        pendingCaptureImage.compareAndSet(imageDeferred, null)
+                        if (imageDeferred.isCompleted && !imageDeferred.isCancelled) {
+                            runCatching { imageDeferred.getCompleted().close() }
+                        }
+                        throw t
+                    }
+                    capturedResult = runCatching {
+                        withTimeout(STILL_IMAGE_TIMEOUT_MS) { resultDeferred.await() }
+                    }.getOrNull()
                 },
-                handler,
             )
 
-            val image = try {
-                withTimeout(STILL_IMAGE_TIMEOUT_MS) { imageDeferred.await() }
-            } catch (t: Throwable) {
-                pendingCaptureImage.compareAndSet(imageDeferred, null)
-                if (imageDeferred.isCompleted && !imageDeferred.isCancelled) {
-                    runCatching { imageDeferred.getCompleted().close() }
-                }
-                throw t
-            }
-            val totalResult = runCatching {
-                withTimeout(STILL_IMAGE_TIMEOUT_MS) { resultDeferred.await() }
-            }.getOrNull()
+            val image = capturedImage ?: return Result.failure(IllegalStateException("No image captured"))
+            val totalResult = capturedResult
 
             val tonemapApplied = totalResult?.get(CaptureResult.TONEMAP_MODE) ==
                 CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
@@ -738,22 +589,27 @@ class KompaktCameraController(
             )
 
             val writeDeferred = CompletableDeferred<Result<QueuedShotMeta>>()
-            ioExecutor.execute {
-                try {
-                    val planes = image.planes
-                    val yIn = YuvPlaneInput(planes[0].buffer, planes[0].rowStride, planes[0].pixelStride)
-                    val uIn = YuvPlaneInput(planes[1].buffer, planes[1].rowStride, planes[1].pixelStride)
-                    val vIn = YuvPlaneInput(planes[2].buffer, planes[2].rowStride, planes[2].pixelStride)
-                    val thumbBytes = runCatching {
-                        buildLumaThumbnailPng(yIn, image.width, image.height)
-                    }.getOrNull()
-                    val committed = queueStore.enqueueYuv(meta, yIn, uIn, vIn, thumbBytes)
-                    writeDeferred.complete(Result.success(committed))
-                } catch (t: Throwable) {
-                    writeDeferred.complete(Result.failure(t))
-                } finally {
-                    runCatching { image.close() }
+            try {
+                ioExecutor.execute {
+                    try {
+                        val planes = image.planes
+                        val yIn = YuvPlaneInput(planes[0].buffer, planes[0].rowStride, planes[0].pixelStride)
+                        val uIn = YuvPlaneInput(planes[1].buffer, planes[1].rowStride, planes[1].pixelStride)
+                        val vIn = YuvPlaneInput(planes[2].buffer, planes[2].rowStride, planes[2].pixelStride)
+                        val thumbBytes = runCatching {
+                            buildLumaThumbnailPng(yIn, image.width, image.height)
+                        }.getOrNull()
+                        val committed = queueStore.enqueueYuv(meta, yIn, uIn, vIn, thumbBytes)
+                        writeDeferred.complete(Result.success(committed))
+                    } catch (t: Throwable) {
+                        writeDeferred.complete(Result.failure(t))
+                    } finally {
+                        runCatching { image.close() }
+                    }
                 }
+            } catch (t: Throwable) {
+                runCatching { image.close() }
+                return Result.failure(t)
             }
             return writeDeferred.await()
         } catch (t: Throwable) {
@@ -761,7 +617,7 @@ class KompaktCameraController(
             return Result.failure(t)
         } finally {
             if (generation.get() == gen && cameraDevice != null) {
-                _stateFlow.value = CameraState.OPEN
+                _stateFlow.compareAndSet(CameraState.CAPTURING, CameraState.OPEN)
                 handler.post { applyRepeatingPreview() }
             }
         }
@@ -777,33 +633,49 @@ class KompaktCameraController(
         isReady: (CaptureResult) -> Boolean,
     ): Boolean {
         val deferred = CompletableDeferred<Boolean>()
-        val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-        builder.addTarget(surface)
-        builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
-        applyCommonExposureAndWb(builder, params)
-        configure(builder)
-        session.capture(
-            builder.build(),
-            object : CameraCaptureSession.CaptureCallback() {
-                override fun onCaptureProgressed(
-                    session: CameraCaptureSession,
-                    request: CaptureRequest,
-                    partialResult: CaptureResult,
-                ) {
-                    if (isReady(partialResult)) deferred.complete(true)
-                }
+        val waiter = CaptureResultWaiter(deferred, isReady)
+        activeResultWaiter.getAndSet(waiter)?.deferred?.complete(false)
+        try {
+            val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            builder.addTarget(surface)
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
+            applyCommonExposureAndWb(builder, params)
+            configure(builder)
+            session.capture(
+                builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureProgressed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        partialResult: CaptureResult,
+                    ) {
+                        checkResultWaiter(partialResult)
+                    }
 
-                override fun onCaptureCompleted(
-                    session: CameraCaptureSession,
-                    request: CaptureRequest,
-                    result: TotalCaptureResult,
-                ) {
-                    if (isReady(result)) deferred.complete(true) else deferred.complete(false)
-                }
-            },
-            handler,
-        )
-        return deferred.await()
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult,
+                    ) {
+                        checkResultWaiter(result)
+                    }
+
+                    override fun onCaptureFailed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure,
+                    ) {
+                        if (activeResultWaiter.compareAndSet(waiter, null)) {
+                            deferred.complete(false)
+                        }
+                    }
+                },
+                handler,
+            )
+            return deferred.await()
+        } finally {
+            activeResultWaiter.compareAndSet(waiter, null)
+        }
     }
 
     private fun selectRearCameraId(manager: CameraManager): String? {
@@ -878,7 +750,6 @@ class KompaktCameraController(
     companion object {
         private const val TAG = "KompaktCameraController"
         const val IMAGE_READER_MAX_IMAGES = 3
-        const val OPEN_CLOSE_TIMEOUT_MS = 2500L
         const val AF_LOCK_TIMEOUT_MS = 1500L
         const val AE_PRECAPTURE_TIMEOUT_MS = 1000L
         private const val STILL_IMAGE_TIMEOUT_MS = 3000L

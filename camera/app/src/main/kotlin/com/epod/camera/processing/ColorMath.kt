@@ -8,7 +8,6 @@ import java.nio.charset.StandardCharsets
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
-import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -258,6 +257,37 @@ object ColorMath {
     fun floatToU8(v: Float): Int =
         (v.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
 
+    private const val TRANSFER_LUT_SIZE = 4096
+    private const val TRANSFER_LUT_MAX = TRANSFER_LUT_SIZE - 1
+
+    private val srgbToLinearLut: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(TRANSFER_LUT_SIZE) { i -> srgbToLinear(i.toFloat() / TRANSFER_LUT_MAX) }
+    }
+
+    private val linearToSrgbLut: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(TRANSFER_LUT_SIZE) { i -> linearToSrgb(i.toFloat() / TRANSFER_LUT_MAX) }
+    }
+
+    private val inverseLogLut: FloatArray by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FloatArray(TRANSFER_LUT_SIZE) { i -> inverseLog(i.toFloat() / TRANSFER_LUT_MAX) }
+    }
+
+    private fun sampleLut1d(lut: FloatArray, x: Float): Float {
+        val clamped = x.coerceIn(0f, 1f)
+        val pos = clamped * TRANSFER_LUT_MAX
+        val i0 = pos.toInt()
+        if (i0 >= TRANSFER_LUT_MAX) return lut[TRANSFER_LUT_MAX]
+        val frac = pos - i0
+        val v0 = lut[i0]
+        return v0 + (lut[i0 + 1] - v0) * frac
+    }
+
+    fun srgbToLinearFast(c: Float): Float = sampleLut1d(srgbToLinearLut, c)
+
+    fun linearToSrgbFast(c: Float): Float = sampleLut1d(linearToSrgbLut, c)
+
+    fun inverseLogFast(encoded: Float): Float = sampleLut1d(inverseLogLut, encoded)
+
     fun srgbToLinear(c: Float): Float {
         val x = c.coerceIn(0f, 1f)
         return if (x <= 0.04045f) x / 12.92f else ((x + 0.055f) / 1.055f).pow(2.4f)
@@ -350,7 +380,7 @@ object ColorMath {
     /** Radial optical vignette matching `cos^4(r * angleRad)` where `nx, ny` are in `[-1, 1]`. */
     fun vignetteFactor(nx: Float, ny: Float, angleRad: Float): Float {
         if (angleRad <= 0f) return 1f
-        val r = (hypot(nx.toDouble(), ny.toDouble()).toFloat() / SQRT_2).coerceIn(0f, 1f)
+        val r = (sqrt(nx * nx + ny * ny) / SQRT_2).coerceIn(0f, 1f)
         val c = cos((r * angleRad).toDouble()).toFloat()
         val c2 = c * c
         return c2 * c2

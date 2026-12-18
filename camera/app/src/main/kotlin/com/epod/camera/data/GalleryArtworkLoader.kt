@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import androidx.exifinterface.media.ExifInterface
 import com.epod.camera.model.GalleryItem
 import com.epod.camera.processing.ColorMath
@@ -33,6 +35,11 @@ class GalleryArtworkLoader(
     private val context: Context,
     private val cache: MonochromeArtworkCache,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+    @Suppress("DEPRECATION")
+    private val legacyDcimFilmDir: () -> File = {
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "Film")
+    },
 ) {
     private val appContext = context.applicationContext
     private val thumbSemaphore = Semaphore(MAX_CONCURRENT_THUMB_LOADS)
@@ -86,7 +93,7 @@ class GalleryArtworkLoader(
 
     fun totalDiskBytes(): Long = cache.totalDiskBytes()
 
-    suspend fun pruneOrphanedFiles(activeItems: List<GalleryItem>) {
+    suspend fun pruneOrphanedFiles(activeItems: List<GalleryItem>) = withContext(ioDispatcher) {
         val activeKeys = activeItems.mapTo(HashSet(activeItems.size)) { cacheKeyFor(it) }
         val activeStems = activeKeys.mapTo(HashSet(activeKeys.size)) { SafeKey.toSafeFileStem(it) }
         val retainKeyPredicate: (String) -> Boolean = { key ->
@@ -100,6 +107,18 @@ class GalleryArtworkLoader(
             retainMemoryKeyPredicate = retainKeyPredicate,
             retainStemPredicate = { stem -> stem in activeStems },
         )
+    }
+
+    /** Lazily reads the developed photo's film stock label from EXIF `TAG_IMAGE_DESCRIPTION`. */
+    suspend fun readStockLabel(item: GalleryItem.Developed): String? = withContext(ioDispatcher) {
+        runCatching {
+            openDevelopedStream(item.contentUri)?.use { stream ->
+                ExifInterface(stream)
+                    .getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)
+                    ?.trim()
+                    ?.takeIf(String::isNotEmpty)
+            }
+        }.getOrNull()
     }
 
     private fun transcodeItem(
@@ -187,8 +206,9 @@ class GalleryArtworkLoader(
     private fun openDevelopedStream(uriString: String): InputStream? = runCatching {
         val uri = Uri.parse(uriString)
         if (uri.scheme == "file") {
+            if (sdkInt >= Build.VERSION_CODES.Q) return@runCatching null
             val path = uri.path ?: URI(uriString).path
-            path?.let(::FileInputStream)
+            resolveContainedLegacyFile(path, legacyDcimFilmDir())?.let(::FileInputStream)
         } else {
             appContext.contentResolver.openInputStream(uri)
         }

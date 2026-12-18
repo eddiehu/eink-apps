@@ -16,7 +16,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import com.epod.camera.model.FilmStock
 import com.epod.camera.model.GalleryItem
 import com.epod.camera.model.QueuedShotMeta
 import com.epod.eink.storage.SafeKey
@@ -29,10 +28,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -129,7 +133,7 @@ class AndroidMediaStoreGateway(
                             timestampMs = timestampMs,
                             width = cursor.getInt(wCol),
                             height = cursor.getInt(hCol),
-                            stockLabel = MediaStoreGalleryRepository.parseStockLabelFromDisplayName(displayName),
+                            stockLabel = null,
                         ),
                     )
                 }
@@ -214,8 +218,21 @@ class AndroidMediaStoreGateway(
     override fun deleteByUri(uri: String): DeleteMediaResult {
         val parsed = Uri.parse(uri)
         if (parsed.scheme == "file") {
-            val file = parsed.path?.let(::File) ?: return DeleteMediaResult.Failed("Invalid file URI")
-            return if (!file.exists() || file.delete()) {
+            if (sdkInt >= Build.VERSION_CODES.Q) {
+                return DeleteMediaResult.PermissionDenied
+            }
+            val file = resolveContainedLegacyFile(parsed.path, legacyDcimFilmDir())
+                ?: return DeleteMediaResult.PermissionDenied
+            val deleted = !file.exists() || file.delete()
+            @Suppress("DEPRECATION")
+            runCatching {
+                resolver.delete(
+                    collectionUri,
+                    "${MediaStore.Images.Media.DATA} = ?",
+                    arrayOf(file.absolutePath),
+                )
+            }
+            return if (deleted) {
                 DeleteMediaResult.Deleted
             } else {
                 DeleteMediaResult.Failed("Could not delete ${file.name}")
@@ -241,12 +258,13 @@ class AndroidMediaStoreGateway(
 
     override fun scanLegacyFile(file: File) {
         runCatching {
+            val latch = CountDownLatch(1)
             MediaScannerConnection.scanFile(
                 context.applicationContext,
                 arrayOf(file.absolutePath),
                 arrayOf("image/jpeg"),
-                null,
-            )
+            ) { _, _ -> latch.countDown() }
+            latch.await(LEGACY_SCAN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -268,7 +286,17 @@ class AndroidMediaStoreGateway(
     companion object {
         const val RELATIVE_PATH_NO_SLASH = "DCIM/Film"
         const val RELATIVE_PATH_WITH_SLASH = "DCIM/Film/"
+        private const val LEGACY_SCAN_TIMEOUT_MS = 3_000L
     }
+}
+
+internal fun resolveContainedLegacyFile(path: String?, legacyDir: File): File? {
+    if (path.isNullOrBlank()) return null
+    return runCatching {
+        val dirCanon = legacyDir.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+        val file = File(path).canonicalFile
+        if (file.path.startsWith(dirCanon)) file else null
+    }.getOrNull()
 }
 
 class MediaStoreGalleryRepository(
@@ -279,6 +307,9 @@ class MediaStoreGalleryRepository(
 ) {
     private val _developedFlow = MutableStateFlow<List<GalleryItem.Developed>>(emptyList())
     val developedFlow: StateFlow<List<GalleryItem.Developed>> = _developedFlow.asStateFlow()
+
+    private val _hasLoadedDevelopedFlow = MutableStateFlow(false)
+    val hasLoadedDevelopedFlow: StateFlow<Boolean> = _hasLoadedDevelopedFlow.asStateFlow()
 
     val itemsFlow: StateFlow<List<GalleryItem>> = combine(
         _developedFlow,
@@ -292,6 +323,7 @@ class MediaStoreGalleryRepository(
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val observing = AtomicBoolean(false)
+    private val refreshJob = AtomicReference<Job?>(null)
     @Volatile
     private var unregisterObserver: (() -> Unit)? = null
 
@@ -302,20 +334,31 @@ class MediaStoreGalleryRepository(
     fun startObserving() {
         if (!observing.compareAndSet(false, true)) return
         unregisterObserver = gateway.registerObserver {
-            scope.launch(ioDispatcher) { refreshDeveloped() }
+            scheduleDebouncedRefresh()
         }
         scope.launch(ioDispatcher) { refreshDeveloped() }
     }
 
     fun stopObserving() {
         if (!observing.compareAndSet(true, false)) return
+        refreshJob.getAndSet(null)?.cancel()
         unregisterObserver?.invoke()
         unregisterObserver = null
     }
 
+    private fun scheduleDebouncedRefresh() {
+        val next = scope.launch(ioDispatcher) {
+            delay(OBSERVER_DEBOUNCE_MS)
+            refreshDeveloped()
+        }
+        refreshJob.getAndSet(next)?.cancel()
+    }
+
     suspend fun refreshDeveloped(): List<GalleryItem.Developed> = withContext(ioDispatcher) {
-        val loaded = runCatching { gateway.queryDeveloped() }.getOrDefault(emptyList())
+        val result = runCatching { gateway.queryDeveloped() }
+        val loaded = result.getOrElse { return@withContext _developedFlow.value }
         _developedFlow.value = loaded
+        _hasLoadedDevelopedFlow.value = true
         loaded
     }
 
@@ -337,7 +380,9 @@ class MediaStoreGalleryRepository(
         } else {
             commitApi28Legacy(displayName, tempJpegFile)
         }
-        refreshDeveloped()
+        if (!observing.get()) {
+            refreshDeveloped()
+        }
         uri
     }
 
@@ -418,6 +463,7 @@ class MediaStoreGalleryRepository(
 
     companion object {
         private const val COPY_BUFFER_BYTES = 64 * 1024
+        const val OBSERVER_DEBOUNCE_MS = 150L
 
         fun buildDisplayName(timestampMs: Long, shotId: String): String {
             val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
@@ -441,11 +487,6 @@ class MediaStoreGalleryRepository(
                 compareByDescending<GalleryItem> { it.timestampMs }
                     .thenByDescending { it.id },
             )
-        }
-
-        internal fun parseStockLabelFromDisplayName(displayName: String): String? {
-            val lower = displayName.lowercase(Locale.US)
-            return FilmStock.entries.firstOrNull { lower.contains("_${it.id}_") }?.displayName
         }
     }
 }
