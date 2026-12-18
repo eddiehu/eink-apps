@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import com.epod.camera.data.CaptureQueueStore
 import com.epod.camera.data.MediaStoreGalleryRepository
+import com.epod.camera.model.QueuedShotMeta
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -95,6 +96,8 @@ class DevelopCoordinator(
     private val jobScheduler: DevelopJobScheduler,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val shouldArchiveRaw: () -> Boolean = { false },
+    private val onArchiveRaw: (QueuedShotMeta, File) -> Unit = { _, _ -> },
 ) {
     private val developMutex = Mutex()
     private val tombstoneLock = Any()
@@ -202,6 +205,10 @@ class DevelopCoordinator(
                         queueStore.deleteShot(shotId)
                         dropped++
                         continue
+                    }
+
+                    if (shouldArchiveRaw()) {
+                        runCatching { onArchiveRaw(meta, i420File) }
                     }
 
                     queueStore.deleteShot(shotId)

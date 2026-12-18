@@ -16,12 +16,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import com.epod.camera.model.EvBias
@@ -30,9 +32,11 @@ import com.epod.camera.model.FlashMode
 import com.epod.camera.model.GalleryItem
 import com.epod.camera.model.GrainLevel
 import com.epod.camera.model.WbPreset
+import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
@@ -552,5 +556,54 @@ class CameraUiTest {
         composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("capture_flash_overlay", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `dev settings raw capture section toggles switch and gates Clear Raw Captures`() {
+        var keepRaw by mutableStateOf(false)
+        var rawCount by mutableIntStateOf(0)
+        var clearCalls = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkDevSettingsScreen(
+                    kompaktPreviewMode = KompaktPreviewMode.OFF,
+                    storageSummary = "0 queued · 0.0 MB",
+                    coldStartMs = 120L,
+                    onBack = {},
+                    onSetKompaktPreviewMode = {},
+                    onRefreshStorageStats = {},
+                    extraSections = {
+                        CameraRawCaptureDevSection(
+                            keepRawCaptures = keepRaw,
+                            rawCaptureSummary = "$rawCount saved · ${if (rawCount == 0) "0.0" else "12.0"} MB",
+                            rawCaptureCount = rawCount,
+                            onSetKeepRawCaptures = { keepRaw = it },
+                            onClearRawCaptures = {
+                                clearCalls++
+                                rawCount = 0
+                            },
+                        )
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("RAW CAPTURES (.I420)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("0 saved · 0.0 MB").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsNotEnabled()
+
+        composeRule.onNodeWithContentDescription("KEEP RAW CAPTURES").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, keepRaw)
+
+        rawCount = 1
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1 saved · 12.0 MB").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, clearCalls)
+        assertEquals(0, rawCount)
+        composeRule.onNodeWithText("Clear Raw Captures").performScrollTo().assertIsNotEnabled()
     }
 }

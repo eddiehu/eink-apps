@@ -3,8 +3,10 @@ package com.epod.camera.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,6 +21,7 @@ import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDropdownSettingRow
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
+import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -151,4 +154,48 @@ fun CameraSettingsScreen(
             )
         },
     )
+}
+
+@Composable
+fun CameraRawCaptureDevSection(
+    keepRawCaptures: Boolean,
+    rawCaptureSummary: String,
+    rawCaptureCount: Int,
+    onSetKeepRawCaptures: (Boolean) -> Unit,
+    onClearRawCaptures: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    EInkSettingSection(
+        title = "RAW CAPTURES (.I420)",
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        EInkSwitchSettingRow(
+            title = "KEEP RAW CAPTURES",
+            checked = keepRawCaptures,
+            onCheckedChange = onSetKeepRawCaptures,
+            minHeight = 36.dp,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        BasicText(
+            text = "Saves raw .i420 + .json in Android/data/com.epod.camera/files/raw_captures (~12 MB/shot).",
+            style = EInkTypography.caption.copy(color = colors.inkSecondary),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        BasicText(
+            text = rawCaptureSummary,
+            style = EInkTypography.body.copy(
+                color = colors.ink,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        EInkButton(
+            text = "Clear Raw Captures",
+            onClick = onClearRawCaptures,
+            enabled = rawCaptureCount > 0,
+            minHeight = 40.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }

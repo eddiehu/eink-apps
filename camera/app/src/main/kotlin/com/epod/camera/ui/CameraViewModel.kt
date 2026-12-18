@@ -15,6 +15,7 @@ import com.epod.camera.data.CaptureQueueStore
 import com.epod.camera.data.DeleteMediaResult
 import com.epod.camera.data.GalleryArtworkLoader
 import com.epod.camera.data.MediaStoreGalleryRepository
+import com.epod.camera.data.RawCaptureArchiveStore
 import com.epod.camera.model.EvBias
 import com.epod.camera.model.FilmStock
 import com.epod.camera.model.FlashMode
@@ -92,6 +93,9 @@ data class CameraUiState(
     val isDeveloping: Boolean = false,
     val galleryItems: List<GalleryItem> = emptyList(),
     val storageSummary: String = "0 queued · 0.0 MB",
+    val keepRawCaptures: Boolean = false,
+    val rawCaptureCount: Int = 0,
+    val rawCaptureSummary: String = "0 saved · 0.0 MB",
     val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
     val nonEInkMode: Boolean = false,
     val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
@@ -126,6 +130,8 @@ internal data class CameraLocalState(
     val captureFlashCounter: Int = 0,
     val statusMessage: String? = null,
     val storageSummary: String = "0 queued · 0.0 MB",
+    val rawCaptureCount: Int = 0,
+    val rawCaptureSummary: String = "0 saved · 0.0 MB",
 )
 
 private data class AppearancePartA(
@@ -165,6 +171,7 @@ private data class CameraPrefsSnapshot(
     val evBias: EvBias,
     val grainLevel: GrainLevel,
     val wbPreset: WbPreset,
+    val keepRawCaptures: Boolean,
 )
 
 class CameraViewModel(
@@ -176,6 +183,7 @@ class CameraViewModel(
     private val artworkLoader: GalleryArtworkLoader? = null,
     private val customFontStore: CustomFontStore? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val rawCaptureArchiveStore: RawCaptureArchiveStore? = null,
 ) : ViewModel() {
 
     private val localState = MutableStateFlow(CameraLocalState())
@@ -239,7 +247,8 @@ class CameraViewModel(
         combine(
             settings.grainLevelFlow,
             settings.wbPresetFlow,
-        ) { grain, wb -> Pair(grain, wb) },
+            settings.keepRawCapturesFlow,
+        ) { grain, wb, keepRaw -> Triple(grain, wb, keepRaw) },
     ) { left, right ->
         CameraPrefsSnapshot(
             stock = left.first,
@@ -247,6 +256,7 @@ class CameraViewModel(
             evBias = left.third,
             grainLevel = right.first,
             wbPreset = right.second,
+            keepRawCaptures = right.third,
         )
     }
 
@@ -291,6 +301,9 @@ class CameraViewModel(
             isDeveloping = isDev,
             galleryItems = items,
             storageSummary = local.storageSummary,
+            keepRawCaptures = cam.keepRawCaptures,
+            rawCaptureCount = local.rawCaptureCount,
+            rawCaptureSummary = local.rawCaptureSummary,
             nightModeSetting = app.nightModeSetting,
             nonEInkMode = app.nonEInkMode,
             lightColorTheme = app.lightColorTheme,
@@ -591,6 +604,17 @@ class CameraViewModel(
     fun setUiFontScalePercent(percent: Int) = settings.setUiFontScalePercent(percent)
     fun setKompaktPreviewMode(mode: KompaktPreviewMode) = settings.setKompaktPreviewMode(mode)
     fun setMuditaKompaktMode(enabled: Boolean) = settings.setMuditaKompaktMode(enabled)
+    fun setKeepRawCaptures(enabled: Boolean) = settings.setKeepRawCaptures(enabled)
+
+    fun clearRawCaptures() {
+        val store = rawCaptureArchiveStore ?: return
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                store.clearAll()
+            }
+            refreshStorageStats()
+        }
+    }
 
     fun selectCustomFontFolder(treeUri: Uri) {
         val store = customFontStore ?: return
@@ -609,14 +633,28 @@ class CameraViewModel(
 
     fun refreshStorageStats() {
         viewModelScope.launch {
-            val summary = withContext(ioDispatcher) {
+            val stats = withContext(ioDispatcher) {
                 val pending = queueStore.pendingCount
                 val queueBytes = directorySizeBytes(queueStore.queueDir)
                 val cacheBytes = artworkLoader?.totalDiskBytes() ?: 0L
                 val totalMb = (queueBytes + cacheBytes).toDouble() / (1024.0 * 1024.0)
-                String.format(Locale.US, "%d queued · %.1f MB", pending, totalMb)
+                val storageSummary = String.format(Locale.US, "%d queued · %.1f MB", pending, totalMb)
+                val rawStats = rawCaptureArchiveStore?.stats()
+                val rawCount = rawStats?.count ?: 0
+                val rawSummary = if (rawCaptureArchiveStore != null && rawStats != null) {
+                    rawCaptureArchiveStore.formatSummary(rawStats)
+                } else {
+                    "0 saved · 0.0 MB"
+                }
+                Triple(storageSummary, rawCount, rawSummary)
             }
-            localState.update { it.copy(storageSummary = summary) }
+            localState.update {
+                it.copy(
+                    storageSummary = stats.first,
+                    rawCaptureCount = stats.second,
+                    rawCaptureSummary = stats.third,
+                )
+            }
         }
     }
 
@@ -662,6 +700,7 @@ class CameraViewModel(
                 cameraGateway = container.cameraController,
                 artworkLoader = container.artworkLoader,
                 customFontStore = container.customFontStore,
+                rawCaptureArchiveStore = container.rawCaptureArchiveStore,
             ) as T
         }
     }

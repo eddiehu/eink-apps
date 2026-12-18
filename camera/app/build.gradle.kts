@@ -202,3 +202,39 @@ dependencies {
 tasks.withType<Test>().configureEach {
     timeout.set(Duration.ofMinutes(if (isRoborazziRun) 5 else 2))
 }
+
+tasks.register<JavaExec>("redevelopRaw") {
+    group = "verification"
+    description = "Develops archived .i420 + .json captures using the pure-JVM CPU film engine."
+    dependsOn("compileDebugUnitTestKotlin")
+    mainClass.set("com.epod.camera.tools.RawDevelopCliKt")
+    systemProperty("java.awt.headless", "true")
+    doFirst {
+        classpath = tasks.named<Test>("testDebugUnitTest").get().classpath
+        val rawArgsProp = (project.findProperty("rawArgs") as? String)?.trim()
+        if (!rawArgsProp.isNullOrEmpty()) {
+            args(rawArgsProp.split(Regex("\\s+")))
+        } else {
+            val builtArgs = mutableListOf<String>()
+            (project.findProperty("rawInput") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--input", it)
+            }
+            (project.findProperty("rawOutput") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--output", it)
+            }
+            (project.findProperty("rawLutsDir") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--luts-dir", it)
+            }
+            (project.findProperty("rawStocks") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--stocks", it)
+            }
+            (project.findProperty("rawGrain") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--grain", it)
+            }
+            (project.findProperty("rawTonemapLog") as? String)?.takeIf { it.isNotBlank() }?.let {
+                builtArgs += listOf("--tonemap-log", it)
+            }
+            args(builtArgs)
+        }
+    }
+}

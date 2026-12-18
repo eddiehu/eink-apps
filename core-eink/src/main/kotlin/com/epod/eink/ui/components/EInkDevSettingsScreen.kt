@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,6 +73,7 @@ fun EInkDevSettingsScreen(
     muditaKompaktMode: Boolean? = null,
     onSetMuditaKompaktMode: ((Boolean) -> Unit)? = null,
     eInkDisplayDiagnosticsSummary: String? = null,
+    extraSections: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val context = LocalContext.current
@@ -218,6 +220,8 @@ fun EInkDevSettingsScreen(
                             )
                         }
                     }
+
+                    extraSections?.invoke(this)
 
                     EInkSettingSection(title = "STORAGE") {
                         BasicText(

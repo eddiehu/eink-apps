@@ -565,8 +565,8 @@ class KompaktCameraController(
             val image = capturedImage ?: return Result.failure(IllegalStateException("No image captured"))
             val totalResult = capturedResult
 
-            val tonemapApplied = totalResult?.get(CaptureResult.TONEMAP_MODE) ==
-                CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
+            val tonemapModeResult = totalResult?.get(CaptureResult.TONEMAP_MODE) ?: -1
+            val tonemapApplied = tonemapModeResult == CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE
             val iso = totalResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100
             val exposureNs = totalResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
             val rotationDeg = ColorMath.computeJpegOrientation(sensorOrientationDeg, deviceOrientationDeg.get())
@@ -584,6 +584,9 @@ class KompaktCameraController(
                 timestampMs = clockMs(),
                 wbMode = params.wbPreset.storageKey,
                 retryCount = 0,
+                evBias = params.evBias.storageKey,
+                flashMode = params.flashMode.storageKey,
+                tonemapModeResult = tonemapModeResult,
             )
 
             val writeDeferred = CompletableDeferred<Result<QueuedShotMeta>>()
