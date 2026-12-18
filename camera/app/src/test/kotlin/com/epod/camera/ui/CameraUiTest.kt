@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -340,9 +341,10 @@ class CameraUiTest {
     }
 
     @Test
-    fun `viewfinder queue button triggers onDevelopNow and disables while developing`() {
+    fun `viewfinder queue button triggers onDevelopNow and decrements while developing`() {
         var developCalls = 0
         var isDeveloping by mutableStateOf(false)
+        var pending by mutableIntStateOf(3)
 
         composeRule.setContent {
             EInkTheme(nightMode = false) {
@@ -350,7 +352,7 @@ class CameraUiTest {
                     stock = FilmStock.GOLD_200,
                     flashMode = FlashMode.OFF,
                     evBias = EvBias.ZERO,
-                    pendingCount = 3,
+                    pendingCount = pending,
                     permissionState = CameraPermissionState.GRANTED,
                     isCameraReady = true,
                     isCapturing = false,
@@ -377,8 +379,29 @@ class CameraUiTest {
 
         isDeveloping = true
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("\u2026").assertIsDisplayed()
+        composeRule.onNodeWithText("3").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Developing 3 queued photos").assertIsNotEnabled()
+
+        pending = 2
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Developing 2 queued photos").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `resolveDisplayedQueueCount steps every 5 above 10 and every 1 at or below 10`() {
+        assertEquals(17, resolveDisplayedQueueCount(17, isDeveloping = true, previousDisplayed = null))
+        assertEquals(17, resolveDisplayedQueueCount(16, isDeveloping = true, previousDisplayed = 17))
+        assertEquals(15, resolveDisplayedQueueCount(15, isDeveloping = true, previousDisplayed = 17))
+        assertEquals(15, resolveDisplayedQueueCount(11, isDeveloping = true, previousDisplayed = 15))
+        assertEquals(10, resolveDisplayedQueueCount(10, isDeveloping = true, previousDisplayed = 15))
+        assertEquals(9, resolveDisplayedQueueCount(9, isDeveloping = true, previousDisplayed = 10))
+        // Skipped frames still step down cleanly to the crossed multiple of 5
+        assertEquals(20, resolveDisplayedQueueCount(18, isDeveloping = true, previousDisplayed = 23))
+        // New shot taken mid-develop surfaces immediately
+        assertEquals(18, resolveDisplayedQueueCount(18, isDeveloping = true, previousDisplayed = 17))
+        // Idle always shows exact count
+        assertEquals(16, resolveDisplayedQueueCount(16, isDeveloping = false, previousDisplayed = 17))
     }
 
     @Test

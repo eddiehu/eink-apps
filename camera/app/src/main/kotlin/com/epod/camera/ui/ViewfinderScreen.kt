@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -204,47 +205,55 @@ fun ViewfinderScreen(
                     Spacer(modifier = Modifier.weight(1f))
 
                     if (pendingCount > 0) {
-                        EInkIconButton(
-                            contentDescription = if (isDeveloping) {
-                                "Developing $pendingCount queued photos"
-                            } else {
-                                "Develop $pendingCount queued photos"
-                            },
-                            onClick = onDevelopNow,
-                            filled = false,
-                            enabled = !isDeveloping,
-                            buttonSize = 36.dp,
-                            modifier = Modifier.size(36.dp),
-                        ) { fg ->
-                            val queueLabel = when {
-                                isDeveloping -> "\u2026"
-                                pendingCount > 99 -> "99+"
-                                pendingCount >= 10 -> "$pendingCount"
-                                else -> "\u2022$pendingCount"
+                        var previousDisplayed by remember { mutableStateOf<Int?>(null) }
+                        val displayedCount = resolveDisplayedQueueCount(
+                            pendingCount = pendingCount,
+                            isDeveloping = isDeveloping,
+                            previousDisplayed = previousDisplayed,
+                        )
+                        SideEffect {
+                            previousDisplayed = if (isDeveloping) displayedCount else null
+                        }
+                        val queueLabel = when {
+                            displayedCount > 99 -> "99+"
+                            isDeveloping || displayedCount >= 10 -> "$displayedCount"
+                            else -> "\u2022$displayedCount"
+                        }
+                        val queueContentDescription = if (isDeveloping) {
+                            "Developing $pendingCount queued photos"
+                        } else {
+                            "Develop $pendingCount queued photos"
+                        }
+                        if (isDeveloping) {
+                            val activeBg = if (style.isTonal) colors.accent else colors.ink
+                            val activeFg = if (style.isTonal) colors.onAccent else colors.background
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(EInkButtonShape)
+                                    .background(activeBg, EInkButtonShape)
+                                    .border(style.controlBorderWidth, colors.border, EInkButtonShape)
+                                    .eInkClickable(
+                                        enabled = false,
+                                        role = Role.Button,
+                                        contentDescription = queueContentDescription,
+                                        onClick = {},
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                QueueCountLabel(text = queueLabel, color = activeFg)
                             }
-                            val density = LocalDensity.current
-                            val queueTextStyle = if (queueLabel.length >= 3) {
-                                EInkTypography.caption.copy(
-                                    color = fg,
-                                    fontSize = with(density) { 11.dp.toSp() },
-                                    lineHeight = with(density) { 13.dp.toSp() },
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                )
-                            } else {
-                                EInkTypography.caption.copy(
-                                    color = fg,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                )
+                        } else {
+                            EInkIconButton(
+                                contentDescription = queueContentDescription,
+                                onClick = onDevelopNow,
+                                filled = false,
+                                enabled = true,
+                                buttonSize = 36.dp,
+                                modifier = Modifier.size(36.dp),
+                            ) { fg ->
+                                QueueCountLabel(text = queueLabel, color = fg)
                             }
-                            BasicText(
-                                text = queueLabel,
-                                style = queueTextStyle,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                            )
                         }
                     }
 
@@ -450,6 +459,53 @@ fun ViewfinderScreen(
             )
         }
     }
+}
+
+/**
+ * Resolves the queue count displayed while developing to limit redundant E-Ink badge redraws:
+ * updates every photo at or below 10 (and immediately when starting or when a new shot is added),
+ * and steps down in multiples of 5 above 10 without ever jumping upward.
+ */
+internal fun resolveDisplayedQueueCount(
+    pendingCount: Int,
+    isDeveloping: Boolean,
+    previousDisplayed: Int?,
+): Int {
+    if (pendingCount <= 0) return 0
+    if (!isDeveloping || pendingCount <= 10) return pendingCount
+    if (previousDisplayed == null || pendingCount > previousDisplayed) return pendingCount
+    val bucketed = ((pendingCount + 4) / 5) * 5
+    return minOf(previousDisplayed, bucketed)
+}
+
+@Composable
+private fun QueueCountLabel(
+    text: String,
+    color: Color,
+) {
+    val density = LocalDensity.current
+    val style = if (text.length >= 3) {
+        EInkTypography.caption.copy(
+            color = color,
+            fontSize = with(density) { 11.dp.toSp() },
+            lineHeight = with(density) { 13.dp.toSp() },
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum",
+        )
+    } else {
+        EInkTypography.caption.copy(
+            color = color,
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum",
+        )
+    }
+    BasicText(
+        text = text,
+        style = style,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+    )
 }
 
 @Composable
