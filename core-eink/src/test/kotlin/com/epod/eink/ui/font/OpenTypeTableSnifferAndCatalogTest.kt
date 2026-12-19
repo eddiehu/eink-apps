@@ -255,8 +255,8 @@ class OpenTypeTableSnifferAndCatalogTest {
 
         val bundled = EInkFontCatalog.bundledFonts
         assertEquals(14, bundled.size)
-        assertEquals(7, bundled.count { it.category == EInkFontCategory.SERIF })
-        assertEquals(5, bundled.count { it.category == EInkFontCategory.SANS })
+        assertEquals(6, bundled.count { it.category == EInkFontCategory.SERIF })
+        assertEquals(6, bundled.count { it.category == EInkFontCategory.SANS })
         assertEquals(2, bundled.count { it.category == EInkFontCategory.MONO })
         assertEquals(14, bundled.map { it.id }.toSet().size)
 
@@ -273,11 +273,11 @@ class OpenTypeTableSnifferAndCatalogTest {
             "bitter",
             "literata",
             "noto_serif",
-            "roboto_serif",
             "vollkorn",
             "atkinson_hyperlegible_next",
             "inter",
             "jost",
+            "roboto",
         )
         for (vfId in vfIds) {
             val font = EInkFontCatalog.findById(vfId)!!
@@ -304,8 +304,8 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(EInkFontWeight.SEMIBOLD, EInkFontWeight.fromStorageKey("  SemiBold  "))
 
         // Verify opsz and wdth on bundled variable fonts and variation formatting
-        val expectedOpsz = mapOf("literata" to 15f, "inter" to 15f, "roboto_serif" to 20f)
-        val expectedWdth = mapOf("noto_serif" to 90f, "roboto_serif" to 80f)
+        val expectedOpsz = mapOf("literata" to 15f, "inter" to 15f)
+        val expectedWdth = mapOf("noto_serif" to 90f, "roboto" to 90f)
         for (font in bundled) {
             val src = font.source
             if (src is EInkFontSource.VariableResources) {
@@ -374,7 +374,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertTrue(serifList.take(2).all { it.isUserFont })
         val bundledSerifs = serifList.drop(2)
         assertEquals(
-            listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Roboto Serif", "Vollkorn", "System Serif"),
+            listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn", "System Serif"),
             bundledSerifs.map { it.displayName },
         )
         assertTrue(bundledSerifs.none { it.isUserFont })
@@ -387,7 +387,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertTrue(sansList.take(1).all { it.isUserFont })
         val bundledSans = sansList.drop(1)
         assertEquals(
-            listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "System Sans"),
+            listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "Roboto", "System Sans"),
             bundledSans.map { it.displayName },
         )
         assertTrue(bundledSans.none { it.isUserFont })
@@ -411,7 +411,7 @@ class OpenTypeTableSnifferAndCatalogTest {
             fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
         )
         assertEquals("literata", fallback.id)
-        for (removedId in listOf("alegreya", "gelasio", "atkinson_hyperlegible", "fira_sans", "noto_sans", "roboto_flex", "pt_sans", "jetbrains_mono")) {
+        for (removedId in listOf("alegreya", "gelasio", "roboto_serif", "atkinson_hyperlegible", "fira_sans", "noto_sans", "roboto_flex", "pt_sans", "jetbrains_mono")) {
             assertEquals(
                 "lato",
                 EInkFontCatalog.resolveOrFallback(removedId, fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID).id,
@@ -421,6 +421,10 @@ class OpenTypeTableSnifferAndCatalogTest {
                 EInkFontCatalog.resolveOrFallback(removedId, fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id,
             )
         }
+        assertEquals(
+            EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            EInkFontCatalog.resolveOrFallback("roboto_serif", fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id,
+        )
     }
 
     @Test
@@ -551,8 +555,6 @@ class OpenTypeTableSnifferAndCatalogTest {
         for ((fileName, expectedItalic) in listOf(
             "noto_serif_vf.ttf" to false,
             "noto_serif_italic_vf.ttf" to true,
-            "roboto_serif_vf.ttf" to false,
-            "roboto_serif_italic_vf.ttf" to true,
         )) {
             val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
             assertEquals("Category mismatch for $fileName", EInkFontCategory.SERIF, sniffed.category)
@@ -579,6 +581,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("atkinson_hyperlegible_next")!!.category)
         assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("inter")!!.category)
         assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("jost")!!.category)
+        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("roboto")!!.category)
         for ((fileName, expectedItalic) in listOf(
             "atkinson_hyperlegible_next_vf.ttf" to false,
             "atkinson_hyperlegible_next_italic_vf.ttf" to true,
@@ -594,6 +597,8 @@ class OpenTypeTableSnifferAndCatalogTest {
             "inter_italic_vf.ttf" to true,
             "jost_vf.ttf" to false,
             "jost_italic_vf.ttf" to true,
+            "roboto_vf.ttf" to false,
+            "roboto_italic_vf.ttf" to true,
         )) {
             val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
             assertTrue("Expected variable wght for $fileName", sniffed.isVariableWght)
@@ -803,13 +808,17 @@ class OpenTypeTableSnifferAndCatalogTest {
             resolveVariableResourceSpec(notoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true),
         )
 
-        val robotoSrc = EInkFontCatalog.findById("roboto_serif")!!.source as EInkFontSource.VariableResources
+        val robotoSrc = EInkFontCatalog.findById("roboto")!!.source as EInkFontSource.VariableResources
+        assertEquals(100, robotoSrc.minWeight)
+        assertEquals(900, robotoSrc.maxWeight)
+        assertEquals(90f, robotoSrc.width!!, 0.01f)
+        assertNull(robotoSrc.opticalSize)
         assertEquals(
-            ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 600, false, "'wght' 600, 'opsz' 20, 'wdth' 80", Typeface.NORMAL),
+            ResolvedVariableTypefaceSpec(robotoSrc.uprightVfRes, 600, false, "'wght' 600, 'wdth' 90", Typeface.NORMAL),
             resolveVariableResourceSpec(robotoSrc, EInkFontWeight.SEMIBOLD, isBold = false, isItalic = false),
         )
         assertEquals(
-            ResolvedVariableTypefaceSpec(robotoSrc.italicVfRes, 800, true, "'wght' 800, 'opsz' 20, 'wdth' 80", Typeface.NORMAL),
+            ResolvedVariableTypefaceSpec(robotoSrc.italicVfRes, 800, true, "'wght' 800, 'wdth' 90", Typeface.NORMAL),
             resolveVariableResourceSpec(robotoSrc, EInkFontWeight.SEMIBOLD, isBold = true, isItalic = true),
         )
 
@@ -822,7 +831,7 @@ class OpenTypeTableSnifferAndCatalogTest {
         val semiSlots900 = resolveVariableResourceSlots(robotoSrc, EInkFontWeight.SEMIBOLD)
         assertEquals(listOf(400, 500, 600, 700, 400, 500, 600, 700), semiSlots900.map { it.slotWeight })
         assertEquals(listOf(600, 600, 700, 800, 600, 600, 700, 800), semiSlots900.map { it.variationWeight })
-        assertTrue(semiSlots900.all { it.width == 80f && it.opticalSize == 20f })
+        assertTrue(semiSlots900.all { it.width == 90f && it.opticalSize == null })
         val vf700Src = EInkFontSource.VariableResources(uprightVfRes = 202, minWeight = 300, maxWeight = 700, supportsSemiBold = true)
         val semiSlots700 = resolveVariableResourceSlots(vf700Src, EInkFontWeight.SEMIBOLD)
         assertEquals(listOf(600, 600, 700, 700), semiSlots700.map { it.variationWeight })
@@ -1105,11 +1114,11 @@ class OpenTypeTableSnifferAndCatalogTest {
             "bitter",
             "literata",
             "noto_serif",
-            "roboto_serif",
             "vollkorn",
             "atkinson_hyperlegible_next",
             "inter",
             "jost",
+            "roboto",
             "system_sans",
         )
         for (font in EInkFontCatalog.bundledFonts) {

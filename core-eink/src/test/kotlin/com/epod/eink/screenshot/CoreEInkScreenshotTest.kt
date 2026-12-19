@@ -541,7 +541,7 @@ class CoreEInkScreenshotTest {
                 EInkCompactFontPickerSheet(
                     title = "Font (Later)",
                     selection = EInkFontSelection(
-                        fontId = "roboto_serif",
+                        fontId = "noto_serif",
                         weight = EInkFontWeight.SEMIBOLD,
                     ),
                     userFonts = emptyList(),

@@ -47,10 +47,10 @@ class CoreEInkVariableFontNativeGraphicsTest {
             "atkinson_hyperlegible_next",
             "jost",
             "inter",
+            "roboto",
             "bitter",
             "literata",
             "noto_serif",
-            "roboto_serif",
             "vollkorn",
         )) {
             val family = EInkFontCatalog.findById(fontId)!!
@@ -135,8 +135,8 @@ class CoreEInkVariableFontNativeGraphicsTest {
             assertEquals("$fontId Android Semi-Bold ink matches Compose", semiBoldInk, measureSampleInk(androidSemiBoldTf))
         }
 
-        // Verify wdth axis tuning narrows Noto Serif (90) and Roboto Serif (80) relative to default wdth=100
-        for ((fontId, expectedWdth) in listOf("noto_serif" to 90f, "roboto_serif" to 80f)) {
+        // Verify wdth axis tuning narrows Noto Serif (90) and Roboto (90) relative to default wdth=100
+        for ((fontId, expectedWdth) in listOf("noto_serif" to 90f, "roboto" to 90f)) {
             val family = EInkFontCatalog.findById(fontId)!!
             val src = family.source as EInkFontSource.VariableResources
             val tunedTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL)!!

@@ -125,9 +125,9 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
-            "Roboto Serif · Semi",
+            "Roboto · Semi",
             formatFontSelectionSummary(
-                selection = EInkFontSelection(fontId = "roboto_serif", weight = EInkFontWeight.SEMIBOLD),
+                selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.SEMIBOLD),
                 userFonts = emptyList(),
                 fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
             ),
@@ -404,7 +404,7 @@ class EInkFontPickerTest {
 
         assertEquals(
             listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM, EInkFontWeight.SEMIBOLD),
-            availableCompactFontWeights(EInkFontCatalog.findById("roboto_serif")!!),
+            availableCompactFontWeights(EInkFontCatalog.findById("roboto")!!),
         )
         assertEquals(
             listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM),

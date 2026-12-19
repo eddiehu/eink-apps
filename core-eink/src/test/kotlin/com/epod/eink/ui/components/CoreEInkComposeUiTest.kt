@@ -408,7 +408,7 @@ class CoreEInkComposeUiTest {
         composeRule.waitForIdle()
 
         // Default active font is Lato (Sans)
-        for (expectedSans in listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "System Sans")) {
+        for (expectedSans in listOf("Atkinson Hyperlegible Next", "Inter", "Jost", "Lato", "Roboto", "System Sans")) {
             composeRule.onNodeWithText(expectedSans).assertExists()
         }
         for (removedSans in listOf("Atkinson Hyperlegible", "Fira Sans", "Noto Sans", "PT Sans", "Roboto Flex")) {
@@ -418,10 +418,10 @@ class CoreEInkComposeUiTest {
         // Switch to Serif tab
         composeRule.onNodeWithText("Serif").performClick()
         composeRule.waitForIdle()
-        for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Roboto Serif", "Vollkorn", "System Serif")) {
+        for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Vollkorn", "System Serif")) {
             composeRule.onNodeWithText(expectedSerif).assertExists()
         }
-        for (removedSerif in listOf("Alegreya", "Gelasio")) {
+        for (removedSerif in listOf("Alegreya", "Gelasio", "Roboto Serif")) {
             composeRule.onNodeWithText(removedSerif).assertDoesNotExist()
         }
 
@@ -512,6 +512,8 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("Semi").assertIsSelected()
 
         // Selecting System Sans (supportsMedium=true, supportsSemiBold=false) shows Reg|Med and highlights Med without clobbering SEMIBOLD
+        composeRule.onNodeWithText("Next").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("System Sans").performClick()
         composeRule.waitForIdle()
         assertEquals("system_sans", selection.fontId)
@@ -521,6 +523,8 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
         // Selecting Lato (supportsMedium=false, supportsSemiBold=false) hides Reg/Med/Semi without clobbering stored weight
+        composeRule.onNodeWithText("Prev").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals("lato", selection.fontId)
@@ -561,7 +565,7 @@ class CoreEInkComposeUiTest {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
                 EInkCompactFontPickerSheet(
                     title = title,
-                    selection = EInkFontSelection(fontId = "roboto_serif", weight = EInkFontWeight.SEMIBOLD),
+                    selection = EInkFontSelection(fontId = "roboto", weight = EInkFontWeight.SEMIBOLD),
                     userFonts = emptyList(),
                     onSelect = {},
                     onBack = {},

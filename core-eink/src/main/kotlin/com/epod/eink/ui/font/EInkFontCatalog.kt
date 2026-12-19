@@ -10,7 +10,7 @@ object EInkFontCatalog {
     const val DEFAULT_READING_MONO_ID = "hack"
 
     val bundledFonts: List<EInkFontFamily> = listOf(
-        // Serif (7)
+        // Serif (6)
         EInkFontFamily(
             id = "bitter",
             displayName = "Bitter",
@@ -76,24 +76,6 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
-            id = "roboto_serif",
-            displayName = "Roboto Serif",
-            category = EInkFontCategory.SERIF,
-            isUserFont = false,
-            supportsMedium = true,
-            supportsSemiBold = true,
-            source = EInkFontSource.VariableResources(
-                uprightVfRes = R.font.roboto_serif_vf,
-                italicVfRes = R.font.roboto_serif_italic_vf,
-                minWeight = 100,
-                maxWeight = 900,
-                supportsMedium = true,
-                supportsSemiBold = true,
-                opticalSize = 20f,
-                width = 80f,
-            ),
-        ),
-        EInkFontFamily(
             id = "vollkorn",
             displayName = "Vollkorn",
             category = EInkFontCategory.SERIF,
@@ -119,7 +101,7 @@ object EInkFontCatalog {
             source = EInkFontSource.System(EInkFontCategory.SERIF),
         ),
 
-        // Sans (5)
+        // Sans (6)
         EInkFontFamily(
             id = "atkinson_hyperlegible_next",
             displayName = "Atkinson Hyperlegible Next",
@@ -180,6 +162,23 @@ object EInkFontCatalog {
                 italicRes = R.font.lato_italic,
                 boldRes = R.font.lato_bold,
                 boldItalicRes = R.font.lato_bold_italic,
+            ),
+        ),
+        EInkFontFamily(
+            id = "roboto",
+            displayName = "Roboto",
+            category = EInkFontCategory.SANS,
+            isUserFont = false,
+            supportsMedium = true,
+            supportsSemiBold = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.roboto_vf,
+                italicVfRes = R.font.roboto_italic_vf,
+                minWeight = 100,
+                maxWeight = 900,
+                supportsMedium = true,
+                supportsSemiBold = true,
+                width = 90f,
             ),
         ),
         EInkFontFamily(
