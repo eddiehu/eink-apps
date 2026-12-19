@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-internal const val PARAGRAPH_GAP_EM = 0.85f
+internal const val PARAGRAPH_GAP_EM = 0.5f
 internal const val IMAGE_CAPTION_GAP_EM = 0.38f
 internal const val INLINE_GLYPH_SIZE_EM = 1.2f
 

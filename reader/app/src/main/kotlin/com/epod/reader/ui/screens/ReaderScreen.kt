@@ -90,6 +90,7 @@ import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
+import com.epod.reader.engine.PARAGRAPH_GAP_EM
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
@@ -350,7 +351,7 @@ fun ReaderScreen(
     }
     val bodyTextSizePx = (formatting.fontSizeSp * readingFontScale * density.density)
         .coerceAtLeast(10f)
-    val paragraphGapPx = (bodyTextSizePx * 0.85f).roundToInt().coerceAtLeast(8)
+    val paragraphGapPx = (bodyTextSizePx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
     val userVerticalMarginPx = with(density) { formatting.verticalMarginDp.dp.roundToPx() }
         .coerceAtLeast(0)
     val page0FirstSliceYPx = remember(activeContinuousPaginated) {

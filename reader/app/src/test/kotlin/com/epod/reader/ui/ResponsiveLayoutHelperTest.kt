@@ -20,6 +20,7 @@ import com.epod.reader.engine.AnchorPosition
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EmbedKind
+import com.epod.reader.engine.PARAGRAPH_GAP_EM
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
@@ -1968,7 +1969,7 @@ class ResponsiveLayoutHelperTest {
 
         fun buildMetrics(paginated: PaginatedDocument, fmt: ReaderFormatting): List<ContinuousScrollPageMetrics> {
             val bodyPx = fmt.fontSizeSp * 1.5f
-            val paraGap = kotlin.math.round(bodyPx * 0.85f).toInt().coerceAtLeast(8)
+            val paraGap = kotlin.math.round(bodyPx * PARAGRAPH_GAP_EM).toInt().coerceAtLeast(8)
             val userVPx = kotlin.math.round(fmt.verticalMarginDp * 1.5f).toInt().coerceAtLeast(0)
             val firstY = paginated.pages.firstOrNull()?.items?.minOfOrNull { it.yPx }
             val trim = computeContinuousScrollPage0CutoutTrimPx(paginated.layoutMetrics.outerVerticalMarginPx, userVPx, firstY)

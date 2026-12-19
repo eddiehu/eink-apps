@@ -518,7 +518,7 @@ class PageLayoutEngineTest {
         )
         assertEquals(paragraphPlain, slices[0].plainTextSlice)
         assertEquals(
-            "Consecutive paragraphs must use PARAGRAPH_GAP_EM = 0.85f gap",
+            "Consecutive paragraphs must use PARAGRAPH_GAP_EM = 0.5f gap",
             expectedParagraphGapPx,
             slices[1].yPx - (slices[0].yPx + slices[0].heightPx),
         )
@@ -3867,7 +3867,7 @@ class PageLayoutEngineTest {
                 ),
             )
         }
-        val ch1Paras = makeParas("Ch1", 9)
+        val ch1Paras = makeParas("Ch1", 12)
         val ch2Paras = makeParas("Ch2", 14)
         val ch3Paras = makeParas("Ch3", 10)
         val blocks = buildList {
