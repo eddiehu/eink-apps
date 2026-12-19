@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontCategory
 import com.epod.eink.ui.font.EInkFontFamily
@@ -67,6 +68,7 @@ private const val ROW_SAMPLE_TEXT = "AaBb 123"
 private const val COMPACT_PICKER_ROWS_PER_PAGE = 5
 private const val COMPACT_PICKER_ROW_HEIGHT_DP = 32f
 internal const val FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP = 92f
+internal const val FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP = 92f
 internal const val UI_FONT_SIZE_STEPPER_BASE_WIDTH_DP = 136f
 
 /**
@@ -107,9 +109,17 @@ internal fun computeScaledFontPickerRowHeightDp(
     return maxOf(safeBase, ceil(22f * safeScale + 8f))
 }
 
-internal fun computeFontPickerWeightToggleMinWidthDp(fontScale: Float): Float {
+internal fun computeFontPickerWeightToggleMinWidthDp(
+    fontScale: Float,
+    optionCount: Int = 2,
+): Float {
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.5f)
-    return ceil(FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP * safeScale)
+    val baseWidth = if (optionCount >= 3) {
+        FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP
+    } else {
+        FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP
+    }
+    return ceil(baseWidth * safeScale)
 }
 
 internal fun computeUiFontSizeStepperWidthDp(fontScale: Float): Float {
@@ -368,8 +378,14 @@ fun EInkUiFontPickerScreen(
     }
 }
 
+internal fun availableCompactFontWeights(activeFont: EInkFontFamily): List<EInkFontWeight> = buildList(3) {
+    add(EInkFontWeight.REGULAR)
+    if (activeFont.supportsMedium) add(EInkFontWeight.MEDIUM)
+    if (activeFont.supportsSemiBold) add(EInkFontWeight.SEMIBOLD)
+}
+
 internal fun shouldShowCompactFontWeightToggle(activeFont: EInkFontFamily): Boolean =
-    activeFont.supportsMedium
+    availableCompactFontWeights(activeFont).size > 1
 
 /**
  * Compact in-place Reader font picker sheet (`FormattingSheet -> FONT`), wrapping content height
@@ -451,17 +467,19 @@ fun EInkCompactFontPickerSheet(
                 .fillMaxWidth()
                 .padding(horizontal = horizontalCutoutInset),
         ) {
+            val weightOptions = availableCompactFontWeights(resolvedActiveFont)
             FontPickerHeaderRow(
                 title = title,
-                weight = selection.weight,
-                showWeightToggle = shouldShowCompactFontWeightToggle(resolvedActiveFont),
+                weight = resolvedActiveFont.effectiveWeight(selection.weight),
+                weightOptions = weightOptions,
+                showWeightToggle = weightOptions.size > 1,
                 onBack = onBack,
                 onToggleWeight = { nextWeight ->
                     onSelect(selection.copy(weight = nextWeight))
                 },
                 headerHeight = 32.dp,
                 toggleMinHeight = 28.dp,
-                horizontalPadding = 10.dp,
+                horizontalPadding = if (weightOptions.size >= 3) 8.dp else 10.dp,
                 backTextStyle = EInkTypography.button,
             )
             EInkDivider(thickness = 1.dp)
@@ -811,40 +829,64 @@ private fun FontPickerHeaderRow(
     toggleMinHeight: Dp,
     horizontalPadding: Dp,
     backTextStyle: androidx.compose.ui.text.TextStyle,
+    weightOptions: List<EInkFontWeight> = listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM),
     showWeightToggle: Boolean = true,
 ) {
     val density = LocalDensity.current
-    val toggleMinWidth = computeFontPickerWeightToggleMinWidthDp(density.fontScale).dp
+    val toggleMinWidth = computeFontPickerWeightToggleMinWidthDp(
+        fontScale = density.fontScale,
+        optionCount = weightOptions.size,
+    ).dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = headerHeight)
             .padding(horizontal = horizontalPadding, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (weightOptions.size >= 3) 0.dp else 8.dp),
     ) {
         EInkBackButton(
             label = title,
             onClick = onBack,
-            textStyle = backTextStyle,
+            textStyle = if (weightOptions.size >= 3 && density.fontScale > 1.2f) {
+                backTextStyle.copy(fontSize = minOf(backTextStyle.fontSize.value, 14f).sp)
+            } else {
+                backTextStyle
+            },
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = toggleMinHeight),
         )
-        if (showWeightToggle) {
+        if (showWeightToggle && weightOptions.size > 1) {
+            val selectedIndex = weightOptions.indexOf(weight).takeIf { it >= 0 } ?: 0
+            val threeOptions = weightOptions.size >= 3
+            val toggleTextStyle = if (threeOptions) {
+                EInkTypography.caption.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            } else {
+                EInkTypography.caption
+            }
             EInkSegmentedToggle(
-                options = listOf(EInkFontWeight.REGULAR.shortLabel, EInkFontWeight.MEDIUM.shortLabel),
-                selectedIndex = if (weight == EInkFontWeight.MEDIUM) 1 else 0,
+                options = weightOptions.map { it.shortLabel },
+                selectedIndex = selectedIndex,
                 onSelect = { idx ->
-                    onToggleWeight(if (idx == 1) EInkFontWeight.MEDIUM else EInkFontWeight.REGULAR)
+                    weightOptions.getOrNull(idx)?.let(onToggleWeight)
                 },
                 minHeight = toggleMinHeight,
-                horizontalPadding = 4.dp,
+                horizontalPadding = if (threeOptions) {
+                    if (density.fontScale > 1.2f) 3.dp else 5.dp
+                } else {
+                    4.dp
+                },
+                useEqualWeights = !threeOptions,
                 maxLines = 1,
-                textStyle = EInkTypography.caption,
-                modifier = Modifier
-                    .widthIn(min = toggleMinWidth)
-                    .width(IntrinsicSize.Max),
+                textStyle = toggleTextStyle,
+                modifier = if (threeOptions) {
+                    Modifier
+                } else {
+                    Modifier
+                        .widthIn(min = toggleMinWidth)
+                        .width(IntrinsicSize.Max)
+                },
             )
         }
     }

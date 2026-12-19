@@ -109,6 +109,46 @@ class EInkFontPickerTest {
             ),
         )
         assertEquals(
+            "Bitter · Semi",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "bitter", weight = EInkFontWeight.SEMIBOLD),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Noto Serif · Semi",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "noto_serif", weight = EInkFontWeight.SEMIBOLD),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Roboto Serif · Semi",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "roboto_serif", weight = EInkFontWeight.SEMIBOLD),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "System Sans · Med",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "system_sans", weight = EInkFontWeight.SEMIBOLD),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
+            "Lato",
+            formatFontSelectionSummary(
+                selection = EInkFontSelection(fontId = "lato", weight = EInkFontWeight.SEMIBOLD),
+                userFonts = emptyList(),
+                fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+            ),
+        )
+        assertEquals(
             "Atkinson Hyperlegible Next",
             formatFontSelectionSummary(
                 selection = EInkFontSelection(fontId = "atkinson_hyperlegible_next", weight = EInkFontWeight.REGULAR),
@@ -352,6 +392,25 @@ class EInkFontPickerTest {
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(1.5f), 0.001f)
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(2.0f), 0.001f)
         assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(Float.NaN), 0.001f)
+        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3), 0.001f)
+        assertEquals(129f, computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3), 0.001f)
+
+        assertEquals(
+            listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM, EInkFontWeight.SEMIBOLD),
+            availableCompactFontWeights(EInkFontCatalog.findById("roboto_serif")!!),
+        )
+        assertEquals(
+            listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM),
+            availableCompactFontWeights(EInkFontCatalog.findById("system_sans")!!),
+        )
+        assertEquals(
+            listOf(EInkFontWeight.REGULAR),
+            availableCompactFontWeights(EInkFontCatalog.findById("pt_serif")!!),
+        )
+        assertEquals(
+            listOf(EInkFontWeight.REGULAR, EInkFontWeight.SEMIBOLD),
+            availableCompactFontWeights(fakeUserFont("semi_only").copy(supportsSemiBold = true)),
+        )
     }
 
     @Test

@@ -14,8 +14,12 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.testutil.ComponentActivityTestWatcher
@@ -527,6 +531,38 @@ class CoreEInkScreenshotTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun compactFontPickerSheet_einkDay_semibold_140Scale() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                EInkCompactFontPickerSheet(
+                    title = "Font (Later)",
+                    selection = EInkFontSelection(
+                        fontId = "roboto_serif",
+                        weight = EInkFontWeight.SEMIBOLD,
+                    ),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        for (label in listOf("Font (Later)", "Reg", "Med", "Semi")) {
+            val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+            val results = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+            val layout = results.first()
+            val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
+            val textW = layout.multiParagraph.maxIntrinsicWidth
+            org.junit.Assert.assertTrue(
+                "Text '$label' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
+                textW <= maxW + 0.5f,
+            )
+        }
         composeRule.onRoot().captureRoboImage()
     }
 }

@@ -460,6 +460,32 @@ class AppPreferencesFormattingTest {
         assertEquals("literata", removedFallbackFeed.fontId)
         assertEquals(EInkFontWeight.MEDIUM, removedFallbackFeed.fontWeight)
 
+        // SEMIBOLD persists across reload, clamps for unsupported fonts, and renders in formatting summary
+        reloaded.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection("bitter", EInkFontWeight.SEMIBOLD))
+        reloaded.setReadingFontSelection(HomeTabKey.BOOKS, EInkFontSelection("system_sans", EInkFontWeight.SEMIBOLD))
+        val semiReloaded = SharedPrefsAppPreferences(rawPrefs)
+        assertEquals(EInkFontSelection("bitter", EInkFontWeight.SEMIBOLD), semiReloaded.readingFontSelectionFor(HomeTabKey.FEED))
+        assertEquals(
+            EInkFontWeight.SEMIBOLD,
+            semiReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.FEED).fontWeight,
+        )
+        assertEquals(
+            "Bitter · Semi",
+            com.epod.eink.ui.font.formatFontSelectionSummary(
+                selection = semiReloaded.readingFontSelectionFor(HomeTabKey.FEED),
+                fallbackId = com.epod.eink.ui.font.EInkFontCatalog.DEFAULT_READING_FONT_ID,
+            ),
+        )
+        assertEquals(
+            EInkFontWeight.MEDIUM,
+            semiReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.BOOKS).fontWeight,
+        )
+        semiReloaded.setReadingFontSelection(HomeTabKey.LATER, EInkFontSelection("pt_serif", EInkFontWeight.SEMIBOLD))
+        assertEquals(
+            EInkFontWeight.REGULAR,
+            semiReloaded.formattingFor(DisplayConfigBucket.COMPACT_PORTRAIT, HomeTabKey.LATER).fontWeight,
+        )
+
         // Legacy font_family migrates into reading tabs without affecting UI font
         val legacyPrefs = EphemeralMemorySharedPreferences().apply {
             edit().putString("font_family", ReaderFontFamily.SANS.name).apply()

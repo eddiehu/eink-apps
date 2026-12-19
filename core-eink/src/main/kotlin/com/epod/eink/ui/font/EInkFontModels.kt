@@ -35,11 +35,13 @@ enum class EInkFontWeight(
     val storageKey: String,
 ) {
     REGULAR(cssWeight = 400, shortLabel = "Reg", displayName = "Regular", storageKey = "regular"),
-    MEDIUM(cssWeight = 500, shortLabel = "Med", displayName = "Medium", storageKey = "medium");
+    MEDIUM(cssWeight = 500, shortLabel = "Med", displayName = "Medium", storageKey = "medium"),
+    SEMIBOLD(cssWeight = 600, shortLabel = "Semi", displayName = "SemiBold", storageKey = "semibold");
 
     companion object {
         fun fromStorageKey(value: String?): EInkFontWeight =
             when (value?.trim()?.lowercase(Locale.ROOT)) {
+                "semibold", "semi", "600" -> SEMIBOLD
                 "medium", "med", "500" -> MEDIUM
                 else -> REGULAR
             }
@@ -158,6 +160,8 @@ sealed interface EInkFontSource {
         @FontRes val mediumItalicRes: Int = 0,
         @FontRes val boldRes: Int = 0,
         @FontRes val boldItalicRes: Int = 0,
+        @FontRes val semiBoldRes: Int = 0,
+        @FontRes val semiBoldItalicRes: Int = 0,
     ) : EInkFontSource
 
     data class VariableResources(
@@ -168,6 +172,8 @@ sealed interface EInkFontSource {
         val supportsMedium: Boolean = true,
         val opticalSize: Float? = null,
         val italicSlant: Float? = null,
+        val supportsSemiBold: Boolean = false,
+        val width: Float? = null,
     ) : EInkFontSource
 
     data class CustomFiles(
@@ -185,6 +191,9 @@ sealed interface EInkFontSource {
         val italicMaxWeight: Int = 700,
         val supportsMedium: Boolean = false,
         val fileStamp: Long = 0L,
+        val semiBoldFile: File? = null,
+        val semiBoldItalicFile: File? = null,
+        val supportsSemiBold: Boolean = false,
     ) : EInkFontSource
 }
 
@@ -196,13 +205,17 @@ data class EInkFontFamily(
     val isUserFont: Boolean,
     val supportsMedium: Boolean,
     val source: EInkFontSource,
+    val supportsSemiBold: Boolean = false,
 ) {
-    fun effectiveWeight(preferredWeight: EInkFontWeight): EInkFontWeight =
-        if (preferredWeight == EInkFontWeight.MEDIUM && supportsMedium) {
-            EInkFontWeight.MEDIUM
-        } else {
-            EInkFontWeight.REGULAR
+    fun effectiveWeight(preferredWeight: EInkFontWeight): EInkFontWeight = when (preferredWeight) {
+        EInkFontWeight.SEMIBOLD -> when {
+            supportsSemiBold -> EInkFontWeight.SEMIBOLD
+            supportsMedium -> EInkFontWeight.MEDIUM
+            else -> EInkFontWeight.REGULAR
         }
+        EInkFontWeight.MEDIUM -> if (supportsMedium) EInkFontWeight.MEDIUM else EInkFontWeight.REGULAR
+        EInkFontWeight.REGULAR -> EInkFontWeight.REGULAR
+    }
 
     fun toComposeFontFamily(
         preferredWeight: EInkFontWeight = EInkFontWeight.REGULAR,
@@ -236,7 +249,7 @@ fun formatFontSelectionSummary(
         fallbackId = fallbackId,
     )
     val effectiveWeight = resolved.effectiveWeight(selection.weight)
-    return if (resolved.supportsMedium && effectiveWeight == EInkFontWeight.MEDIUM) {
+    return if (effectiveWeight != EInkFontWeight.REGULAR) {
         "${resolved.displayName} · ${effectiveWeight.shortLabel}"
     } else {
         resolved.displayName

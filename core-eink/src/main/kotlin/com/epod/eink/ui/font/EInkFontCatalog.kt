@@ -10,19 +10,21 @@ object EInkFontCatalog {
     const val DEFAULT_READING_MONO_ID = "hack"
 
     val bundledFonts: List<EInkFontFamily> = listOf(
-        // Serif (5)
+        // Serif (7)
         EInkFontFamily(
             id = "bitter",
             displayName = "Bitter",
             category = EInkFontCategory.SERIF,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.bitter_vf,
                 italicVfRes = R.font.bitter_italic_vf,
                 minWeight = 100,
                 maxWeight = 900,
                 supportsMedium = true,
+                supportsSemiBold = true,
             ),
         ),
         EInkFontFamily(
@@ -31,13 +33,32 @@ object EInkFontCatalog {
             category = EInkFontCategory.SERIF,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.literata_vf,
                 italicVfRes = R.font.literata_italic_vf,
                 minWeight = 200,
                 maxWeight = 900,
                 supportsMedium = true,
+                supportsSemiBold = true,
                 opticalSize = 15f,
+            ),
+        ),
+        EInkFontFamily(
+            id = "noto_serif",
+            displayName = "Noto Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = false,
+            supportsMedium = true,
+            supportsSemiBold = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.noto_serif_vf,
+                italicVfRes = R.font.noto_serif_italic_vf,
+                minWeight = 100,
+                maxWeight = 900,
+                supportsMedium = true,
+                supportsSemiBold = true,
+                width = 90f,
             ),
         ),
         EInkFontFamily(
@@ -46,6 +67,7 @@ object EInkFontCatalog {
             category = EInkFontCategory.SERIF,
             isUserFont = false,
             supportsMedium = false,
+            supportsSemiBold = false,
             source = EInkFontSource.StaticResources(
                 regularRes = R.font.pt_serif_regular,
                 italicRes = R.font.pt_serif_italic,
@@ -54,17 +76,37 @@ object EInkFontCatalog {
             ),
         ),
         EInkFontFamily(
+            id = "roboto_serif",
+            displayName = "Roboto Serif",
+            category = EInkFontCategory.SERIF,
+            isUserFont = false,
+            supportsMedium = true,
+            supportsSemiBold = true,
+            source = EInkFontSource.VariableResources(
+                uprightVfRes = R.font.roboto_serif_vf,
+                italicVfRes = R.font.roboto_serif_italic_vf,
+                minWeight = 100,
+                maxWeight = 900,
+                supportsMedium = true,
+                supportsSemiBold = true,
+                opticalSize = 20f,
+                width = 80f,
+            ),
+        ),
+        EInkFontFamily(
             id = "vollkorn",
             displayName = "Vollkorn",
             category = EInkFontCategory.SERIF,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.vollkorn_vf,
                 italicVfRes = R.font.vollkorn_italic_vf,
                 minWeight = 400,
                 maxWeight = 900,
                 supportsMedium = true,
+                supportsSemiBold = true,
             ),
         ),
         EInkFontFamily(
@@ -73,6 +115,7 @@ object EInkFontCatalog {
             category = EInkFontCategory.SERIF,
             isUserFont = false,
             supportsMedium = false,
+            supportsSemiBold = false,
             source = EInkFontSource.System(EInkFontCategory.SERIF),
         ),
 
@@ -83,12 +126,14 @@ object EInkFontCatalog {
             category = EInkFontCategory.SANS,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.atkinson_hyperlegible_next_vf,
                 italicVfRes = R.font.atkinson_hyperlegible_next_italic_vf,
                 minWeight = 200,
                 maxWeight = 800,
                 supportsMedium = true,
+                supportsSemiBold = true,
             ),
         ),
         EInkFontFamily(
@@ -97,12 +142,14 @@ object EInkFontCatalog {
             category = EInkFontCategory.SANS,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.inter_vf,
                 italicVfRes = R.font.inter_italic_vf,
                 minWeight = 100,
                 maxWeight = 900,
                 supportsMedium = true,
+                supportsSemiBold = true,
                 opticalSize = 15f,
             ),
         ),
@@ -112,12 +159,14 @@ object EInkFontCatalog {
             category = EInkFontCategory.SANS,
             isUserFont = false,
             supportsMedium = true,
+            supportsSemiBold = true,
             source = EInkFontSource.VariableResources(
                 uprightVfRes = R.font.jost_vf,
                 italicVfRes = R.font.jost_italic_vf,
                 minWeight = 100,
                 maxWeight = 900,
                 supportsMedium = true,
+                supportsSemiBold = true,
             ),
         ),
         EInkFontFamily(

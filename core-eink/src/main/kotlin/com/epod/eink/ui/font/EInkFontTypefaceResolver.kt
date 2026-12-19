@@ -47,6 +47,7 @@ internal data class ResolvedFontSlot(
     val variationWeight: Int? = null,
     val opticalSize: Float? = null,
     val slant: Float? = null,
+    val width: Float? = null,
 )
 
 internal data class ChosenStaticRes(
@@ -230,19 +231,20 @@ private fun buildComposeFontCacheKey(
             effectiveWeight = effectiveWeight,
             isUserFont = family.isUserFont,
             isCustomFiles = false,
-            signature = "static:${src.regularRes}:${src.italicRes}:${src.mediumRes}:${src.mediumItalicRes}:${src.boldRes}:${src.boldItalicRes}",
+            signature = "static:${src.regularRes}:${src.italicRes}:${src.mediumRes}:${src.mediumItalicRes}:${src.semiBoldRes}:${src.semiBoldItalicRes}:${src.boldRes}:${src.boldItalicRes}",
             fileStamp = 0L,
         )
         is EInkFontSource.VariableResources -> {
             val opszBits = src.opticalSize?.takeIf { it.isFinite() && it > 0f }?.toRawBits() ?: 0
             val slntBits = src.italicSlant?.takeIf { it.isFinite() && it != 0f }?.toRawBits() ?: 0
+            val wdthBits = src.width?.takeIf { it.isFinite() && it > 0f }?.toRawBits() ?: 0
             val mode = if (usePlatform) "pf-res" else "cl-res"
             ComposeFontCacheKey(
                 fontId = family.id,
                 effectiveWeight = effectiveWeight,
                 isUserFont = family.isUserFont,
                 isCustomFiles = false,
-                signature = "$mode:${src.uprightVfRes}:${src.italicVfRes}:${src.minWeight}:${src.maxWeight}:$opszBits:$slntBits",
+                signature = "$mode:${src.uprightVfRes}:${src.italicVfRes}:${src.minWeight}:${src.maxWeight}:$opszBits:$slntBits:$wdthBits",
                 fileStamp = 0L,
             )
         }
@@ -252,9 +254,11 @@ private fun buildComposeFontCacheKey(
                 append(mode).append(':')
                 append(src.regularFile.path).append('|')
                 append(src.mediumFile?.path.orEmpty()).append('|')
+                append(src.semiBoldFile?.path.orEmpty()).append('|')
                 append(src.boldFile?.path.orEmpty()).append('|')
                 append(src.italicFile?.path.orEmpty()).append('|')
                 append(src.mediumItalicFile?.path.orEmpty()).append('|')
+                append(src.semiBoldItalicFile?.path.orEmpty()).append('|')
                 append(src.boldItalicFile?.path.orEmpty()).append('|')
                 append(src.isVariableUpright).append('|')
                 append(src.isVariableItalic).append('|')
@@ -282,25 +286,46 @@ private fun buildUncachedComposeFontFamily(
 
     is EInkFontSource.StaticResources -> {
         val fonts = ArrayList<Font>(8)
-        val normalUpright = if (effective == EInkFontWeight.MEDIUM && source.mediumRes != 0) {
-            source.mediumRes
-        } else {
-            source.regularRes
+        val normalUpright = when {
+            effective == EInkFontWeight.SEMIBOLD && source.semiBoldRes != 0 -> source.semiBoldRes
+            (effective == EInkFontWeight.MEDIUM || effective == EInkFontWeight.SEMIBOLD) && source.mediumRes != 0 -> source.mediumRes
+            else -> source.regularRes
         }
-        val mediumUpright = if (source.mediumRes != 0) source.mediumRes else normalUpright
+        val mediumUpright = when {
+            effective == EInkFontWeight.SEMIBOLD && source.semiBoldRes != 0 -> source.semiBoldRes
+            source.mediumRes != 0 -> source.mediumRes
+            else -> normalUpright
+        }
+        val semiBoldUpright = when {
+            effective == EInkFontWeight.SEMIBOLD && source.boldRes != 0 -> source.boldRes
+            source.semiBoldRes != 0 -> source.semiBoldRes
+            else -> source.boldRes
+        }
         fonts += Font(resId = normalUpright, weight = FontWeight.Normal, style = FontStyle.Normal)
         fonts += Font(resId = mediumUpright, weight = FontWeight.Medium, style = FontStyle.Normal)
         if (source.boldRes != 0) {
-            fonts += Font(resId = source.boldRes, weight = FontWeight.SemiBold, style = FontStyle.Normal)
+            fonts += Font(resId = semiBoldUpright, weight = FontWeight.SemiBold, style = FontStyle.Normal)
             fonts += Font(resId = source.boldRes, weight = FontWeight.Bold, style = FontStyle.Normal)
+        } else if (source.semiBoldRes != 0) {
+            fonts += Font(resId = source.semiBoldRes, weight = FontWeight.SemiBold, style = FontStyle.Normal)
+            fonts += Font(resId = source.semiBoldRes, weight = FontWeight.Bold, style = FontStyle.Normal)
         }
 
-        val normalItalic = if (effective == EInkFontWeight.MEDIUM && source.mediumItalicRes != 0) {
-            source.mediumItalicRes
-        } else {
-            source.italicRes
+        val normalItalic = when {
+            effective == EInkFontWeight.SEMIBOLD && source.semiBoldItalicRes != 0 -> source.semiBoldItalicRes
+            (effective == EInkFontWeight.MEDIUM || effective == EInkFontWeight.SEMIBOLD) && source.mediumItalicRes != 0 -> source.mediumItalicRes
+            else -> source.italicRes
         }
-        val mediumItalic = if (source.mediumItalicRes != 0) source.mediumItalicRes else normalItalic
+        val mediumItalic = when {
+            effective == EInkFontWeight.SEMIBOLD && source.semiBoldItalicRes != 0 -> source.semiBoldItalicRes
+            source.mediumItalicRes != 0 -> source.mediumItalicRes
+            else -> normalItalic
+        }
+        val semiBoldItalic = when {
+            effective == EInkFontWeight.SEMIBOLD && source.boldItalicRes != 0 -> source.boldItalicRes
+            source.semiBoldItalicRes != 0 -> source.semiBoldItalicRes
+            else -> source.boldItalicRes
+        }
         if (normalItalic != 0) {
             fonts += Font(resId = normalItalic, weight = FontWeight.Normal, style = FontStyle.Italic)
         }
@@ -308,8 +333,11 @@ private fun buildUncachedComposeFontFamily(
             fonts += Font(resId = mediumItalic, weight = FontWeight.Medium, style = FontStyle.Italic)
         }
         if (source.boldItalicRes != 0) {
-            fonts += Font(resId = source.boldItalicRes, weight = FontWeight.SemiBold, style = FontStyle.Italic)
+            fonts += Font(resId = semiBoldItalic, weight = FontWeight.SemiBold, style = FontStyle.Italic)
             fonts += Font(resId = source.boldItalicRes, weight = FontWeight.Bold, style = FontStyle.Italic)
+        } else if (source.semiBoldItalicRes != 0) {
+            fonts += Font(resId = source.semiBoldItalicRes, weight = FontWeight.SemiBold, style = FontStyle.Italic)
+            fonts += Font(resId = source.semiBoldItalicRes, weight = FontWeight.Bold, style = FontStyle.Italic)
         }
         FontFamily(fonts)
     }
@@ -335,6 +363,13 @@ private fun buildUncachedComposeFontFamily(
     }
 }
 
+internal fun resolveVariableBoldWeight(
+    effective: EInkFontWeight,
+    minWeight: Int,
+    maxWeight: Int,
+): Int = (if (effective == EInkFontWeight.SEMIBOLD && maxWeight >= 800) 800 else 700)
+    .coerceIn(minWeight, maxWeight)
+
 internal fun resolveVariableResourceSpec(
     src: EInkFontSource.VariableResources,
     effective: EInkFontWeight,
@@ -345,8 +380,11 @@ internal fun resolveVariableResourceSpec(
     val validSlant = src.italicSlant?.takeIf { it.isFinite() && it != 0f }
     val useItalicSlant = isItalic && !useItalicRes && validSlant != null
     val resId = if (useItalicRes) src.italicVfRes else src.uprightVfRes
-    val targetWght = (if (isBold) 700 else effective.cssWeight)
-        .coerceIn(src.minWeight, src.maxWeight)
+    val targetWght = if (isBold) {
+        resolveVariableBoldWeight(effective, src.minWeight, src.maxWeight)
+    } else {
+        effective.cssWeight.coerceIn(src.minWeight, src.maxWeight)
+    }
     val targetSlant = if (useItalicSlant) validSlant else null
     val resolvedItalic = useItalicRes || useItalicSlant
     val missingFlags = if (isItalic && !resolvedItalic) Typeface.ITALIC else Typeface.NORMAL
@@ -358,6 +396,7 @@ internal fun resolveVariableResourceSpec(
             weight = targetWght,
             opticalSize = src.opticalSize,
             slant = targetSlant,
+            width = src.width,
         ),
         missingStyleFlags = missingFlags,
     )
@@ -377,6 +416,7 @@ internal fun resolveVariableResourceSlots(
         maxWeight = src.maxWeight,
         opticalSize = src.opticalSize,
         slant = null,
+        width = src.width,
     )
     if (src.italicVfRes != 0) {
         appendVariableAxisSlots(
@@ -388,6 +428,7 @@ internal fun resolveVariableResourceSlots(
             maxWeight = src.maxWeight,
             opticalSize = src.opticalSize,
             slant = null,
+            width = src.width,
         )
     } else {
         val validSlant = src.italicSlant?.takeIf { it.isFinite() && it != 0f }
@@ -401,6 +442,7 @@ internal fun resolveVariableResourceSlots(
                 maxWeight = src.maxWeight,
                 opticalSize = src.opticalSize,
                 slant = validSlant,
+                width = src.width,
             )
         }
     }
@@ -416,9 +458,14 @@ private fun appendVariableAxisSlots(
     maxWeight: Int,
     opticalSize: Float?,
     slant: Float? = null,
+    width: Float? = null,
 ) {
-    val semiW = 600.coerceIn(minWeight, maxWeight)
-    val boldW = 700.coerceIn(minWeight, maxWeight)
+    val semiSlotW = if (effectiveWeight == EInkFontWeight.SEMIBOLD) {
+        700.coerceIn(minWeight, maxWeight)
+    } else {
+        600.coerceIn(minWeight, maxWeight)
+    }
+    val boldW = resolveVariableBoldWeight(effectiveWeight, minWeight, maxWeight)
     if (effectiveWeight == EInkFontWeight.REGULAR) {
         for (w in intArrayOf(300, 400, 500)) {
             out += ResolvedFontSlot(
@@ -428,6 +475,7 @@ private fun appendVariableAxisSlots(
                 variationWeight = w.coerceIn(minWeight, maxWeight),
                 opticalSize = opticalSize,
                 slant = slant,
+                width = width,
             )
         }
     } else {
@@ -440,6 +488,7 @@ private fun appendVariableAxisSlots(
                 variationWeight = baseW,
                 opticalSize = opticalSize,
                 slant = slant,
+                width = width,
             )
         }
     }
@@ -447,9 +496,10 @@ private fun appendVariableAxisSlots(
         slotWeight = 600,
         isItalic = isItalic,
         resId = resId,
-        variationWeight = semiW,
+        variationWeight = semiSlotW,
         opticalSize = opticalSize,
         slant = slant,
+        width = width,
     )
     out += ResolvedFontSlot(
         slotWeight = 700,
@@ -458,6 +508,7 @@ private fun appendVariableAxisSlots(
         variationWeight = boldW,
         opticalSize = opticalSize,
         slant = slant,
+        width = width,
     )
 }
 
@@ -472,6 +523,7 @@ internal fun resolveCustomFileSlots(
         isItalic = false,
         baseFile = src.regularFile,
         mediumFile = src.mediumFile,
+        semiBoldFile = src.semiBoldFile,
         boldFile = src.boldFile,
         isVariable = src.isVariableUpright,
         minWeight = src.uprightMinWeight,
@@ -484,6 +536,7 @@ internal fun resolveCustomFileSlots(
         isItalic = true,
         baseFile = src.italicFile,
         mediumFile = src.mediumItalicFile,
+        semiBoldFile = src.semiBoldItalicFile,
         boldFile = src.boldItalicFile,
         isVariable = src.isVariableItalic,
         minWeight = src.italicMinWeight,
@@ -499,6 +552,7 @@ private fun appendCustomAxisSlots(
     isItalic: Boolean,
     baseFile: File?,
     mediumFile: File?,
+    semiBoldFile: File?,
     boldFile: File?,
     isVariable: Boolean,
     minWeight: Int,
@@ -509,48 +563,91 @@ private fun appendCustomAxisSlots(
     fun File?.usable(): File? = this?.takeIf { !requireExistingFiles || it.isFile }
     val usableBase = baseFile.usable()
     val usableMedium = mediumFile.usable()
+    val usableSemiBold = semiBoldFile.usable()
     val usableBold = boldFile.usable()
 
     if (isVariable && usableBase != null) {
         val distinctMedium = usableMedium?.takeIf { it != usableBase }
+        val distinctSemiBold = usableSemiBold?.takeIf { it != usableBase }
         val distinctBold = usableBold?.takeIf { it != usableBase }
-        if (effectiveWeight == EInkFontWeight.REGULAR) {
-            out += ResolvedFontSlot(300, isItalic, file = usableBase, variationWeight = 300.coerceIn(minWeight, maxWeight))
-            out += ResolvedFontSlot(400, isItalic, file = usableBase, variationWeight = 400.coerceIn(minWeight, maxWeight))
-            if (distinctMedium != null) {
-                out += ResolvedFontSlot(500, isItalic, file = distinctMedium)
-            } else {
-                out += ResolvedFontSlot(500, isItalic, file = usableBase, variationWeight = 500.coerceIn(minWeight, maxWeight))
+        when (effectiveWeight) {
+            EInkFontWeight.REGULAR -> {
+                out += ResolvedFontSlot(300, isItalic, file = usableBase, variationWeight = 300.coerceIn(minWeight, maxWeight))
+                out += ResolvedFontSlot(400, isItalic, file = usableBase, variationWeight = 400.coerceIn(minWeight, maxWeight))
+                if (distinctMedium != null) {
+                    out += ResolvedFontSlot(500, isItalic, file = distinctMedium)
+                } else {
+                    out += ResolvedFontSlot(500, isItalic, file = usableBase, variationWeight = 500.coerceIn(minWeight, maxWeight))
+                }
             }
-        } else if (distinctMedium != null) {
-            out += ResolvedFontSlot(400, isItalic, file = distinctMedium)
-            out += ResolvedFontSlot(500, isItalic, file = distinctMedium)
-        } else {
-            val baseW = effectiveWeight.cssWeight.coerceIn(minWeight, maxWeight)
-            out += ResolvedFontSlot(400, isItalic, file = usableBase, variationWeight = baseW)
-            out += ResolvedFontSlot(500, isItalic, file = usableBase, variationWeight = baseW)
+            EInkFontWeight.MEDIUM -> {
+                if (distinctMedium != null) {
+                    out += ResolvedFontSlot(400, isItalic, file = distinctMedium)
+                    out += ResolvedFontSlot(500, isItalic, file = distinctMedium)
+                } else {
+                    val baseW = 500.coerceIn(minWeight, maxWeight)
+                    out += ResolvedFontSlot(400, isItalic, file = usableBase, variationWeight = baseW)
+                    out += ResolvedFontSlot(500, isItalic, file = usableBase, variationWeight = baseW)
+                }
+            }
+            EInkFontWeight.SEMIBOLD -> {
+                if (distinctSemiBold != null) {
+                    out += ResolvedFontSlot(400, isItalic, file = distinctSemiBold)
+                    out += ResolvedFontSlot(500, isItalic, file = distinctSemiBold)
+                } else {
+                    val baseW = 600.coerceIn(minWeight, maxWeight)
+                    out += ResolvedFontSlot(400, isItalic, file = usableBase, variationWeight = baseW)
+                    out += ResolvedFontSlot(500, isItalic, file = usableBase, variationWeight = baseW)
+                }
+            }
         }
-        if (distinctBold != null) {
-            out += ResolvedFontSlot(600, isItalic, file = distinctBold)
-            out += ResolvedFontSlot(700, isItalic, file = distinctBold)
+        if (effectiveWeight == EInkFontWeight.SEMIBOLD) {
+            if (distinctBold != null && distinctBold != distinctSemiBold) {
+                out += ResolvedFontSlot(600, isItalic, file = distinctBold)
+                out += ResolvedFontSlot(700, isItalic, file = distinctBold)
+            } else {
+                out += ResolvedFontSlot(600, isItalic, file = usableBase, variationWeight = 700.coerceIn(minWeight, maxWeight))
+                out += ResolvedFontSlot(
+                    700,
+                    isItalic,
+                    file = usableBase,
+                    variationWeight = resolveVariableBoldWeight(EInkFontWeight.SEMIBOLD, minWeight, maxWeight),
+                )
+            }
         } else {
-            out += ResolvedFontSlot(600, isItalic, file = usableBase, variationWeight = 600.coerceIn(minWeight, maxWeight))
-            out += ResolvedFontSlot(700, isItalic, file = usableBase, variationWeight = 700.coerceIn(minWeight, maxWeight))
+            if (distinctBold != null) {
+                out += ResolvedFontSlot(600, isItalic, file = distinctBold)
+                out += ResolvedFontSlot(700, isItalic, file = distinctBold)
+            } else {
+                out += ResolvedFontSlot(600, isItalic, file = usableBase, variationWeight = 600.coerceIn(minWeight, maxWeight))
+                out += ResolvedFontSlot(
+                    700,
+                    isItalic,
+                    file = usableBase,
+                    variationWeight = resolveVariableBoldWeight(effectiveWeight, minWeight, maxWeight),
+                )
+            }
         }
         return
     }
 
-    val normalFile = if (effectiveWeight == EInkFontWeight.MEDIUM && usableMedium != null) {
-        usableMedium
-    } else {
-        usableBase ?: if (!isItalic) usableMedium else null
+    val normalFile = when {
+        effectiveWeight == EInkFontWeight.SEMIBOLD && usableSemiBold != null -> usableSemiBold
+        (effectiveWeight == EInkFontWeight.MEDIUM || effectiveWeight == EInkFontWeight.SEMIBOLD) && usableMedium != null -> usableMedium
+        else -> usableBase ?: if (!isItalic) usableMedium ?: usableSemiBold else null
     } ?: return
-    val mediumTarget = usableMedium ?: normalFile
+    val mediumTarget = if (effectiveWeight == EInkFontWeight.SEMIBOLD && usableSemiBold != null) {
+        usableSemiBold
+    } else {
+        usableMedium ?: normalFile
+    }
     out += ResolvedFontSlot(400, isItalic, file = normalFile)
     out += ResolvedFontSlot(500, isItalic, file = mediumTarget)
-    if (usableBold != null) {
-        out += ResolvedFontSlot(600, isItalic, file = usableBold)
-        out += ResolvedFontSlot(700, isItalic, file = usableBold)
+    val boldTarget = usableBold ?: usableSemiBold
+    if (boldTarget != null) {
+        val semiTarget = if (effectiveWeight == EInkFontWeight.SEMIBOLD) boldTarget else usableSemiBold ?: boldTarget
+        out += ResolvedFontSlot(600, isItalic, file = semiTarget)
+        out += ResolvedFontSlot(700, isItalic, file = boldTarget)
     }
 }
 
@@ -564,7 +661,7 @@ private fun toComposeResourceFont(slot: ResolvedFontSlot): Font {
             resId = slot.resId,
             weight = weight,
             style = style,
-            variationSettings = buildVariableComposeSettings(varW, slot.opticalSize, slot.slant),
+            variationSettings = buildVariableComposeSettings(varW, slot.opticalSize, slot.slant, slot.width),
         )
     } else {
         Font(resId = slot.resId, weight = weight, style = style)
@@ -642,7 +739,7 @@ private fun buildPlatformSlotTypeface(
             .setWeight(slot.slotWeight)
             .setSlant(slant)
         slot.variationWeight?.let { w ->
-            builder.setFontVariationSettings(buildFontVariationSettingsString(w, slot.opticalSize, slot.slant))
+            builder.setFontVariationSettings(buildFontVariationSettingsString(w, slot.opticalSize, slot.slant, slot.width))
         }
         val platformFont = builder.build()
         Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(platformFont).build())
@@ -686,7 +783,7 @@ private fun buildCustomComposeFontFamily(
     src: EInkFontSource.CustomFiles,
     effectiveWeight: EInkFontWeight,
 ): FontFamily? = runCatching {
-    if (!src.regularFile.isFile && src.mediumFile?.isFile != true) return@runCatching null
+    if (!src.regularFile.isFile && src.mediumFile?.isFile != true && src.semiBoldFile?.isFile != true) return@runCatching null
     val slots = resolveCustomFileSlots(src, effectiveWeight, requireExistingFiles = true)
     if (slots.isEmpty()) return@runCatching null
     val fonts = ArrayList<Font>(slots.size)
@@ -722,12 +819,17 @@ private fun buildVariableComposeSettings(
     weight: Int,
     opticalSize: Float? = null,
     slant: Float? = null,
+    width: Float? = null,
 ): FontVariation.Settings {
-    val settings = ArrayList<FontVariation.Setting>(3)
+    val settings = ArrayList<FontVariation.Setting>(4)
     settings += FontVariation.weight(weight)
     val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f }
     if (opsz != null) {
         settings += FontVariation.Setting("opsz", opsz)
+    }
+    val wdth = width?.takeIf { it.isFinite() && it > 0f }
+    if (wdth != null) {
+        settings += FontVariation.Setting("wdth", wdth)
     }
     val slnt = slant?.takeIf { it.isFinite() && it != 0f }
     if (slnt != null) {
@@ -749,11 +851,16 @@ internal fun buildFontVariationSettingsString(
     weight: Int,
     opticalSize: Float? = null,
     slant: Float? = null,
+    width: Float? = null,
 ): String = buildString {
     append("'wght' ").append(weight)
     val opsz = opticalSize?.takeIf { it.isFinite() && it > 0f }
     if (opsz != null) {
         append(", 'opsz' ").append(formatVariationFloat(opsz))
+    }
+    val wdth = width?.takeIf { it.isFinite() && it > 0f }
+    if (wdth != null) {
+        append(", 'wdth' ").append(formatVariationFloat(wdth))
     }
     val slnt = slant?.takeIf { it.isFinite() && it != 0f }
     if (slnt != null) {
@@ -835,8 +942,11 @@ internal fun resolveAndroidTypefaceOrNullImpl(
                 null
             } else {
                 val built = if (chosen.isVariable) {
-                    val targetWght = (if (isBold) 700 else effective.cssWeight)
-                        .coerceIn(chosen.minWeight, chosen.maxWeight)
+                    val targetWght = if (isBold) {
+                        resolveVariableBoldWeight(effective, chosen.minWeight, chosen.maxWeight)
+                    } else {
+                        effective.cssWeight.coerceIn(chosen.minWeight, chosen.maxWeight)
+                    }
                     runCatching {
                         Typeface.Builder(chosen.file)
                             .setFontVariationSettings(buildFontVariationSettingsString(targetWght))
@@ -859,6 +969,7 @@ internal fun selectStaticResource(
     isBold: Boolean,
     isItalic: Boolean,
 ): ChosenStaticRes {
+    val semiDesired = effective == EInkFontWeight.SEMIBOLD
     val mediumDesired = effective == EInkFontWeight.MEDIUM
     return when {
         isBold && isItalic -> when {
@@ -872,12 +983,15 @@ internal fun selectStaticResource(
             else -> ChosenStaticRes(src.regularRes, Typeface.BOLD)
         }
         isItalic -> when {
-            mediumDesired && src.mediumItalicRes != 0 -> ChosenStaticRes(src.mediumItalicRes, Typeface.NORMAL)
+            semiDesired && src.semiBoldItalicRes != 0 -> ChosenStaticRes(src.semiBoldItalicRes, Typeface.NORMAL)
+            (mediumDesired || semiDesired) && src.mediumItalicRes != 0 -> ChosenStaticRes(src.mediumItalicRes, Typeface.NORMAL)
             src.italicRes != 0 -> ChosenStaticRes(src.italicRes, Typeface.NORMAL)
-            mediumDesired && src.mediumRes != 0 -> ChosenStaticRes(src.mediumRes, Typeface.ITALIC)
+            semiDesired && src.semiBoldRes != 0 -> ChosenStaticRes(src.semiBoldRes, Typeface.ITALIC)
+            (mediumDesired || semiDesired) && src.mediumRes != 0 -> ChosenStaticRes(src.mediumRes, Typeface.ITALIC)
             else -> ChosenStaticRes(src.regularRes, Typeface.ITALIC)
         }
-        mediumDesired && src.mediumRes != 0 -> ChosenStaticRes(src.mediumRes, Typeface.NORMAL)
+        semiDesired && src.semiBoldRes != 0 -> ChosenStaticRes(src.semiBoldRes, Typeface.NORMAL)
+        (mediumDesired || semiDesired) && src.mediumRes != 0 -> ChosenStaticRes(src.mediumRes, Typeface.NORMAL)
         else -> ChosenStaticRes(src.regularRes, Typeface.NORMAL)
     }
 }
@@ -888,6 +1002,7 @@ internal fun selectCustomFile(
     isBold: Boolean,
     isItalic: Boolean,
 ): ChosenCustomFile {
+    val semiDesired = effective == EInkFontWeight.SEMIBOLD
     val mediumDesired = effective == EInkFontWeight.MEDIUM
     return when {
         isBold && isItalic -> when {
@@ -944,7 +1059,14 @@ internal fun selectCustomFile(
             )
         }
         isItalic -> when {
-            mediumDesired && src.mediumItalicFile != null -> ChosenCustomFile(
+            semiDesired && src.semiBoldItalicFile != null -> ChosenCustomFile(
+                file = src.semiBoldItalicFile,
+                isVariable = false,
+                minWeight = src.italicMinWeight,
+                maxWeight = src.italicMaxWeight,
+                missingStyleFlags = Typeface.NORMAL,
+            )
+            (mediumDesired || semiDesired) && src.mediumItalicFile != null -> ChosenCustomFile(
                 file = src.mediumItalicFile,
                 isVariable = false,
                 minWeight = src.italicMinWeight,
@@ -958,7 +1080,14 @@ internal fun selectCustomFile(
                 maxWeight = src.italicMaxWeight,
                 missingStyleFlags = Typeface.NORMAL,
             )
-            mediumDesired && src.mediumFile != null -> ChosenCustomFile(
+            semiDesired && src.semiBoldFile != null -> ChosenCustomFile(
+                file = src.semiBoldFile,
+                isVariable = false,
+                minWeight = src.uprightMinWeight,
+                maxWeight = src.uprightMaxWeight,
+                missingStyleFlags = Typeface.ITALIC,
+            )
+            (mediumDesired || semiDesired) && src.mediumFile != null -> ChosenCustomFile(
                 file = src.mediumFile,
                 isVariable = false,
                 minWeight = src.uprightMinWeight,
@@ -973,7 +1102,14 @@ internal fun selectCustomFile(
                 missingStyleFlags = Typeface.ITALIC,
             )
         }
-        mediumDesired && src.mediumFile != null -> ChosenCustomFile(
+        semiDesired && src.semiBoldFile != null -> ChosenCustomFile(
+            file = src.semiBoldFile,
+            isVariable = false,
+            minWeight = src.uprightMinWeight,
+            maxWeight = src.uprightMaxWeight,
+            missingStyleFlags = Typeface.NORMAL,
+        )
+        (mediumDesired || semiDesired) && src.mediumFile != null -> ChosenCustomFile(
             file = src.mediumFile,
             isVariable = false,
             minWeight = src.uprightMinWeight,

@@ -335,10 +335,12 @@ object OpenTypeTableSniffer {
             val regularCandidate = pickRegularUpright(uprights) ?: files.first()
             val boldCandidate = pickBoldCandidate(uprights, exclude = regularCandidate)
             val mediumCandidate = pickMediumCandidate(uprights, regular = regularCandidate)
+            val semiBoldCandidate = pickSemiBoldCandidate(uprights, regular = regularCandidate, bold = boldCandidate)
 
             val italicCandidate = pickRegularItalic(italics)
             val boldItalicCandidate = pickBoldCandidate(italics, exclude = italicCandidate)
             val mediumItalicCandidate = pickMediumCandidate(italics, regular = italicCandidate)
+            val semiBoldItalicCandidate = pickSemiBoldCandidate(italics, regular = italicCandidate, bold = boldItalicCandidate)
 
             val isVariableUpright = regularCandidate.isVariableWght
             val isVariableItalic = italicCandidate?.isVariableWght == true
@@ -355,12 +357,21 @@ object OpenTypeTableSniffer {
                     (f.wghtMax ?: 0f) >= 550f
                 staticMedium || variableMedium
             }
+            val supportsSemiBold = files.any { f ->
+                val staticSemiBold = !f.isVariableWght && f.usWeightClass in 570..640
+                val variableSemiBold = f.isVariableWght &&
+                    (f.wghtMin ?: 1000f) <= 550f &&
+                    (f.wghtMax ?: 0f) >= 600f
+                staticSemiBold || variableSemiBold
+            }
 
             val fileStamp = computeCustomFilesStamp(
                 regularCandidate.file,
                 italicCandidate?.file,
                 mediumCandidate?.file,
                 mediumItalicCandidate?.file,
+                semiBoldCandidate?.file,
+                semiBoldItalicCandidate?.file,
                 boldCandidate?.file,
                 boldItalicCandidate?.file,
             )
@@ -380,6 +391,9 @@ object OpenTypeTableSniffer {
                 italicMaxWeight = italicMaxW,
                 supportsMedium = supportsMedium,
                 fileStamp = fileStamp,
+                semiBoldFile = semiBoldCandidate?.file,
+                semiBoldItalicFile = semiBoldItalicCandidate?.file,
+                supportsSemiBold = supportsSemiBold,
             )
 
             families += EInkFontFamily(
@@ -389,6 +403,7 @@ object OpenTypeTableSniffer {
                 isUserFont = true,
                 supportsMedium = supportsMedium,
                 source = source,
+                supportsSemiBold = supportsSemiBold,
             )
         }
 
@@ -440,12 +455,34 @@ object OpenTypeTableSniffer {
         .minWithOrNull(compareBy<SniffedFontFile> { abs(it.usWeightClass - 500) }.thenBy { it.file.name })
         ?: candidates.firstOrNull { !it.isVariableWght && it.usWeightClass in 450..560 }
 
+    private fun pickSemiBoldCandidate(
+        candidates: List<SniffedFontFile>,
+        regular: SniffedFontFile?,
+        bold: SniffedFontFile?,
+    ): SniffedFontFile? = candidates
+        .filter {
+            !it.isVariableWght &&
+                it.usWeightClass in 570..640 &&
+                it != regular &&
+                (bold == null || bold.usWeightClass >= 650 || it == bold)
+        }
+        .minWithOrNull(compareBy<SniffedFontFile> { abs(it.usWeightClass - 600) }.thenBy { it.file.name })
+        ?: candidates.firstOrNull {
+            !it.isVariableWght &&
+                it.usWeightClass in 570..640 &&
+                (bold == null || bold.usWeightClass >= 650 || it == bold)
+        }
+
     private fun pickBoldCandidate(
         candidates: List<SniffedFontFile>,
         exclude: SniffedFontFile?,
     ): SniffedFontFile? = candidates
         .filter { it != exclude && !it.isVariableWght && it.usWeightClass >= 600 }
-        .minWithOrNull(compareBy<SniffedFontFile> { abs(it.usWeightClass - 700) }.thenBy { it.file.name })
+        .minWithOrNull(
+            compareBy<SniffedFontFile> { it.usWeightClass < 650 }
+                .thenBy { abs(it.usWeightClass - 700) }
+                .thenBy { it.file.name },
+        )
 
     private data class ParsedNameRecords(
         val family1: String? = null,
@@ -628,6 +665,8 @@ object OpenTypeTableSniffer {
         italicFile: File?,
         mediumFile: File?,
         mediumItalicFile: File?,
+        semiBoldFile: File?,
+        semiBoldItalicFile: File?,
         boldFile: File?,
         boldItalicFile: File?,
     ): Long {
@@ -635,9 +674,11 @@ object OpenTypeTableSniffer {
         for (file in listOfNotNull(
             regularFile,
             mediumFile,
+            semiBoldFile,
             boldFile,
             italicFile,
             mediumItalicFile,
+            semiBoldItalicFile,
             boldItalicFile,
         )) {
             acc = acc * 31L + file.lastModified()

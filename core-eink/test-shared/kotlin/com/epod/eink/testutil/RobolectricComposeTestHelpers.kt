@@ -58,6 +58,13 @@ private object BundledUiFontPrewarmer {
                         context = appCtx,
                     )
                 }
+                if (font.supportsSemiBold) {
+                    prewarmComposeFontFamily(
+                        family = font,
+                        preferredWeight = EInkFontWeight.SEMIBOLD,
+                        context = appCtx,
+                    )
+                }
             }
             prewarmed = true
         }

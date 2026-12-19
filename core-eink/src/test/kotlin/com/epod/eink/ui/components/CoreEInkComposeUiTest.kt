@@ -418,7 +418,7 @@ class CoreEInkComposeUiTest {
         // Switch to Serif tab
         composeRule.onNodeWithText("Serif").performClick()
         composeRule.waitForIdle()
-        for (expectedSerif in listOf("Bitter", "Literata", "PT Serif", "Vollkorn", "System Serif")) {
+        for (expectedSerif in listOf("Bitter", "Literata", "Noto Serif", "PT Serif", "Roboto Serif", "Vollkorn", "System Serif")) {
             composeRule.onNodeWithText(expectedSerif).assertExists()
         }
         for (removedSerif in listOf("Alegreya", "Gelasio")) {
@@ -503,35 +503,79 @@ class CoreEInkComposeUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Reg").assertExists()
         composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
+        composeRule.onNodeWithText("Semi").assertExists()
 
-        // Selecting Lato (supportsMedium = false) hides Reg/Med without clobbering stored weight
+        // Selecting Semi switches stored weight to SEMIBOLD
+        composeRule.onNodeWithText("Semi").performClick()
+        composeRule.waitForIdle()
+        assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
+        composeRule.onNodeWithText("Semi").assertIsSelected()
+
+        // Selecting System Sans (supportsMedium=true, supportsSemiBold=false) shows Reg|Med and highlights Med without clobbering SEMIBOLD
+        composeRule.onNodeWithText("System Sans").performClick()
+        composeRule.waitForIdle()
+        assertEquals("system_sans", selection.fontId)
+        assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
+        composeRule.onNodeWithText("Reg").assertExists()
+        composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
+        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+
+        // Selecting Lato (supportsMedium=false, supportsSemiBold=false) hides Reg/Med/Semi without clobbering stored weight
         composeRule.onNodeWithText("Lato").performClick()
         composeRule.waitForIdle()
         assertEquals("lato", selection.fontId)
-        assertEquals(EInkFontWeight.MEDIUM, selection.weight)
+        assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
+        composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
-        // Switching to Inter (supportsMedium = true) restores Reg/Med with Med still selected
+        // Switching to Inter (supportsSemiBold=true) restores Reg|Med|Semi with Semi still selected
         composeRule.onNodeWithText("Inter").performClick()
         composeRule.waitForIdle()
         assertEquals("inter", selection.fontId)
-        assertEquals(EInkFontWeight.MEDIUM, selection.weight)
+        assertEquals(EInkFontWeight.SEMIBOLD, selection.weight)
         composeRule.onNodeWithText("Reg").assertExists()
-        composeRule.onNodeWithText("Med").assertExists().assertIsSelected()
+        composeRule.onNodeWithText("Med").assertExists()
+        composeRule.onNodeWithText("Semi").assertExists().assertIsSelected()
 
-        // Switching to Serif/Mono 400-only fonts hides Reg/Med
+        // Switching to Serif/Mono 400-only fonts hides Reg/Med/Semi
         composeRule.onNodeWithText("Serif").performClick()
         composeRule.onNodeWithText("PT Serif").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
+        composeRule.onNodeWithText("Semi").assertDoesNotExist()
 
         composeRule.onNodeWithText("Mono").performClick()
         composeRule.onNodeWithText("Hack").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Reg").assertDoesNotExist()
         composeRule.onNodeWithText("Med").assertDoesNotExist()
+        composeRule.onNodeWithText("Semi").assertDoesNotExist()
+    }
+
+    @Test
+    fun compactFontPickerSheet_threeWeightToggleFitsAt140ScaleOn320dp() {
+        var title by mutableStateOf("Font (Later)")
+        composeRule.setContent {
+            EInkTheme(nightMode = false, uiFontScalePercent = 140) {
+                EInkCompactFontPickerSheet(
+                    title = title,
+                    selection = EInkFontSelection(fontId = "roboto_serif", weight = EInkFontWeight.SEMIBOLD),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        for (testTitle in listOf("Font (Later)", "Font (Books)", "Font (Reading)")) {
+            title = testTitle
+            composeRule.waitForIdle()
+            for (label in listOf(testTitle, "Reg", "Med", "Semi")) {
+                composeRule.onNodeWithText(label).assertIsDisplayed()
+            }
+        }
     }
 
     @Test

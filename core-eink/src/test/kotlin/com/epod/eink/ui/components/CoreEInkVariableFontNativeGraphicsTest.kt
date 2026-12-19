@@ -43,7 +43,16 @@ class CoreEInkVariableFontNativeGraphicsTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val resolver = createFontFamilyResolver(context)
 
-        for (fontId in listOf("atkinson_hyperlegible_next", "jost", "inter", "bitter", "literata", "vollkorn")) {
+        for (fontId in listOf(
+            "atkinson_hyperlegible_next",
+            "jost",
+            "inter",
+            "bitter",
+            "literata",
+            "noto_serif",
+            "roboto_serif",
+            "vollkorn",
+        )) {
             val family = EInkFontCatalog.findById(fontId)!!
             val regCompose = family.toComposeFontFamily(EInkFontWeight.REGULAR, context)
             assertFalse("$fontId must not wrap into LoadedFontFamily", regCompose is LoadedFontFamily)
@@ -107,6 +116,42 @@ class CoreEInkVariableFontNativeGraphicsTest {
             assertTrue("$fontId Med-Normal ink ($medBaseInk) must exceed Regular ink ($regInk)", medBaseInk > regInk)
             assertEquals("$fontId Med-Normal ink must match Regular->Medium slot ink", medSlotInk, medBaseInk)
             assertTrue("$fontId Bold ink ($boldInk) must exceed Med ink ($medSlotInk)", boldInk > medSlotInk)
+
+            val semiCompose = family.toComposeFontFamily(EInkFontWeight.SEMIBOLD, context) as FontListFontFamily
+            val semiBaseTf = resolver.resolveAsTypeface(semiCompose, FontWeight.Normal, FontStyle.Normal).value
+            val semiBoldTf = resolver.resolveAsTypeface(semiCompose, FontWeight.Bold, FontStyle.Normal).value
+            assertEquals("$fontId Semi-Normal slot weight", 400, semiBaseTf.weight)
+            assertEquals("$fontId Semi-Bold slot weight", 700, semiBoldTf.weight)
+            assertTrue("$fontId Semi-Bold must remain bold", semiBoldTf.isBold)
+
+            val semiBaseInk = measureSampleInk(semiBaseTf)
+            val semiBoldInk = measureSampleInk(semiBoldTf)
+            assertTrue("$fontId Semi-Normal ink ($semiBaseInk) must exceed Med ink ($medBaseInk)", semiBaseInk > medBaseInk)
+            assertTrue("$fontId Semi-Bold ink ($semiBoldInk) must exceed Semi-Normal ink ($semiBaseInk)", semiBoldInk > semiBaseInk)
+
+            val androidSemiTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.SEMIBOLD, Typeface.NORMAL)!!
+            val androidSemiBoldTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.SEMIBOLD, Typeface.BOLD)!!
+            assertEquals("$fontId Android Semi-Normal ink matches Compose", semiBaseInk, measureSampleInk(androidSemiTf))
+            assertEquals("$fontId Android Semi-Bold ink matches Compose", semiBoldInk, measureSampleInk(androidSemiBoldTf))
+        }
+
+        // Verify wdth axis tuning narrows Noto Serif (90) and Roboto Serif (80) relative to default wdth=100
+        for ((fontId, expectedWdth) in listOf("noto_serif" to 90f, "roboto_serif" to 80f)) {
+            val family = EInkFontCatalog.findById(fontId)!!
+            val src = family.source as EInkFontSource.VariableResources
+            val tunedTf = family.resolveAndroidTypefaceOrNull(context, EInkFontWeight.REGULAR, Typeface.NORMAL)!!
+            val defaultWdthTf = android.graphics.fonts.Font.Builder(context.resources, src.uprightVfRes)
+                .setWeight(400)
+                .setFontVariationSettings("'wght' 400, 'wdth' 100")
+                .build()
+                .let { android.graphics.fonts.FontFamily.Builder(it).build() }
+                .let { Typeface.CustomFallbackBuilder(it).build() }
+            val tunedAdvance = Paint().apply { textSize = 48f; typeface = tunedTf }.measureText("Hamburgefonstiv")
+            val wideAdvance = Paint().apply { textSize = 48f; typeface = defaultWdthTf }.measureText("Hamburgefonstiv")
+            assertTrue(
+                "$fontId (wdth=$expectedWdth) advance $tunedAdvance must be narrower than wdth=100 ($wideAdvance)",
+                tunedAdvance < wideAdvance,
+            )
         }
 
         // Verify native Skia/Minikin rasterization actually renders Jost Bold heavier than Jost Medium & Regular
@@ -156,6 +201,7 @@ class CoreEInkVariableFontNativeGraphicsTest {
                 category = EInkFontCategory.SANS,
                 isUserFont = true,
                 supportsMedium = true,
+                supportsSemiBold = true,
                 source = EInkFontSource.CustomFiles(
                     regularFile = customVf,
                     italicFile = customVfItal,
@@ -166,6 +212,7 @@ class CoreEInkVariableFontNativeGraphicsTest {
                     italicMinWeight = 100,
                     italicMaxWeight = 900,
                     supportsMedium = true,
+                    supportsSemiBold = true,
                     fileStamp = 1L,
                 ),
             )
@@ -182,6 +229,13 @@ class CoreEInkVariableFontNativeGraphicsTest {
             val userVfMedCompose = customVfFamily.toComposeFontFamily(EInkFontWeight.MEDIUM, context)
             val userVfMedNormal = resolver.resolveAsTypeface(userVfMedCompose, FontWeight.Normal, FontStyle.Normal).value
             assertEquals(400, userVfMedNormal.weight)
+
+            val userVfSemiCompose = customVfFamily.toComposeFontFamily(EInkFontWeight.SEMIBOLD, context)
+            val userVfSemiNormal = resolver.resolveAsTypeface(userVfSemiCompose, FontWeight.Normal, FontStyle.Normal).value
+            val userVfSemiBold = resolver.resolveAsTypeface(userVfSemiCompose, FontWeight.Bold, FontStyle.Normal).value
+            assertEquals(400, userVfSemiNormal.weight)
+            assertEquals(700, userVfSemiBold.weight)
+            assertTrue(userVfSemiBold.isBold)
 
             fun measureCustomInk(tf: Typeface): Long {
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -204,8 +258,12 @@ class CoreEInkVariableFontNativeGraphicsTest {
             val userVfRegInk = measureCustomInk(userVfNormal)
             val userVfMedSlotInk = measureCustomInk(userVfMedSlot)
             val userVfMedNormalInk = measureCustomInk(userVfMedNormal)
+            val userVfSemiNormalInk = measureCustomInk(userVfSemiNormal)
+            val userVfSemiBoldInk = measureCustomInk(userVfSemiBold)
             assertTrue("Custom VF Med Normal ink ($userVfMedNormalInk) > Regular ink ($userVfRegInk)", userVfMedNormalInk > userVfRegInk)
             assertEquals(userVfMedSlotInk, userVfMedNormalInk)
+            assertTrue("Custom VF Semi Normal ink ($userVfSemiNormalInk) > Med ink ($userVfMedNormalInk)", userVfSemiNormalInk > userVfMedNormalInk)
+            assertTrue("Custom VF Semi Bold ink ($userVfSemiBoldInk) > Semi ink ($userVfSemiNormalInk)", userVfSemiBoldInk > userVfSemiNormalInk)
 
             val staticReg = File(tempRoot, "StaticLato-Regular.ttf")
             val staticMed = File(tempRoot, "StaticLato-Medium.ttf")
