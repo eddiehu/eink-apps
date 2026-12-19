@@ -573,7 +573,16 @@ class CoreEInkComposeUiTest {
             title = testTitle
             composeRule.waitForIdle()
             for (label in listOf(testTitle, "Reg", "Med", "Semi")) {
-                composeRule.onNodeWithText(label).assertIsDisplayed()
+                val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+                val results = mutableListOf<TextLayoutResult>()
+                node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+                val layout = results.first()
+                val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
+                val textW = layout.multiParagraph.maxIntrinsicWidth
+                assertTrue(
+                    "Text '$label' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
+                    textW <= maxW + 0.5f,
+                )
             }
         }
     }

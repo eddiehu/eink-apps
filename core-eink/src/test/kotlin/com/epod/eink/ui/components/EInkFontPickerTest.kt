@@ -392,8 +392,15 @@ class EInkFontPickerTest {
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(1.5f), 0.001f)
         assertEquals(138f, computeFontPickerWeightToggleMinWidthDp(2.0f), 0.001f)
         assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(Float.NaN), 0.001f)
-        assertEquals(92f, computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3), 0.001f)
-        assertEquals(129f, computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3), 0.001f)
+        assertEquals(144f, computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3), 0.001f)
+        assertEquals(160f, computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3), 0.001f)
+        assertEquals(160f, computeFontPickerWeightToggleMinWidthDp(2.0f, optionCount = 3), 0.001f)
+        assertEquals(144f, computeFontPickerWeightToggleMinWidthDp(Float.NaN, optionCount = 3), 0.001f)
+        assertTrue(
+            computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 3) >
+                computeFontPickerWeightToggleMinWidthDp(1.0f, optionCount = 2),
+        )
+        assertTrue(computeFontPickerWeightToggleMinWidthDp(1.4f, optionCount = 3) <= 160f)
 
         assertEquals(
             listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM, EInkFontWeight.SEMIBOLD),

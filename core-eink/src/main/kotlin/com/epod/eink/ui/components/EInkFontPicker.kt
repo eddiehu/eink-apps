@@ -68,7 +68,7 @@ private const val ROW_SAMPLE_TEXT = "AaBb 123"
 private const val COMPACT_PICKER_ROWS_PER_PAGE = 5
 private const val COMPACT_PICKER_ROW_HEIGHT_DP = 32f
 internal const val FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP = 92f
-internal const val FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP = 92f
+internal const val FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP = 144f
 internal const val UI_FONT_SIZE_STEPPER_BASE_WIDTH_DP = 136f
 
 /**
@@ -114,12 +114,11 @@ internal fun computeFontPickerWeightToggleMinWidthDp(
     optionCount: Int = 2,
 ): Float {
     val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(1f, 1.5f)
-    val baseWidth = if (optionCount >= 3) {
-        FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP
+    return if (optionCount >= 3) {
+        minOf(ceil(FONT_PICKER_THREE_WEIGHT_TOGGLE_BASE_WIDTH_DP * safeScale), 160f)
     } else {
-        FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP
+        ceil(FONT_PICKER_WEIGHT_TOGGLE_BASE_WIDTH_DP * safeScale)
     }
-    return ceil(baseWidth * safeScale)
 }
 
 internal fun computeUiFontSizeStepperWidthDp(fontScale: Float): Float {
@@ -477,8 +476,8 @@ fun EInkCompactFontPickerSheet(
                 onToggleWeight = { nextWeight ->
                     onSelect(selection.copy(weight = nextWeight))
                 },
-                headerHeight = 32.dp,
-                toggleMinHeight = 28.dp,
+                headerHeight = 36.dp,
+                toggleMinHeight = 30.dp,
                 horizontalPadding = if (weightOptions.size >= 3) 8.dp else 10.dp,
                 backTextStyle = EInkTypography.button,
             )
@@ -841,9 +840,11 @@ private fun FontPickerHeaderRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = headerHeight)
-            .padding(horizontal = horizontalPadding, vertical = 2.dp),
+            .padding(horizontal = horizontalPadding, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (weightOptions.size >= 3) 0.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (weightOptions.size >= 3 && density.fontScale > 1.2f) 6.dp else 8.dp,
+        ),
     ) {
         EInkBackButton(
             label = title,
@@ -873,20 +874,16 @@ private fun FontPickerHeaderRow(
                 },
                 minHeight = toggleMinHeight,
                 horizontalPadding = if (threeOptions) {
-                    if (density.fontScale > 1.2f) 3.dp else 5.dp
+                    if (density.fontScale > 1.2f) 6.dp else 10.dp
                 } else {
-                    4.dp
+                    8.dp
                 },
-                useEqualWeights = !threeOptions,
+                useEqualWeights = true,
                 maxLines = 1,
                 textStyle = toggleTextStyle,
-                modifier = if (threeOptions) {
-                    Modifier
-                } else {
-                    Modifier
-                        .widthIn(min = toggleMinWidth)
-                        .width(IntrinsicSize.Max)
-                },
+                modifier = Modifier
+                    .widthIn(min = toggleMinWidth)
+                    .width(IntrinsicSize.Max),
             )
         }
     }
