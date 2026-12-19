@@ -1,0 +1,25 @@
+name: Release Camera APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional integer version override (e.g. 1 or v1). Defaults to previous release + 1 (v1, v2, ...)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    uses: ./.github/workflows/release-app-reusable.yml
+    with:
+      app_dir: 'camera'
+      app_title: 'Camera'
+      tag_prefix: 'camera-'
+      asset_prefix: 'epod-camera'
+      version_input: ${{ inputs.version || '' }}
+      ci_workflow: 'camera-ci.yml'
+    secrets: inherit

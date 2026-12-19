@@ -1,6 +1,6 @@
 ---
 name: epod-device-ops
-description: Runbooks for building, deploying over adb, benchmarking, previewing 480x800 Kompakt layouts, and publishing Obtainium GitHub Releases for eink-apps (reader, podcasts, music). Use when sideloading APKs, debugging adb or signing failures, running perf-check, or cutting releases.
+description: Runbooks for building, deploying over adb, benchmarking, previewing 480x800 Kompakt layouts, and publishing Obtainium GitHub Releases for eink-apps (reader, podcasts, camera, music). Use when sideloading APKs, debugging adb or signing failures, running perf-check, or cutting releases.
 ---
 
 # epod Device Ops & Release Runbooks
@@ -14,10 +14,12 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 # Release build (R8-minified, epod-signed), install, and launch MainActivity
 ./reader/scripts/adb-deploy.sh [ip:port]
 ./podcasts/scripts/adb-deploy.sh [ip:port]
+./camera/scripts/adb-deploy.sh [ip:port]
 
 # Fast unminified debug build (still epod-signed when keystore is configured)
 ./reader/scripts/adb-deploy.sh --debug [ip:port]
 ./podcasts/scripts/adb-deploy.sh --debug [ip:port]
+./camera/scripts/adb-deploy.sh --debug [ip:port]
 ```
 - **Target Selection (`adb-common.sh`)**: Bare IPv4 defaults to `:5555` (Wi-Fi / Tailscale `adb connect`). If multiple authorized `adb` devices are attached, scripts fail fast until a target is passed explicitly.
 - **Version Code Sync**: `adb-deploy.sh` reads installed `versionCode` via `dumpsys package` and builds with `max(1001, installedVersionCode)` (`vN-local`) so `adb install -r` never hits `INSTALL_FAILED_VERSION_DOWNGRADE` after Obtainium updates.
@@ -34,8 +36,9 @@ description: Runbooks for building, deploying over adb, benchmarking, previewing
 ```bash
 ./reader/scripts/publish-release.sh [--local | --remote] [--no-wait] [version]
 ./podcasts/scripts/publish-release.sh [--local | --remote] [--no-wait] [version]
+./camera/scripts/publish-release.sh [--local | --remote] [--no-wait] [version]
 ```
-- Tag format: `reader-vN` / `podcasts-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
+- Tag format: `reader-vN` / `podcasts-vN` / `camera-vN` (`versionCode = 1000 + N`, asset `epod-<app>-vN.apk`). Omitting `[version]` auto-increments the highest existing release tag by `+1`.
 - **Default Local Signed Mode (`--local`, auto-fallback to `--remote`)**:
   - When `<app>/keystore.properties` or all four `EPOD_KEYSTORE_*` env vars are configured locally, `publish-release.sh` builds, verifies, signs locally, and uploads directly via `gh release create` / `gh release upload` (without triggering GitHub Actions). Pass `--remote` to dispatch `release-reader.yml` / `release-podcasts.yml` on GitHub Actions instead (if no local signing config is detected and `--local` was not explicitly passed, the script automatically falls back to `--remote`).
   - Local mode requires a clean working tree with `HEAD == origin/main`. It checks `main` CI on the latest commit touching `<app>`, `core-eink`, `core-common`, or `.github/workflows/<ci_workflow>`: if green, it skips redundant local verification; if `failure` or `timed_out`, it aborts immediately; otherwise (CI in progress or not yet run), it runs `./scripts/verify.sh <app> --unit --lint --screenshots` plus pure-JVM module tests (`:reader-backends:test :core-common:test` for `reader`, `:core-common:test` for `podcasts`) before building `:app:assembleRelease`, verifying the signed APK exists, and staging the asset in a temporary directory.

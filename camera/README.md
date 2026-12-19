@@ -32,4 +32,10 @@ Minimal point-and-shoot film-simulation camera engineered for **Mudita Kompakt**
 
 # Re-develop archived .i420 + .json raw captures locally on JVM (enable "KEEP RAW CAPTURES" in Dev Settings)
 ./camera/scripts/redevelop-raw.sh [--pull|--pull=<adb-serial>] [--serial <adb-serial>] <input-dir> [output-dir] [--stocks neutral,gold200,classic_chrome,proccd,trix400] [--grain off|subtle|normal|strong] [--tonemap-log auto|true|false]
+
+# Publish a signed Obtainium GitHub Release (camera-vN / epod-camera-vN.apk)
+./camera/scripts/publish-release.sh [--local | --remote] [version]
 ```
+
+### 1-Tap Updates via GitHub Releases + Obtainium
+- **Obtainium**: Source `https://github.com/eddiehu/eink-apps` · Filter release titles `^[Cc]amera[ -]v[0-9]+$` · Fallback to older releases `On` · Version extraction `^camera-(v[0-9]+)$` (`$1`) · APK regex `^epod-camera-.*\.apk$`.
