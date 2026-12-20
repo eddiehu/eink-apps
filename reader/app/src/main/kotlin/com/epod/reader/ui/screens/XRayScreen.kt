@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -37,6 +39,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -205,6 +208,7 @@ fun XRayScreen(
             }
 
             val isTonalSheet = hostedInSheet && style.isTonal
+            val showSheetCloseChevron = hostedInSheet || nonEInkMode
             val activePagerPage = if (xrayState.activeTab == XRayTab.RECAP) {
                 xrayState.recapPage
             } else {
@@ -221,11 +225,28 @@ fun XRayScreen(
                 backgroundColor = if (isTonalSheet) Color.Transparent else null,
                 showElevationShadow = !isTonalSheet,
                 leftContent = {
-                    EInkBackButton(
-                        label = bookTitle.ifBlank { "X-Ray" },
-                        onClick = onBack,
-                        textStyle = EInkTypography.headerTitle,
-                    )
+                    if (showSheetCloseChevron) {
+                        EInkBackButton(
+                            label = bookTitle.ifBlank { "X-Ray" },
+                            onClick = onBack,
+                            textStyle = EInkTypography.headerTitle,
+                            contentDescription = "Close X-Ray",
+                            modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp),
+                            leadingIcon = { fg ->
+                                VerticalChevronGlyph(
+                                    color = fg,
+                                    directionDown = true,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    } else {
+                        EInkBackButton(
+                            label = bookTitle.ifBlank { "X-Ray" },
+                            onClick = onBack,
+                            textStyle = EInkTypography.headerTitle,
+                        )
+                    }
                 },
                 rightContent = {
                     if (!nonEInkMode && activeTotalPages > 1) {

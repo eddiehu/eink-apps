@@ -300,8 +300,12 @@ class XRayIndexRepositoryAndSchedulerTest {
     }
 
     @Test
-    fun priorBlockSummaryContext_groupsByActWhenMoreThan25Blocks() {
-        val blocks = (0 until 30).map { idx ->
+    fun priorBlockSummaryContext_groupsByActWhenMoreThan12BlocksAndEnforcesCompactBounds() {
+        assertEquals(12, XRayBookIndexer.ACT_GROUPING_THRESHOLD_BLOCKS)
+        assertEquals(6, XRayBookIndexer.RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED)
+        assertEquals(40, XRayBookIndexer.MAX_PROMPT_ACTIVE_ENTITIES)
+
+        fun makeBlocks(count: Int) = (0 until count).map { idx ->
             XRayBlockEntity(
                 docId = "epic",
                 blockIndex = idx,
@@ -313,13 +317,20 @@ class XRayIndexRepositoryAndSchedulerTest {
                 actIndex = idx / 8,
             )
         }
-        val lines = XRayIndexRepository.buildPriorBlockSummaryContext(blocks)
-        // 20 older blocks across acts 0, 1, 2 -> 3 act lines + 10 recent individual lines = 13 lines
-        assertEquals(13, lines.size)
+
+        // At threshold (12 blocks): stays individual
+        val atThreshold = XRayIndexRepository.buildPriorBlockSummaryContext(makeBlocks(12))
+        assertEquals(12, atThreshold.size)
+        assertTrue(atThreshold.first().startsWith("Section 1"))
+        assertTrue(atThreshold.last().startsWith("Section 12"))
+
+        // Above threshold (30 blocks): 24 older blocks across acts 0, 1, 2 -> 3 act lines + 6 recent individual lines = 9 lines
+        val lines = XRayIndexRepository.buildPriorBlockSummaryContext(makeBlocks(30))
+        assertEquals(9, lines.size)
         assertTrue(lines[0].startsWith("Act 1"))
         assertTrue(lines[1].startsWith("Act 2"))
         assertTrue(lines[2].startsWith("Act 3"))
-        assertTrue(lines[3].startsWith("Section 21"))
+        assertTrue(lines[3].startsWith("Section 25"))
         assertTrue(lines.last().startsWith("Section 30"))
     }
 

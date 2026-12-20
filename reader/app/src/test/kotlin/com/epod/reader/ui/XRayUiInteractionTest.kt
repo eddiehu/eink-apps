@@ -198,7 +198,7 @@ class XRayUiInteractionTest {
                     },
                     onTestApiKey = {
                         testKeyCalled++
-                        testStatus = XRayConfigTestStatus.Success("Connection verified")
+                        testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3-flash-preview")
                     },
                     onSelectModelPreset = { preset ->
                         modelId = when (preset) {
@@ -266,7 +266,7 @@ class XRayUiInteractionTest {
 
         composeRule.onNodeWithText("Test Key").performClick()
         assertEquals(1, testKeyCalled)
-        composeRule.onNodeWithText("Connection verified").assertIsDisplayed()
+        composeRule.onNodeWithText("Verified \u00B7 gemini-3-flash-preview").assertIsDisplayed()
 
         // Switch presets Flash <-> Pro (-latest)
         composeRule.onNodeWithText("Pro").performScrollTo().performClick()
@@ -337,7 +337,7 @@ class XRayUiInteractionTest {
                         testStatus = XRayConfigTestStatus.Idle
                     },
                     onTestApiKey = {
-                        testStatus = XRayConfigTestStatus.Success("Connection verified")
+                        testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3-flash-preview")
                     },
                     onSelectModelPreset = {},
                     onSelectModelId = {},
@@ -1290,6 +1290,7 @@ class XRayUiInteractionTest {
                             XRayAvailableModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
                         )
                     },
+                    onTestConnection = { _, _ -> "gemini-3.1-pro-preview" },
                     onRefineRecap = { _, _ -> refineGate.await() },
                 )
                 val harness = TestSyncHarness(
@@ -1422,6 +1423,20 @@ class XRayUiInteractionTest {
                 assertTrue(vm.selectXRayModelId("gemini-3.1-pro-preview"))
                 assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.modelId)
                 assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.formatConfigSummary())
+
+                // Test API key surfaces resolved modelVersion as "Verified · <modelVersion>"
+                vm.testXRayApiKey()
+                val testKeyDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.xrayState.configTestStatus !is XRayConfigTestStatus.Success &&
+                    System.currentTimeMillis() < testKeyDeadline
+                ) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                assertEquals(
+                    XRayConfigTestStatus.Success("Verified \u00B7 gemini-3.1-pro-preview"),
+                    vm.uiState.value.xrayState.configTestStatus,
+                )
 
                 vm.updateXRayConfigDraftKey("AIzaSyReplacedKey_67890")
                 vm.saveXRayApiKey()
@@ -1780,5 +1795,115 @@ class XRayUiInteractionTest {
             Dispatchers.resetMain()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `XRayConfigScreen reserves status slot height so test status transitions cause zero vertical layout jump`() {
+        var testStatus by mutableStateOf<XRayConfigTestStatus>(XRayConfigTestStatus.Idle)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                XRayConfigScreen(
+                    hasApiKey = true,
+                    apiKeyInput = "",
+                    modelId = XRayModelCatalog.PRO_MODEL_ID,
+                    autoIndexOnWifi = true,
+                    testStatus = testStatus,
+                    cacheStats = XRayCacheStats(1, 1, 10, 20, 8_192L),
+                    isClearingAllData = false,
+                    onApiKeyInputChanged = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestApiKey = {},
+                    onSelectModelPreset = {},
+                    onSelectModelId = {},
+                    onSetAutoIndexOnWifi = {},
+                    onClearAllData = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val modelHeaderTopIdle = composeRule.onNodeWithText("GEMINI MODEL").getBoundsInRoot().top
+
+        testStatus = XRayConfigTestStatus.Testing
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Testing Gemini connection…").assertIsDisplayed()
+        val modelHeaderTopTesting = composeRule.onNodeWithText("GEMINI MODEL").getBoundsInRoot().top
+        assertEquals(
+            "GEMINI MODEL must not shift vertically when Testing status appears",
+            modelHeaderTopIdle,
+            modelHeaderTopTesting,
+        )
+
+        testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3.1-pro-preview")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Verified \u00B7 gemini-3.1-pro-preview").assertIsDisplayed()
+        val modelHeaderTopSuccess = composeRule.onNodeWithText("GEMINI MODEL").getBoundsInRoot().top
+        assertEquals(
+            "GEMINI MODEL must not shift vertically when Verified status appears",
+            modelHeaderTopIdle,
+            modelHeaderTopSuccess,
+        )
+    }
+
+    @Test
+    fun `XRayScreen shows Close X-Ray downward chevron in Non-E-Ink sheet and Back arrow in Strict E-Ink`() {
+        var nonEInkMode by mutableStateOf(true)
+        var hostedInSheet by mutableStateOf(true)
+        var backClicks = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = nonEInkMode) {
+                XRayScreen(
+                    bookId = "book_1",
+                    bookTitle = "The Way of Kings",
+                    xrayState = previewSampleXRayState(XRayTab.RECAP),
+                    isOnline = true,
+                    canRefineOnline = true,
+                    onBack = { backClicks++ },
+                    onOpenConfig = {},
+                    onSelectTab = {},
+                    onSelectRecapMode = {},
+                    onStepRecentBlock = {},
+                    onRecapPageChange = {},
+                    onRecapTotalPagesChange = {},
+                    onSelectEntityFilter = {},
+                    onSearchQueryChanged = {},
+                    onIndexPageChange = {},
+                    onIndexTotalPagesChange = {},
+                    onOpenEntityCard = {},
+                    onDismissEntityCard = {},
+                    onPrepareOrResume = {},
+                    onPauseIndexing = {},
+                    onClearBookXRay = {},
+                    onConfirmCellular = {},
+                    onDismissCellularConfirm = {},
+                    onRefineCurrentChapter = {},
+                    onRefineExactSession = {},
+                    nonEInkMode = nonEInkMode,
+                    hostedInSheet = hostedInSheet,
+                )
+            }
+        }
+
+        // Non-E-Ink bottom sheet uses "Close X-Ray" downward chevron with >= 40.dp hit target
+        val closeNode = composeRule.onNodeWithContentDescription("Close X-Ray")
+        closeNode.assertIsDisplayed()
+        val closeBounds = closeNode.getBoundsInRoot()
+        assertTrue(
+            "Close X-Ray height should be >= 40.dp, was ${closeBounds.bottom - closeBounds.top}",
+            (closeBounds.bottom - closeBounds.top) >= 39.5.dp,
+        )
+        closeNode.performClick()
+        assertEquals(1, backClicks)
+
+        // Strict E-Ink push route keeps standard "Back" arrow affordance
+        nonEInkMode = false
+        hostedInSheet = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
+        assertEquals(2, backClicks)
     }
 }

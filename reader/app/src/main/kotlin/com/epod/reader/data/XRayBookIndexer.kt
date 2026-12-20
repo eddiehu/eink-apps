@@ -606,9 +606,9 @@ internal class XRayBookIndexer(
     }
 
     companion object {
-        internal const val MAX_PROMPT_ACTIVE_ENTITIES = 60
-        internal const val ACT_GROUPING_THRESHOLD_BLOCKS = 25
-        internal const val RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED = 10
+        internal const val MAX_PROMPT_ACTIVE_ENTITIES = 40
+        internal const val ACT_GROUPING_THRESHOLD_BLOCKS = 12
+        internal const val RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED = 6
 
         internal fun buildPriorBlockSummaryContext(
             completedBlocks: List<XRayBlockEntity>,

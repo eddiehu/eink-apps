@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -242,8 +243,8 @@ fun XRayConfigScreen(
                             .widthIn(max = 680.dp)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = contentHorizPadDp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = contentHorizPadDp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         EInkSettingSection(title = "GEMINI API KEY") {
                             val showSavedKeyState = hasApiKey && !isReplacingApiKey && apiKeyInput.isEmpty()
@@ -402,34 +403,45 @@ fun XRayConfigScreen(
                                     }
                                 }
                             }
-                            when (testStatus) {
-                                XRayConfigTestStatus.Idle -> Unit
-                                XRayConfigTestStatus.Testing -> {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    BasicText(
-                                        text = "Testing Gemini connection…",
-                                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                                    )
-                                }
-                                is XRayConfigTestStatus.Success -> {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    BasicText(
-                                        text = testStatus.message,
-                                        style = EInkTypography.caption.copy(
-                                            color = colors.ink,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                    )
-                                }
-                                is XRayConfigTestStatus.Error -> {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    BasicText(
-                                        text = testStatus.message,
-                                        style = EInkTypography.caption.copy(
-                                            color = colors.danger,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                    )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 20.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                when (testStatus) {
+                                    XRayConfigTestStatus.Idle -> Unit
+                                    XRayConfigTestStatus.Testing -> {
+                                        BasicText(
+                                            text = "Testing Gemini connection…",
+                                            style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    is XRayConfigTestStatus.Success -> {
+                                        BasicText(
+                                            text = testStatus.message,
+                                            style = EInkTypography.caption.copy(
+                                                color = colors.ink,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    is XRayConfigTestStatus.Error -> {
+                                        BasicText(
+                                            text = testStatus.message,
+                                            style = EInkTypography.caption.copy(
+                                                color = colors.danger,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -752,7 +764,7 @@ internal fun XRayConfigScreenKompaktPreview() {
             apiKeyInput = "",
             modelId = XRayModelCatalog.FLASH_MODEL_ID,
             autoIndexOnWifi = true,
-            testStatus = XRayConfigTestStatus.Success("Connection verified"),
+            testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3-flash-preview"),
             cacheStats = XRayCacheStats(
                 indexedBookCount = 3,
                 readyBookCount = 2,

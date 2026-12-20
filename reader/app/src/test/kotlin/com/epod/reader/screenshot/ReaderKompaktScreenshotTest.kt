@@ -1125,7 +1125,7 @@ class ReaderKompaktScreenshotTest {
                 apiKeyInput = "",
                 modelId = XRayModelCatalog.FLASH_MODEL_ID,
                 autoIndexOnWifi = true,
-                testStatus = XRayConfigTestStatus.Success("Connection verified"),
+                testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3-flash-preview"),
                 cacheStats = XRayCacheStats(
                     indexedBookCount = 3,
                     readyBookCount = 2,

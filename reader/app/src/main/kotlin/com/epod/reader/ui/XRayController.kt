@@ -338,7 +338,10 @@ internal class XRayController(
             val result = repo.testConnection(apiKey = keyToTest, modelId = modelId)
             updateState { cur ->
                 val status = result.fold(
-                    onSuccess = { XRayConfigTestStatus.Success("Connection verified") },
+                    onSuccess = { resolvedModel ->
+                        val label = resolvedModel.trim().ifEmpty { modelId }
+                        XRayConfigTestStatus.Success("Verified \u00B7 $label")
+                    },
                     onFailure = { err ->
                         XRayConfigTestStatus.Error(
                             redactApiKey(err.message ?: "Connection failed", keyToTest),

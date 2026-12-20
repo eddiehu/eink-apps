@@ -121,7 +121,7 @@ class XRayIndexRepository internal constructor(
     suspend fun testConnection(
         apiKey: String = credentialStore.getGeminiApiKey().orEmpty(),
         modelId: String = preferences.xrayModelIdFlow.value,
-    ): Result<Unit> = runOnlineLlmCall(
+    ): Result<String> = runOnlineLlmCall(
         apiKeyOverride = apiKey,
         modelIdOverride = modelId,
         fallbackErrorMessage = "Connection failed",

@@ -2148,7 +2148,7 @@ class InMemoryReadingSessionHistoryDao : ReadingSessionHistoryDao {
 }
 
 class FakeXRayLlmClient(
-    var onTestConnection: suspend (apiKey: String, modelId: String) -> Unit = { _, _ -> },
+    var onTestConnection: suspend (apiKey: String, modelId: String) -> String = { _, modelId -> modelId },
     var onListModels: suspend (apiKey: String) -> List<XRayAvailableModel> = { emptyList() },
     var onIndexBlock: suspend (
         blockIndex: Int,
@@ -2176,9 +2176,8 @@ class FakeXRayLlmClient(
     val observedPriorSummariesByBlock = LinkedHashMap<Int, List<String>>()
     val observedApiKeys = ArrayList<String>()
 
-    override suspend fun testConnection(apiKey: String, modelId: String) {
+    override suspend fun testConnection(apiKey: String, modelId: String): String =
         onTestConnection(apiKey, modelId)
-    }
 
     override suspend fun listModels(apiKey: String): List<XRayAvailableModel> =
         onListModels(apiKey)

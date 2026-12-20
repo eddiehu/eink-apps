@@ -2,8 +2,14 @@ package com.epod.reader.data
 
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
+import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.engine.XRayEntityCategory
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -183,9 +189,14 @@ class GeminiXRayLlmClientTest {
         // 429 with Retry-After: 4, then 503 with exponential backoff, then 200 success
         server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "4").setBody("rate limited"))
         server.enqueue(MockResponse().setResponseCode(503).setBody("overloaded"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"name":"models/gemini-2.5-flash"}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}],"modelVersion":"gemini-2.5-flash-001"}""",
+            ),
+        )
 
-        client.testConnection(secretKey, "gemini-2.5-flash")
+        val resolvedVersion = client.testConnection(secretKey, "gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash-001", resolvedVersion)
         assertEquals(listOf(4_000L, 2_000L), sleeps)
         assertEquals(3, server.requestCount)
 
@@ -416,11 +427,11 @@ class GeminiXRayLlmClientTest {
             // Expected
         }
 
-        // 2. Non-primitive "name": ["bad"] on testConnection -> MalformedResponse
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"name":["not-a-string"]}"""))
+        // 2. Non-primitive "modelVersion": ["bad"] on testConnection -> MalformedResponse
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"modelVersion":["not-a-string"]}"""))
         try {
             client.testConnection(key, "gemini-2.5-flash")
-            fail("Expected MalformedResponse for non-primitive model name")
+            fail("Expected MalformedResponse for non-primitive modelVersion")
         } catch (_: XRayError.MalformedResponse) {
             // Expected
         }
@@ -778,6 +789,187 @@ class GeminiXRayLlmClientTest {
         } catch (err: XRayError.MalformedResponse) {
             assertFalse(err.message.orEmpty().contains(secretKey))
             assertTrue(err.message.orEmpty().contains("2 MB"))
+        }
+    }
+
+    @Test
+    fun thinkingConfig_selectsModelAwareBudgetOrLevelAndFallsBackOnHttp400() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyThinkingConfigKey1234567890"
+
+        // Unit check buildThinkingConfig matrix
+        val cfg25Flash = GeminiXRayLlmClient.buildThinkingConfig("gemini-2.5-flash")!!
+        assertEquals(0, cfg25Flash["thinkingBudget"]?.jsonPrimitive?.intOrNull)
+        assertNull(cfg25Flash["thinkingLevel"])
+
+        val cfg25FlashLite = GeminiXRayLlmClient.buildThinkingConfig("gemini-2.5-flash-lite")!!
+        assertEquals(0, cfg25FlashLite["thinkingBudget"]?.jsonPrimitive?.intOrNull)
+        assertNull(cfg25FlashLite["thinkingLevel"])
+
+        val cfg25Pro = GeminiXRayLlmClient.buildThinkingConfig("gemini-2.5-pro")!!
+        assertEquals(512, cfg25Pro["thinkingBudget"]?.jsonPrimitive?.intOrNull)
+        assertNull(cfg25Pro["thinkingLevel"])
+
+        assertNull(GeminiXRayLlmClient.buildThinkingConfig("gemini-2.0-flash"))
+        assertNull(GeminiXRayLlmClient.buildThinkingConfig("gemini-1.5-pro"))
+
+        for (flashModel in listOf("gemini-flash-latest", "gemini-3-flash", "gemini-3.8-flash-preview")) {
+            val cfg = GeminiXRayLlmClient.buildThinkingConfig(flashModel)!!
+            assertEquals("MINIMAL", cfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            assertNull(cfg["thinkingBudget"])
+        }
+        for (proModel in listOf("gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-argon")) {
+            val cfg = GeminiXRayLlmClient.buildThinkingConfig(proModel)!!
+            assertEquals("LOW", cfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            assertNull(cfg["thinkingBudget"])
+        }
+
+        // Verify indexBlock sends maxOutputTokens=16384, thinkingLevel=MINIMAL, compact 200-char seed bio,
+        // and falls back MINIMAL -> LOW -> omitted when Gemini returns HTTP 400 mentioning "thinking"
+        val validBlockJson = """{"blockSummary":"Done.","storySoFar":"Done.","entityDeltas":[]}"""
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"message":"Invalid value at 'generation_config.thinking_config.thinking_level': MINIMAL"}}"""),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"message":"thinkingConfig is not supported by this model"}}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope(validBlockJson)))
+
+        val longBio = "X".repeat(200) + "BIO_TAIL_MUST_BE_TRIMMED"
+        val res = client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-flash-latest",
+            bookTitle = "A Drop of Corruption",
+            bookAuthor = "Robert Jackson Bennett",
+            blockIndex = 2,
+            totalBlocks = 30,
+            blockTitle = "Chapter 3",
+            blockText = "Din and Ana investigate the Canton.",
+            priorBlockSummaries = listOf("Section 1: Arrival."),
+            priorStorySoFar = "Din and Ana arrived.",
+            activeEntities = listOf(
+                XRayLlmActiveEntitySeed(
+                    entityId = "din",
+                    canonicalName = "Dinios Kol",
+                    category = XRayEntityCategory.CHARACTER,
+                    aliases = listOf("Din"),
+                    latestBio = longBio,
+                ),
+            ),
+        )
+        assertEquals("Done.", res.blockSummary)
+        assertEquals(3, server.requestCount)
+
+        val req1Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val genCfg1 = req1Body["generationConfig"]!!.jsonObject
+        assertEquals(16_384, genCfg1["maxOutputTokens"]?.jsonPrimitive?.intOrNull)
+        assertEquals("MINIMAL", genCfg1["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull)
+        assertFalse(req1Body.toString().contains("BIO_TAIL_MUST_BE_TRIMMED"))
+
+        val req2Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val genCfg2 = req2Body["generationConfig"]!!.jsonObject
+        assertEquals("LOW", genCfg2["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull)
+
+        val req3Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val genCfg3 = req3Body["generationConfig"]!!.jsonObject
+        assertNull("3rd fallback attempt must omit thinkingConfig", genCfg3["thinkingConfig"])
+
+        // Verify online refineRecap uses maxOutputTokens=4096 and omits thinkingConfig for gemini-2.0-flash
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope("""{"summary":"Brief recap."}""")))
+        assertEquals(
+            "Brief recap.",
+            client.refineRecap(key, "gemini-2.0-flash", "Book", null, null, "Ch 1", "Text"),
+        )
+        val onlineReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val onlineGenCfg = onlineReq["generationConfig"]!!.jsonObject
+        assertEquals(4_096, onlineGenCfg["maxOutputTokens"]?.jsonPrimitive?.intOrNull)
+        assertNull(onlineGenCfg["thinkingConfig"])
+
+        // Verify non-thinking HTTP 400 fails immediately without fallback retries
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"error":{"message":"Invalid JSON payload: unknown field foo"}}"""),
+        )
+        try {
+            client.refineRecap(key, "gemini-3.1-pro-preview", "Book", null, null, "Ch 1", "Text")
+            fail("Expected PermanentProtocol for non-thinking 400")
+        } catch (err: XRayError.PermanentProtocol) {
+            assertEquals(400, err.statusCode)
+        }
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test
+    fun testConnection_pingsGenerateContentExtractsModelVersionAllowsMaxTokensAndRejectsFilteredOrEmpty() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyTestPingKey1234567890ABCDEF"
+
+        // 1. Standard ping extracts modelVersion and sends generateContent with temperature=0.0, maxOutputTokens=256, thinkingLevel=LOW
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "OK"}]}}],
+                  "modelVersion": "gemini-3.1-pro-preview"
+                }
+                """.trimIndent(),
+            ),
+        )
+        val v1 = client.testConnection(key, "gemini-pro-latest")
+        assertEquals("gemini-3.1-pro-preview", v1)
+        val pingReq = server.takeRequest()
+        assertEquals("POST", pingReq.method)
+        assertEquals("/v1beta/models/gemini-pro-latest:generateContent", pingReq.path)
+        assertEquals(key, pingReq.getHeader(GeminiXRayLlmClient.HEADER_API_KEY))
+        val pingJson = SharedJson.json.parseToJsonElement(pingReq.body.readUtf8()).jsonObject
+        val pingGenCfg = pingJson["generationConfig"]!!.jsonObject
+        assertEquals(256, pingGenCfg["maxOutputTokens"]?.jsonPrimitive?.intOrNull)
+        assertEquals("LOW", pingGenCfg["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull)
+        assertTrue(pingJson.toString().contains("Reply with OK"))
+
+        // 2. MAX_TOKENS on ping does NOT fail and still extracts modelVersion (or falls back to requested modelId)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"finishReason":"MAX_TOKENS"}],"modelVersion":"gemini-3-flash-preview"}""",
+            ),
+        )
+        assertEquals("gemini-3-flash-preview", client.testConnection(key, "gemini-flash-latest"))
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"finishReason":"MAX_TOKENS"}]}""",
+            ),
+        )
+        assertEquals("gemini-flash-latest", client.testConnection(key, "gemini-flash-latest"))
+
+        // 3. Missing modelVersion falls back to requested modelId when candidates are valid
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}]}""",
+            ),
+        )
+        assertEquals("gemini-2.0-flash", client.testConnection(key, "gemini-2.0-flash"))
+
+        // 4. Empty JSON object (no candidates & no modelVersion) -> MalformedResponse
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{}"""))
+        try {
+            client.testConnection(key, "gemini-2.0-flash")
+            fail("Expected MalformedResponse for empty ping JSON")
+        } catch (_: XRayError.MalformedResponse) {
+            // Expected
+        }
+
+        // 5. Safety-filtered response without modelVersion -> ContentFiltered
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"promptFeedback":{"blockReason":"SAFETY"}}"""),
+        )
+        try {
+            client.testConnection(key, "gemini-2.0-flash")
+            fail("Expected ContentFiltered for blocked ping")
+        } catch (err: XRayError.ContentFiltered) {
+            assertEquals("SAFETY", err.reason)
         }
     }
 }

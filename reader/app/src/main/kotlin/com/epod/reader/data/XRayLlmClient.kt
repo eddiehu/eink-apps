@@ -8,7 +8,7 @@ interface XRayLlmClient {
     suspend fun testConnection(
         apiKey: String,
         modelId: String,
-    )
+    ): String
 
     suspend fun listModels(
         apiKey: String,
