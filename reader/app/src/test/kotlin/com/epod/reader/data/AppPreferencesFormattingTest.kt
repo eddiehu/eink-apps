@@ -1217,4 +1217,47 @@ class AppPreferencesFormattingTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun xrayModelPreferences_defaultToLatestAndMigrateLegacy25PresetsOnce() {
+        // 1. Fresh install defaults to gemini-flash-latest
+        val freshRaw = EphemeralMemorySharedPreferences()
+        val freshPrefs = SharedPrefsAppPreferences(freshRaw)
+        assertEquals(XRayModelCatalog.FLASH_MODEL_ID, freshPrefs.xrayModelIdFlow.value)
+        assertEquals("gemini-flash-latest", XRayModelCatalog.FLASH_MODEL_ID)
+        assertEquals("gemini-pro-latest", XRayModelCatalog.PRO_MODEL_ID)
+        assertEquals("Flash", XRayModelCatalog.formatModelSummary(XRayModelCatalog.FLASH_MODEL_ID))
+        assertEquals("Pro", XRayModelCatalog.formatModelSummary(XRayModelCatalog.PRO_MODEL_ID))
+        assertEquals("gemini-3.1-pro-preview", XRayModelCatalog.formatModelSummary("gemini-3.1-pro-preview"))
+
+        // 2. Legacy gemini-2.5-flash migrates to gemini-flash-latest on load
+        val legacyFlashRaw = EphemeralMemorySharedPreferences().apply {
+            edit().putString("xray_model_id", "gemini-2.5-flash").apply()
+        }
+        val migratedFlash = SharedPrefsAppPreferences(legacyFlashRaw)
+        assertEquals(XRayModelCatalog.FLASH_MODEL_ID, migratedFlash.xrayModelIdFlow.value)
+        assertEquals(XRayModelCatalog.FLASH_MODEL_ID, legacyFlashRaw.getString("xray_model_id", null))
+
+        // 3. Legacy gemini-2.5-pro migrates to gemini-pro-latest on load
+        val legacyProRaw = EphemeralMemorySharedPreferences().apply {
+            edit().putString("xray_model_id", "gemini-2.5-pro").apply()
+        }
+        val migratedPro = SharedPrefsAppPreferences(legacyProRaw)
+        assertEquals(XRayModelCatalog.PRO_MODEL_ID, migratedPro.xrayModelIdFlow.value)
+        assertEquals(XRayModelCatalog.PRO_MODEL_ID, legacyProRaw.getString("xray_model_id", null))
+
+        // 4. Subsequent explicit selection (e.g. picking gemini-2.5-pro from live Select dropdown) is preserved
+        migratedPro.setXRayModelId("gemini-2.5-pro")
+        assertEquals("gemini-2.5-pro", migratedPro.xrayModelIdFlow.value)
+        val reloadedExplicit = SharedPrefsAppPreferences(legacyProRaw)
+        assertEquals("gemini-2.5-pro", reloadedExplicit.xrayModelIdFlow.value)
+        assertEquals(XRayModelPresetKind.SELECTED, XRayModelCatalog.presetKindFor("gemini-2.5-pro"))
+
+        // 5. Legacy custom model (non-2.5 preset) is preserved as-is
+        val legacyCustomRaw = EphemeralMemorySharedPreferences().apply {
+            edit().putString("xray_model_id", "gemini-3.0-flash-preview").apply()
+        }
+        val reloadedCustom = SharedPrefsAppPreferences(legacyCustomRaw)
+        assertEquals("gemini-3.0-flash-preview", reloadedCustom.xrayModelIdFlow.value)
+    }
 }

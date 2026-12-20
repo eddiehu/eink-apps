@@ -535,4 +535,249 @@ class GeminiXRayLlmClientTest {
         assertTrue("Must not sleep past deadline", sleeps.isEmpty())
         assertEquals(2, server.requestCount)
     }
+
+    @Test
+    fun listModels_fetchesPaginatedModelsFiltersAndSortsNewestFirstWithHeaderKeyOnly() = runTest {
+        val tags = ArrayList<SameOriginOnlyTag?>()
+        val client = buildClient(observedTags = tags)
+        val key = "AIzaSyListModelsTestKey1234567890"
+
+        // Page 1: mix of valid, non-generateContent, non-Gemini, excluded families, and invalid IDs
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-1.5-pro",
+                      "displayName": "Gemini 1.5 Pro",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.0-flash",
+                      "displayName": "Gemini 2.0 Flash",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-flash-lite",
+                      "displayName": "Gemini 2.5 Flash-Lite",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-flash",
+                      "displayName": "Gemini 2.5 Flash",
+                      "supportedGenerationMethods": ["generateContent", "countTokens"]
+                    },
+                    {
+                      "name": "models/gemini-embedding-001",
+                      "displayName": "Gemini Embedding",
+                      "supportedGenerationMethods": ["generateContent", "embedContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-flash-preview-tts",
+                      "displayName": "Gemini TTS",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-flash-native-audio-dialog",
+                      "displayName": "Gemini Audio",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-flash-image-preview",
+                      "displayName": "Gemini Image",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.0-flash-exp-image-generation",
+                      "displayName": "Gemini Image Gen",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/imagen-3.0-generate-002",
+                      "displayName": "Imagen 3",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemma-3-27b-it",
+                      "displayName": "Gemma 3",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-embed-only",
+                      "displayName": "No Generate",
+                      "supportedGenerationMethods": ["embedContent"]
+                    },
+                    {
+                      "name": "models/../evil-model",
+                      "displayName": "Traversal",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ],
+                  "nextPageToken": "page_2_token"
+                }
+                """.trimIndent(),
+            ),
+        )
+        // Page 2: duplicate + newer 2.5 Pro + -latest aliases
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-2.5-flash",
+                      "displayName": "Duplicate Flash",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-2.5-pro",
+                      "displayName": "Gemini 2.5 Pro",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-pro-latest",
+                      "displayName": "Gemini Pro Latest",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-flash-latest",
+                      "displayName": "Gemini Flash Latest",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ],
+                  "nextPageToken": "page_3_token"
+                }
+                """.trimIndent(),
+            ),
+        )
+        // Page 3: Gemini 3.x models + a 4th page token that MUST be capped at 3 pages
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-3.0-flash-preview",
+                      "displayName": "Gemini 3.0 Flash Preview",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/gemini-3.1-pro-preview",
+                      "displayName": "Gemini 3.1 Pro Preview",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ],
+                  "nextPageToken": "page_4_should_not_fetch"
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-9.9-never-fetched",
+                      "displayName": "Page 4",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val models = client.listModels(apiKey = key)
+
+        assertEquals(3, server.requestCount)
+        val req1 = server.takeRequest()
+        assertEquals("GET", req1.method)
+        assertEquals("/v1beta/models?pageSize=1000", req1.path)
+        assertEquals(key, req1.getHeader(GeminiXRayLlmClient.HEADER_API_KEY))
+        assertFalse("API key must never appear in query string", req1.path.orEmpty().contains("key="))
+        assertNotNull(tags[0])
+
+        val req2 = server.takeRequest()
+        assertEquals("/v1beta/models?pageSize=1000&pageToken=page_2_token", req2.path)
+        assertEquals(key, req2.getHeader(GeminiXRayLlmClient.HEADER_API_KEY))
+
+        val req3 = server.takeRequest()
+        assertEquals("/v1beta/models?pageSize=1000&pageToken=page_3_token", req3.path)
+
+        assertEquals(
+            listOf(
+                "gemini-3.1-pro-preview",
+                "gemini-3.0-flash-preview",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash",
+                "gemini-1.5-pro",
+                "gemini-pro-latest",
+                "gemini-flash-latest",
+            ),
+            models.map { it.id },
+        )
+    }
+
+    @Test
+    fun listModels_rejectsInvalidKeyRedirectsOversizedBodyAndRedactsKeyOnErrors() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val secretKey = "AIzaSyListModelsSecret9876543210"
+
+        // 1. Empty / invalid key rejected locally without hitting network
+        try {
+            client.listModels(apiKey = "   ")
+            fail("Expected MissingApiKey")
+        } catch (_: XRayError.MissingApiKey) {
+            // Expected
+        }
+        try {
+            client.listModels(apiKey = "AIzaSyBad\nKey")
+            fail("Expected Unauthorized for invalid header chars")
+        } catch (_: XRayError.Unauthorized) {
+            // Expected
+        }
+        assertEquals(0, server.requestCount)
+
+        // 2. HTTP 401 echoes key -> redacted
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody(
+                """{"error":{"message":"Invalid key $secretKey in x-goog-api-key: $secretKey"}}""",
+            ),
+        )
+        try {
+            client.listModels(apiKey = secretKey)
+            fail("Expected Unauthorized")
+        } catch (err: XRayError.Unauthorized) {
+            assertFalse(err.message.orEmpty().contains(secretKey))
+            assertTrue(err.message.orEmpty().contains("[REDACTED]"))
+        }
+
+        // 3. Redirect rejected
+        server.enqueue(
+            MockResponse().setResponseCode(302).addHeader("Location", "https://evil.example/models"),
+        )
+        try {
+            client.listModels(apiKey = secretKey)
+            fail("Expected PermanentProtocol on redirect")
+        } catch (err: XRayError.PermanentProtocol) {
+            assertEquals(302, err.statusCode)
+        }
+
+        // 4. Oversized (> 2 MB) body rejected cleanly
+        val hugeBody = "{\"models\":[{\"name\":\"models/gemini-2.5-flash\",\"displayName\":\"" +
+            "a".repeat(GeminiXRayLlmClient.MAX_LIST_MODELS_BODY_BYTES + 128) +
+            "\"}]}"
+        server.enqueue(MockResponse().setResponseCode(200).setBody(hugeBody))
+        try {
+            client.listModels(apiKey = secretKey)
+            fail("Expected MalformedResponse on >2MB listModels payload")
+        } catch (err: XRayError.MalformedResponse) {
+            assertFalse(err.message.orEmpty().contains(secretKey))
+            assertTrue(err.message.orEmpty().contains("2 MB"))
+        }
+    }
 }

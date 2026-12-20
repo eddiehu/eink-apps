@@ -43,6 +43,7 @@ import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.XRayBookStateEntity
+import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.engine.XRayBlockSummary
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayEntityCard
@@ -658,7 +659,7 @@ internal fun previewSampleXRayState(tab: XRayTab): XRayUiState {
             "book_1" to XRayBookStateEntity(
                 docId = "book_1",
                 contentHash = "abc",
-                modelId = "gemini-2.5-flash",
+                modelId = XRayModelCatalog.FLASH_MODEL_ID,
                 status = XRayBookIndexStatus.READY.name,
                 totalBlocks = 12,
                 completedBlocks = 12,

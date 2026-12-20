@@ -129,6 +129,16 @@ class XRayIndexRepository internal constructor(
         llmClient.testConnection(apiKey = resolvedKey, modelId = resolvedModel)
     }
 
+    suspend fun listAvailableModels(
+        apiKey: String = credentialStore.getGeminiApiKey().orEmpty(),
+    ): Result<List<XRayAvailableModel>> = runOnlineLlmCall(
+        apiKeyOverride = apiKey,
+        modelIdOverride = XRayModelCatalog.DEFAULT_MODEL_ID,
+        fallbackErrorMessage = "Failed to load models",
+    ) { resolvedKey, _ ->
+        llmClient.listModels(apiKey = resolvedKey)
+    }
+
     suspend fun estimateIndexing(parsedDoc: ParsedDocument): XRayIndexingEstimate =
         withContext(ioDispatcher) {
             XRayChunker.estimate(parsedDoc)

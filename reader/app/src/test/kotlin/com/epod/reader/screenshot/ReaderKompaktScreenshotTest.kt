@@ -1139,7 +1139,7 @@ class ReaderKompaktScreenshotTest {
                 onClearApiKey = {},
                 onTestApiKey = {},
                 onSelectModelPreset = {},
-                onApplyCustomModelId = { true },
+                onSelectModelId = {},
                 onSetAutoIndexOnWifi = {},
                 onClearAllData = {},
                 onBack = {},

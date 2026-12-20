@@ -93,6 +93,39 @@ class GeminiXRayLlmClient internal constructor(
         }
     }
 
+    override suspend fun listModels(
+        apiKey: String,
+    ): List<XRayAvailableModel> = withContext(ioDispatcher) {
+        val cleanKey = requireCleanApiKey(apiKey)
+        val seenIds = LinkedHashSet<String>()
+        val collected = ArrayList<XRayAvailableModel>()
+        val seenTokens = HashSet<String>()
+        var nextPageToken: String? = null
+
+        for (page in 0 until MAX_LIST_MODELS_PAGES) {
+            val url = buildListModelsUrl(nextPageToken)
+            val pageResult = executeGeminiRequest(
+                apiKey = cleanKey,
+                maxSuccessBodyBytes = MAX_LIST_MODELS_BODY_BYTES,
+                buildRequest = { buildGeminiRequest(url = url, apiKey = cleanKey, jsonBody = null) },
+            ) { bodyText ->
+                parseModelsListPage(bodyText)
+            }
+            for (model in pageResult.models) {
+                if (collected.size >= MAX_LIST_MODELS_RESULTS) break
+                if (seenIds.add(model.id)) {
+                    collected.add(model)
+                }
+            }
+            if (collected.size >= MAX_LIST_MODELS_RESULTS) break
+            val token = pageResult.nextPageToken?.trim()?.takeIf { it.isNotEmpty() }
+            if (token == null || !seenTokens.add(token)) break
+            nextPageToken = token
+        }
+
+        sortAvailableModels(collected)
+    }
+
     override suspend fun indexBlock(
         apiKey: String,
         modelId: String,
@@ -278,6 +311,7 @@ class GeminiXRayLlmClient internal constructor(
         apiKey: String,
         deadlineEpochMs: Long? = null,
         maxInProcessRetryDelayMs: Long? = null,
+        maxSuccessBodyBytes: Int = MAX_SUCCESS_BODY_BYTES,
         buildRequest: () -> Request,
         parseSuccess: (String) -> T,
     ): T {
@@ -292,6 +326,7 @@ class GeminiXRayLlmClient internal constructor(
                     response = response,
                     apiKey = apiKey,
                     lastRetryAfterMs = lastRetryAfterMs,
+                    maxSuccessBodyBytes = maxSuccessBodyBytes,
                     parseSuccess = parseSuccess,
                 )
             }
@@ -320,6 +355,7 @@ class GeminiXRayLlmClient internal constructor(
         response: Response,
         apiKey: String,
         lastRetryAfterMs: Long?,
+        maxSuccessBodyBytes: Int = MAX_SUCCESS_BODY_BYTES,
         parseSuccess: (String) -> T,
     ): T {
         val code = response.code
@@ -343,12 +379,13 @@ class GeminiXRayLlmClient internal constructor(
         val bodyText = try {
             BoundedResponseReader.readUtf8(
                 body = response.body,
-                maxBytes = MAX_SUCCESS_BODY_BYTES,
+                maxBytes = maxSuccessBodyBytes,
                 label = "Gemini response",
             )
         } catch (_: ResponseTooLargeException) {
+            val limitMb = (maxSuccessBodyBytes / (1024 * 1024)).coerceAtLeast(1)
             throw XRayError.MalformedResponse(
-                redactApiKey("Gemini response exceeded 4 MB limit", apiKey),
+                redactApiKey("Gemini response exceeded $limitMb MB limit", apiKey),
             )
         }
         return try {
@@ -379,6 +416,58 @@ class GeminiXRayLlmClient internal constructor(
             .addPathSegment("models")
             .addPathSegment(validModelId)
             .build()
+
+    internal fun buildListModelsUrl(pageToken: String? = null): HttpUrl =
+        baseHttpUrl.newBuilder()
+            .addPathSegment("v1beta")
+            .addPathSegment("models")
+            .addQueryParameter("pageSize", LIST_MODELS_PAGE_SIZE.toString())
+            .apply {
+                val cleanToken = pageToken?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanToken != null) {
+                    addQueryParameter("pageToken", cleanToken)
+                }
+            }
+            .build()
+
+    internal data class ParsedModelsListPage(
+        val models: List<XRayAvailableModel>,
+        val nextPageToken: String?,
+    )
+
+    internal fun parseModelsListPage(rawBody: String): ParsedModelsListPage {
+        val root = runCatching {
+            SharedJson.json.parseToJsonElement(rawBody) as? JsonObject
+        }.getOrNull() ?: throw XRayError.MalformedResponse("Invalid models list response from Gemini")
+
+        val nextPageToken = root["nextPageToken"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val rawModelsEl = root["models"]
+        if (rawModelsEl == null || rawModelsEl is JsonNull) {
+            return ParsedModelsListPage(models = emptyList(), nextPageToken = nextPageToken)
+        }
+        val rawModels = rawModelsEl as? JsonArray
+            ?: throw XRayError.MalformedResponse("Gemini models field was not an array")
+
+        val parsed = ArrayList<XRayAvailableModel>()
+        val seenOnPage = HashSet<String>()
+        for (el in rawModels) {
+            val obj = el as? JsonObject ?: continue
+            val rawName = obj["name"].asStringOrNull()?.trim() ?: continue
+            val strippedId = rawName.removePrefix("models/").trim()
+            val validId = validateGeminiModelId(strippedId) ?: continue
+            if (!isSupportedXRayModelId(validId)) continue
+
+            val methods = obj["supportedGenerationMethods"] as? JsonArray ?: continue
+            val supportsGenerateContent = methods.any { it.asStringOrNull() == "generateContent" }
+            if (!supportsGenerateContent) continue
+            if (!seenOnPage.add(validId)) continue
+
+            val displayName = capString(obj["displayName"].asStringOrNull(), MAX_NAME_CHARS)
+                .ifEmpty { validId }
+            parsed.add(XRayAvailableModel(id = validId, displayName = displayName))
+        }
+        return ParsedModelsListPage(models = parsed, nextPageToken = nextPageToken)
+    }
 
     internal fun extractVerifiedCandidateText(envelopeBody: String): String {
         val root = runCatching {
@@ -828,7 +917,11 @@ class GeminiXRayLlmClient internal constructor(
         const val CALL_TIMEOUT_SECONDS = 120L
 
         const val MAX_SUCCESS_BODY_BYTES = 4 * 1024 * 1024
+        const val MAX_LIST_MODELS_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_ERROR_BODY_BYTES = 16 * 1024
+        const val LIST_MODELS_PAGE_SIZE = 1000
+        const val MAX_LIST_MODELS_PAGES = 3
+        const val MAX_LIST_MODELS_RESULTS = 200
 
         const val MAX_ENTITIES_PER_BLOCK = 40
         const val MAX_ALIASES_PER_ENTITY = 12
@@ -861,6 +954,64 @@ class GeminiXRayLlmClient internal constructor(
             "IMAGE_SAFETY",
             "LANGUAGE",
         )
+
+        private val GEMINI_VERSION_REGEX = Regex("^gemini-(\\d+)(?:\\.(\\d+))?(?:-|$)", RegexOption.IGNORE_CASE)
+        private val EXCLUDED_MODEL_SUBSTRINGS = listOf(
+            "embedding",
+            "imagen",
+            "veo",
+            "aqa",
+            "tts",
+            "native-audio",
+            "audio-",
+            "robotics",
+            "computer-use",
+            "image-generation",
+            "bisociative",
+            "-image",
+        )
+
+        internal fun isSupportedXRayModelId(modelId: String): Boolean {
+            val lower = modelId.lowercase(Locale.US)
+            if (!lower.startsWith("gemini-")) return false
+            return EXCLUDED_MODEL_SUBSTRINGS.none { lower.contains(it) }
+        }
+
+        internal fun sortAvailableModels(models: List<XRayAvailableModel>): List<XRayAvailableModel> {
+            fun familyRank(lowerId: String): Int = when {
+                lowerId.contains("flash-lite") -> 2
+                lowerId.contains("pro") -> 0
+                lowerId.contains("flash") -> 1
+                else -> 3
+            }
+
+            return models.sortedWith(
+                compareBy<XRayAvailableModel>(
+                    { model ->
+                        val lower = model.id.lowercase(Locale.US)
+                        when {
+                            GEMINI_VERSION_REGEX.containsMatchIn(lower) -> 0
+                            lower.endsWith("-latest") -> 1
+                            else -> 2
+                        }
+                    },
+                    { model ->
+                        val match = GEMINI_VERSION_REGEX.find(model.id.lowercase(Locale.US))
+                        -(match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0)
+                    },
+                    { model ->
+                        val match = GEMINI_VERSION_REGEX.find(model.id.lowercase(Locale.US))
+                        -(match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0)
+                    },
+                    { model ->
+                        val lower = model.id.lowercase(Locale.US)
+                        if (lower.contains("-preview") || lower.contains("-exp")) 1 else 0
+                    },
+                    { model -> familyRank(model.id.lowercase(Locale.US)) },
+                    { model -> model.id.lowercase(Locale.US) },
+                ),
+            )
+        }
 
         internal fun wrapBookExcerpt(rawText: String): String {
             val escaped = BOOK_EXCERPT_TAG_REGEX.replace(rawText) { match ->

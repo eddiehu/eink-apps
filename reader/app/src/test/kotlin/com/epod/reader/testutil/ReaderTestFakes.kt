@@ -84,6 +84,7 @@ import com.epod.reader.data.TabOutboxCount
 import com.epod.reader.data.XRayAliasMergeRow
 import com.epod.reader.data.XRayApiKeyStore
 import com.epod.reader.data.XRayBlockEntity
+import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayDao
 import com.epod.reader.data.XRayEntityAliasRow
@@ -2148,6 +2149,7 @@ class InMemoryReadingSessionHistoryDao : ReadingSessionHistoryDao {
 
 class FakeXRayLlmClient(
     var onTestConnection: suspend (apiKey: String, modelId: String) -> Unit = { _, _ -> },
+    var onListModels: suspend (apiKey: String) -> List<XRayAvailableModel> = { emptyList() },
     var onIndexBlock: suspend (
         blockIndex: Int,
         blockTitle: String,
@@ -2177,6 +2179,9 @@ class FakeXRayLlmClient(
     override suspend fun testConnection(apiKey: String, modelId: String) {
         onTestConnection(apiKey, modelId)
     }
+
+    override suspend fun listModels(apiKey: String): List<XRayAvailableModel> =
+        onListModels(apiKey)
 
     override suspend fun indexBlock(
         apiKey: String,

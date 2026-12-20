@@ -2006,8 +2006,11 @@ class ReaderViewModel(
     fun selectXRayModelPreset(preset: XRayModelPresetKind) =
         xrayController.selectModelPreset(preset)
 
-    fun applyXRayCustomModelId(modelId: String): Boolean =
-        xrayController.applyCustomModelId(modelId)
+    fun selectXRayModelId(modelId: String): Boolean =
+        xrayController.selectModelId(modelId)
+
+    fun loadXRayAvailableModels(forceRefresh: Boolean = false) =
+        xrayController.loadAvailableModels(forceRefresh)
 
     fun setXRayAutoIndexOnWifi(enabled: Boolean) =
         xrayController.setAutoIndexOnWifi(enabled)

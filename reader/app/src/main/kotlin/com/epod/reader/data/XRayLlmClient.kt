@@ -10,6 +10,10 @@ interface XRayLlmClient {
         modelId: String,
     )
 
+    suspend fun listModels(
+        apiKey: String,
+    ): List<XRayAvailableModel>
+
     suspend fun indexBlock(
         apiKey: String,
         modelId: String,

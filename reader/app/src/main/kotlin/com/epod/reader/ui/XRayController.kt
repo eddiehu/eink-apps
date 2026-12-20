@@ -58,6 +58,7 @@ internal class XRayController(
     private var explainWordJob: Job? = null
     private var saveKeyJob: Job? = null
     private var testKeyJob: Job? = null
+    private var loadModelsJob: Job? = null
     private var clearAllJob: Job? = null
     private var autoIndexJob: Job? = null
 
@@ -99,7 +100,12 @@ internal class XRayController(
                 hasKeyFlow?.collect { hasKey ->
                     updateState { cur ->
                         cur.copy(
-                            xrayState = cur.xrayState.copy(hasApiKey = hasKey),
+                            xrayState = cur.xrayState.copy(
+                                hasApiKey = hasKey,
+                                availableModels = if (hasKey) cur.xrayState.availableModels else emptyList(),
+                                isLoadingModels = if (hasKey) cur.xrayState.isLoadingModels else false,
+                                modelsLoadError = if (hasKey) cur.xrayState.modelsLoadError else null,
+                            ),
                             wordLookupSheet = cur.wordLookupSheet?.copy(hasApiKey = hasKey),
                         )
                     }
@@ -149,6 +155,7 @@ internal class XRayController(
                 xrayState = cur.xrayState.copy(
                     configDraftKey = "",
                     configTestStatus = XRayConfigTestStatus.Idle,
+                    modelsLoadError = null,
                     isClearingAllData = false,
                 ),
             )
@@ -158,6 +165,7 @@ internal class XRayController(
 
     fun navigateBackFromXRayConfig() {
         testKeyJob?.cancel()
+        loadModelsJob?.cancel()
         updateState { cur ->
             val configRoute = cur.route as? AppRoute.XRayConfig ?: return@updateState cur
             cur.copy(
@@ -165,6 +173,8 @@ internal class XRayController(
                 xrayState = cur.xrayState.copy(
                     configDraftKey = "",
                     configTestStatus = XRayConfigTestStatus.Idle,
+                    isLoadingModels = false,
+                    modelsLoadError = null,
                 ),
             )
         }
@@ -209,6 +219,7 @@ internal class XRayController(
             return
         }
         saveKeyJob?.cancel()
+        loadModelsJob?.cancel()
         saveKeyJob = scope.launch {
             val store = withContext(ioDispatcher) { credentialStoreProvider?.invoke() }
             if (store == null) {
@@ -230,6 +241,9 @@ internal class XRayController(
                     xrayState = cur.xrayState.copy(
                         hasApiKey = true,
                         configDraftKey = "",
+                        availableModels = emptyList(),
+                        isLoadingModels = false,
+                        modelsLoadError = null,
                         configTestStatus = XRayConfigTestStatus.Success("API key saved"),
                     ),
                 )
@@ -240,6 +254,7 @@ internal class XRayController(
     fun clearApiKey() {
         testKeyJob?.cancel()
         saveKeyJob?.cancel()
+        loadModelsJob?.cancel()
         refineChapterJob?.cancel()
         refineSessionJob?.cancel()
         explainWordJob?.cancel()
@@ -256,6 +271,9 @@ internal class XRayController(
                     xrayState = cur.xrayState.copy(
                         hasApiKey = false,
                         configDraftKey = "",
+                        availableModels = emptyList(),
+                        isLoadingModels = false,
+                        modelsLoadError = null,
                         isRefiningCurrentChapter = false,
                         isRefiningExactSession = false,
                         configTestStatus = XRayConfigTestStatus.Success("API key cleared"),
@@ -336,43 +354,141 @@ internal class XRayController(
         val nextId = when (preset) {
             XRayModelPresetKind.FLASH -> XRayModelCatalog.FLASH_MODEL_ID
             XRayModelPresetKind.PRO -> XRayModelCatalog.PRO_MODEL_ID
-            XRayModelPresetKind.CUSTOM -> return
+            XRayModelPresetKind.SELECTED -> return
         }
         preferences.setXRayModelId(nextId)
         updateState { cur ->
             cur.copy(
                 xrayState = cur.xrayState.copy(
                     modelId = nextId,
+                    modelsLoadError = null,
                     configTestStatus = XRayConfigTestStatus.Idle,
                 ),
             )
         }
     }
 
-    fun applyCustomModelId(rawModelId: String): Boolean {
-        val valid = validateGeminiModelId(rawModelId.trim())
-        if (valid == null) {
-            updateState { cur ->
-                cur.copy(
-                    xrayState = cur.xrayState.copy(
-                        configTestStatus = XRayConfigTestStatus.Error(
-                            "Invalid model ID. Use 1–64 letters, digits, ., _, or -.",
-                        ),
-                    ),
-                )
-            }
-            return false
-        }
+    fun selectModelId(rawModelId: String): Boolean {
+        val valid = validateGeminiModelId(rawModelId.trim()) ?: return false
         preferences.setXRayModelId(valid)
         updateState { cur ->
             cur.copy(
                 xrayState = cur.xrayState.copy(
                     modelId = valid,
-                    configTestStatus = XRayConfigTestStatus.Success("Model set to $valid"),
+                    modelsLoadError = null,
+                    configTestStatus = XRayConfigTestStatus.Idle,
                 ),
             )
         }
         return true
+    }
+
+    fun loadAvailableModels(forceRefresh: Boolean = false) {
+        val state = currentState().xrayState
+        if (state.isLoadingModels) return
+        if (!forceRefresh && state.availableModels.isNotEmpty() && state.hasApiKey) {
+            return
+        }
+        if (!state.hasApiKey) {
+            val msg = if (state.configDraftKey.isNotBlank()) {
+                "Save your API key first to load models."
+            } else {
+                "Add and save a Gemini API key first to load models."
+            }
+            updateState { cur ->
+                cur.copy(
+                    xrayState = cur.xrayState.copy(
+                        availableModels = emptyList(),
+                        isLoadingModels = false,
+                        modelsLoadError = msg,
+                    ),
+                )
+            }
+            return
+        }
+        if (!isNetworkOnline()) {
+            updateState { cur ->
+                cur.copy(
+                    xrayState = cur.xrayState.copy(
+                        isLoadingModels = false,
+                        modelsLoadError = "Offline — connect to load models.",
+                    ),
+                )
+            }
+            return
+        }
+        loadModelsJob?.cancel()
+        updateState { cur ->
+            cur.copy(
+                xrayState = cur.xrayState.copy(
+                    isLoadingModels = true,
+                    modelsLoadError = null,
+                ),
+            )
+        }
+        loadModelsJob = scope.launch {
+            val store = withContext(ioDispatcher) { credentialStoreProvider?.invoke() }
+            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
+            val savedKey = withContext(ioDispatcher) { store?.getGeminiApiKey().orEmpty() }
+            if (savedKey.isEmpty()) {
+                updateState { cur ->
+                    cur.copy(
+                        xrayState = cur.xrayState.copy(
+                            availableModels = emptyList(),
+                            isLoadingModels = false,
+                            modelsLoadError = "Save your API key first to load models.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            if (repo == null) {
+                updateState { cur ->
+                    cur.copy(
+                        xrayState = cur.xrayState.copy(
+                            isLoadingModels = false,
+                            modelsLoadError = "X-Ray service unavailable.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val result = repo.listAvailableModels(apiKey = savedKey)
+            updateState { cur ->
+                result.fold(
+                    onSuccess = { models ->
+                        if (models.isEmpty()) {
+                            cur.copy(
+                                xrayState = cur.xrayState.copy(
+                                    availableModels = emptyList(),
+                                    isLoadingModels = false,
+                                    modelsLoadError = "No compatible Gemini models found.",
+                                ),
+                            )
+                        } else {
+                            cur.copy(
+                                xrayState = cur.xrayState.copy(
+                                    availableModels = models,
+                                    isLoadingModels = false,
+                                    modelsLoadError = null,
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        cur.copy(
+                            xrayState = cur.xrayState.copy(
+                                isLoadingModels = false,
+                                modelsLoadError = redactApiKey(
+                                    err.message ?: "Failed to load models",
+                                    savedKey,
+                                ),
+                            ),
+                        )
+                    },
+                )
+            }
+        }
     }
 
     fun setAutoIndexOnWifi(enabled: Boolean) {
@@ -1066,6 +1182,7 @@ internal class XRayController(
 
     fun onBooksTabDisconnected() {
         cancelActiveBookJobs()
+        loadModelsJob?.cancel()
         autoIndexJob?.cancel()
         autoIndexAttemptedDocIds.clear()
         clearCachedHashesAndEstimates()
@@ -1074,6 +1191,9 @@ internal class XRayController(
                 wordLookupSheet = null,
                 xrayState = cur.xrayState.withoutActiveBookTransientState().copy(
                     bookStatesByDocId = emptyMap(),
+                    availableModels = emptyList(),
+                    isLoadingModels = false,
+                    modelsLoadError = null,
                 ),
             )
         }

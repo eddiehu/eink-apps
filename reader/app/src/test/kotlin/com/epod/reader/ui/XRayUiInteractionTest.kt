@@ -50,6 +50,7 @@ import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
+import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
 import com.epod.reader.data.XRayIndexRepository
@@ -153,35 +154,46 @@ class XRayUiInteractionTest {
     }
 
     @Test
-    fun `XRayConfigScreen supports key entry, save, test, model presets, custom validation, and clear confirmation`() {
+    fun `XRayConfigScreen supports key entry, save, test, presets, live model dropdown, auto-index copy, and clear confirmation`() {
         var apiKeyInput by mutableStateOf("")
+        var hasApiKey by mutableStateOf(false)
         var savedKeyCalled = 0
         var clearedKeyCalled = 0
         var testKeyCalled = 0
+        var loadModelsCalls = 0
         var modelId by mutableStateOf(XRayModelCatalog.FLASH_MODEL_ID)
         var autoWifi by mutableStateOf(false)
         var testStatus by mutableStateOf<XRayConfigTestStatus>(XRayConfigTestStatus.Idle)
+        var availableModels by mutableStateOf<List<XRayAvailableModel>>(emptyList())
+        var isLoadingModels by mutableStateOf(false)
+        var modelsLoadError by mutableStateOf<String?>(null)
         var clearedAllCalled = 0
-        val appliedCustom = mutableListOf<String>()
 
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 XRayConfigScreen(
-                    hasApiKey = false,
+                    hasApiKey = hasApiKey,
                     apiKeyInput = apiKeyInput,
                     modelId = modelId,
                     autoIndexOnWifi = autoWifi,
                     testStatus = testStatus,
                     cacheStats = XRayCacheStats(2, 1, 16, 40, 24_576L),
                     isClearingAllData = false,
+                    availableModels = availableModels,
+                    isLoadingModels = isLoadingModels,
+                    modelsLoadError = modelsLoadError,
                     onApiKeyInputChanged = { apiKeyInput = it },
                     onSaveApiKey = {
                         savedKeyCalled++
+                        hasApiKey = true
+                        modelsLoadError = null
                         testStatus = XRayConfigTestStatus.Success("API key saved")
                     },
                     onClearApiKey = {
                         clearedKeyCalled++
+                        hasApiKey = false
                         apiKeyInput = ""
+                        availableModels = emptyList()
                     },
                     onTestApiKey = {
                         testKeyCalled++
@@ -191,13 +203,20 @@ class XRayUiInteractionTest {
                         modelId = when (preset) {
                             XRayModelPresetKind.FLASH -> XRayModelCatalog.FLASH_MODEL_ID
                             XRayModelPresetKind.PRO -> XRayModelCatalog.PRO_MODEL_ID
-                            XRayModelPresetKind.CUSTOM -> modelId
+                            XRayModelPresetKind.SELECTED -> modelId
                         }
                     },
-                    onApplyCustomModelId = { custom ->
-                        appliedCustom += custom
-                        modelId = custom
-                        true
+                    onSelectModelId = { selected ->
+                        modelId = selected
+                    },
+                    onLoadAvailableModels = {
+                        loadModelsCalls++
+                        if (!hasApiKey) {
+                            modelsLoadError = "Save your API key first to load models."
+                        } else {
+                            modelsLoadError = null
+                            isLoadingModels = true
+                        }
                     },
                     onSetAutoIndexOnWifi = { autoWifi = it },
                     onClearAllData = { clearedAllCalled++ },
@@ -206,8 +225,32 @@ class XRayUiInteractionTest {
             }
         }
 
-        composeRule.onNodeWithText("Save").assertIsNotEnabled()
-        composeRule.onNodeWithContentDescription("Gemini API Key").performTextInput("AIzaTestKey1234567890")
+        // Renamed Auto-Index toggle & description (no Wi-Fi/2m/1% copy)
+        composeRule.onNodeWithText("AUTO-INDEX").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Automatically prepare X-Ray index when reading a new book")
+            .performScrollTo()
+            .assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("AUTO-INDEX ON WI-FI").fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText("Custom").fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText("Enter your Gemini API key", substring = true)
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Tapping Select before saving API key shows inline error
+        composeRule.onNodeWithText("Select").performScrollTo().performClick()
+        assertEquals(1, loadModelsCalls)
+        composeRule.onNodeWithText("Save your API key first to load models.").assertIsDisplayed()
+
+        // Enter & save API key
+        composeRule.onNodeWithText("Save").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Gemini API Key").performScrollTo()
+            .performTextInput("AIzaTestKey1234567890")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
         assertEquals(1, savedKeyCalled)
@@ -217,14 +260,27 @@ class XRayUiInteractionTest {
         assertEquals(1, testKeyCalled)
         composeRule.onNodeWithText("Connection verified").assertIsDisplayed()
 
-        composeRule.onNodeWithText("Pro").performClick()
+        // Switch presets Flash <-> Pro (-latest)
+        composeRule.onNodeWithText("Pro").performScrollTo().performClick()
         assertEquals(XRayModelCatalog.PRO_MODEL_ID, modelId)
+        composeRule.onNodeWithText("Active: gemini-pro-latest").assertIsDisplayed()
 
-        composeRule.onNodeWithText("Custom").performClick()
-        composeRule.onNodeWithContentDescription("Custom Gemini model ID").performTextInput("../bad")
-        composeRule.onNodeWithText("Apply").performClick()
-        assertTrue(appliedCustom.isEmpty())
-        composeRule.onNodeWithText("Invalid model ID (1–64 chars: a-z, 0-9, ., _, -).").assertIsDisplayed()
+        // Tap Select -> enters Loading... -> finishes -> auto-opens dropdown -> pick live model
+        composeRule.onNodeWithText("Select").performScrollTo().performClick()
+        assertEquals(2, loadModelsCalls)
+        composeRule.onNodeWithText("Loading…").assertIsDisplayed()
+
+        availableModels = listOf(
+            XRayAvailableModel("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"),
+            XRayAvailableModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        )
+        isLoadingModels = false
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("gemini-3.1-pro-preview").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("gemini-3.1-pro-preview", modelId)
+        composeRule.onNodeWithText("Active: gemini-3.1-pro-preview").assertIsDisplayed()
 
         composeRule.onNodeWithText("Clear All X-Ray Data").performScrollTo().performClick()
         composeRule.onNodeWithText("Clear all X-Ray data?").performScrollTo().assertIsDisplayed()
@@ -1110,7 +1166,15 @@ class XRayUiInteractionTest {
                     EphemeralMemorySharedPreferences()
                 }
                 val refineGate = CompletableDeferred<String>()
+                var listModelsCalls = 0
                 val llm = FakeXRayLlmClient(
+                    onListModels = {
+                        listModelsCalls++
+                        listOf(
+                            XRayAvailableModel("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"),
+                            XRayAvailableModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
+                        )
+                    },
                     onRefineRecap = { _, _ -> refineGate.await() },
                 )
                 val harness = TestSyncHarness(
@@ -1206,6 +1270,15 @@ class XRayUiInteractionTest {
                 assertFalse(errStatus.message.contains('\u200B'))
                 assertFalse(vm.uiState.value.xrayState.hasApiKey)
 
+                // Loading models before saving a key fails with clear guidance
+                vm.updateXRayConfigDraftKey("AIzaSyDraftOnlyKey")
+                vm.loadXRayAvailableModels()
+                assertEquals(
+                    "Save your API key first to load models.",
+                    vm.uiState.value.xrayState.modelsLoadError,
+                )
+                assertEquals(0, listModelsCalls)
+
                 vm.updateXRayConfigDraftKey("AIzaSyValidKey_12345")
                 vm.saveXRayApiKey()
                 advanceUntilIdle()
@@ -1216,6 +1289,33 @@ class XRayUiInteractionTest {
                 }
                 assertTrue(vm.uiState.value.xrayState.hasApiKey)
                 assertEquals("", vm.uiState.value.xrayState.configDraftKey)
+                assertNull(vm.uiState.value.xrayState.modelsLoadError)
+
+                // Load live models -> cached on repeat call -> selecting model updates summary -> key change invalidates cache
+                vm.loadXRayAvailableModels()
+                val modelsDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.xrayState.availableModels.isEmpty() && System.currentTimeMillis() < modelsDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                assertEquals(2, vm.uiState.value.xrayState.availableModels.size)
+                assertEquals(1, listModelsCalls)
+                vm.loadXRayAvailableModels()
+                advanceUntilIdle()
+                assertEquals(1, listModelsCalls)
+
+                assertTrue(vm.selectXRayModelId("gemini-3.1-pro-preview"))
+                assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.modelId)
+                assertEquals("gemini-3.1-pro-preview", vm.uiState.value.xrayState.formatConfigSummary())
+
+                vm.updateXRayConfigDraftKey("AIzaSyReplacedKey_67890")
+                vm.saveXRayApiKey()
+                val replaceDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.xrayState.availableModels.isNotEmpty() && System.currentTimeMillis() < replaceDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                assertTrue(vm.uiState.value.xrayState.availableModels.isEmpty())
 
                 // #11 & #13: Back from XRayConfig clears draft key, resets status, and returns to exact caller route
                 vm.updateXRayConfigDraftKey("temp_draft")

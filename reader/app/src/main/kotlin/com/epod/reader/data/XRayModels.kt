@@ -74,7 +74,7 @@ fun redactApiKey(
 enum class XRayModelPresetKind {
     FLASH,
     PRO,
-    CUSTOM,
+    SELECTED,
 }
 
 data class XRayModelPreset(
@@ -83,10 +83,17 @@ data class XRayModelPreset(
     val modelId: String,
 )
 
+data class XRayAvailableModel(
+    val id: String,
+    val displayName: String,
+)
+
 object XRayModelCatalog {
-    const val FLASH_MODEL_ID = "gemini-2.5-flash"
-    const val PRO_MODEL_ID = "gemini-2.5-pro"
+    const val FLASH_MODEL_ID = "gemini-flash-latest"
+    const val PRO_MODEL_ID = "gemini-pro-latest"
     const val DEFAULT_MODEL_ID = FLASH_MODEL_ID
+    internal const val LEGACY_FLASH_MODEL_ID = "gemini-2.5-flash"
+    internal const val LEGACY_PRO_MODEL_ID = "gemini-2.5-pro"
 
     val presets: List<XRayModelPreset> = listOf(
         XRayModelPreset(
@@ -101,10 +108,22 @@ object XRayModelCatalog {
         ),
     )
 
+    fun migrateLegacyModelId(modelId: String): String = when (val trimmed = modelId.trim()) {
+        LEGACY_FLASH_MODEL_ID -> FLASH_MODEL_ID
+        LEGACY_PRO_MODEL_ID -> PRO_MODEL_ID
+        else -> trimmed
+    }
+
     fun presetKindFor(modelId: String): XRayModelPresetKind = when (modelId.trim()) {
         FLASH_MODEL_ID -> XRayModelPresetKind.FLASH
         PRO_MODEL_ID -> XRayModelPresetKind.PRO
-        else -> XRayModelPresetKind.CUSTOM
+        else -> XRayModelPresetKind.SELECTED
+    }
+
+    fun formatModelSummary(modelId: String): String = when (presetKindFor(modelId)) {
+        XRayModelPresetKind.FLASH -> "Flash"
+        XRayModelPresetKind.PRO -> "Pro"
+        XRayModelPresetKind.SELECTED -> modelId.trim().ifEmpty { "Flash" }
     }
 
     fun resolveOrDefault(modelId: String?): String =

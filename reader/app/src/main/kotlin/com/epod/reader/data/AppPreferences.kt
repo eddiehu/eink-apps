@@ -288,9 +288,7 @@ class SharedPrefsAppPreferences private constructor(
         MutableStateFlow(synchronized(publisherStyleOverridesLock) { _bookPublisherStyleOverridesMap.toMap() })
     }
     private val _xrayModelIdFlow by lazy {
-        MutableStateFlow(
-            XRayModelCatalog.resolveOrDefault(prefs.getString(KEY_XRAY_MODEL_ID, null)),
-        )
+        MutableStateFlow(loadXRayModelId())
     }
     private val _xrayAutoIndexOnWifiFlow by lazy {
         MutableStateFlow(prefs.getBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, false))
@@ -697,8 +695,28 @@ class SharedPrefsAppPreferences private constructor(
 
     override fun setXRayModelId(modelId: String) {
         val valid = validateGeminiModelId(modelId.trim()) ?: return
-        prefs.edit().putString(KEY_XRAY_MODEL_ID, valid).apply()
+        prefs.edit()
+            .putString(KEY_XRAY_MODEL_ID, valid)
+            .putBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, true)
+            .apply()
         _xrayModelIdFlow.value = valid
+    }
+
+    private fun loadXRayModelId(): String {
+        val raw = prefs.getString(KEY_XRAY_MODEL_ID, null)
+        if (!prefs.getBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, false)) {
+            val migrated = raw?.trim()?.let(XRayModelCatalog::migrateLegacyModelId)
+            val resolved = XRayModelCatalog.resolveOrDefault(migrated)
+            if (raw != null) {
+                val editor = prefs.edit().putBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, true)
+                if (resolved != raw) {
+                    editor.putString(KEY_XRAY_MODEL_ID, resolved)
+                }
+                editor.apply()
+            }
+            return resolved
+        }
+        return XRayModelCatalog.resolveOrDefault(raw)
     }
 
     override fun setXRayAutoIndexOnWifi(enabled: Boolean) {
@@ -1189,6 +1207,7 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_GOOGLE_DEFAULT_FAVICON_SHA256 = "google_default_favicon_sha256"
         private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
         private const val KEY_XRAY_MODEL_ID = "xray_model_id"
+        private const val KEY_XRAY_MODEL_MIGRATED_LATEST_V1 = "xray_model_migrated_latest_v1"
         private const val KEY_XRAY_AUTO_INDEX_ON_WIFI = "xray_auto_index_on_wifi"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(

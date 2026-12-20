@@ -31,6 +31,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
 import com.epod.reader.data.XRayModelCatalog
@@ -173,6 +174,9 @@ data class XRayUiState(
     val configTestStatus: XRayConfigTestStatus = XRayConfigTestStatus.Idle,
     val configCacheStats: XRayCacheStats? = null,
     val isClearingAllData: Boolean = false,
+    val availableModels: List<XRayAvailableModel> = emptyList(),
+    val isLoadingModels: Boolean = false,
+    val modelsLoadError: String? = null,
     val activeTab: XRayTab = XRayTab.RECAP,
     val recapMode: XRayRecapMode = XRayRecapMode.LAST_SESSION,
     val recapPage: Int = 0,
@@ -202,11 +206,7 @@ data class XRayUiState(
 ) {
     fun formatConfigSummary(): String {
         if (!hasApiKey) return "Not Set"
-        return when (XRayModelCatalog.presetKindFor(modelId)) {
-            com.epod.reader.data.XRayModelPresetKind.FLASH -> "Flash"
-            com.epod.reader.data.XRayModelPresetKind.PRO -> "Pro"
-            com.epod.reader.data.XRayModelPresetKind.CUSTOM -> modelId
-        }
+        return XRayModelCatalog.formatModelSummary(modelId)
     }
 
     internal fun withoutActiveBookTransientState(): XRayUiState = copy(
