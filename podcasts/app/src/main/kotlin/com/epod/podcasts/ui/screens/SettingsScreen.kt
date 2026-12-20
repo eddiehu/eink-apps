@@ -1,5 +1,6 @@
 package com.epod.podcasts.ui.screens
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,12 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
+import com.epod.eink.ui.components.formatAppearanceSummary
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -34,9 +34,9 @@ import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.playback.BatteryOptimizationHelper
 
-internal const val PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP = 348f
-internal const val PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP = 386f
-internal const val PODCASTS_SETTINGS_GAP_COUNT = 10
+internal const val PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP = 284f
+internal const val PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP = 322f
+internal const val PODCASTS_SETTINGS_GAP_COUNT = 7
 
 @Composable
 fun SettingsScreen(
@@ -47,27 +47,15 @@ fun SettingsScreen(
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     onBack: () -> Unit,
-    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
-    muditaDisplayMode: MuditaDisplayMode? = null,
-    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
-    onSetLightColorTheme: (LightColorTheme) -> Unit = {},
-    onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
+    appearanceSummary: String? = null,
+    onOpenAppearance: () -> Unit = {},
     uiFontSummary: String? = null,
     onOpenUiFontPicker: (() -> Unit)? = null,
-    customFontFolderLabel: String? = null,
-    isScanningCustomFonts: Boolean = false,
-    onPickFontFolder: (() -> Unit)? = null,
-    onRescanFontFolder: (() -> Unit)? = null,
-    onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
-    darkAppIcon: Boolean = false,
-    onSetDarkAppIcon: (Boolean) -> Unit = {},
-    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
-    onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
@@ -88,35 +76,28 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    EInkSettingsScaffold(
+    val resolvedAppearanceSummary = appearanceSummary ?: formatAppearanceSummary(
         nightModeSetting = nightModeSetting,
-        darkAppIcon = darkAppIcon,
-        onBack = onBack,
-        onSetNightModeSetting = onSetNightModeSetting,
-        onSetDarkAppIcon = onSetDarkAppIcon,
-        launcherIconStyle = launcherIconStyle,
-        onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
-        onSetNonEInkMode = onSetNonEInkMode,
-        muditaDisplayMode = muditaDisplayMode,
-        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
         lightColorTheme = lightColorTheme,
-        onSetLightColorTheme = onSetLightColorTheme,
         darkColorTheme = darkColorTheme,
-        onSetDarkColorTheme = onSetDarkColorTheme,
-        uiFontSummary = uiFontSummary,
-        onOpenUiFontPicker = onOpenUiFontPicker,
-        customFontFolderLabel = customFontFolderLabel,
-        isScanningCustomFonts = isScanningCustomFonts,
-        onPickFontFolder = onPickFontFolder,
-        onRescanFontFolder = onRescanFontFolder,
-        onClearFontFolder = onClearFontFolder,
+        isSystemInDarkTheme = isSystemInDarkTheme(),
+    )
+
+    EInkSettingsScaffold(
+        onBack = onBack,
         onOpenDevSettings = onOpenDevSettings,
         onSignOut = onSignOut,
         modifier = modifier,
+        nonEInkMode = nonEInkMode,
+        onSetNonEInkMode = onSetNonEInkMode,
+        appearanceSummary = resolvedAppearanceSummary,
+        onOpenAppearance = onOpenAppearance,
+        uiFontSummary = uiFontSummary,
+        onOpenUiFontPicker = onOpenUiFontPicker,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
-        controlMinHeight = 32.dp,
+        controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = if (isUnrestrictedBattery) {
@@ -168,7 +149,7 @@ fun SettingsScreen(
                             }
                         },
                         filled = false,
-                        minHeight = 32.dp,
+                        minHeight = 36.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

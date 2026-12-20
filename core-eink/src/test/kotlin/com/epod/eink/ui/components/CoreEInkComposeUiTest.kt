@@ -31,6 +31,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -71,28 +72,23 @@ class CoreEInkComposeUiTest {
         .around(composeRule)
 
     @Test
-    fun `EInkSettingsScaffold toggles E-Ink mode, confirms sign out, and opens Dev Settings`() {
+    fun `EInkSettingsScaffold toggles E-Ink mode, navigates Appearance and UI Font, confirms sign out, and opens Dev Settings`() {
         var nonEInkMode by mutableStateOf(false)
-        var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.CLEAR)
+        var appearanceCount = 0
+        var uiFontCount = 0
         var signOutCount = 0
         var devSettingsCount = 0
 
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.AUTO, nonEInkMode = nonEInkMode) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.AUTO,
-                    darkAppIcon = false,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.WHITE,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = nonEInkMode,
                     onSetNonEInkMode = { nonEInkMode = it },
-                    muditaDisplayMode = muditaDisplayMode,
-                    onSetMuditaDisplayMode = { muditaDisplayMode = it },
-                    onSetLightColorTheme = {},
-                    onSetDarkColorTheme = {},
+                    appearanceSummary = if (nonEInkMode) "Auto \u00B7 Dark" else "Auto",
+                    onOpenAppearance = { appearanceCount++ },
+                    uiFontSummary = "Lato \u00B7 110%",
+                    onOpenUiFontPicker = { uiFontCount++ },
                     onOpenDevSettings = { devSettingsCount++ },
                     onSignOut = { signOutCount++ },
                     accountSubtitle = "user@epod.dev",
@@ -100,22 +96,22 @@ class CoreEInkComposeUiTest {
             }
         }
 
-        // In strict E-Ink mode, DISPLAY MODE is shown and LIGHT THEME / DARK THEME rows are hidden
-        composeRule.onNodeWithText("DISPLAY MODE").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("DISPLAY MODE: Clear").performClick()
-        composeRule.onNodeWithText("Speed").performClick()
-        composeRule.waitForIdle()
-        assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
+        // Top-level Settings keeps inline appearance controls out and exposes Appearance & UI Font rows
         assertTrue(composeRule.onAllNodesWithText("LIGHT THEME").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("DARK THEME").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("FONT FOLDER").fetchSemanticsNodes().isEmpty())
 
-        // Toggling E-Ink Mode off enables Non-E-Ink mode, hides DISPLAY MODE, and reveals Light/Dark theme pickers
+        composeRule.onNodeWithContentDescription("Appearance: Auto").performClick()
+        assertEquals(1, appearanceCount)
+
+        composeRule.onNodeWithContentDescription("UI Font: Lato \u00B7 110%").performClick()
+        assertEquals(1, uiFontCount)
+
+        // Toggling E-Ink Mode off enables Non-E-Ink mode and updates Appearance summary
         composeRule.onNodeWithContentDescription("E-Ink Mode").performClick()
         composeRule.waitForIdle()
         assertTrue(nonEInkMode)
-        assertTrue(composeRule.onAllNodesWithText("DISPLAY MODE").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()
-        composeRule.onNodeWithText("DARK THEME").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Appearance: Auto \u00B7 Dark").assertIsDisplayed()
 
         // Two-step Sign Out confirmation: No cancels, Yes invokes onSignOut
         composeRule.onNodeWithText("Sign Out").performClick()
@@ -127,49 +123,175 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("Yes").performClick()
         assertEquals(1, signOutCount)
 
-        composeRule.onNodeWithText("Dev Settings").performClick()
+        composeRule.onNodeWithContentDescription("Dev Settings").performClick()
         assertEquals(1, devSettingsCount)
     }
 
     @Test
-    fun `EInkSettingsScaffold dismisses open DISPLAY MODE picker when switching to Non-E-Ink mode`() {
+    fun `EInkAppearanceScreen controls Dark Mode, Display Mode, Theme cards, and App Icon tiles`() {
         var nonEInkMode by mutableStateOf(false)
+        var nightModeSetting by mutableStateOf(NightModeSetting.AUTO)
         var muditaDisplayMode by mutableStateOf(MuditaDisplayMode.CLEAR)
+        var lightTheme by mutableStateOf(com.epod.eink.ui.theme.LightColorTheme.WHITE)
+        var darkTheme by mutableStateOf(com.epod.eink.ui.theme.DarkColorTheme.BLACK)
+        var iconStyle by mutableStateOf(LauncherIconStyle.WHITE)
+        var backClicks = 0
 
         composeRule.setContent {
-            EInkTheme(nightModeSetting = NightModeSetting.AUTO, nonEInkMode = nonEInkMode) {
-                EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.AUTO,
-                    darkAppIcon = false,
-                    onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.WHITE,
-                    onSetLauncherIconStyle = {},
+            EInkTheme(
+                nightModeSetting = nightModeSetting,
+                nonEInkMode = nonEInkMode,
+                lightColorTheme = lightTheme,
+                darkColorTheme = darkTheme,
+            ) {
+                EInkAppearanceScreen(
+                    nightModeSetting = nightModeSetting,
+                    onBack = { backClicks++ },
+                    onSetNightModeSetting = { nightModeSetting = it },
+                    launcherIconStyle = iconStyle,
+                    onSetLauncherIconStyle = { iconStyle = it },
                     nonEInkMode = nonEInkMode,
-                    onSetNonEInkMode = { nonEInkMode = it },
                     muditaDisplayMode = muditaDisplayMode,
                     onSetMuditaDisplayMode = { muditaDisplayMode = it },
-                    onSetLightColorTheme = {},
-                    onSetDarkColorTheme = {},
-                    onOpenDevSettings = {},
-                    onSignOut = {},
-                    accountSubtitle = "user@epod.dev",
+                    lightColorTheme = lightTheme,
+                    onSetLightColorTheme = { lightTheme = it },
+                    darkColorTheme = darkTheme,
+                    onSetDarkColorTheme = { darkTheme = it },
                 )
             }
         }
 
-        composeRule.onNodeWithContentDescription("DISPLAY MODE: Clear").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Contrast").assertIsDisplayed()
-        composeRule.onNodeWithText("Speed").assertIsDisplayed()
+        // Strict E-Ink: Display Mode shown, Light/Dark theme cards hidden, 2 App Icon tiles
+        composeRule.onNodeWithText("DISPLAY MODE").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Display Mode: Speed").performClick()
+        assertEquals(MuditaDisplayMode.SPEED, muditaDisplayMode)
+        assertTrue(composeRule.onAllNodesWithText("LIGHT THEME").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("DARK THEME").fetchSemanticsNodes().isEmpty())
 
+        composeRule.onNodeWithContentDescription("App Icon: Black").performClick()
+        assertEquals(LauncherIconStyle.BLACK, iconStyle)
+
+        // Switch to Non-E-Ink Tonal: Display Mode hidden, Light + Dark theme preview cards & 6 icons shown
         nonEInkMode = true
         composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Contrast").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Speed").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("DISPLAY MODE").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()
+        composeRule.onNodeWithText("DARK THEME").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Light Theme: Sepia").performScrollTo().performClick()
+        assertEquals(com.epod.eink.ui.theme.LightColorTheme.SEPIA, lightTheme)
+
+        composeRule.onNodeWithContentDescription("Dark Theme: Navy").performScrollTo().performClick()
+        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.NAVY, darkTheme)
+
+        composeRule.onNodeWithContentDescription("App Icon: Green").performScrollTo().performClick()
+        assertEquals(LauncherIconStyle.GREEN, iconStyle)
+
+        // Setting Dark Mode = On hides Light Theme; Off hides Dark Theme
+        composeRule.onNodeWithContentDescription("Dark Mode: On").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(NightModeSetting.ON, nightModeSetting)
+        assertTrue(composeRule.onAllNodesWithText("LIGHT THEME").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("DARK THEME").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Dark Mode: Off").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(NightModeSetting.OFF, nightModeSetting)
+        composeRule.onNodeWithText("LIGHT THEME").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("DARK THEME").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithContentDescription("Back to Settings").performClick()
+        assertEquals(1, backClicks)
+    }
+
+    @Test
+    fun `EInkNavigationSettingRow renders title, value, subtitle and handles click and disabled states`() {
+        var clicks = 0
+        var enabled by mutableStateOf(true)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkNavigationSettingRow(
+                    title = "APPEARANCE",
+                    value = "Auto \u00B7 Dark",
+                    subtitle = "Themes & icon",
+                    enabled = enabled,
+                    onClick = { clicks++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("APPEARANCE").assertIsDisplayed()
+        composeRule.onNodeWithText("Auto \u00B7 Dark").assertIsDisplayed()
+        composeRule.onNodeWithText("Themes & icon").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("APPEARANCE: Auto \u00B7 Dark").performClick()
+        assertEquals(1, clicks)
+
+        enabled = false
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("APPEARANCE: Auto \u00B7 Dark").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `EInkUiFontPickerScreen plus button picks unset folder and opens actions menu when configured`() {
+        var folderLabel by mutableStateOf<String?>(null)
+        var scanning by mutableStateOf(false)
+        var pickCount = 0
+        var rescanCount = 0
+        var clearCount = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkUiFontPickerScreen(
+                    selection = EInkFontSelection(
+                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
+                        weight = EInkFontWeight.REGULAR,
+                    ),
+                    userFonts = emptyList(),
+                    onSelect = {},
+                    onBack = {},
+                    customFontFolderLabel = folderLabel,
+                    isScanningCustomFonts = scanning,
+                    onPickCustomFontFolder = { pickCount++ },
+                    onRescanCustomFontFolder = { rescanCount++ },
+                    onClearCustomFontFolder = {
+                        clearCount++
+                        folderLabel = null
+                    },
+                )
+            }
+        }
+
+        // Unset folder: tapping '+' directly invokes picker
+        composeRule.onNodeWithContentDescription("Add custom font folder").performClick()
+        assertEquals(1, pickCount)
+
+        // Configured folder: status strip visible and '+' opens anchored dropdown menu
+        folderLabel = "Fonts \u00B7 3 fonts"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Folder: Fonts \u00B7 3 fonts").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Custom font folder: Fonts \u00B7 3 fonts").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Rescan Folder").performClick()
+        assertEquals(1, rescanCount)
+
+        composeRule.onNodeWithContentDescription("Custom font folder: Fonts \u00B7 3 fonts").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Change Folder").performClick()
+        assertEquals(2, pickCount)
+
+        composeRule.onNodeWithContentDescription("Custom font folder: Fonts \u00B7 3 fonts").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear Folder").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, clearCount)
+
+        // Scanning state disables '+' and shows scanning status
+        scanning = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Scanning font folder\u2026").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Scanning custom font folder").assertIsNotEnabled()
     }
 
     @Test

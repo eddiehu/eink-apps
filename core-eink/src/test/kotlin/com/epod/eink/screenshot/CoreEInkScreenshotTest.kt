@@ -22,8 +22,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
+import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkBottomTabBar
 import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
@@ -108,21 +110,13 @@ class CoreEInkScreenshotTest {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.OFF,
-                    darkAppIcon = false,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.WHITE,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = false,
                     onSetNonEInkMode = {},
+                    appearanceSummary = "Off",
+                    onOpenAppearance = {},
                     uiFontSummary = "Lato",
                     onOpenUiFontPicker = {},
-                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onOpenDevSettings = {},
                     onSignOut = {},
                     wifiOnlyDownloads = true,
@@ -140,21 +134,13 @@ class CoreEInkScreenshotTest {
         composeRule.setContent {
             EInkTheme(nightMode = true) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.ON,
-                    darkAppIcon = true,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.BLACK,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = false,
                     onSetNonEInkMode = {},
+                    appearanceSummary = "On",
+                    onOpenAppearance = {},
                     uiFontSummary = "Lato",
                     onOpenUiFontPicker = {},
-                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onOpenDevSettings = {},
                     onSignOut = {},
                     wifiOnlyDownloads = true,
@@ -203,6 +189,10 @@ class CoreEInkScreenshotTest {
                     onSelectUiFontScalePercent = {},
                     onSelect = {},
                     onBack = {},
+                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
+                    onPickCustomFontFolder = {},
+                    onRescanCustomFontFolder = {},
+                    onClearCustomFontFolder = {},
                 )
             }
         }
@@ -224,6 +214,7 @@ class CoreEInkScreenshotTest {
                     onSelectUiFontScalePercent = {},
                     onSelect = {},
                     onBack = {},
+                    onPickCustomFontFolder = {},
                 )
             }
         }
@@ -236,21 +227,13 @@ class CoreEInkScreenshotTest {
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 120) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.OFF,
-                    darkAppIcon = false,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.WHITE,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = false,
                     onSetNonEInkMode = {},
+                    appearanceSummary = "Off",
+                    onOpenAppearance = {},
                     uiFontSummary = "Lato \u00B7 120%",
                     onOpenUiFontPicker = {},
-                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onOpenDevSettings = {},
                     onSignOut = {},
                     wifiOnlyDownloads = true,
@@ -294,23 +277,13 @@ class CoreEInkScreenshotTest {
                 lightColorTheme = LightColorTheme.SEPIA,
             ) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.OFF,
-                    darkAppIcon = false,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.BLUE,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = true,
                     onSetNonEInkMode = {},
-                    lightColorTheme = LightColorTheme.SEPIA,
-                    onSetLightColorTheme = {},
+                    appearanceSummary = "Sepia",
+                    onOpenAppearance = {},
                     uiFontSummary = "Lato",
                     onOpenUiFontPicker = {},
-                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onOpenDevSettings = {},
                     onSignOut = {},
                     wifiOnlyDownloads = true,
@@ -333,28 +306,137 @@ class CoreEInkScreenshotTest {
                 uiFontScalePercent = 140,
             ) {
                 EInkSettingsScaffold(
-                    nightModeSetting = NightModeSetting.ON,
-                    darkAppIcon = true,
                     onBack = {},
-                    onSetNightModeSetting = {},
-                    onSetDarkAppIcon = {},
-                    launcherIconStyle = LauncherIconStyle.NAVY,
-                    onSetLauncherIconStyle = {},
                     nonEInkMode = true,
                     onSetNonEInkMode = {},
-                    darkColorTheme = DarkColorTheme.NAVY,
-                    onSetDarkColorTheme = {},
+                    appearanceSummary = "Navy",
+                    onOpenAppearance = {},
                     uiFontSummary = "Lato \u00B7 140%",
                     onOpenUiFontPicker = {},
-                    customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onOpenDevSettings = {},
                     onSignOut = {},
                     wifiOnlyDownloads = true,
                     onSetWifiOnlyDownloads = {},
                     accountSubtitle = "reader@example.com",
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun appearanceScreen_einkDay() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                EInkAppearanceScreen(
+                    nightModeSetting = NightModeSetting.OFF,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    launcherIconStyle = LauncherIconStyle.WHITE,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = false,
+                    muditaDisplayMode = MuditaDisplayMode.CLEAR,
+                    onSetMuditaDisplayMode = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun appearanceScreen_einkNight() {
+        composeRule.setContent {
+            EInkTheme(nightMode = true) {
+                EInkAppearanceScreen(
+                    nightModeSetting = NightModeSetting.ON,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    launcherIconStyle = LauncherIconStyle.BLACK,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = false,
+                    muditaDisplayMode = MuditaDisplayMode.QUALITY,
+                    onSetMuditaDisplayMode = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun appearanceScreen_nonEInkTonal_sepia() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = false,
+                nonEInkMode = true,
+                lightColorTheme = LightColorTheme.SEPIA,
+            ) {
+                EInkAppearanceScreen(
+                    nightModeSetting = NightModeSetting.AUTO,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    launcherIconStyle = LauncherIconStyle.BLUE,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = true,
+                    lightColorTheme = LightColorTheme.SEPIA,
+                    onSetLightColorTheme = {},
+                    darkColorTheme = DarkColorTheme.DARK_GRAY,
+                    onSetDarkColorTheme = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun appearanceScreen_nonEInkTonal_dark() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = true,
+                nonEInkMode = true,
+                darkColorTheme = DarkColorTheme.DARK_GRAY,
+            ) {
+                EInkAppearanceScreen(
+                    nightModeSetting = NightModeSetting.ON,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    launcherIconStyle = LauncherIconStyle.DARK,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = true,
+                    lightColorTheme = LightColorTheme.WHITE,
+                    onSetLightColorTheme = {},
+                    darkColorTheme = DarkColorTheme.DARK_GRAY,
+                    onSetDarkColorTheme = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun appearanceScreen_nonEInkTonal_navyDark_140Scale() {
+        composeRule.setContent {
+            EInkTheme(
+                nightMode = true,
+                nonEInkMode = true,
+                darkColorTheme = DarkColorTheme.NAVY,
+                uiFontScalePercent = 140,
+            ) {
+                EInkAppearanceScreen(
+                    nightModeSetting = NightModeSetting.ON,
+                    onBack = {},
+                    onSetNightModeSetting = {},
+                    launcherIconStyle = LauncherIconStyle.NAVY,
+                    onSetLauncherIconStyle = {},
+                    nonEInkMode = true,
+                    lightColorTheme = LightColorTheme.WHITE,
+                    onSetLightColorTheme = {},
+                    darkColorTheme = DarkColorTheme.NAVY,
+                    onSetDarkColorTheme = {},
                 )
             }
         }

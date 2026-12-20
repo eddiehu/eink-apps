@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
+import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
@@ -410,7 +411,14 @@ private fun PodcastsAppShell(
                                 PodcastsSettingsContent(
                                     state = state,
                                     viewModel = viewModel,
-                                    pickCustomFontFolder = pickCustomFontFolder,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                )
+                            }
+
+                            is PodcastsAnimatedShellRoute.AppearanceSettings -> {
+                                PodcastsAppearanceContent(
+                                    state = state,
+                                    viewModel = viewModel,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                     showMuditaDisplayMode = state.muditaKompaktMode,
                                 )
@@ -420,6 +428,7 @@ private fun PodcastsAppShell(
                                 PodcastsUiFontPickerContent(
                                     state = state,
                                     viewModel = viewModel,
+                                    pickCustomFontFolder = pickCustomFontFolder,
                                 )
                             }
 
@@ -508,7 +517,14 @@ private fun PodcastsAppShell(
                         PodcastsSettingsContent(
                             state = state,
                             viewModel = viewModel,
-                            pickCustomFontFolder = pickCustomFontFolder,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
+                    is AppRoute.AppearanceSettings -> {
+                        PodcastsAppearanceContent(
+                            state = state,
+                            viewModel = viewModel,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                             showMuditaDisplayMode = state.muditaKompaktMode,
                         )
@@ -518,6 +534,7 @@ private fun PodcastsAppShell(
                         PodcastsUiFontPickerContent(
                             state = state,
                             viewModel = viewModel,
+                            pickCustomFontFolder = pickCustomFontFolder,
                         )
                     }
 
@@ -709,19 +726,16 @@ private fun PodcastsEpisodeDetailContent(
 private fun PodcastsSettingsContent(
     state: PodcastsUiState,
     viewModel: PodcastsViewModel,
-    pickCustomFontFolder: () -> Unit,
     appliedHorizontalCutoutDp: Dp,
-    showMuditaDisplayMode: Boolean = false,
 ) {
     SettingsScreen(
         nightModeSetting = state.nightModeSetting,
         wifiOnlyDownloads = state.wifiOnlyDownloads,
         accountEmail = state.session?.email.orEmpty(),
         nonEInkMode = state.nonEInkMode,
-        muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
-        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
         lightColorTheme = state.lightColorTheme,
         darkColorTheme = state.darkColorTheme,
+        onOpenAppearance = viewModel::openAppearanceSettings,
         uiFontSummary = formatUiFontSelectionSummary(
             selection = state.uiFontSelection,
             uiFontScalePercent = state.uiFontScalePercent,
@@ -729,26 +743,37 @@ private fun PodcastsSettingsContent(
             fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
         ),
         onOpenUiFontPicker = viewModel::openUiFontPicker,
-        customFontFolderLabel = formatCustomFontFolderSubtitle(
-            folderName = state.customFontFolderName,
-            importedFamilyCount = state.userFonts.size,
-        ),
-        isScanningCustomFonts = state.isScanningCustomFonts,
-        onPickFontFolder = pickCustomFontFolder,
-        onRescanFontFolder = viewModel::rescanCustomFontFolder,
-        onClearFontFolder = viewModel::clearCustomFontFolder,
         onBack = { viewModel.navigateBack() },
-        onSetNightModeSetting = viewModel::setNightModeSetting,
         onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
         onSetNonEInkMode = viewModel::setNonEInkMode,
-        onSetLightColorTheme = viewModel::setLightColorTheme,
-        onSetDarkColorTheme = viewModel::setDarkColorTheme,
         onOpenDevSettings = viewModel::openDevSettings,
         onSignOut = viewModel::signOut,
+        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+    )
+}
+
+@Composable
+private fun PodcastsAppearanceContent(
+    state: PodcastsUiState,
+    viewModel: PodcastsViewModel,
+    appliedHorizontalCutoutDp: Dp,
+    showMuditaDisplayMode: Boolean = false,
+) {
+    EInkAppearanceScreen(
+        nightModeSetting = state.nightModeSetting,
+        onBack = { viewModel.navigateBack() },
+        onSetNightModeSetting = viewModel::setNightModeSetting,
         darkAppIcon = state.darkAppIcon,
         onSetDarkAppIcon = viewModel::setDarkAppIcon,
         launcherIconStyle = state.launcherIconStyle,
         onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+        nonEInkMode = state.nonEInkMode,
+        muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
+        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+        lightColorTheme = state.lightColorTheme,
+        onSetLightColorTheme = viewModel::setLightColorTheme,
+        darkColorTheme = state.darkColorTheme,
+        onSetDarkColorTheme = viewModel::setDarkColorTheme,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
     )
 }
@@ -757,6 +782,7 @@ private fun PodcastsSettingsContent(
 private fun PodcastsUiFontPickerContent(
     state: PodcastsUiState,
     viewModel: PodcastsViewModel,
+    pickCustomFontFolder: () -> Unit,
 ) {
     EInkUiFontPickerScreen(
         selection = state.uiFontSelection,
@@ -767,6 +793,14 @@ private fun PodcastsUiFontPickerContent(
         onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
         onSelect = viewModel::setUiFontSelection,
         onBack = { viewModel.navigateBack() },
+        customFontFolderLabel = formatCustomFontFolderSubtitle(
+            folderName = state.customFontFolderName,
+            importedFamilyCount = state.userFonts.size,
+        ),
+        isScanningCustomFonts = state.isScanningCustomFonts,
+        onPickCustomFontFolder = pickCustomFontFolder,
+        onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+        onClearCustomFontFolder = viewModel::clearCustomFontFolder,
     )
 }
 
@@ -795,12 +829,14 @@ private fun PodcastsDevSettingsContent(
 internal sealed interface PodcastsAnimatedShellRoute {
     data object Main : PodcastsAnimatedShellRoute
     data class Settings(val returnTo: AppRoute) : PodcastsAnimatedShellRoute
+    data class AppearanceSettings(val returnTo: AppRoute) : PodcastsAnimatedShellRoute
     data class UiFontPicker(val returnTo: AppRoute) : PodcastsAnimatedShellRoute
     data class DevSettings(val returnTo: AppRoute) : PodcastsAnimatedShellRoute
 }
 
 internal fun toAnimatedShellRoute(route: AppRoute): PodcastsAnimatedShellRoute = when (route) {
     is AppRoute.Settings -> PodcastsAnimatedShellRoute.Settings(sanitizePodcastsReturnRoute(route.returnTo))
+    is AppRoute.AppearanceSettings -> PodcastsAnimatedShellRoute.AppearanceSettings(sanitizePodcastsReturnRoute(route.returnTo))
     is AppRoute.UiFontPicker -> PodcastsAnimatedShellRoute.UiFontPicker(sanitizePodcastsReturnRoute(route.returnTo))
     is AppRoute.DevSettings -> PodcastsAnimatedShellRoute.DevSettings(sanitizePodcastsReturnRoute(route.returnTo))
     AppRoute.Login,
@@ -815,6 +851,7 @@ internal fun toAnimatedShellRoute(route: AppRoute): PodcastsAnimatedShellRoute =
 internal fun resolveAnimatedShellParent(route: PodcastsAnimatedShellRoute): PodcastsAnimatedShellRoute? = when (route) {
     PodcastsAnimatedShellRoute.Main -> null
     is PodcastsAnimatedShellRoute.Settings -> PodcastsAnimatedShellRoute.Main
+    is PodcastsAnimatedShellRoute.AppearanceSettings -> PodcastsAnimatedShellRoute.Settings(route.returnTo)
     is PodcastsAnimatedShellRoute.UiFontPicker -> PodcastsAnimatedShellRoute.Settings(route.returnTo)
     is PodcastsAnimatedShellRoute.DevSettings -> PodcastsAnimatedShellRoute.Settings(route.returnTo)
 }

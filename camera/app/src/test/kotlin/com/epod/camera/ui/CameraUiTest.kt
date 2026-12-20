@@ -236,6 +236,7 @@ class CameraUiTest {
     @Test
     fun `settings omits Account section and triggers Develop now when pending`() {
         var developCalls = 0
+        var appearanceCalls = 0
         var pending by mutableStateOf(3)
 
         composeRule.setContent {
@@ -245,28 +246,15 @@ class CameraUiTest {
                     nonEInkMode = false,
                     lightColorTheme = LightColorTheme.WHITE,
                     darkColorTheme = DarkColorTheme.BLACK,
-                    muditaDisplayMode = MuditaDisplayMode.CLEAR,
-                    darkAppIcon = false,
-                    launcherIconStyle = LauncherIconStyle.WHITE,
                     uiFontSummary = "Lato",
-                    customFontFolderLabel = null,
-                    isScanningCustomFonts = false,
                     pendingCount = pending,
                     isDeveloping = false,
                     grainLevel = GrainLevel.NORMAL,
                     wbPreset = WbPreset.AUTO,
                     onBack = {},
-                    onSetNightModeSetting = {},
                     onSetNonEInkMode = {},
-                    onSetMuditaDisplayMode = {},
-                    onSetLightColorTheme = {},
-                    onSetDarkColorTheme = {},
-                    onSetDarkAppIcon = {},
-                    onSetLauncherIconStyle = {},
+                    onOpenAppearance = { appearanceCalls++ },
                     onOpenUiFontPicker = {},
-                    onPickFontFolder = {},
-                    onRescanFontFolder = {},
-                    onClearFontFolder = {},
                     onDevelopNow = { developCalls++ },
                     onSetGrainLevel = {},
                     onSetWbPreset = {},
@@ -279,6 +267,9 @@ class CameraUiTest {
         composeRule.onNodeWithText("Sign Out").assertDoesNotExist()
         composeRule.onNodeWithText("RULE-OF-THIRDS GRID").assertDoesNotExist()
         composeRule.onNodeWithText("3 pending").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Appearance: Off").performClick()
+        assertEquals(1, appearanceCalls)
 
         composeRule.onNodeWithText("Develop now").performClick()
         composeRule.waitForIdle()

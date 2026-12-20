@@ -86,6 +86,7 @@ internal fun isPlayerSheetRoute(route: AppRoute): Boolean = when (route) {
 
 internal fun resolveEffectivePlayerRoute(route: AppRoute): AppRoute = when (route) {
     is AppRoute.Settings -> sanitizePodcastsReturnRoute(route.returnTo)
+    is AppRoute.AppearanceSettings -> sanitizePodcastsReturnRoute(route.returnTo)
     is AppRoute.UiFontPicker -> sanitizePodcastsReturnRoute(route.returnTo)
     is AppRoute.DevSettings -> sanitizePodcastsReturnRoute(route.returnTo)
     else -> route

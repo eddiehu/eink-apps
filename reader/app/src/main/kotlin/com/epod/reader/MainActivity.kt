@@ -53,6 +53,7 @@ import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.system.formatCutoutDiagnosticsSummary
 import com.epod.eink.ui.components.BindMuditaDisplayMode
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
+import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkPushNavigationHost
@@ -869,6 +870,7 @@ private fun ReaderAppShell(
                             nonEInkMode = state.nonEInkMode,
                             lightColorTheme = state.lightColorTheme,
                             darkColorTheme = state.darkColorTheme,
+                            onOpenAppearance = viewModel::openAppearanceSettings,
                             uiFontSummary = formatUiFontSelectionSummary(
                                 selection = state.uiFontSelection,
                                 uiFontScalePercent = state.uiFontScalePercent,
@@ -876,33 +878,36 @@ private fun ReaderAppShell(
                                 fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
                             ),
                             onOpenUiFontPicker = viewModel::openUiFontPicker,
-                            customFontFolderLabel = formatCustomFontFolderSubtitle(
-                                folderName = state.customFontFolderName,
-                                importedFamilyCount = state.userFonts.size,
-                            ),
-                            isScanningCustomFonts = state.isScanningCustomFonts,
-                            onPickFontFolder = pickCustomFontFolder,
-                            onRescanFontFolder = viewModel::rescanCustomFontFolder,
-                            onClearFontFolder = viewModel::clearCustomFontFolder,
                             onBack = viewModel::navigateBack,
-                            onSetNightModeSetting = viewModel::setNightModeSetting,
                             onSetWifiOnlyDownloads = viewModel::setWifiOnlyDownloads,
                             onSetPostSessionsToFeed = viewModel::setPostSessionsToFeed,
                             onSetNonEInkMode = viewModel::setNonEInkMode,
-                            muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
-                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-                            onSetLightColorTheme = viewModel::setLightColorTheme,
-                            onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             onOpenDevSettings = viewModel::openDevSettings,
                             onOpenAccounts = viewModel::openAccounts,
                             accountsButtonLabel = state.accountsButtonLabel,
                             xRaySummary = state.xrayState.formatConfigSummary(),
                             onOpenXRayConfig = viewModel::openXRayConfig,
                             showPostToFeed = state.booksCapabilities.supportsReadingSessions,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
+                    AppRoute.AppearanceSettings -> {
+                        EInkAppearanceScreen(
+                            nightModeSetting = state.nightModeSetting,
+                            onBack = viewModel::navigateBack,
+                            onSetNightModeSetting = viewModel::setNightModeSetting,
                             darkAppIcon = state.darkAppIcon,
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,
                             onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                            nonEInkMode = state.nonEInkMode,
+                            muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
+                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                            lightColorTheme = state.lightColorTheme,
+                            onSetLightColorTheme = viewModel::setLightColorTheme,
+                            darkColorTheme = state.darkColorTheme,
+                            onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
@@ -939,6 +944,14 @@ private fun ReaderAppShell(
                             onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
                             onSelect = viewModel::setUiFontSelection,
                             onBack = viewModel::navigateBack,
+                            customFontFolderLabel = formatCustomFontFolderSubtitle(
+                                folderName = state.customFontFolderName,
+                                importedFamilyCount = state.userFonts.size,
+                            ),
+                            isScanningCustomFonts = state.isScanningCustomFonts,
+                            onPickCustomFontFolder = pickCustomFontFolder,
+                            onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+                            onClearCustomFontFolder = viewModel::clearCustomFontFolder,
                         )
                     }
 

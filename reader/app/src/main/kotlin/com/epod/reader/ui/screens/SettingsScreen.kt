@@ -1,28 +1,26 @@
 package com.epod.reader.ui.screens
 
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.system.MuditaDisplayMode
-import com.epod.eink.ui.components.EInkSelectButton
-import com.epod.eink.ui.components.EInkSettingRow
+import com.epod.eink.ui.components.EInkNavigationSettingRow
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitchSettingRow
+import com.epod.eink.ui.components.formatAppearanceSummary
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 342f
-internal const val READER_SETTINGS_GAP_COUNT = 11
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 290f
+internal const val READER_SETTINGS_GAP_COUNT = 9
 
 internal fun computeReaderSettingsEstimatedContentHeightDp(showPostToFeed: Boolean): Float =
-    if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 306f
+    if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 254f
 
 internal fun computeReaderSettingsGapCount(showPostToFeed: Boolean): Int =
-    if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 10
+    if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 8
 
 @Composable
 fun SettingsScreen(
@@ -33,21 +31,13 @@ fun SettingsScreen(
     lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
     darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     onBack: () -> Unit,
-    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetWifiOnlyDownloads: (Boolean) -> Unit,
     onSetPostSessionsToFeed: (Boolean) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit = {},
-    muditaDisplayMode: MuditaDisplayMode? = null,
-    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)? = null,
-    onSetLightColorTheme: (LightColorTheme) -> Unit = {},
-    onSetDarkColorTheme: (DarkColorTheme) -> Unit = {},
+    appearanceSummary: String? = null,
+    onOpenAppearance: () -> Unit = {},
     uiFontSummary: String? = null,
     onOpenUiFontPicker: (() -> Unit)? = null,
-    customFontFolderLabel: String? = null,
-    isScanningCustomFonts: Boolean = false,
-    onPickFontFolder: (() -> Unit)? = null,
-    onRescanFontFolder: (() -> Unit)? = null,
-    onClearFontFolder: (() -> Unit)? = null,
     onOpenDevSettings: () -> Unit,
     onOpenAccounts: () -> Unit = {},
     accountsButtonLabel: String = "Accounts",
@@ -55,40 +45,30 @@ fun SettingsScreen(
     onOpenXRayConfig: () -> Unit = {},
     showPostToFeed: Boolean = true,
     modifier: Modifier = Modifier,
-    darkAppIcon: Boolean = false,
-    onSetDarkAppIcon: (Boolean) -> Unit = {},
-    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
-    onSetLauncherIconStyle: (LauncherIconStyle) -> Unit = {},
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
-    EInkSettingsScaffold(
+    val resolvedAppearanceSummary = appearanceSummary ?: formatAppearanceSummary(
         nightModeSetting = nightModeSetting,
-        darkAppIcon = darkAppIcon,
-        onBack = onBack,
-        onSetNightModeSetting = onSetNightModeSetting,
-        onSetDarkAppIcon = onSetDarkAppIcon,
-        launcherIconStyle = launcherIconStyle,
-        onSetLauncherIconStyle = onSetLauncherIconStyle,
         nonEInkMode = nonEInkMode,
-        onSetNonEInkMode = onSetNonEInkMode,
-        muditaDisplayMode = muditaDisplayMode,
-        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
         lightColorTheme = lightColorTheme,
-        onSetLightColorTheme = onSetLightColorTheme,
         darkColorTheme = darkColorTheme,
-        onSetDarkColorTheme = onSetDarkColorTheme,
-        uiFontSummary = uiFontSummary,
-        onOpenUiFontPicker = onOpenUiFontPicker,
-        customFontFolderLabel = customFontFolderLabel,
-        isScanningCustomFonts = isScanningCustomFonts,
-        onPickFontFolder = onPickFontFolder,
-        onRescanFontFolder = onRescanFontFolder,
-        onClearFontFolder = onClearFontFolder,
+        isSystemInDarkTheme = isSystemInDarkTheme(),
+    )
+    val resolvedXRaySummary = xRaySummary.ifBlank { "Not Set" }
+
+    EInkSettingsScaffold(
+        onBack = onBack,
         onOpenDevSettings = onOpenDevSettings,
         modifier = modifier,
+        nonEInkMode = nonEInkMode,
+        onSetNonEInkMode = onSetNonEInkMode,
+        appearanceSummary = resolvedAppearanceSummary,
+        onOpenAppearance = onOpenAppearance,
+        uiFontSummary = uiFontSummary,
+        onOpenUiFontPicker = onOpenUiFontPicker,
         wifiOnlyDownloads = wifiOnlyDownloads,
         onSetWifiOnlyDownloads = onSetWifiOnlyDownloads,
-        controlMinHeight = 32.dp,
+        controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = computeReaderSettingsEstimatedContentHeightDp(showPostToFeed),
@@ -103,21 +83,17 @@ fun SettingsScreen(
                     title = "POST TO FEED",
                     checked = postSessionsToFeed,
                     onCheckedChange = onSetPostSessionsToFeed,
-                    minHeight = 32.dp,
+                    minHeight = 36.dp,
                     contentDescription = "Post to Feed",
                 )
             }
-            EInkSettingRow(title = "AI X-RAY") {
-                EInkSelectButton(
-                    selectedLabel = xRaySummary.ifBlank { "Not Set" },
-                    isOpen = false,
-                    trailingChevronSideways = true,
-                    onClick = onOpenXRayConfig,
-                    minHeight = 32.dp,
-                    contentDescription = "AI X-Ray: $xRaySummary",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            EInkNavigationSettingRow(
+                title = "AI X-RAY",
+                value = resolvedXRaySummary,
+                onClick = onOpenXRayConfig,
+                minHeight = 36.dp,
+                contentDescription = "AI X-Ray: $resolvedXRaySummary",
+            )
         },
     )
 }

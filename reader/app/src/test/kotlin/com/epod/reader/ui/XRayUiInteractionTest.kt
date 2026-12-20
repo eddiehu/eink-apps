@@ -692,7 +692,6 @@ class XRayUiInteractionTest {
                     wifiOnlyDownloads = true,
                     postSessionsToFeed = true,
                     onBack = {},
-                    onSetNightModeSetting = {},
                     onSetWifiOnlyDownloads = {},
                     onSetPostSessionsToFeed = {},
                     onOpenDevSettings = {},
@@ -707,12 +706,12 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithContentDescription("AI X-Ray: Configured · Flash").performClick()
         assertEquals(1, openedXRayConfig)
 
-        assertEquals(342f, READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP, 0.001f)
-        assertEquals(11, READER_SETTINGS_GAP_COUNT)
-        assertEquals(342f, computeReaderSettingsEstimatedContentHeightDp(true), 0.001f)
-        assertEquals(306f, computeReaderSettingsEstimatedContentHeightDp(false), 0.001f)
-        assertEquals(11, computeReaderSettingsGapCount(true))
-        assertEquals(10, computeReaderSettingsGapCount(false))
+        assertEquals(290f, READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP, 0.001f)
+        assertEquals(9, READER_SETTINGS_GAP_COUNT)
+        assertEquals(290f, computeReaderSettingsEstimatedContentHeightDp(true), 0.001f)
+        assertEquals(254f, computeReaderSettingsEstimatedContentHeightDp(false), 0.001f)
+        assertEquals(9, computeReaderSettingsGapCount(true))
+        assertEquals(8, computeReaderSettingsGapCount(false))
     }
 
     @Test

@@ -1,7 +1,7 @@
 # Camera (`com.epod.camera`)
 
 ## Map (`camera/app/src/`)
-- `:core-eink`:`EInkTheme`,`EInkPrimitives`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`EInkDevSettingsScreen`,`EInkFontPicker`,`KompaktPreview`,`MonochromeArtworkCache`,`SafeKey`,`LauncherIconManager`,`MuditaDisplayModeController`.
+- `:core-eink`:`EInkTheme`,`EInkPrimitives`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`EInkAppearanceScreen`,`EInkDevSettingsScreen`,`EInkFontPicker`,`KompaktPreview`,`MonochromeArtworkCache`,`SafeKey`,`LauncherIconManager`,`MuditaDisplayModeController`.
 - Root:`baseline-prof.txt`,`CameraApplication`,`AppContainer`,`MainActivity`.
 - `model/`:`CameraModels`,`FilmRecipes` + `assets/luts/{gold200,classic_chrome,proccd,trix400}.cube`.
 - `data/`:`CameraSettingsStore`,`CaptureQueueStore`,`RawCaptureArchiveStore`,`MediaStoreGalleryRepository`,`GalleryArtworkLoader`.

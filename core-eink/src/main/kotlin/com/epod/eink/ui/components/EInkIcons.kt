@@ -288,6 +288,38 @@ fun CloseCrossGlyph(
 }
 
 @Composable
+fun PlusGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    strokeWidth: Dp? = 2.dp,
+    insetFraction: Float = 0.20f,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val strokePx = strokeWidth?.toPx()
+            ?: (size.minDimension * 0.14f).coerceAtLeast(1.6.dp.toPx())
+        val clampedInset = insetFraction.coerceIn(0f, 0.45f)
+        val insetX = size.width * clampedInset
+        val insetY = size.height * clampedInset
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        drawLine(
+            color = color,
+            start = Offset(insetX, cy),
+            end = Offset(size.width - insetX, cy),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(cx, insetY),
+            end = Offset(cx, size.height - insetY),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
 fun QueueNextGlyph(
     color: Color,
     modifier: Modifier = Modifier,

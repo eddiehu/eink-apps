@@ -71,6 +71,10 @@ class PodcastsMotionNavigationTest {
         )
         assertEquals(
             AppRoute.Settings(returnTo = AppRoute.NowPlaying),
+            resolvePodcastsPushParent(AppRoute.AppearanceSettings(returnTo = AppRoute.NowPlaying)),
+        )
+        assertEquals(
+            AppRoute.Settings(returnTo = AppRoute.NowPlaying),
             resolvePodcastsPushParent(AppRoute.UiFontPicker(returnTo = AppRoute.NowPlaying)),
         )
         assertEquals(
@@ -375,6 +379,7 @@ class PodcastsMotionNavigationTest {
                         is AppRoute.EpisodeDetail -> BasicText("Browse Episode ${activeRoute.episodeUuid}")
                         AppRoute.Login,
                         is AppRoute.Settings,
+                        is AppRoute.AppearanceSettings,
                         is AppRoute.UiFontPicker,
                         is AppRoute.DevSettings -> Box(Modifier.fillMaxSize())
                     }

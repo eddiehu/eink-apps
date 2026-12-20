@@ -90,6 +90,7 @@ class ReaderMotionNavigationTest {
 
         assertEquals(AppRoute.Home, resolveReaderPushParent(AppRoute.Reader("doc_1")))
         assertEquals(AppRoute.Home, resolveReaderPushParent(AppRoute.Settings))
+        assertEquals(AppRoute.Settings, resolveReaderPushParent(AppRoute.AppearanceSettings))
         assertEquals(AppRoute.Settings, resolveReaderPushParent(AppRoute.Accounts))
         assertEquals(AppRoute.Settings, resolveReaderPushParent(AppRoute.UiFontPicker))
         assertEquals(AppRoute.Settings, resolveReaderPushParent(AppRoute.DevSettings))

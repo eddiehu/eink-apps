@@ -1361,19 +1361,16 @@ class ReaderKompaktScreenshotTest {
                 nonEInkMode = nonEInkMode,
                 lightColorTheme = LightColorTheme.SEPIA,
                 onBack = {},
-                onSetNightModeSetting = {},
                 onSetWifiOnlyDownloads = {},
                 onSetPostSessionsToFeed = {},
                 onSetNonEInkMode = {},
+                onOpenAppearance = {},
                 uiFontSummary = if (uiFontScalePercent == 100) "Lato" else "Lato \u00B7 $uiFontScalePercent%",
                 onOpenUiFontPicker = {},
-                customFontFolderLabel = "Fonts \u00B7 3 fonts",
-                onPickFontFolder = {},
-                onRescanFontFolder = {},
-                onClearFontFolder = {},
                 onOpenDevSettings = {},
-                darkAppIcon = nightMode,
-                launcherIconStyle = if (nightMode) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+                accountsButtonLabel = "Accounts (2)",
+                xRaySummary = "Not Set",
+                showPostToFeed = true,
             )
         }
     }

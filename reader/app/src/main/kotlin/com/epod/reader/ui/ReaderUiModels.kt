@@ -54,6 +54,7 @@ sealed interface AppRoute {
     data class Toc(val docId: String) : AppRoute
     data class XRay(val docId: String) : AppRoute
     data object Settings : AppRoute
+    data object AppearanceSettings : AppRoute
     data class XRayConfig(val returnRoute: AppRoute = AppRoute.Settings) : AppRoute
     data object Accounts : AppRoute
     data class ConnectSource(
@@ -69,7 +70,7 @@ sealed interface AppRoute {
 internal fun resolveReaderPushParent(route: AppRoute): AppRoute? = when (route) {
     AppRoute.Home -> null
     is AppRoute.Reader, AppRoute.Settings -> AppRoute.Home
-    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings -> AppRoute.Settings
+    AppRoute.AppearanceSettings, AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings -> AppRoute.Settings
     is AppRoute.XRayConfig -> route.returnRoute
     is AppRoute.ConnectSource -> if (route.returnToAccounts) AppRoute.Accounts else AppRoute.Home
     is AppRoute.Toc -> AppRoute.Reader(route.docId)

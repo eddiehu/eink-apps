@@ -255,4 +255,57 @@ class EInkSettingsScaffoldTest {
         assertEquals("Accounts", navBlankLabelWithSubtitle.buttonLabel)
         assertEquals("user@example.com", navBlankLabelWithSubtitle.subtitle)
     }
+
+    @Test
+    fun `resolveAccountsNavigationValue extracts count or defaults to None`() {
+        assertEquals("2", resolveAccountsNavigationValue(accountsSummary = null, accountsButtonLabel = "Accounts (2)"))
+        assertEquals("12", resolveAccountsNavigationValue(accountsSummary = null, accountsButtonLabel = "Accounts (12)"))
+        assertEquals("None", resolveAccountsNavigationValue(accountsSummary = null, accountsButtonLabel = "Accounts"))
+        assertEquals("None", resolveAccountsNavigationValue(accountsSummary = null, accountsButtonLabel = "   "))
+        assertEquals("Connected", resolveAccountsNavigationValue(accountsSummary = "Connected", accountsButtonLabel = "Accounts (2)"))
+    }
+
+    @Test
+    fun `formatAppearanceSummary reflects E-Ink and Non-E-Ink modes accurately`() {
+        assertEquals("Auto", formatAppearanceSummary(NightModeSetting.AUTO, nonEInkMode = false))
+        assertEquals("Off", formatAppearanceSummary(NightModeSetting.OFF, nonEInkMode = false))
+        assertEquals("On", formatAppearanceSummary(NightModeSetting.ON, nonEInkMode = false))
+
+        assertEquals(
+            "Auto \u00B7 Sepia",
+            formatAppearanceSummary(
+                nightModeSetting = NightModeSetting.AUTO,
+                nonEInkMode = true,
+                lightColorTheme = com.epod.eink.ui.theme.LightColorTheme.SEPIA,
+                darkColorTheme = com.epod.eink.ui.theme.DarkColorTheme.NAVY,
+                isSystemInDarkTheme = false,
+            ),
+        )
+        assertEquals(
+            "Auto \u00B7 Dark",
+            formatAppearanceSummary(
+                nightModeSetting = NightModeSetting.AUTO,
+                nonEInkMode = true,
+                lightColorTheme = com.epod.eink.ui.theme.LightColorTheme.WHITE,
+                darkColorTheme = com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY,
+                isSystemInDarkTheme = true,
+            ),
+        )
+        assertEquals(
+            "Sepia",
+            formatAppearanceSummary(
+                nightModeSetting = NightModeSetting.OFF,
+                nonEInkMode = true,
+                lightColorTheme = com.epod.eink.ui.theme.LightColorTheme.SEPIA,
+            ),
+        )
+        assertEquals(
+            "Navy",
+            formatAppearanceSummary(
+                nightModeSetting = NightModeSetting.ON,
+                nonEInkMode = true,
+                darkColorTheme = com.epod.eink.ui.theme.DarkColorTheme.NAVY,
+            ),
+        )
+    }
 }

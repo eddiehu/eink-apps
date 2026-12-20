@@ -71,6 +71,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
+import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkDevSettingsScreen
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
@@ -636,7 +637,26 @@ private fun CameraAppShell(
                                 CameraSettingsContent(
                                     state = state,
                                     viewModel = viewModel,
-                                    pickCustomFontFolder = pickCustomFontFolder,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                )
+                            }
+
+                            is CameraRoute.AppearanceSettings -> {
+                                EInkAppearanceScreen(
+                                    nightModeSetting = state.nightModeSetting,
+                                    onBack = { viewModel.navigateBack() },
+                                    onSetNightModeSetting = viewModel::setNightModeSetting,
+                                    darkAppIcon = state.darkAppIcon,
+                                    onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                                    launcherIconStyle = state.launcherIconStyle,
+                                    onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                                    nonEInkMode = state.nonEInkMode,
+                                    muditaDisplayMode = state.muditaDisplayMode.takeIf { state.muditaKompaktMode },
+                                    onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                                    lightColorTheme = state.lightColorTheme,
+                                    onSetLightColorTheme = viewModel::setLightColorTheme,
+                                    darkColorTheme = state.darkColorTheme,
+                                    onSetDarkColorTheme = viewModel::setDarkColorTheme,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
@@ -651,6 +671,14 @@ private fun CameraAppShell(
                                     onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
                                     onSelect = viewModel::setUiFontSelection,
                                     onBack = { viewModel.navigateBack() },
+                                    customFontFolderLabel = formatCustomFontFolderSubtitle(
+                                        folderName = state.customFontFolderName,
+                                        importedFamilyCount = state.userFonts.size,
+                                    ),
+                                    isScanningCustomFonts = state.isScanningCustomFonts,
+                                    onPickCustomFontFolder = pickCustomFontFolder,
+                                    onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+                                    onClearCustomFontFolder = viewModel::clearCustomFontFolder,
                                 )
                             }
 
@@ -689,7 +717,6 @@ private fun CameraAppShell(
 private fun CameraSettingsContent(
     state: CameraUiState,
     viewModel: CameraViewModel,
-    pickCustomFontFolder: () -> Unit,
     appliedHorizontalCutoutDp: Dp,
 ) {
     CameraSettingsScreen(
@@ -697,36 +724,20 @@ private fun CameraSettingsContent(
         nonEInkMode = state.nonEInkMode,
         lightColorTheme = state.lightColorTheme,
         darkColorTheme = state.darkColorTheme,
-        muditaDisplayMode = state.muditaDisplayMode.takeIf { state.muditaKompaktMode },
-        darkAppIcon = state.darkAppIcon,
-        launcherIconStyle = state.launcherIconStyle,
         uiFontSummary = formatUiFontSelectionSummary(
             selection = state.uiFontSelection,
             uiFontScalePercent = state.uiFontScalePercent,
             userFonts = state.userFonts,
             fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
         ),
-        customFontFolderLabel = formatCustomFontFolderSubtitle(
-            folderName = state.customFontFolderName,
-            importedFamilyCount = state.userFonts.size,
-        ),
-        isScanningCustomFonts = state.isScanningCustomFonts,
         pendingCount = state.pendingCount,
         isDeveloping = state.isDeveloping,
         grainLevel = state.grainLevel,
         wbPreset = state.wbPreset,
         onBack = { viewModel.navigateBack() },
-        onSetNightModeSetting = viewModel::setNightModeSetting,
         onSetNonEInkMode = viewModel::setNonEInkMode,
-        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-        onSetLightColorTheme = viewModel::setLightColorTheme,
-        onSetDarkColorTheme = viewModel::setDarkColorTheme,
-        onSetDarkAppIcon = viewModel::setDarkAppIcon,
-        onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+        onOpenAppearance = viewModel::openAppearanceSettings,
         onOpenUiFontPicker = viewModel::openUiFontPicker,
-        onPickFontFolder = pickCustomFontFolder,
-        onRescanFontFolder = viewModel::rescanCustomFontFolder,
-        onClearFontFolder = viewModel::clearCustomFontFolder,
         onDevelopNow = viewModel::developNow,
         onSetGrainLevel = viewModel::setGrainLevel,
         onSetWbPreset = viewModel::setWbPreset,

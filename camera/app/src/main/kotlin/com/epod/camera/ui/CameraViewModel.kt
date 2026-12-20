@@ -64,6 +64,7 @@ sealed interface CameraRoute {
     ) : CameraRoute
 
     data class Settings(val returnTo: CameraRoute = Viewfinder) : CameraRoute
+    data class AppearanceSettings(val returnTo: CameraRoute = Viewfinder) : CameraRoute
     data class UiFontPicker(val returnTo: CameraRoute = Viewfinder) : CameraRoute
     data class DevSettings(val returnTo: CameraRoute = Viewfinder) : CameraRoute
 }
@@ -73,6 +74,7 @@ fun resolveCameraRouteParent(route: CameraRoute): CameraRoute? = when (route) {
     CameraRoute.Gallery -> CameraRoute.Viewfinder
     is CameraRoute.PhotoViewer -> CameraRoute.Gallery
     is CameraRoute.Settings -> route.returnTo
+    is CameraRoute.AppearanceSettings -> CameraRoute.Settings(route.returnTo)
     is CameraRoute.UiFontPicker -> CameraRoute.Settings(route.returnTo)
     is CameraRoute.DevSettings -> CameraRoute.Settings(route.returnTo)
 }
@@ -540,6 +542,7 @@ class CameraViewModel(
         localState.update { state ->
             val current = state.route
             if (current is CameraRoute.Settings ||
+                current is CameraRoute.AppearanceSettings ||
                 current is CameraRoute.UiFontPicker ||
                 current is CameraRoute.DevSettings
             ) {
@@ -553,10 +556,24 @@ class CameraViewModel(
         }
     }
 
+    fun openAppearanceSettings() {
+        localState.update { state ->
+            val returnTo = when (val r = state.route) {
+                is CameraRoute.Settings -> r.returnTo
+                is CameraRoute.AppearanceSettings -> r.returnTo
+                is CameraRoute.UiFontPicker -> r.returnTo
+                is CameraRoute.DevSettings -> r.returnTo
+                else -> r
+            }
+            state.copy(route = CameraRoute.AppearanceSettings(returnTo = returnTo))
+        }
+    }
+
     fun openUiFontPicker() {
         localState.update { state ->
             val returnTo = when (val r = state.route) {
                 is CameraRoute.Settings -> r.returnTo
+                is CameraRoute.AppearanceSettings -> r.returnTo
                 is CameraRoute.UiFontPicker -> r.returnTo
                 is CameraRoute.DevSettings -> r.returnTo
                 else -> r
@@ -569,6 +586,7 @@ class CameraViewModel(
         localState.update { state ->
             val returnTo = when (val r = state.route) {
                 is CameraRoute.Settings -> r.returnTo
+                is CameraRoute.AppearanceSettings -> r.returnTo
                 is CameraRoute.UiFontPicker -> r.returnTo
                 is CameraRoute.DevSettings -> r.returnTo
                 else -> r

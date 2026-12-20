@@ -1,5 +1,6 @@
 package com.epod.camera.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,21 +16,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.camera.model.GrainLevel
 import com.epod.camera.model.WbPreset
-import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkDropdownSettingRow
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitchSettingRow
+import com.epod.eink.ui.components.formatAppearanceSummary
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val CAMERA_SETTINGS_ESTIMATED_HEIGHT_DP = 352f
-internal const val CAMERA_SETTINGS_GAP_COUNT = 9
+internal const val CAMERA_SETTINGS_ESTIMATED_HEIGHT_DP = 286f
+internal const val CAMERA_SETTINGS_GAP_COUNT = 7
 
 @Composable
 fun CameraSettingsScreen(
@@ -37,28 +37,16 @@ fun CameraSettingsScreen(
     nonEInkMode: Boolean,
     lightColorTheme: LightColorTheme,
     darkColorTheme: DarkColorTheme,
-    muditaDisplayMode: MuditaDisplayMode?,
-    darkAppIcon: Boolean,
-    launcherIconStyle: LauncherIconStyle,
     uiFontSummary: String?,
-    customFontFolderLabel: String?,
-    isScanningCustomFonts: Boolean,
     pendingCount: Int,
     isDeveloping: Boolean,
     grainLevel: GrainLevel,
     wbPreset: WbPreset,
     onBack: () -> Unit,
-    onSetNightModeSetting: (NightModeSetting) -> Unit,
     onSetNonEInkMode: (Boolean) -> Unit,
-    onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)?,
-    onSetLightColorTheme: (LightColorTheme) -> Unit,
-    onSetDarkColorTheme: (DarkColorTheme) -> Unit,
-    onSetDarkAppIcon: (Boolean) -> Unit,
-    onSetLauncherIconStyle: (LauncherIconStyle) -> Unit,
+    onOpenAppearance: () -> Unit = {},
+    appearanceSummary: String? = null,
     onOpenUiFontPicker: () -> Unit,
-    onPickFontFolder: () -> Unit,
-    onRescanFontFolder: () -> Unit,
-    onClearFontFolder: () -> Unit,
     onDevelopNow: () -> Unit,
     onSetGrainLevel: (GrainLevel) -> Unit,
     onSetWbPreset: (WbPreset) -> Unit,
@@ -67,33 +55,25 @@ fun CameraSettingsScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
+    val resolvedAppearanceSummary = appearanceSummary ?: formatAppearanceSummary(
+        nightModeSetting = nightModeSetting,
+        nonEInkMode = nonEInkMode,
+        lightColorTheme = lightColorTheme,
+        darkColorTheme = darkColorTheme,
+        isSystemInDarkTheme = isSystemInDarkTheme(),
+    )
 
     EInkSettingsScaffold(
-        nightModeSetting = nightModeSetting,
-        darkAppIcon = darkAppIcon,
         onBack = onBack,
-        onSetNightModeSetting = onSetNightModeSetting,
-        onSetDarkAppIcon = onSetDarkAppIcon,
-        launcherIconStyle = launcherIconStyle,
-        onSetLauncherIconStyle = onSetLauncherIconStyle,
+        onOpenDevSettings = onOpenDevSettings,
         nonEInkMode = nonEInkMode,
         onSetNonEInkMode = onSetNonEInkMode,
-        muditaDisplayMode = muditaDisplayMode,
-        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
-        lightColorTheme = lightColorTheme,
-        onSetLightColorTheme = onSetLightColorTheme,
-        darkColorTheme = darkColorTheme,
-        onSetDarkColorTheme = onSetDarkColorTheme,
+        appearanceSummary = resolvedAppearanceSummary,
+        onOpenAppearance = onOpenAppearance,
         uiFontSummary = uiFontSummary,
         onOpenUiFontPicker = onOpenUiFontPicker,
-        customFontFolderLabel = customFontFolderLabel,
-        isScanningCustomFonts = isScanningCustomFonts,
-        onPickFontFolder = onPickFontFolder,
-        onRescanFontFolder = onRescanFontFolder,
-        onClearFontFolder = onClearFontFolder,
-        onOpenDevSettings = onOpenDevSettings,
         showAccountSection = false,
-        controlMinHeight = 32.dp,
+        controlMinHeight = 36.dp,
         labelGap = 4.dp,
         useAdaptiveVerticalRhythm = true,
         estimatedContentHeightDp = CAMERA_SETTINGS_ESTIMATED_HEIGHT_DP,
@@ -124,7 +104,7 @@ fun CameraSettingsScreen(
                         onClick = onDevelopNow,
                         filled = pendingCount > 0 && !isDeveloping,
                         enabled = pendingCount > 0 && !isDeveloping,
-                        minHeight = 32.dp,
+                        minHeight = 36.dp,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.defaultMinSize(minWidth = 104.dp),
                     )
@@ -139,7 +119,7 @@ fun CameraSettingsScreen(
                 selectedOption = grainLevel,
                 optionLabel = { it.label },
                 onSelectOption = onSetGrainLevel,
-                minHeight = 32.dp,
+                minHeight = 36.dp,
             )
 
             EInkDropdownSettingRow(
@@ -150,7 +130,7 @@ fun CameraSettingsScreen(
                 selectedOption = wbPreset,
                 optionLabel = { it.label },
                 onSelectOption = onSetWbPreset,
-                minHeight = 32.dp,
+                minHeight = 36.dp,
             )
         },
     )

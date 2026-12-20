@@ -107,6 +107,10 @@ sealed interface AppRoute {
         val returnTo: AppRoute = AppRoute.Queue,
     ) : AppRoute
 
+    data class AppearanceSettings(
+        val returnTo: AppRoute = AppRoute.Queue,
+    ) : AppRoute
+
     data class UiFontPicker(
         val returnTo: AppRoute = AppRoute.Queue,
     ) : AppRoute
@@ -118,6 +122,7 @@ sealed interface AppRoute {
 
 internal fun sanitizePodcastsReturnRoute(route: AppRoute): AppRoute =
     if (route is AppRoute.Settings ||
+        route is AppRoute.AppearanceSettings ||
         route is AppRoute.UiFontPicker ||
         route is AppRoute.DevSettings ||
         route == AppRoute.Login
@@ -129,6 +134,7 @@ internal fun sanitizePodcastsReturnRoute(route: AppRoute): AppRoute =
 
 internal fun resolvePodcastsPushParent(route: AppRoute): AppRoute? = when (route) {
     is AppRoute.Settings -> sanitizePodcastsReturnRoute(route.returnTo)
+    is AppRoute.AppearanceSettings -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
     is AppRoute.UiFontPicker -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
     is AppRoute.DevSettings -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
     is AppRoute.PodcastDetail -> AppRoute.Queue
@@ -153,6 +159,7 @@ internal fun isPodcastsRootRoute(route: AppRoute): Boolean = when (route) {
     is AppRoute.PodcastDetail,
     is AppRoute.EpisodeDetail,
     is AppRoute.Settings,
+    is AppRoute.AppearanceSettings,
     is AppRoute.UiFontPicker,
     is AppRoute.DevSettings -> false
 }
@@ -1700,6 +1707,7 @@ class PodcastsViewModel(
 
     private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
         is AppRoute.Settings -> route.returnTo
+        is AppRoute.AppearanceSettings -> route.returnTo
         is AppRoute.UiFontPicker -> route.returnTo
         is AppRoute.DevSettings -> route.returnTo
         else -> route
@@ -1711,6 +1719,12 @@ class PodcastsViewModel(
     fun openSettings() {
         hasUserNavigated = true
         _overlayRoute.value = AppRoute.Settings(returnTo = returnToTarget(currentEffectiveRoute()))
+    }
+
+    fun openAppearanceSettings() {
+        hasUserNavigated = true
+        val returnTarget = returnToTarget(currentEffectiveRoute())
+        _overlayRoute.value = AppRoute.AppearanceSettings(returnTo = returnTarget)
     }
 
     fun openUiFontPicker() {
@@ -1779,6 +1793,10 @@ class PodcastsViewModel(
                     is AppRoute.Description -> sanitized
                     else -> null
                 }
+                true
+            }
+            is AppRoute.AppearanceSettings -> {
+                _overlayRoute.value = AppRoute.Settings(returnTo = sanitizeReturnRoute(current.returnTo))
                 true
             }
             is AppRoute.UiFontPicker -> {

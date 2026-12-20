@@ -1973,6 +1973,10 @@ class ReaderViewModel(
         _uiState.update { it.copy(route = AppRoute.Settings) }
     }
 
+    fun openAppearanceSettings() {
+        _uiState.update { it.copy(route = AppRoute.AppearanceSettings) }
+    }
+
     fun openUiFontPicker() {
         _uiState.update { it.copy(route = AppRoute.UiFontPicker) }
     }
@@ -2099,6 +2103,7 @@ class ReaderViewModel(
             }
             AppRoute.Accounts -> accountController.navigateBackFromAccounts()
             is AppRoute.ConnectSource -> accountController.navigateBackFromConnectSource(r.returnToAccounts)
+            AppRoute.AppearanceSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
             is AppRoute.Toc -> {

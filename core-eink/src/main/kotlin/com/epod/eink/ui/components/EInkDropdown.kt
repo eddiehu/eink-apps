@@ -479,11 +479,13 @@ fun EInkSelectButton(
 fun EInkSettingRow(
     title: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
+    enabled: Boolean = true,
     minControlWidth: Dp = DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP.dp,
     maxControlWidth: Dp = DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP.dp,
     control: @Composable (isStacked: Boolean) -> Unit,
 ) {
     val colors = EInkTheme.colors
+    val labelColor = if (enabled) colors.ink else colors.inkDisabled
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier = modifier) {
         val isStacked = shouldStackSettingRow(
@@ -501,7 +503,7 @@ fun EInkSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                    style = EInkTypography.sectionLabel.copy(color = labelColor),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -520,13 +522,145 @@ fun EInkSettingRow(
             ) {
                 BasicText(
                     text = title,
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                    style = EInkTypography.sectionLabel.copy(color = labelColor),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Box(modifier = Modifier.fillMaxWidth()) {
                     control(true)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun EInkNavigationSettingRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    value: String? = null,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    minHeight: Dp = 36.dp,
+    contentDescription: String? = null,
+) {
+    val colors = EInkTheme.colors
+    val labelColor = if (enabled) colors.ink else colors.inkDisabled
+    val secondaryColor = if (enabled) colors.inkSecondary else colors.inkDisabled
+    val trimmedValue = value?.trim()?.takeIf { it.isNotEmpty() }
+    val trimmedSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedContentDescription = contentDescription?.takeIf { it.isNotBlank() }
+        ?: if (trimmedValue != null) "$title: $trimmedValue" else title
+    val fontScale = LocalDensity.current.fontScale
+
+    BoxWithConstraints(
+        modifier = modifier
+            .defaultMinSize(minHeight = minHeight)
+            .eInkClickable(
+                enabled = enabled,
+                role = Role.Button,
+                contentDescription = resolvedContentDescription,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val isStacked = shouldStackSettingRow(
+            availableWidthDp = maxWidth.value,
+            fontScale = fontScale,
+        )
+        if (!isStacked) {
+            val maxValueWidth = (maxWidth * 0.56f).coerceAtLeast(80.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    BasicText(
+                        text = title,
+                        style = EInkTypography.sectionLabel.copy(color = labelColor),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (trimmedSubtitle != null) {
+                        BasicText(
+                            text = trimmedSubtitle,
+                            style = EInkTypography.caption.copy(color = secondaryColor),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.widthIn(max = maxValueWidth),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (trimmedValue != null) {
+                        BasicText(
+                            text = trimmedValue,
+                            style = EInkTypography.caption.copy(
+                                color = secondaryColor,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    ChevronGlyph(
+                        color = secondaryColor,
+                        directionLeft = false,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    BasicText(
+                        text = title,
+                        style = EInkTypography.sectionLabel.copy(color = labelColor),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (trimmedValue != null) {
+                        BasicText(
+                            text = trimmedValue,
+                            style = EInkTypography.caption.copy(
+                                color = secondaryColor,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (trimmedSubtitle != null) {
+                        BasicText(
+                            text = trimmedSubtitle,
+                            style = EInkTypography.caption.copy(color = secondaryColor),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                ChevronGlyph(
+                    color = secondaryColor,
+                    directionLeft = false,
+                    modifier = Modifier.size(12.dp),
+                )
             }
         }
     }

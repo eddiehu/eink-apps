@@ -234,9 +234,16 @@ fun EInkUiFontPickerScreen(
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
     uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     onSelectUiFontScalePercent: ((Int) -> Unit)? = null,
+    customFontFolderLabel: String? = null,
+    isScanningCustomFonts: Boolean = false,
+    onPickCustomFontFolder: (() -> Unit)? = null,
+    onRescanCustomFontFolder: (() -> Unit)? = null,
+    onClearCustomFontFolder: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val pickerState = rememberEInkPickerState()
+    val trimmedFolderLabel = customFontFolderLabel?.trim()?.takeIf { it.isNotEmpty() }
     val barBackground = if (style.isTonal) colors.surface else colors.background
     val shadowTint = colors.shadowTint()
     val barShadowModifier = if (style.barShadowElevation > 0.dp) {
@@ -254,6 +261,41 @@ fun EInkUiFontPickerScreen(
     }
     BackHandler(enabled = LocalEInkRouteActive.current, onBack = onBack)
 
+    LaunchedEffect(trimmedFolderLabel) {
+        if (trimmedFolderLabel == null && pickerState.activePicker?.id == "custom_font_folder") {
+            pickerState.dismiss()
+        }
+    }
+
+    val openFolderActionsOrPick: () -> Unit = {
+        if (onPickCustomFontFolder != null) {
+            if (trimmedFolderLabel == null) {
+                onPickCustomFontFolder()
+            } else {
+                pickerState.toggle(
+                    EInkActivePicker(
+                        id = "custom_font_folder",
+                        title = "FONT FOLDER",
+                        items = listOf(
+                            EInkPickerItem(key = "rescan", label = "Rescan Folder"),
+                            EInkPickerItem(key = "change", label = "Change Folder"),
+                            EInkPickerItem(key = "clear", label = "Clear Folder"),
+                        ),
+                        selectedIndex = -1,
+                        minWidthDp = 176f,
+                        onSelectIndex = { idx ->
+                            when (idx) {
+                                0 -> onRescanCustomFontFolder?.invoke()
+                                1 -> onPickCustomFontFolder()
+                                2 -> onClearCustomFontFolder?.invoke()
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
     val resolvedActiveFont = remember(selection.fontId, userFonts, fallbackId) {
         EInkFontCatalog.resolveOrFallback(
             fontId = selection.fontId,
@@ -268,110 +310,155 @@ fun EInkUiFontPickerScreen(
         EInkFontCatalog.fontsForCategory(selectedCategory, userFonts)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+    EInkPickerHost(
+        pickerState = pickerState,
+        modifier = modifier,
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .then(barShadowModifier)
-                .background(barBackground),
-        ) {
-            FontPickerHeaderRow(
-                title = title,
-                weight = EInkFontWeight.REGULAR,
-                showWeightToggle = false,
-                onBack = onBack,
-                onToggleWeight = {},
-                headerHeight = 44.dp,
-                toggleMinHeight = 30.dp,
-                horizontalPadding = 10.dp,
-                backTextStyle = EInkTypography.headerTitle,
-            )
-            EInkDivider(thickness = style.barDividerWidth)
-        }
-
-        // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
-        val sampleFontFamily = rememberResolvedComposeFontFamily(
-            family = resolvedActiveFont,
-            preferredWeight = EInkFontWeight.REGULAR,
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.background)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            BasicText(
-                text = UI_FONT_SAMPLE_TEXT,
-                style = EInkTypography.body.copy(
-                    color = colors.ink,
-                    fontFamily = sampleFontFamily,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        EInkDivider(thickness = 1.dp)
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
+                .fillMaxSize()
+                .background(colors.background),
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxSize(),
+                    .fillMaxWidth()
+                    .then(barShadowModifier)
+                    .background(barBackground),
             ) {
-                if (onSelectUiFontScalePercent != null) {
-                    UiFontSizeStepperRow(
-                        scalePercent = uiFontScalePercent,
-                        onSelectScalePercent = onSelectUiFontScalePercent,
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    FontCategoryToggle(
-                        selectedCategory = selectedCategory,
-                        onSelectCategory = { nextCategory ->
-                            if (nextCategory != selectedCategory) {
-                                hasSwitchedCategory = true
-                                selectedCategory = nextCategory
+                FontPickerHeaderRow(
+                    title = title,
+                    weight = EInkFontWeight.REGULAR,
+                    showWeightToggle = false,
+                    onBack = onBack,
+                    onToggleWeight = {},
+                    headerHeight = 44.dp,
+                    toggleMinHeight = 30.dp,
+                    horizontalPadding = 10.dp,
+                    backTextStyle = EInkTypography.headerTitle,
+                    trailingContent = if (onPickCustomFontFolder != null) {
+                        {
+                            val plusDescription = when {
+                                isScanningCustomFonts -> "Scanning custom font folder"
+                                trimmedFolderLabel != null -> "Custom font folder: $trimmedFolderLabel"
+                                else -> "Add custom font folder"
                             }
-                        },
-                        minHeight = 32.dp,
+                            EInkIconButton(
+                                contentDescription = plusDescription,
+                                onClick = openFolderActionsOrPick,
+                                enabled = !isScanningCustomFonts,
+                                buttonSize = 36.dp,
+                                modifier = Modifier.eInkPickerAnchor("custom_font_folder"),
+                            ) { fg ->
+                                PlusGlyph(
+                                    color = fg,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+                EInkDivider(thickness = style.barDividerWidth)
+            }
+
+            // Full pangram sample strip for active UI font (UI weight is determined by EInkTypography)
+            val sampleFontFamily = rememberResolvedComposeFontFamily(
+                family = resolvedActiveFont,
+                preferredWeight = EInkFontWeight.REGULAR,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                BasicText(
+                    text = UI_FONT_SAMPLE_TEXT,
+                    style = EInkTypography.body.copy(
+                        color = colors.ink,
+                        fontFamily = sampleFontFamily,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val folderStatusText = when {
+                    isScanningCustomFonts -> "Scanning font folder\u2026"
+                    trimmedFolderLabel != null -> "Folder: $trimmedFolderLabel"
+                    else -> null
+                }
+                if (folderStatusText != null) {
+                    BasicText(
+                        text = folderStatusText,
+                        style = EInkTypography.caption.copy(
+                            color = colors.inkSecondary,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+            EInkDivider(thickness = 1.dp)
 
-                FontPickerCategoryList(
-                    categoryFonts = categoryFonts,
-                    selectedCategory = selectedCategory,
-                    activeFontId = resolvedActiveFont.id,
-                    hasSwitchedCategory = hasSwitchedCategory,
-                    preferredWeight = EInkFontWeight.REGULAR,
-                    nonEInkMode = nonEInkMode,
-                    useViewportConstraints = true,
-                    basePagedRowHeightDp = 38f,
-                    baseScrollRowHeightDp = 40f,
-                    minRowsPerPage = 3,
-                    onSelectFont = { font ->
-                        onSelect(EInkFontSelection(fontId = font.id, weight = EInkFontWeight.REGULAR))
-                    },
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    fillAvailableHeight = true,
-                )
+                        .widthIn(max = 600.dp)
+                        .fillMaxSize(),
+                ) {
+                    if (onSelectUiFontScalePercent != null) {
+                        UiFontSizeStepperRow(
+                            scalePercent = uiFontScalePercent,
+                            onSelectScalePercent = onSelectUiFontScalePercent,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        FontCategoryToggle(
+                            selectedCategory = selectedCategory,
+                            onSelectCategory = { nextCategory ->
+                                if (nextCategory != selectedCategory) {
+                                    hasSwitchedCategory = true
+                                    selectedCategory = nextCategory
+                                }
+                            },
+                            minHeight = 32.dp,
+                        )
+                    }
+
+                    FontPickerCategoryList(
+                        categoryFonts = categoryFonts,
+                        selectedCategory = selectedCategory,
+                        activeFontId = resolvedActiveFont.id,
+                        hasSwitchedCategory = hasSwitchedCategory,
+                        preferredWeight = EInkFontWeight.REGULAR,
+                        nonEInkMode = nonEInkMode,
+                        useViewportConstraints = true,
+                        basePagedRowHeightDp = 38f,
+                        baseScrollRowHeightDp = 40f,
+                        minRowsPerPage = 3,
+                        onSelectFont = { font ->
+                            onSelect(EInkFontSelection(fontId = font.id, weight = EInkFontWeight.REGULAR))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        fillAvailableHeight = true,
+                    )
+                }
             }
         }
     }
@@ -830,6 +917,7 @@ private fun FontPickerHeaderRow(
     backTextStyle: androidx.compose.ui.text.TextStyle,
     weightOptions: List<EInkFontWeight> = listOf(EInkFontWeight.REGULAR, EInkFontWeight.MEDIUM),
     showWeightToggle: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val toggleMinWidth = computeFontPickerWeightToggleMinWidthDp(
@@ -885,6 +973,8 @@ private fun FontPickerHeaderRow(
                     .widthIn(min = toggleMinWidth)
                     .width(IntrinsicSize.Max),
             )
+        } else if (trailingContent != null) {
+            trailingContent()
         }
     }
 }

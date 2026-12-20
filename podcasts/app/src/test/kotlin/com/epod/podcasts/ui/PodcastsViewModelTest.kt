@@ -1392,22 +1392,19 @@ class PodcastsViewModelTest {
             unrestrictedGestureTotalDp <= 461.01f,
         )
 
-        val themeHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP + SETTINGS_NON_EINK_THEME_ROW_HEIGHT_DP
-        val themeGapCount = PODCASTS_SETTINGS_GAP_COUNT + 1
-        val kompaktThemeGestureNav = computeSettingsVerticalRhythm(
-            availableHeightDp = 461f,
-            estimatedContentHeightDp = themeHeightDp,
-            gapCount = themeGapCount,
-        )
-        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktThemeGestureNav.sectionSpacingDp, 0.001f)
-
         val kompaktUnrestrictedNav = computeSettingsVerticalRhythm(
             availableHeightDp = 413f,
             estimatedContentHeightDp = PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP,
             gapCount = PODCASTS_SETTINGS_GAP_COUNT,
         )
         assertEquals(8f, kompaktUnrestrictedNav.verticalPaddingDp, 0.001f)
-        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktUnrestrictedNav.sectionSpacingDp, 0.001f)
+        val unrestrictedNavTotalDp = kompaktUnrestrictedNav.verticalPaddingDp * 2f +
+            kompaktUnrestrictedNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
+            PODCASTS_SETTINGS_UNRESTRICTED_HEIGHT_DP
+        assertTrue(
+            "Expected unrestricted 3-button nav total ($unrestrictedNavTotalDp) <= 413f",
+            unrestrictedNavTotalDp <= 413.01f,
+        )
 
         val kompaktRestrictedNav = computeSettingsVerticalRhythm(
             availableHeightDp = 413f,
@@ -1415,7 +1412,13 @@ class PodcastsViewModelTest {
             gapCount = PODCASTS_SETTINGS_GAP_COUNT,
         )
         assertEquals(8f, kompaktRestrictedNav.verticalPaddingDp, 0.001f)
-        assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktRestrictedNav.sectionSpacingDp, 0.001f)
+        val restrictedNavTotalDp = kompaktRestrictedNav.verticalPaddingDp * 2f +
+            kompaktRestrictedNav.sectionSpacingDp * PODCASTS_SETTINGS_GAP_COUNT.toFloat() +
+            PODCASTS_SETTINGS_RESTRICTED_HEIGHT_DP
+        assertTrue(
+            "Expected restricted 3-button nav total ($restrictedNavTotalDp) <= 413f",
+            restrictedNavTotalDp <= 413.01f,
+        )
     }
 
     @Test
