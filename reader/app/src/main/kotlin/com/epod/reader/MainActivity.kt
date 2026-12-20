@@ -82,6 +82,7 @@ import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ConnectSourceUiState
 import com.epod.reader.ui.ReaderUiState
 import com.epod.reader.ui.ReaderViewModel
+import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.isReaderRootRoute
 import com.epod.reader.ui.resolveReaderPushParent
@@ -91,6 +92,8 @@ import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
+import com.epod.reader.ui.screens.XRayConfigScreen
+import com.epod.reader.ui.screens.XRayScreen
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
 import kotlinx.coroutines.withTimeoutOrNull
@@ -252,6 +255,7 @@ private fun ReaderAppShell(
         activeFootnote = state.activeFootnote,
         activeTableBlockIndex = state.activeTableBlockIndex,
         activeImageAlt = state.activeImageAlt,
+        wordLookupSheet = state.wordLookupSheet,
         hasAnyOverlay = desiredHasOverlay,
     )
     val latestDesiredOverlaySnapshot by rememberUpdatedState(desiredOverlaySnapshot)
@@ -346,10 +350,10 @@ private fun ReaderAppShell(
         val bgArgb = colors.background.toArgb()
         val immersive = state.isImmersiveReader
         val currentRoute = state.route
-        val pushNavRoute: AppRoute = if (state.nonEInkMode && currentRoute is AppRoute.Toc) {
-            AppRoute.Reader(currentRoute.docId)
-        } else {
-            currentRoute
+        val pushNavRoute: AppRoute = when {
+            state.nonEInkMode && currentRoute is AppRoute.Toc -> AppRoute.Reader(currentRoute.docId)
+            state.nonEInkMode && currentRoute is AppRoute.XRay -> AppRoute.Reader(currentRoute.docId)
+            else -> currentRoute
         }
         var readerTopBarVisible by remember(pushNavRoute) {
             mutableStateOf(
@@ -631,6 +635,16 @@ private fun ReaderAppShell(
                             loadFaviconsForPage = viewModel::loadFaviconsForPage,
                             loadFaviconBitmap = viewModel::loadFaviconBitmap,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            xrayBookStatesByDocId = state.xrayState.bookStatesByDocId,
+                            xrayHasApiKey = state.xrayState.hasApiKey,
+                            xrayCellularConfirmDocId = state.xrayState.cellularConfirmDocId,
+                            onPrepareOrResumeXRay = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onPauseXRay = viewModel::pauseXRayIndexing,
+                            onConfirmXRayCellular = { id, allow ->
+                                viewModel.prepareOrResumeXRay(id, allowCellular = allow)
+                            },
+                            onDismissXRayCellularConfirm = viewModel::dismissXRayCellularConfirm,
+                            onOpenXRayConfig = viewModel::openXRayConfig,
                         )
                     }
 
@@ -639,7 +653,8 @@ private fun ReaderAppShell(
                             mutableStateOf<RetainedReaderRouteSnapshot?>(null)
                         }
                         val isLiveReaderForDoc = (state.route is AppRoute.Reader && (state.route as AppRoute.Reader).docId == route.docId) ||
-                            (state.route is AppRoute.Toc && (state.route as AppRoute.Toc).docId == route.docId)
+                            (state.route is AppRoute.Toc && (state.route as AppRoute.Toc).docId == route.docId) ||
+                            (state.route is AppRoute.XRay && (state.route as AppRoute.XRay).docId == route.docId)
                         if (isLiveReaderForDoc && state.activeDoc != null) {
                             retainedReaderSnapshot = RetainedReaderRouteSnapshot(
                                 doc = state.activeDoc,
@@ -680,6 +695,7 @@ private fun ReaderAppShell(
                             activeTableRowPage = state.activeTableRowPage,
                             activeTablePinFirstColumn = state.activeTablePinFirstColumn,
                             activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
+                            wordLookupSheet = effectiveOverlaySnapshot.wordLookupSheet,
                             footnoteReturnAnchor = state.footnoteReturnAnchor,
                             readerJumpSeq = state.readerJumpSeq,
                             cutoutInsets = rawCutoutInsets,
@@ -696,6 +712,7 @@ private fun ReaderAppShell(
                             onSetOverlayVisible = viewModel::setReaderOverlayVisible,
                             onBack = viewModel::closeReaderToHome,
                             onOpenToc = viewModel::openToc,
+                            onOpenXRay = viewModel::openXRay,
                             onToggleFormattingSheet = viewModel::toggleFormattingSheet,
                             onOpenLinkActionSheet = viewModel::openLinkActionSheet,
                             onDismissLinkActionSheet = viewModel::dismissLinkActionSheet,
@@ -712,6 +729,9 @@ private fun ReaderAppShell(
                             onSetTableViewerPageBounds = viewModel::setTableViewerPageBounds,
                             onOpenImageAlt = viewModel::openImageAlt,
                             onDismissImageAlt = viewModel::dismissImageAlt,
+                            onBookWordLongPressed = viewModel::onBookWordLongPressed,
+                            onExplainWordOnline = viewModel::explainWordOnline,
+                            onDismissWordLookup = viewModel::dismissWordLookupSheet,
                             onReturnFromFootnoteJump = viewModel::returnFromFootnoteJump,
                             onDismissFootnoteReturnAnchor = viewModel::dismissFootnoteReturnAnchor,
                             onJumpToBacklink = viewModel::jumpToBacklink,
@@ -789,6 +809,39 @@ private fun ReaderAppShell(
                         )
                     }
 
+                    is AppRoute.XRay -> {
+                        XRayScreen(
+                            bookId = route.docId,
+                            bookTitle = state.activeDoc?.title.orEmpty(),
+                            xrayState = state.xrayState,
+                            isOnline = state.wordLookupSheet?.isOnline ?: true,
+                            canRefineOnline = state.parsedDocument != null,
+                            onBack = viewModel::navigateBack,
+                            onOpenConfig = viewModel::openXRayConfig,
+                            onSelectTab = viewModel::selectXRayTab,
+                            onSelectRecapMode = viewModel::selectXRayRecapMode,
+                            onStepRecentBlock = viewModel::stepXRayRecentBlock,
+                            onRecapPageChange = viewModel::setXRayRecapPage,
+                            onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
+                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
+                            onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
+                            onIndexPageChange = viewModel::setXRayIndexPage,
+                            onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,
+                            onOpenEntityCard = viewModel::openXRayEntityCard,
+                            onDismissEntityCard = viewModel::dismissXRayEntityCard,
+                            onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onPauseIndexing = viewModel::pauseXRayIndexing,
+                            onClearBookXRay = viewModel::clearBookXRay,
+                            onConfirmCellular = { allow ->
+                                viewModel.prepareOrResumeXRay(route.docId, allowCellular = allow)
+                            },
+                            onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
+                            onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
+                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
                     AppRoute.Settings -> {
                         SettingsScreen(
                             nightModeSetting = state.nightModeSetting,
@@ -824,11 +877,35 @@ private fun ReaderAppShell(
                             onOpenDevSettings = viewModel::openDevSettings,
                             onOpenAccounts = viewModel::openAccounts,
                             accountsButtonLabel = state.accountsButtonLabel,
+                            xRaySummary = state.xrayState.formatConfigSummary(),
+                            onOpenXRayConfig = viewModel::openXRayConfig,
                             showPostToFeed = state.booksCapabilities.supportsReadingSessions,
                             darkAppIcon = state.darkAppIcon,
                             onSetDarkAppIcon = viewModel::setDarkAppIcon,
                             launcherIconStyle = state.launcherIconStyle,
                             onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        )
+                    }
+
+                    AppRoute.XRayConfig -> {
+                        XRayConfigScreen(
+                            hasApiKey = state.xrayState.hasApiKey,
+                            apiKeyInput = state.xrayState.configDraftKey,
+                            modelId = state.xrayState.modelId,
+                            autoIndexOnWifi = state.xrayState.autoIndexOnWifi,
+                            testStatus = state.xrayState.configTestStatus,
+                            cacheStats = state.xrayState.configCacheStats,
+                            isClearingAllData = state.xrayState.isClearingAllData,
+                            onApiKeyInputChanged = viewModel::updateXRayConfigDraftKey,
+                            onSaveApiKey = viewModel::saveXRayApiKey,
+                            onClearApiKey = viewModel::clearXRayApiKey,
+                            onTestApiKey = viewModel::testXRayApiKey,
+                            onSelectModelPreset = viewModel::selectXRayModelPreset,
+                            onApplyCustomModelId = viewModel::applyXRayCustomModelId,
+                            onSetAutoIndexOnWifi = viewModel::setXRayAutoIndexOnWifi,
+                            onClearAllData = viewModel::clearAllXRayData,
+                            onBack = viewModel::navigateBack,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                         )
                     }
@@ -896,6 +973,51 @@ private fun ReaderAppShell(
                             hostedInSheet = true,
                         )
                     }
+
+                    EInkAnimatedBottomSheet(
+                        visible = state.nonEInkMode && state.route is AppRoute.XRay,
+                        onDismiss = viewModel::navigateBack,
+                        modifier = if (isKompaktPreviewActive) {
+                            Modifier
+                        } else {
+                            Modifier.navigationBarsPadding()
+                        },
+                    ) {
+                        val xrayDocId = (state.route as? AppRoute.XRay)?.docId
+                            ?: state.activeDoc?.id.orEmpty()
+                        XRayScreen(
+                            bookId = xrayDocId,
+                            bookTitle = state.activeDoc?.title.orEmpty(),
+                            xrayState = state.xrayState,
+                            isOnline = state.wordLookupSheet?.isOnline ?: true,
+                            canRefineOnline = state.parsedDocument != null,
+                            onBack = viewModel::navigateBack,
+                            onOpenConfig = viewModel::openXRayConfig,
+                            onSelectTab = viewModel::selectXRayTab,
+                            onSelectRecapMode = viewModel::selectXRayRecapMode,
+                            onStepRecentBlock = viewModel::stepXRayRecentBlock,
+                            onRecapPageChange = viewModel::setXRayRecapPage,
+                            onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
+                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
+                            onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
+                            onIndexPageChange = viewModel::setXRayIndexPage,
+                            onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,
+                            onOpenEntityCard = viewModel::openXRayEntityCard,
+                            onDismissEntityCard = viewModel::dismissXRayEntityCard,
+                            onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onPauseIndexing = viewModel::pauseXRayIndexing,
+                            onClearBookXRay = viewModel::clearBookXRay,
+                            onConfirmCellular = { allow ->
+                                viewModel.prepareOrResumeXRay(xrayDocId, allowCellular = allow)
+                            },
+                            onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
+                            onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
+                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            nonEInkMode = true,
+                            hostedInSheet = true,
+                        )
+                    }
                 }
             }
             }
@@ -921,6 +1043,7 @@ private data class ReaderOverlayRenderSnapshot(
     val activeFootnote: FootnoteDefinition? = null,
     val activeTableBlockIndex: Int? = null,
     val activeImageAlt: ImageAltText? = null,
+    val wordLookupSheet: WordLookupSheetState? = null,
     val hasAnyOverlay: Boolean = false,
 )
 
@@ -939,7 +1062,8 @@ internal fun hasActiveReaderOverlay(state: ReaderUiState): Boolean =
             state.selectedLinkUrl != null ||
             state.activeFootnoteId != null ||
             state.activeTableBlockIndex != null ||
-            state.activeImageAlt != null
+            state.activeImageAlt != null ||
+            state.wordLookupSheet != null
         )
 
 internal fun isReaderSwipeBackEnabled(
@@ -953,6 +1077,7 @@ internal fun isReaderSwipeBackEnabled(
         state.selectedLinkUrl == null &&
         state.activeTableBlockIndex == null &&
         state.activeImageAlt == null &&
+        state.wordLookupSheet == null &&
         state.confirmAction == ConfirmAction.NONE &&
         !state.showFormattingSheet &&
         !state.showOverlay &&
@@ -966,7 +1091,8 @@ internal fun resolveReaderStatusBarVisible(
     readerTopBarVisible: Boolean,
 ): Boolean {
     val nonImmersiveRoute =
-        state.route !is AppRoute.Reader && !(state.nonEInkMode && state.route is AppRoute.Toc)
+        state.route !is AppRoute.Reader &&
+            !(state.nonEInkMode && (state.route is AppRoute.Toc || state.route is AppRoute.XRay))
     return nonImmersiveRoute ||
         effectiveShowOverlay ||
         (pushNavRoute is AppRoute.Reader && readerTopBarVisible)
@@ -987,5 +1113,6 @@ internal fun resolveReaderMuditaDisplayMode(
             baseMode
         }
     }
+    is AppRoute.XRay -> if (appDisplayMode.isSlowerThanSpeed) MuditaDisplayMode.SPEED else appDisplayMode
     else -> appDisplayMode
 }

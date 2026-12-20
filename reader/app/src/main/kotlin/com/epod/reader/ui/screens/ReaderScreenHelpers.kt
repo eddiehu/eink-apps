@@ -68,14 +68,17 @@ import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageSlice
+import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
+import com.epod.reader.engine.XRayWordHitTester
 import com.epod.reader.engine.charLength
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
@@ -264,6 +267,7 @@ internal fun resolvePaginatedReaderTapDecision(
     showFootnoteBox: Boolean = false,
     showTableViewer: Boolean = false,
     showImageAltBox: Boolean = false,
+    showWordLookupSheet: Boolean = false,
     allowLinkActionSheetWithoutBrowser: Boolean = false,
     horizontalSlopPx: Float = 0f,
     verticalSlopPx: Float = 0f,
@@ -271,7 +275,14 @@ internal fun resolvePaginatedReaderTapDecision(
     footnoteVerticalSlopPx: Float = verticalSlopPx,
     density: Float = 1.5f,
 ): ReaderTapDecision {
-    if (showOverlay || showFormattingSheet || showLinkActionSheet || showFootnoteBox || showTableViewer || showImageAltBox) {
+    if (showOverlay ||
+        showFormattingSheet ||
+        showLinkActionSheet ||
+        showFootnoteBox ||
+        showTableViewer ||
+        showImageAltBox ||
+        showWordLookupSheet
+    ) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
     val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
@@ -352,6 +363,69 @@ internal fun resolvePaginatedReaderTapDecision(
     return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
 }
 
+internal sealed interface PaginatedLongPressHit {
+    data class ImageAlt(val imageAlt: ImageAltText) : PaginatedLongPressHit
+    data class BookWord(val wordHit: PageWordHit) : PaginatedLongPressHit
+}
+
+internal fun resolvePaginatedReaderLongPressHit(
+    tapX: Float,
+    tapY: Float,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    parsedDoc: ParsedDocument?,
+    isBook: Boolean,
+    showOverlay: Boolean,
+    showFormattingSheet: Boolean = false,
+    showLinkActionSheet: Boolean = false,
+    showFootnoteBox: Boolean = false,
+    showTableViewer: Boolean = false,
+    showImageAltBox: Boolean = false,
+    showWordLookupSheet: Boolean = false,
+): PaginatedLongPressHit? {
+    if (showOverlay ||
+        showFormattingSheet ||
+        showLinkActionSheet ||
+        showFootnoteBox ||
+        showTableViewer ||
+        showImageAltBox ||
+        showWordLookupSheet
+    ) {
+        return null
+    }
+    val (targetPage, localTapX) = if (metrics.dualPane) {
+        val target = resolveDualPaneTapTarget(
+            tapX = tapX,
+            metrics = metrics,
+            hasRightPage = rightPage != null,
+        ) ?: return null
+        val page = when (target.paneIndex) {
+            0 -> leftPage
+            1 -> rightPage ?: return null
+            else -> return null
+        }
+        page to target.localTapX
+    } else {
+        leftPage to tapX
+    }
+    findPageImageAltAt(
+        page = targetPage,
+        tapX = localTapX,
+        tapY = tapY,
+    )?.let { return PaginatedLongPressHit.ImageAlt(it) }
+
+    if (isBook && parsedDoc != null) {
+        XRayWordHitTester.findPageWordAt(
+            page = targetPage,
+            parsedDoc = parsedDoc,
+            pageTapX = localTapX,
+            pageTapY = tapY,
+        )?.let { return PaginatedLongPressHit.BookWord(it) }
+    }
+    return null
+}
+
 internal fun resolvePaginatedReaderLongPressImageAlt(
     tapX: Float,
     tapY: Float,
@@ -364,44 +438,21 @@ internal fun resolvePaginatedReaderLongPressImageAlt(
     showFootnoteBox: Boolean = false,
     showTableViewer: Boolean = false,
     showImageAltBox: Boolean = false,
-): ImageAltText? {
-    if (showOverlay ||
-        showFormattingSheet ||
-        showLinkActionSheet ||
-        showFootnoteBox ||
-        showTableViewer ||
-        showImageAltBox
-    ) {
-        return null
-    }
-    if (metrics.dualPane) {
-        val target = resolveDualPaneTapTarget(
-            tapX = tapX,
-            metrics = metrics,
-            hasRightPage = rightPage != null,
-        ) ?: return null
-        return when (target.paneIndex) {
-            0 -> findPageImageAltAt(
-                page = leftPage,
-                tapX = target.localTapX,
-                tapY = tapY,
-            )
-            1 -> rightPage?.let {
-                findPageImageAltAt(
-                    page = it,
-                    tapX = target.localTapX,
-                    tapY = tapY,
-                )
-            }
-            else -> null
-        }
-    }
-    return findPageImageAltAt(
-        page = leftPage,
-        tapX = tapX,
-        tapY = tapY,
-    )
-}
+): ImageAltText? = (resolvePaginatedReaderLongPressHit(
+    tapX = tapX,
+    tapY = tapY,
+    metrics = metrics,
+    leftPage = leftPage,
+    rightPage = rightPage,
+    parsedDoc = null,
+    isBook = false,
+    showOverlay = showOverlay,
+    showFormattingSheet = showFormattingSheet,
+    showLinkActionSheet = showLinkActionSheet,
+    showFootnoteBox = showFootnoteBox,
+    showTableViewer = showTableViewer,
+    showImageAltBox = showImageAltBox,
+) as? PaginatedLongPressHit.ImageAlt)?.imageAlt
 
 internal data class DualPaneTapTarget(
     val paneIndex: Int,
@@ -980,6 +1031,7 @@ internal fun resolvePaginatedPagerSyncAction(
 internal fun ReaderPaginatedViewport(
     context: Context,
     density: Density,
+    parsedDocument: ParsedDocument? = null,
     paginatedDocument: PaginatedDocument,
     currentPage: Int,
     readerJumpSeq: Long,
@@ -994,6 +1046,7 @@ internal fun ReaderPaginatedViewport(
     activeFootnote: FootnoteDefinition?,
     activeTableBlockIndex: Int?,
     effectiveActiveImageAlt: ImageAltText?,
+    wordLookupSheet: WordLookupSheetState? = null,
     linkHorizontalSlopPx: Float,
     linkVerticalSlopPx: Float,
     footnoteHorizontalSlopPx: Float,
@@ -1014,6 +1067,8 @@ internal fun ReaderPaginatedViewport(
     onDismissTableViewer: () -> Unit,
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
+    onBookWordLongPressed: (PageWordHit) -> Unit = {},
+    onDismissWordLookup: () -> Unit = {},
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
@@ -1051,6 +1106,8 @@ internal fun ReaderPaginatedViewport(
         metrics = metrics,
         leftPage = leftPage,
         rightPage = rightPage,
+        parsedDocument = parsedDocument,
+        isBook = doc?.isBook == true,
         showOverlay = showOverlay,
         showFormattingSheet = showFormattingSheet,
         nonEInkMode = nonEInkMode,
@@ -1059,6 +1116,7 @@ internal fun ReaderPaginatedViewport(
         activeFootnote = activeFootnote,
         activeTableBlockIndex = activeTableBlockIndex,
         activeImageAlt = effectiveActiveImageAlt,
+        wordLookupSheet = wordLookupSheet,
         linkHorizontalSlopPx = linkHorizontalSlopPx,
         linkVerticalSlopPx = linkVerticalSlopPx,
         footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
@@ -1078,6 +1136,8 @@ internal fun ReaderPaginatedViewport(
         onDismissTableViewer = onDismissTableViewer,
         onOpenImageAlt = onOpenImageAlt,
         onDismissImageAlt = onDismissImageAlt,
+        onBookWordLongPressed = onBookWordLongPressed,
+        onDismissWordLookup = onDismissWordLookup,
     )
 
     @Composable
@@ -1126,7 +1186,8 @@ internal fun ReaderPaginatedViewport(
                 activeFootnote != null ||
                 activeTableBlockIndex != null ||
                 selectedLinkUrl != null ||
-                effectiveActiveImageAlt != null
+                effectiveActiveImageAlt != null ||
+                wordLookupSheet != null
             )
         val latestUserScrollEnabled by rememberUpdatedState(userScrollEnabled)
 
@@ -1404,13 +1465,16 @@ internal fun BoxScope.ReaderOverlaysHost(
     activeTablePinFirstColumn: Boolean,
     activeTableTitle: String?,
     selectedLinkUrl: String?,
+    wordLookupSheet: WordLookupSheetState? = null,
     toastMessage: String?,
     showFormattingSheet: Boolean,
     isFormattingSheetMounted: Boolean,
     isFootnoteSheetMounted: Boolean,
     isTableModalMounted: Boolean,
+    isWordLookupSheetMounted: Boolean = false,
     onFootnoteSheetMountedChanged: (Boolean) -> Unit,
     onTableModalMountedChanged: (Boolean) -> Unit,
+    onWordLookupSheetMountedChanged: (Boolean) -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit,
     onDismissFootnoteReturnAnchor: () -> Unit,
     onSetFootnotePage: (Int) -> Unit,
@@ -1428,6 +1492,8 @@ internal fun BoxScope.ReaderOverlaysHost(
     onSetTableViewerPageBounds: (Int, Int) -> Unit,
     onDismissTableViewer: () -> Unit,
     onDismissImageAlt: () -> Unit,
+    onExplainWordOnline: () -> Unit = {},
+    onDismissWordLookup: () -> Unit = {},
     onDismissToast: () -> Unit,
 ) {
     if (footnoteReturnAnchor != null &&
@@ -1437,6 +1503,8 @@ internal fun BoxScope.ReaderOverlaysHost(
         !isTableModalMounted &&
         selectedLinkUrl == null &&
         effectiveActiveImageAlt == null &&
+        wordLookupSheet == null &&
+        !isWordLookupSheetMounted &&
         !showFormattingSheet &&
         !isFormattingSheetMounted
     ) {
@@ -1543,6 +1611,20 @@ internal fun BoxScope.ReaderOverlaysHost(
         )
     }
 
+    EInkAnimatedBottomSheet(
+        value = wordLookupSheet,
+        onDismiss = onDismissWordLookup,
+        onMountedChanged = onWordLookupSheetMountedChanged,
+    ) { lookup ->
+        WordLookupSheet(
+            state = lookup,
+            onExplainOnline = onExplainWordOnline,
+            onDismiss = onDismissWordLookup,
+            horizontalCutoutInset = symHorizontalCutoutDp,
+            hostedInSheet = true,
+        )
+    }
+
     if (!nonEInkMode && selectedLinkUrl != null) {
         var linkBrowserError by remember(selectedLinkUrl) { mutableStateOf<String?>(null) }
         ReaderLinkActionSheet(
@@ -1589,6 +1671,8 @@ private fun paginatedReaderInputModifier(
     metrics: PageLayoutMetrics,
     leftPage: RenderedPage,
     rightPage: RenderedPage?,
+    parsedDocument: ParsedDocument?,
+    isBook: Boolean,
     showOverlay: Boolean,
     showFormattingSheet: Boolean,
     nonEInkMode: Boolean,
@@ -1597,6 +1681,7 @@ private fun paginatedReaderInputModifier(
     activeFootnote: FootnoteDefinition?,
     activeTableBlockIndex: Int?,
     activeImageAlt: ImageAltText?,
+    wordLookupSheet: WordLookupSheetState?,
     linkHorizontalSlopPx: Float,
     linkVerticalSlopPx: Float,
     footnoteHorizontalSlopPx: Float,
@@ -1616,10 +1701,14 @@ private fun paginatedReaderInputModifier(
     onDismissTableViewer: () -> Unit,
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
+    onBookWordLongPressed: (PageWordHit) -> Unit,
+    onDismissWordLookup: () -> Unit,
 ): Modifier {
     val latestMetrics by rememberUpdatedState(metrics)
     val latestLeftPage by rememberUpdatedState(leftPage)
     val latestRightPage by rememberUpdatedState(rightPage)
+    val latestParsedDocument by rememberUpdatedState(parsedDocument)
+    val latestIsBook by rememberUpdatedState(isBook)
     val latestLinkHorizontalSlopPx by rememberUpdatedState(linkHorizontalSlopPx)
     val latestLinkVerticalSlopPx by rememberUpdatedState(linkVerticalSlopPx)
     val latestFootnoteHorizontalSlopPx by rememberUpdatedState(footnoteHorizontalSlopPx)
@@ -1632,6 +1721,7 @@ private fun paginatedReaderInputModifier(
     val latestActiveFootnote by rememberUpdatedState(activeFootnote)
     val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
     val latestActiveImageAlt by rememberUpdatedState(activeImageAlt)
+    val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
     val latestOnPrevPage by rememberUpdatedState(onPrevPage)
     val latestOnNextPage by rememberUpdatedState(onNextPage)
     val latestOnTapPrevPage by rememberUpdatedState(onTapPrevPage)
@@ -1646,6 +1736,8 @@ private fun paginatedReaderInputModifier(
     val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
     val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
+    val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
+    val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
 
     return Modifier
         .semantics {
@@ -1674,6 +1766,7 @@ private fun paginatedReaderInputModifier(
                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                             latestActiveFootnote != null -> latestOnDismissFootnote()
                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                            latestWordLookupSheet != null -> latestOnDismissWordLookup()
                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
                             else -> latestOnNextPage()
                         }
@@ -1684,6 +1777,7 @@ private fun paginatedReaderInputModifier(
                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                             latestActiveFootnote != null -> latestOnDismissFootnote()
                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                            latestWordLookupSheet != null -> latestOnDismissWordLookup()
                             latestShowOverlay || latestShowFormattingSheet -> latestOnToggleOverlay()
                             else -> latestOnPrevPage()
                         }
@@ -1701,6 +1795,7 @@ private fun paginatedReaderInputModifier(
                     latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                     latestActiveFootnote != null -> latestOnDismissFootnote()
                     latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                    latestWordLookupSheet != null -> latestOnDismissWordLookup()
                     latestShowOverlay -> latestOnToggleOverlay()
                 }
             },
@@ -1710,6 +1805,7 @@ private fun paginatedReaderInputModifier(
                     latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
                     latestActiveFootnote != null -> latestOnDismissFootnote()
                     latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
+                    latestWordLookupSheet != null -> latestOnDismissWordLookup()
                     else -> latestOnToggleOverlay()
                 }
             },
@@ -1717,19 +1813,28 @@ private fun paginatedReaderInputModifier(
         .pointerInput(tapKey) {
             detectTapGestures(
                 onLongPress = { offset ->
-                    resolvePaginatedReaderLongPressImageAlt(
-                        tapX = offset.x,
-                        tapY = offset.y,
-                        metrics = latestMetrics,
-                        leftPage = latestLeftPage,
-                        rightPage = latestRightPage,
-                        showOverlay = latestShowOverlay,
-                        showFormattingSheet = latestShowFormattingSheet,
-                        showLinkActionSheet = latestSelectedLinkUrl != null,
-                        showFootnoteBox = latestActiveFootnote != null,
-                        showTableViewer = latestActiveTableBlockIndex != null,
-                        showImageAltBox = latestActiveImageAlt != null,
-                    )?.let { alt -> latestOnOpenImageAlt(alt) }
+                    when (
+                        val hit = resolvePaginatedReaderLongPressHit(
+                            tapX = offset.x,
+                            tapY = offset.y,
+                            metrics = latestMetrics,
+                            leftPage = latestLeftPage,
+                            rightPage = latestRightPage,
+                            parsedDoc = latestParsedDocument,
+                            isBook = latestIsBook,
+                            showOverlay = latestShowOverlay,
+                            showFormattingSheet = latestShowFormattingSheet,
+                            showLinkActionSheet = latestSelectedLinkUrl != null,
+                            showFootnoteBox = latestActiveFootnote != null,
+                            showTableViewer = latestActiveTableBlockIndex != null,
+                            showImageAltBox = latestActiveImageAlt != null,
+                            showWordLookupSheet = latestWordLookupSheet != null,
+                        )
+                    ) {
+                        is PaginatedLongPressHit.ImageAlt -> latestOnOpenImageAlt(hit.imageAlt)
+                        is PaginatedLongPressHit.BookWord -> latestOnBookWordLongPressed(hit.wordHit)
+                        null -> Unit
+                    }
                 },
                 onTap = { offset ->
                     val decision = resolvePaginatedReaderTapDecision(
@@ -1746,6 +1851,7 @@ private fun paginatedReaderInputModifier(
                         showFootnoteBox = latestActiveFootnote != null,
                         showTableViewer = latestActiveTableBlockIndex != null,
                         showImageAltBox = latestActiveImageAlt != null,
+                        showWordLookupSheet = latestWordLookupSheet != null,
                         allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
                         horizontalSlopPx = latestLinkHorizontalSlopPx,
                         verticalSlopPx = latestLinkVerticalSlopPx,
@@ -1767,6 +1873,10 @@ private fun paginatedReaderInputModifier(
                     }
                     if (latestSelectedLinkUrl != null) {
                         latestOnDismissLinkActionSheet()
+                        return@detectTapGestures
+                    }
+                    if (latestWordLookupSheet != null) {
+                        latestOnDismissWordLookup()
                         return@detectTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_TABLE_VIEWER &&

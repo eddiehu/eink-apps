@@ -1,25 +1,28 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.ui.components.EInkSelectButton
+import com.epod.eink.ui.components.EInkSettingRow
 import com.epod.eink.ui.components.EInkSettingsScaffold
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 
-internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 310f
-internal const val READER_SETTINGS_GAP_COUNT = 10
+internal const val READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP = 342f
+internal const val READER_SETTINGS_GAP_COUNT = 11
 
 internal fun computeReaderSettingsEstimatedContentHeightDp(showPostToFeed: Boolean): Float =
-    if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 274f
+    if (showPostToFeed) READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP else 306f
 
 internal fun computeReaderSettingsGapCount(showPostToFeed: Boolean): Int =
-    if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 9
+    if (showPostToFeed) READER_SETTINGS_GAP_COUNT else 10
 
 @Composable
 fun SettingsScreen(
@@ -48,6 +51,8 @@ fun SettingsScreen(
     onOpenDevSettings: () -> Unit,
     onOpenAccounts: () -> Unit = {},
     accountsButtonLabel: String = "Accounts",
+    xRaySummary: String = "Not Set",
+    onOpenXRayConfig: () -> Unit = {},
     showPostToFeed: Boolean = true,
     modifier: Modifier = Modifier,
     darkAppIcon: Boolean = false,
@@ -92,8 +97,8 @@ fun SettingsScreen(
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
         onOpenAccounts = onOpenAccounts,
         accountsButtonLabel = accountsButtonLabel,
-        appSpecificSections = if (showPostToFeed) {
-            {
+        appSpecificSections = {
+            if (showPostToFeed) {
                 EInkSwitchSettingRow(
                     title = "POST TO FEED",
                     checked = postSessionsToFeed,
@@ -102,8 +107,17 @@ fun SettingsScreen(
                     contentDescription = "Post to Feed",
                 )
             }
-        } else {
-            null
+            EInkSettingRow(title = "AI X-RAY") {
+                EInkSelectButton(
+                    selectedLabel = xRaySummary.ifBlank { "Not Set" },
+                    isOpen = false,
+                    trailingChevronSideways = true,
+                    onClick = onOpenXRayConfig,
+                    minHeight = 32.dp,
+                    contentDescription = "AI X-Ray: $xRaySummary",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         },
     )
 }

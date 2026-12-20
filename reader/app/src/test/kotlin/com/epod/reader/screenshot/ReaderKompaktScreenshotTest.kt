@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
@@ -28,11 +30,22 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.XRayCacheStats
+import com.epod.reader.data.XRayEntityCard
+import com.epod.reader.data.XRayEntityCategory
+import com.epod.reader.data.XRayEntityTimelineEntry
+import com.epod.reader.data.XRayMentionExcerpt
+import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.ui.WordLookupSheetState
+import com.epod.reader.ui.XRayConfigTestStatus
+import com.epod.reader.ui.XRayTab
 import com.epod.reader.backends.auth.AccountStoreSnapshot
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
@@ -117,6 +130,11 @@ import com.epod.reader.ui.screens.ReaderTopOverlayBarFeedSixActionsKompaktPrevie
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
 import com.epod.reader.ui.screens.UnconfiguredFeedHomeKompaktPreview
+import com.epod.reader.ui.screens.WordLookupSheet
+import com.epod.reader.ui.screens.XRayConfigScreen
+import com.epod.reader.ui.screens.XRayEntityCardSheet
+import com.epod.reader.ui.screens.XRayScreen
+import com.epod.reader.ui.screens.previewSampleXRayState
 import com.github.takahirom.roborazzi.captureRoboImage
 import java.util.Locale
 import java.util.TimeZone
@@ -251,6 +269,8 @@ class ReaderKompaktScreenshotTest {
                 onDismiss = {},
                 seriesBookCount = 9,
                 onOpenSeries = {},
+                xrayHasApiKey = true,
+                onPrepareOrResumeXRay = {},
             )
         }
     }
@@ -893,6 +913,375 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun readerTextPage_140Scale_einkDay() = captureFullScreen {
         RenderReaderTextPageSample(nightMode = false, uiFontScalePercent = 140)
+    }
+
+    @Test
+    fun readerTopOverlayBar_bookXRay_einkDay() = captureSized(heightDp = 56) {
+        RenderBookTopBarSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun readerTopOverlayBar_bookXRay_einkNight() = captureSized(heightDp = 56) {
+        RenderBookTopBarSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun readerTopOverlayBar_bookXRay_nonEInkTonalLight() = captureSized(heightDp = 56) {
+        RenderBookTopBarSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun readerTopOverlayBar_bookXRay_nonEInkTonalDark() = captureSized(heightDp = 56) {
+        RenderBookTopBarSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun readerTopOverlayBar_bookXRay_140Scale_einkDay() = captureSized(heightDp = 64) {
+        RenderBookTopBarSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    @Test
+    fun xrayConfigScreen_einkDay() = captureFullScreen {
+        RenderXRayConfigSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayConfigScreen_einkNight() = captureFullScreen {
+        RenderXRayConfigSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayConfigScreen_nonEInkTonalLight() = captureFullScreen {
+        RenderXRayConfigSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayConfigScreen_nonEInkTonalDark() = captureFullScreen {
+        RenderXRayConfigSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayConfigScreen_140Scale_einkDay() = captureFullScreen {
+        RenderXRayConfigSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    private fun captureXRayScreen(
+        tab: XRayTab,
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        composeRule.setContent {
+            RenderXRayScreenSample(
+                tab = tab,
+                nightMode = nightMode,
+                nonEInkMode = nonEInkMode,
+                uiFontScalePercent = uiFontScalePercent,
+            )
+        }
+        composeRule.waitForIdle()
+        val expectedText = if (tab == XRayTab.RECAP) "Honor Is Dead" else "Slave assigned"
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(expectedText, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun xrayScreenRecap_einkDay() = captureXRayScreen(XRayTab.RECAP, nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenRecap_einkNight() = captureXRayScreen(XRayTab.RECAP, nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenRecap_nonEInkTonalLight() = captureXRayScreen(XRayTab.RECAP, nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenRecap_nonEInkTonalDark() = captureXRayScreen(XRayTab.RECAP, nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenRecap_140Scale_einkDay() = captureXRayScreen(XRayTab.RECAP, nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+
+    @Test
+    fun xrayScreenIndex_einkDay() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenIndex_einkNight() = captureXRayScreen(XRayTab.INDEX, nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenIndex_nonEInkTonalLight() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenIndex_nonEInkTonalDark() = captureXRayScreen(XRayTab.INDEX, nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenIndex_140Scale_einkDay() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+
+    @Test
+    fun xrayEntityCardSheet_einkDay() = captureFullScreen {
+        RenderXRayEntityCardSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayEntityCardSheet_einkNight() = captureFullScreen {
+        RenderXRayEntityCardSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayEntityCardSheet_nonEInkTonalLight() = captureFullScreen {
+        RenderXRayEntityCardSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayEntityCardSheet_nonEInkTonalDark() = captureFullScreen {
+        RenderXRayEntityCardSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayEntityCardSheet_140Scale_einkDay() = captureFullScreen {
+        RenderXRayEntityCardSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    @Test
+    fun wordLookupSheet_einkDay() = captureFullScreen {
+        RenderWordLookupSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun wordLookupSheet_einkNight() = captureFullScreen {
+        RenderWordLookupSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun wordLookupSheet_nonEInkTonalLight() = captureFullScreen {
+        RenderWordLookupSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun wordLookupSheet_nonEInkTonalDark() = captureFullScreen {
+        RenderWordLookupSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun wordLookupSheet_140Scale_einkDay() = captureFullScreen {
+        RenderWordLookupSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    @Composable
+    private fun RenderBookTopBarSample(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            EInkPickerHost {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(EInkTheme.colors.background),
+                ) {
+                    ReaderTopOverlayBar(
+                        doc = ReaderDocumentEntity(
+                            id = "preview_book_xray",
+                            kind = DocumentKinds.BOOK,
+                            location = DocumentLocations.ARCHIVE,
+                            shelf = "finished",
+                            title = "The Way of Kings",
+                            isFavorite = true,
+                        ),
+                        hasToc = true,
+                        showFormattingSheet = false,
+                        confirmAction = ConfirmAction.NONE,
+                        onBack = {},
+                        onOpenXRay = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderXRayConfigSample(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            XRayConfigScreen(
+                hasApiKey = true,
+                apiKeyInput = "AIzaDemoKey",
+                modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                autoIndexOnWifi = true,
+                testStatus = XRayConfigTestStatus.Success("Connection verified"),
+                cacheStats = XRayCacheStats(
+                    indexedBookCount = 3,
+                    readyBookCount = 2,
+                    totalBlockCount = 42,
+                    totalEntityCount = 118,
+                    estimatedBytes = 94_208L,
+                ),
+                isClearingAllData = false,
+                onApiKeyInputChanged = {},
+                onSaveApiKey = {},
+                onClearApiKey = {},
+                onTestApiKey = {},
+                onSelectModelPreset = {},
+                onApplyCustomModelId = { true },
+                onSetAutoIndexOnWifi = {},
+                onClearAllData = {},
+                onBack = {},
+            )
+        }
+    }
+
+    @Composable
+    private fun RenderXRayScreenSample(
+        tab: XRayTab,
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            XRayScreen(
+                bookId = "book_1",
+                bookTitle = "The Way of Kings",
+                xrayState = previewSampleXRayState(tab),
+                isOnline = true,
+                canRefineOnline = true,
+                onBack = {},
+                onOpenConfig = {},
+                onSelectTab = {},
+                onSelectRecapMode = {},
+                onStepRecentBlock = {},
+                onRecapPageChange = {},
+                onRecapTotalPagesChange = {},
+                onSelectEntityFilter = {},
+                onSearchQueryChanged = {},
+                onIndexPageChange = {},
+                onIndexTotalPagesChange = {},
+                onOpenEntityCard = {},
+                onDismissEntityCard = {},
+                onPrepareOrResume = {},
+                onPauseIndexing = {},
+                onClearBookXRay = {},
+                onConfirmCellular = {},
+                onDismissCellularConfirm = {},
+                onRefineCurrentChapter = {},
+                onRefineExactSession = {},
+                nonEInkMode = nonEInkMode,
+            )
+        }
+    }
+
+    @Composable
+    private fun RenderXRayEntityCardSample(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                XRayEntityCardSheet(
+                    card = XRayEntityCard(
+                        entityId = "kaladin",
+                        category = XRayEntityCategory.CHARACTER,
+                        canonicalName = "Kaladin Stormblessed",
+                        aliases = listOf("Bridgeboy", "Kal"),
+                        firstBlockIndex = 1,
+                        latestBio = "Former army surgeon turned spearman enslaved in Bridge Four on the Shattered Plains.",
+                        timeline = listOf(
+                            XRayEntityTimelineEntry(
+                                blockIndex = 4,
+                                blockTitle = "Chapter 4: The Chasm",
+                                bioSnapshot = "",
+                                eventInBlock = "Led Bridge Four through the chasm run.",
+                            ),
+                            XRayEntityTimelineEntry(
+                                blockIndex = 1,
+                                blockTitle = "Chapter 1: Honor Is Dead",
+                                bioSnapshot = "",
+                                eventInBlock = "Arrived at the Shattered Plains in a slave wagon.",
+                            ),
+                        ),
+                        lastSeenBlockIndex = 4,
+                    ),
+                    onDismiss = {},
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderWordLookupSample(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                WordLookupSheet(
+                    state = WordLookupSheetState(
+                        docId = "book_1",
+                        tappedWord = "Highstorm",
+                        expandedPhrase = "Highstorm",
+                        globalCharOffset = 1800,
+                        priorExcerpts = listOf(
+                            XRayMentionExcerpt(
+                                blockIndex = 0,
+                                globalCharOffset = 420,
+                                chapterTitle = "Prologue",
+                                snippet = "…sheltered beneath the leeward stone before the Highstorm wall of wind struck the ridge…",
+                                matchStartInSnippet = 48,
+                                matchEndInSnippet = 57,
+                            ),
+                        ),
+                        hasApiKey = true,
+                        isOnline = true,
+                    ),
+                    onExplainOnline = {},
+                    onDismiss = {},
+                )
+            }
+        }
     }
 
     @Composable

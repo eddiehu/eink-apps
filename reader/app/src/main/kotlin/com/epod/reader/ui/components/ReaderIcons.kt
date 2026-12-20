@@ -729,3 +729,41 @@ fun SeriesStackGlyph(
         )
     }
 }
+
+@Composable
+fun XRayGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val w = size.width
+        val h = size.height
+        val mainCx = w * 0.44f
+        val mainCy = h * 0.54f
+        val rx = w * 0.36f
+        val ry = h * 0.38f
+        val mainPath = Path().apply {
+            moveTo(mainCx, mainCy - ry)
+            quadraticTo(mainCx + rx * 0.14f, mainCy - ry * 0.14f, mainCx + rx, mainCy)
+            quadraticTo(mainCx + rx * 0.14f, mainCy + ry * 0.14f, mainCx, mainCy + ry)
+            quadraticTo(mainCx - rx * 0.14f, mainCy + ry * 0.14f, mainCx - rx, mainCy)
+            quadraticTo(mainCx - rx * 0.14f, mainCy - ry * 0.14f, mainCx, mainCy - ry)
+            close()
+        }
+        drawPath(path = mainPath, color = color)
+
+        val smallCx = w * 0.80f
+        val smallCy = h * 0.22f
+        val srx = w * 0.15f
+        val sry = h * 0.16f
+        val smallPath = Path().apply {
+            moveTo(smallCx, smallCy - sry)
+            quadraticTo(smallCx + srx * 0.18f, smallCy - sry * 0.18f, smallCx + srx, smallCy)
+            quadraticTo(smallCx + srx * 0.18f, smallCy + sry * 0.18f, smallCx, smallCy + sry)
+            quadraticTo(smallCx - srx * 0.18f, smallCy + sry * 0.18f, smallCx - srx, smallCy)
+            quadraticTo(smallCx - srx * 0.18f, smallCy - sry * 0.18f, smallCx, smallCy - sry)
+            close()
+        }
+        drawPath(path = smallPath, color = color)
+    }
+}

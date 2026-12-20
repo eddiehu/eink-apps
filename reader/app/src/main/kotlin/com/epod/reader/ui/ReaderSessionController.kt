@@ -6,6 +6,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.XRayIndexRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,8 +23,10 @@ internal class ReaderSessionController(
     private val syncCoordinator: SyncCoordinator,
     private val sessionTracker: ReadingSessionTracker,
     private val readingPaceTracker: ReadingPaceTracker,
+    @Suppress("unused")
     private val supportsReadingSessions: () -> Boolean = { true },
     private val progressPersistDebounceMs: Long = DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS,
+    private val onAutoIndexThresholdMet: ((docId: String, activeSessionElapsedMs: Long, sessionProgressDelta: Float) -> Unit)? = null,
 ) {
     @Volatile
     var isScreenInteractive: Boolean = true
@@ -38,7 +41,7 @@ internal class ReaderSessionController(
     private var dirtyProgressDocId: String? = null
 
     fun recoverStartupSessionIfLoggedIn(isLoggedIn: Boolean) {
-        if (!isLoggedIn || !supportsReadingSessions()) return
+        if (!isLoggedIn) return
         val recovered = sessionTracker.drainRestoredOrExpiredSession()
         if (recovered != null) {
             scope.launch {
@@ -56,6 +59,7 @@ internal class ReaderSessionController(
             state.activeFootnoteId == null &&
             state.activeTableBlockIndex == null &&
             state.activeImageAlt == null &&
+            state.wordLookupSheet == null &&
             !state.isLoadingDocument &&
             !state.isDownloadingDocument &&
             state.documentLoadError == null
@@ -90,8 +94,7 @@ internal class ReaderSessionController(
         }
 
         val closedPrevSession = if (doc.kind == DocumentKinds.BOOK &&
-            !doc.isDoneBook &&
-            supportsReadingSessions()
+            !doc.isDoneBook
         ) {
             sessionTracker.onBookOpened(
                 docId = doc.id,
@@ -128,15 +131,25 @@ internal class ReaderSessionController(
         if (activeDoc != null &&
             activeDoc.id == parsedDocId &&
             activeDoc.isBook &&
-            !activeDoc.isDoneBook &&
-            supportsReadingSessions()
+            !activeDoc.isDoneBook
         ) {
             if (!activeDoc.remoteBookId.isNullOrBlank()) {
                 sessionTracker.updateBookMetadata(activeDoc.remoteBookId, activeDoc.pageCount.takeIf { it > 0 })
             }
-            val split = sessionTracker.onPageVisibilityChanged(isReaderPageActivelyVisible(state))
+            val startCharOffset = state.paginatedDocument?.pages?.getOrNull(resolvedPage)?.startCharOffset
+            if (startCharOffset != null) {
+                sessionTracker.updateCurrentProgress(
+                    progress = state.anchoredProgress,
+                    charOffset = startCharOffset,
+                )
+            }
+            val activelyVisible = isReaderPageActivelyVisible(state)
+            val split = sessionTracker.onPageVisibilityChanged(activelyVisible)
             if (split != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(split) }
+            }
+            if (activelyVisible && sessionTracker.activeDocId == activeDoc.id) {
+                maybeNotifyAutoIndexThreshold(activeDoc.id)
             }
         }
     }
@@ -161,6 +174,7 @@ internal class ReaderSessionController(
         recordPaceSample: Boolean,
         isActivelyVisible: Boolean,
         forceJump: Boolean = false,
+        currentCharOffset: Int? = null,
     ): Boolean {
         var paceUpdated = false
         if (!doc.updatesReadingPace()) {
@@ -189,7 +203,7 @@ internal class ReaderSessionController(
             )
         }
 
-        if (doc.isBook && !doc.isDoneBook && supportsReadingSessions()) {
+        if (doc.isBook && !doc.isDoneBook) {
             val pageDelta = clampedPage - previousPage
             val maxNormalStep = if (dualPane) 4 else ReadingSessionTracker.MAX_NORMAL_PAGE_STEP
             val isJump = forceJump || kotlin.math.abs(pageDelta) > maxNormalStep ||
@@ -198,9 +212,13 @@ internal class ReaderSessionController(
                 newProgress = newProgress,
                 pageDelta = pageDelta,
                 isJump = isJump,
+                newCharOffset = currentCharOffset,
             )
             if (splitSession != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(splitSession) }
+            }
+            if (sessionTracker.activeDocId == doc.id) {
+                maybeNotifyAutoIndexThreshold(doc.id)
             }
         }
 
@@ -219,11 +237,9 @@ internal class ReaderSessionController(
     fun notifyReaderVisibilityChanged(state: ReaderUiState) {
         val visible = isReaderPageActivelyVisible(state)
         readingPaceTracker.onReaderActiveChanged(visible)
-        if (supportsReadingSessions()) {
-            val split = sessionTracker.onPageVisibilityChanged(visible)
-            if (split != null) {
-                scope.launch { syncCoordinator.recordCompletedSession(split) }
-            }
+        val split = sessionTracker.onPageVisibilityChanged(visible)
+        if (split != null) {
+            scope.launch { syncCoordinator.recordCompletedSession(split) }
         }
     }
 
@@ -231,7 +247,6 @@ internal class ReaderSessionController(
         val doc = state.activeDoc ?: return
         if (doc.isBook &&
             !doc.isDoneBook &&
-            supportsReadingSessions() &&
             sessionTracker.activeDocId != doc.id
         ) {
             val closedPrev = sessionTracker.onBookOpened(
@@ -241,6 +256,7 @@ internal class ReaderSessionController(
                 pageCount = doc.pageCount.takeIf { it > 0 },
                 isScreenInteractive = isScreenInteractive,
                 isPageVisible = isReaderPageActivelyVisible(state),
+                initialCharOffset = resolveLeftPageStartCharOffset(state),
             )
             if (closedPrev != null) {
                 scope.launch { syncCoordinator.recordCompletedSession(closedPrev) }
@@ -271,7 +287,11 @@ internal class ReaderSessionController(
                 }
             }
         } else if (sessionTracker.hasPausedSession) {
-            sessionTracker.updateCurrentProgress(currentStateProvider().anchoredProgress)
+            val curState = currentStateProvider()
+            sessionTracker.updateCurrentProgress(
+                progress = curState.anchoredProgress,
+                charOffset = resolveLeftPageStartCharOffset(curState),
+            )
             scheduleLockedSessionSplitTimer()
         }
     }
@@ -299,12 +319,13 @@ internal class ReaderSessionController(
         cancelProgressPersistJob()
 
         val doc = state.activeDoc
+        val leftCharOffset = resolveLeftPageStartCharOffset(state)
         val closedSession = if (isScreenInteractive) {
             cancelLockedSessionSplitTimer()
-            sessionTracker.closeSession(state.anchoredProgress)
+            sessionTracker.closeSession(state.anchoredProgress, finalCharOffset = leftCharOffset)
         } else {
             if (sessionTracker.hasPausedSession) {
-                sessionTracker.updateCurrentProgress(state.anchoredProgress)
+                sessionTracker.updateCurrentProgress(state.anchoredProgress, charOffset = leftCharOffset)
                 scheduleLockedSessionSplitTimer()
             }
             null
@@ -333,11 +354,15 @@ internal class ReaderSessionController(
         return false
     }
 
-    fun closeDocumentSessionAndFlush(doc: ReaderDocumentEntity?, progress: Float) {
+    fun closeDocumentSessionAndFlush(
+        doc: ReaderDocumentEntity?,
+        progress: Float,
+        charOffset: Int? = null,
+    ) {
         val hadDirtyProgress = doc != null &&
             (dirtyProgressDocId == doc.id || progressPersistJob?.isActive == true)
         dirtyProgressDocId = null
-        val closedSession = sessionTracker.closeSession(progress)
+        val closedSession = sessionTracker.closeSession(progress, finalCharOffset = charOffset)
         val shouldSyncProgress = hadDirtyProgress && !doc!!.isDoneBook
         if (!hadDirtyProgress && closedSession == null) return
         (appScope ?: scope).launch {
@@ -376,7 +401,10 @@ internal class ReaderSessionController(
         val hadDirtyProgress = activeDoc != null && (dirtyProgressDocId == activeDoc.id || hadPendingProgress)
         dirtyProgressDocId = null
         val progress = state.anchoredProgress
-        val closed = sessionTracker.closeSession(progress)
+        val closed = sessionTracker.closeSession(
+            finalProgress = progress,
+            finalCharOffset = resolveLeftPageStartCharOffset(state),
+        )
         if (closed != null || hadDirtyProgress) {
             appScope?.launch {
                 if (hadDirtyProgress) {
@@ -420,10 +448,28 @@ internal class ReaderSessionController(
         lockedSessionSplitJob = null
     }
 
+    private fun maybeNotifyAutoIndexThreshold(docId: String) {
+        val callback = onAutoIndexThresholdMet ?: return
+        val elapsedMs = sessionTracker.activeSessionElapsedMs()
+        val progressDelta = sessionTracker.activeSessionProgressDelta()
+        if (elapsedMs >= XRayIndexRepository.AUTO_INDEX_MIN_SESSION_MS ||
+            progressDelta >= XRayIndexRepository.AUTO_INDEX_MIN_PROGRESS_DELTA
+        ) {
+            callback(docId, elapsedMs, progressDelta)
+        }
+    }
+
+    private fun resolveLeftPageStartCharOffset(state: ReaderUiState): Int? {
+        val pages = state.paginatedDocument?.pages ?: return null
+        if (pages.isEmpty()) return null
+        val idx = state.currentReaderPage.coerceIn(0, pages.lastIndex)
+        return pages[idx].startCharOffset.coerceAtLeast(0)
+    }
+
     companion object {
         const val DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS = 15_000L
     }
 }
 
 internal fun AppRoute.isDocumentSessionRoute(): Boolean =
-    this is AppRoute.Reader || this is AppRoute.Toc
+    this is AppRoute.Reader || this is AppRoute.Toc || this is AppRoute.XRay

@@ -81,6 +81,7 @@ import com.epod.reader.ui.components.HeartGlyph
 import com.epod.reader.ui.components.RestartGlyph
 import com.epod.reader.ui.components.ShareGlyph
 import com.epod.reader.ui.components.TocListGlyph
+import com.epod.reader.ui.components.XRayGlyph
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -391,6 +392,7 @@ internal fun countReaderTopBarActions(
 ): Int {
     var count = 2 // "Aa" + Heart
     if (hasToc) count++
+    if (isBook) count++ // X-Ray
     if (isFeedDoc) {
         count += 2 // Save to Later + Mark Unseen
     } else {
@@ -403,7 +405,7 @@ internal fun countReaderTopBarActions(
 }
 
 internal fun resolveReaderTopBarActionSpacingDp(visibleActionCount: Int): Int =
-    if (visibleActionCount >= 6) 6 else 8
+    if (visibleActionCount >= 5) 4 else 8
 
 @Composable
 internal fun ReaderTopOverlayBar(
@@ -415,6 +417,7 @@ internal fun ReaderTopOverlayBar(
     showBottomDivider: Boolean = true,
     onBack: () -> Unit,
     onOpenToc: () -> Unit = {},
+    onOpenXRay: () -> Unit = {},
     onToggleFormatting: () -> Unit = {},
     onRequestConfirm: () -> Unit = {},
     onConfirm: () -> Unit = {},
@@ -429,11 +432,6 @@ internal fun ReaderTopOverlayBar(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val barBackground = if (showBottomDivider) colors.surface else colors.background
-    val buttonSize = READER_TOP_BAR_BUTTON_SIZE_DP.dp
-    val minRowContentHeightDp = maxOf(
-        buttonSize,
-        with(LocalDensity.current) { EInkTypography.headerTitle.lineHeight.toDp() },
-    )
     val isFeedDoc = doc?.isFeed == true
     val isBookDoc = doc?.isBook == true
     val showShareButton = doc != null && !isBookDoc && onShare != null
@@ -442,6 +440,14 @@ internal fun ReaderTopOverlayBar(
         isFeedDoc = isFeedDoc,
         isBook = isBookDoc,
         showShare = showShareButton,
+    )
+    val isCompactBookBar = isBookDoc && visibleActionCount >= 5
+    val buttonSize = READER_TOP_BAR_BUTTON_SIZE_DP.dp
+    val barHorizPad = if (isCompactBookBar) 6.dp else 10.dp
+    val backSpacerWidth = if (isCompactBookBar) 2.dp else 6.dp
+    val minRowContentHeightDp = maxOf(
+        buttonSize,
+        with(LocalDensity.current) { EInkTypography.headerTitle.lineHeight.toDp() },
     )
     val buttonSpacing = resolveReaderTopBarActionSpacingDp(visibleActionCount).dp
 
@@ -491,7 +497,7 @@ internal fun ReaderTopOverlayBar(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = minRowContentHeightDp + 12.dp)
                 .background(barBackground)
-                .padding(horizontal = 10.dp + horizontalCutoutInset, vertical = 6.dp),
+                .padding(horizontal = barHorizPad + horizontalCutoutInset, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -508,7 +514,7 @@ internal fun ReaderTopOverlayBar(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(backSpacerWidth))
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -522,6 +528,19 @@ internal fun ReaderTopOverlayBar(
                         modifier = Modifier.size(buttonSize),
                     ) { fgColor ->
                         TocListGlyph(
+                            color = fgColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (isBookDoc) {
+                    EInkIconButton(
+                        contentDescription = "AI X-Ray",
+                        onClick = onOpenXRay,
+                        buttonSize = buttonSize,
+                        modifier = Modifier.size(buttonSize),
+                    ) { fgColor ->
+                        XRayGlyph(
                             color = fgColor,
                             modifier = Modifier.size(16.dp),
                         )

@@ -92,14 +92,17 @@ import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PARAGRAPH_GAP_EM
 import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.XRayWordHitTester
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ReaderReturnAnchor
+import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.components.PageTapHit
 import com.epod.reader.ui.components.ReaderDrawPaints
 import com.epod.reader.ui.components.ReaderPageView
@@ -143,6 +146,7 @@ fun ReaderScreen(
     activeTableRowPage: Int = 0,
     activeTablePinFirstColumn: Boolean = true,
     activeImageAlt: ImageAltText? = null,
+    wordLookupSheet: WordLookupSheetState? = null,
     footnoteReturnAnchor: ReaderReturnAnchor? = null,
     readerJumpSeq: Long = 0L,
     cutoutInsets: DisplayCutoutInsets = DisplayCutoutInsets.ZERO,
@@ -166,6 +170,7 @@ fun ReaderScreen(
     onSetOverlayVisible: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onOpenToc: () -> Unit,
+    onOpenXRay: () -> Unit = {},
     onToggleFormattingSheet: () -> Unit,
     onOpenLinkActionSheet: (String) -> Unit = {},
     onDismissLinkActionSheet: () -> Unit = {},
@@ -182,6 +187,9 @@ fun ReaderScreen(
     onSetTableViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
     onOpenImageAlt: ((ImageAltText) -> Unit)? = null,
     onDismissImageAlt: (() -> Unit)? = null,
+    onBookWordLongPressed: (PageWordHit) -> Unit = {},
+    onExplainWordOnline: () -> Unit = {},
+    onDismissWordLookup: () -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit = {},
     onDismissFootnoteReturnAnchor: () -> Unit = {},
     onJumpToBacklink: (Int, Int) -> Unit = { _, _ -> },
@@ -274,10 +282,12 @@ fun ReaderScreen(
     var isFormattingSheetMounted by remember { mutableStateOf(showFormattingSheet) }
     var isFootnoteSheetMounted by remember { mutableStateOf(activeFootnote != null) }
     var isTableModalMounted by remember { mutableStateOf(activeTableBlockIndex != null) }
+    var isWordLookupSheetMounted by remember { mutableStateOf(wordLookupSheet != null) }
     var canSwipeDismissFormatting by remember { mutableStateOf(true) }
     if (showFormattingSheet) isFormattingSheetMounted = true
     if (activeFootnote != null) isFootnoteSheetMounted = true
     if (activeTableBlockIndex != null) isTableModalMounted = true
+    if (wordLookupSheet != null) isWordLookupSheetMounted = true
 
     val pickerState = rememberEInkPickerState()
     var localActiveImageAlt by remember(doc?.id) { mutableStateOf<ImageAltText?>(null) }
@@ -317,6 +327,11 @@ fun ReaderScreen(
     }
     LaunchedEffect(activeTableBlockIndex) {
         pickerState.dismiss()
+    }
+    LaunchedEffect(wordLookupSheet) {
+        if (wordLookupSheet != null) {
+            pickerState.dismiss()
+        }
     }
     LaunchedEffect(effectiveActiveImageAlt) {
         if (effectiveActiveImageAlt != null) {
@@ -643,6 +658,7 @@ fun ReaderScreen(
                             showBottomDivider = showTopBarDivider,
                             onBack = onBack,
                             onOpenToc = onOpenToc,
+                            onOpenXRay = onOpenXRay,
                             onToggleFormatting = onToggleFormattingSheet,
                             onRequestConfirm = {
                                 if (!showOverlay) {
@@ -743,6 +759,7 @@ fun ReaderScreen(
                         ReaderPaginatedViewport(
                             context = context,
                             density = density,
+                            parsedDocument = parsedDocument,
                             paginatedDocument = paginatedDocument,
                             currentPage = currentPage,
                             readerJumpSeq = readerJumpSeq,
@@ -757,6 +774,7 @@ fun ReaderScreen(
                             activeFootnote = activeFootnote,
                             activeTableBlockIndex = activeTableBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
+                            wordLookupSheet = wordLookupSheet,
                             linkHorizontalSlopPx = linkHorizontalSlopPx,
                             linkVerticalSlopPx = linkVerticalSlopPx,
                             footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
@@ -777,6 +795,8 @@ fun ReaderScreen(
                             onDismissTableViewer = onDismissTableViewer,
                             onOpenImageAlt = openImageAltHandler,
                             onDismissImageAlt = dismissImageAltHandler,
+                            onBookWordLongPressed = onBookWordLongPressed,
+                            onDismissWordLookup = onDismissWordLookup,
                             peekInlineImageBitmap = peekInlineImageBitmap,
                             loadInlineImageBitmap = loadInlineImageBitmap,
                             loadAnimatedMediaFile = loadAnimatedMediaFile,
@@ -849,6 +869,10 @@ fun ReaderScreen(
                         val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
                         val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
                         val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
+                        val latestIsBook by rememberUpdatedState(doc?.isBook == true)
+                        val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
+                        val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
+                        val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
                         val wideTableScrollOffsets = remember(
                             activePaginated.docId,
                             activePaginated.contentStamp,
@@ -997,6 +1021,8 @@ fun ReaderScreen(
                                     detectTapGestures {
                                         if (latestActiveImageAlt != null) {
                                             dismissImageAltHandler()
+                                        } else if (latestWordLookupSheet != null) {
+                                            latestOnDismissWordLookup()
                                         } else {
                                             toggleOverlayUnlessDockedCollapsed()
                                         }
@@ -1075,18 +1101,36 @@ fun ReaderScreen(
                                                                     latestSelectedLinkUrl == null &&
                                                                     latestActiveFootnote == null &&
                                                                     latestActiveTableBlockIndex == null &&
-                                                                    latestActiveImageAlt == null
+                                                                    latestActiveImageAlt == null &&
+                                                                    latestWordLookupSheet == null
                                                                 ) {
-                                                                    findPageImageAltAt(
+                                                                    val pageTapY = offset.y + trimTopPx
+                                                                    val imageAlt = findPageImageAltAt(
                                                                         page = page,
                                                                         tapX = offset.x,
-                                                                        tapY = offset.y + trimTopPx,
-                                                                    )?.let(openImageAltHandler)
+                                                                        tapY = pageTapY,
+                                                                    )
+                                                                    if (imageAlt != null) {
+                                                                        openImageAltHandler(imageAlt)
+                                                                    } else if (latestIsBook) {
+                                                                        latestParsedDocument?.let { parsed ->
+                                                                            XRayWordHitTester.findPageWordAt(
+                                                                                page = page,
+                                                                                parsedDoc = parsed,
+                                                                                pageTapX = offset.x,
+                                                                                pageTapY = pageTapY,
+                                                                            )?.let(latestOnBookWordLongPressed)
+                                                                        }
+                                                                    }
                                                                 }
                                                             },
                                                             onTap = { offset ->
                                                                 if (latestActiveImageAlt != null) {
                                                                     dismissImageAltHandler()
+                                                                    return@detectTapGestures
+                                                                }
+                                                                if (latestWordLookupSheet != null) {
+                                                                    latestOnDismissWordLookup()
                                                                     return@detectTapGestures
                                                                 }
                                                                 if (!latestShowOverlay) {
@@ -1418,13 +1462,16 @@ fun ReaderScreen(
             activeTablePinFirstColumn = activeTablePinFirstColumn,
             activeTableTitle = activeTableTitle,
             selectedLinkUrl = selectedLinkUrl,
+            wordLookupSheet = wordLookupSheet,
             toastMessage = toastMessage,
             showFormattingSheet = showFormattingSheet,
             isFormattingSheetMounted = isFormattingSheetMounted,
             isFootnoteSheetMounted = isFootnoteSheetMounted,
             isTableModalMounted = isTableModalMounted,
+            isWordLookupSheetMounted = isWordLookupSheetMounted,
             onFootnoteSheetMountedChanged = { isFootnoteSheetMounted = it },
             onTableModalMountedChanged = { isTableModalMounted = it },
+            onWordLookupSheetMountedChanged = { isWordLookupSheetMounted = it },
             onReturnFromFootnoteJump = onReturnFromFootnoteJump,
             onDismissFootnoteReturnAnchor = onDismissFootnoteReturnAnchor,
             onSetFootnotePage = onSetFootnotePage,
@@ -1442,6 +1489,8 @@ fun ReaderScreen(
             onSetTableViewerPageBounds = onSetTableViewerPageBounds,
             onDismissTableViewer = onDismissTableViewer,
             onDismissImageAlt = dismissImageAltHandler,
+            onExplainWordOnline = onExplainWordOnline,
+            onDismissWordLookup = onDismissWordLookup,
             onDismissToast = onDismissToast,
         )
     }

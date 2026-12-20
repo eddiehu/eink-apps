@@ -692,6 +692,8 @@ internal class ReaderDocumentOpenHelper(
                 recordPaceSample = recordPaceSample,
                 isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
                 forceJump = forceJump,
+                currentCharOffset = uiState.value.paginatedDocument?.pages?.getOrNull(sessionPage)?.startCharOffset
+                    ?: anchoredCharOffset,
             )
             if (paceUpdated) {
                 uiState.update { resolveReaderModes(it) }
@@ -1758,7 +1760,11 @@ internal class ReaderDocumentOpenHelper(
         } else {
             resetReaderToHomeState()
         }
-        sessionController.closeDocumentSessionAndFlush(doc, progress)
+        val closingCharOffset = state.paginatedDocument?.pages
+            ?.getOrNull(state.currentReaderPage.coerceIn(0, (state.paginatedDocument.pageCount - 1).coerceAtLeast(0)))
+            ?.startCharOffset
+            ?: anchoredCharOffset
+        sessionController.closeDocumentSessionAndFlush(doc, progress, charOffset = closingCharOffset)
     }
 
     fun resetReaderToHomeState(

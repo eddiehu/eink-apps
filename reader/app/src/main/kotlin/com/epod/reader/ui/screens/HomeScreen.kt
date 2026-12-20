@@ -81,6 +81,7 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.ui.ArticleFilter
 import com.epod.reader.ui.FeedFilter
 import com.epod.reader.ui.HomePaginationHelper
@@ -211,6 +212,14 @@ fun HomeScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
     nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    xrayBookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
+    xrayHasApiKey: Boolean = false,
+    xrayCellularConfirmDocId: String? = null,
+    onPrepareOrResumeXRay: ((String) -> Unit)? = null,
+    onPauseXRay: ((String) -> Unit)? = null,
+    onConfirmXRayCellular: ((String, Boolean) -> Unit)? = null,
+    onDismissXRayCellularConfirm: (() -> Unit)? = null,
+    onOpenXRayConfig: (() -> Unit)? = null,
 ) {
     val colors = EInkTheme.colors
     val articleCharsPerMinute =
@@ -1364,6 +1373,29 @@ fun HomeScreen(
                 } else {
                     null
                 },
+                xrayBookState = xrayBookStatesByDocId[detailsBook.id],
+                xrayHasApiKey = xrayHasApiKey,
+                onPrepareOrResumeXRay = onPrepareOrResumeXRay,
+                onPauseXRay = onPauseXRay,
+                onOpenXRayConfig = onOpenXRayConfig?.let { openCfg ->
+                    {
+                        onCloseBookDetails()
+                        openCfg()
+                    }
+                },
+            )
+        }
+
+        val cellularDocId = xrayCellularConfirmDocId
+        if (cellularDocId != null &&
+            activeDetailsBook?.id == cellularDocId &&
+            onConfirmXRayCellular != null &&
+            onDismissXRayCellularConfirm != null
+        ) {
+            XRayCellularConfirmDialog(
+                onUseCellular = { onConfirmXRayCellular(cellularDocId, true) },
+                onQueueWifiOnly = { onConfirmXRayCellular(cellularDocId, false) },
+                onCancel = onDismissXRayCellularConfirm,
             )
         }
     }

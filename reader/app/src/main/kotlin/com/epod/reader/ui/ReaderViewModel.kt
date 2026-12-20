@@ -30,6 +30,7 @@ import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.GReaderPreset
 import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.BookLibraryItem
 import com.epod.reader.data.BookLibraryOrganizer
@@ -52,10 +53,14 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.XRayEntityCard
+import com.epod.reader.data.XRayIndexRepository
+import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
@@ -107,6 +112,8 @@ class ReaderViewModel(
     private val isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
     private val networkMonitor: NetworkMonitor? = null,
     private val faviconCacheRepository: FaviconCacheRepository? = null,
+    private val xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
+    private val xrayIndexRepositoryProvider: (() -> XRayIndexRepository?)? = null,
 ) : ViewModel() {
 
     private val feedSeenController = FeedSeenController(
@@ -132,7 +139,26 @@ class ReaderViewModel(
             backendRegistry.capabilitiesFor(booksAccount, TabSlot.BOOKS).supportsReadingSessions
         },
         progressPersistDebounceMs = progressPersistDebounceMs,
+        onAutoIndexThresholdMet = { docId, elapsedMs, progressDelta ->
+            xrayController.maybeCheckAutoIndex(docId, elapsedMs, progressDelta)
+        },
     )
+    private val xrayController: XRayController by lazy {
+        XRayController(
+            scope = viewModelScope,
+            preferences = preferences,
+            networkMonitor = networkMonitor,
+            credentialStoreProvider = xrayCredentialStoreProvider,
+            repositoryProvider = xrayIndexRepositoryProvider,
+            currentState = { _uiState.value },
+            updateState = _uiState::update,
+            ioDispatcher = ioDispatcher,
+            defaultDispatcher = defaultDispatcher,
+            onBookVisibilityChanged = { sessionController.notifyReaderVisibilityChanged(_uiState.value) },
+            showReaderToast = ::showReaderToast,
+            showHomeToast = ::showHomeToast,
+        )
+    }
     private val appearanceCoordinator = ReaderAppearanceCoordinator(
         preferences = preferences,
         customFontStore = customFontStore,
@@ -322,6 +348,7 @@ class ReaderViewModel(
                 accountStore.bindingFor(TabSlot.BOOKS) != null,
             )
         }
+        xrayController.startObservingAfterCoreReady(isCoreReadyFlow)
     }
 
     private fun observeAccountAndTabState() {
@@ -889,6 +916,7 @@ class ReaderViewModel(
             homeScrollGenerations[HomeSlice.ARCHIVE] =
                 (homeScrollGenerations[HomeSlice.ARCHIVE] ?: 0) + 1
         } else {
+            xrayController.onBooksTabDisconnected()
             homeScrollPositions.remove(HomeSlice.BOOKS)
             homeScrollPositions.remove(HomeSlice.BOOKS_SERIES)
             homeScrollGenerations[HomeSlice.BOOKS] =
@@ -904,7 +932,11 @@ class ReaderViewModel(
             documentOpenHelper.cancelReaderJobsAndCaches()
             deferredLibrarySnapshot = null
             _uiState.update { cur ->
-                val targetRoute = if (cur.route is AppRoute.Reader || cur.route is AppRoute.Toc) {
+                val targetRoute = if (
+                    cur.route is AppRoute.Reader ||
+                    cur.route is AppRoute.Toc ||
+                    cur.route is AppRoute.XRay
+                ) {
                     AppRoute.Home
                 } else {
                     cur.route
@@ -1957,16 +1989,115 @@ class ReaderViewModel(
         _uiState.update { it.copy(route = AppRoute.DevSettings) }
     }
 
+    fun openXRayConfig() {
+        dismissHomeToast()
+        xrayController.openXRayConfig()
+    }
+
+    fun updateXRayConfigDraftKey(key: String) =
+        xrayController.updateConfigDraftKey(key)
+
+    fun saveXRayApiKey() =
+        xrayController.saveApiKey()
+
+    fun clearXRayApiKey() =
+        xrayController.clearApiKey()
+
+    fun testXRayApiKey() =
+        xrayController.testApiKey()
+
+    fun selectXRayModelPreset(preset: XRayModelPresetKind) =
+        xrayController.selectModelPreset(preset)
+
+    fun applyXRayCustomModelId(modelId: String): Boolean =
+        xrayController.applyCustomModelId(modelId)
+
+    fun setXRayAutoIndexOnWifi(enabled: Boolean) =
+        xrayController.setAutoIndexOnWifi(enabled)
+
+    fun clearAllXRayData() =
+        xrayController.clearAllXRayData()
+
+    fun openXRay() {
+        val docId = _uiState.value.activeDoc?.id ?: return
+        xrayController.openXRay(docId)
+    }
+
+    fun openXRay(docId: String) =
+        xrayController.openXRay(docId)
+
+    fun selectXRayTab(tab: XRayTab) =
+        xrayController.selectXRayTab(tab)
+
+    fun selectXRayRecapMode(mode: XRayRecapMode) =
+        xrayController.selectRecapMode(mode)
+
+    fun stepXRayRecentBlock(delta: Int) =
+        xrayController.stepRecentBlock(delta)
+
+    fun setXRayRecapPage(page: Int) =
+        xrayController.setRecapPage(page)
+
+    fun setXRayRecapTotalPages(totalPages: Int) =
+        xrayController.setRecapTotalPages(totalPages)
+
+    fun setXRayEntityFilter(filter: XRayEntityFilter) =
+        xrayController.setEntityFilter(filter)
+
+    fun setXRayEntitySearchQuery(query: String) =
+        xrayController.setEntitySearchQuery(query)
+
+    fun setXRayIndexPage(page: Int) =
+        xrayController.setIndexPage(page)
+
+    fun setXRayIndexTotalPages(totalPages: Int) =
+        xrayController.setIndexTotalPages(totalPages)
+
+    fun openXRayEntityCard(card: XRayEntityCard) =
+        xrayController.openEntityCard(card)
+
+    fun dismissXRayEntityCard() =
+        xrayController.dismissEntityCard()
+
+    fun prepareOrResumeXRay(docId: String, allowCellular: Boolean? = null) =
+        xrayController.prepareOrResumeXRay(docId, allowCellular)
+
+    fun dismissXRayCellularConfirm() =
+        xrayController.dismissCellularConfirm()
+
+    fun pauseXRayIndexing(docId: String) =
+        xrayController.pauseXRayIndexing(docId)
+
+    fun clearBookXRay(docId: String) =
+        xrayController.clearBookXRay(docId)
+
+    fun refineXRayCurrentChapterRecap() =
+        xrayController.refineCurrentChapterRecap()
+
+    fun refineXRayExactSessionRecap() =
+        xrayController.refineExactSessionRecap()
+
+    fun onBookWordLongPressed(hit: PageWordHit) =
+        xrayController.onBookWordLongPressed(hit)
+
+    fun explainWordOnline() =
+        xrayController.explainWordOnline()
+
+    fun dismissWordLookupSheet() =
+        xrayController.dismissWordLookupSheet()
+
     fun navigateBack() {
         val state = _uiState.value
         when (val r = state.route) {
             AppRoute.Home -> when {
+                state.xrayState.cellularConfirmDocId != null -> xrayController.dismissCellularConfirm()
                 state.selectedBookForDetails != null -> closeBookDetails()
                 state.showBooksSortSheet -> setBooksSortSheetVisible(false)
                 state.selectedTab == HomeTab.BOOKS && state.openedSeriesKey != null -> closeSeriesStack()
                 else -> Unit
             }
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
+            AppRoute.XRayConfig -> _uiState.update { it.copy(route = AppRoute.Settings) }
             AppRoute.Accounts -> accountController.navigateBackFromAccounts()
             is AppRoute.ConnectSource -> accountController.navigateBackFromConnectSource(r.returnToAccounts)
             AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
@@ -1982,12 +2113,28 @@ class ReaderViewModel(
                 sessionController.ensureBookSessionActive(_uiState.value)
                 sessionController.notifyReaderVisibilityChanged(_uiState.value)
             }
+            is AppRoute.XRay -> when {
+                state.xrayState.cellularConfirmDocId != null -> xrayController.dismissCellularConfirm()
+                state.xrayState.selectedEntityCard != null -> xrayController.dismissEntityCard()
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            route = AppRoute.Reader(r.docId),
+                            showOverlay = false,
+                            showFormattingSheet = false,
+                        )
+                    }
+                    sessionController.ensureBookSessionActive(_uiState.value)
+                    sessionController.notifyReaderVisibilityChanged(_uiState.value)
+                }
+            }
             is AppRoute.Reader -> {
                 when {
                     state.activeImageAlt != null -> dismissImageAlt()
                     state.activeFootnoteId != null -> dismissFootnote()
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
                     state.activeTableBlockIndex != null -> dismissTableViewer()
+                    state.wordLookupSheet != null -> dismissWordLookupSheet()
                     state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
                     state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
                     state.footnoteReturnAnchor != null -> returnFromFootnoteJump()
@@ -2019,6 +2166,7 @@ class ReaderViewModel(
                         }
                     }
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    state.wordLookupSheet != null -> dismissWordLookupSheet()
                     state.activeTableBlockIndex != null -> {
                         when {
                             state.activeTableRowPage > 0 ->
@@ -2036,6 +2184,21 @@ class ReaderViewModel(
                     false
                 } else {
                     setTocPage(state.tocPage - 1)
+                    true
+                }
+            }
+            is AppRoute.XRay -> {
+                if (state.nonEInkMode) {
+                    false
+                } else if (state.xrayState.selectedEntityCard != null ||
+                    state.xrayState.cellularConfirmDocId != null
+                ) {
+                    true
+                } else {
+                    when (state.xrayState.activeTab) {
+                        XRayTab.RECAP -> setXRayRecapPage(state.xrayState.recapPage - 1)
+                        XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage - 1)
+                    }
                     true
                 }
             }
@@ -2065,6 +2228,7 @@ class ReaderViewModel(
                         }
                     }
                     state.selectedLinkUrl != null -> dismissLinkActionSheet()
+                    state.wordLookupSheet != null -> dismissWordLookupSheet()
                     state.activeTableBlockIndex != null -> {
                         when {
                             state.activeTableRowPage + 1 < state.activeTableTotalRowPages ->
@@ -2084,6 +2248,21 @@ class ReaderViewModel(
                     false
                 } else {
                     setTocPage(state.tocPage + 1)
+                    true
+                }
+            }
+            is AppRoute.XRay -> {
+                if (state.nonEInkMode) {
+                    false
+                } else if (state.xrayState.selectedEntityCard != null ||
+                    state.xrayState.cellularConfirmDocId != null
+                ) {
+                    true
+                } else {
+                    when (state.xrayState.activeTab) {
+                        XRayTab.RECAP -> setXRayRecapPage(state.xrayState.recapPage + 1)
+                        XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage + 1)
+                    }
                     true
                 }
             }
@@ -2401,6 +2580,8 @@ class ReaderViewModel(
                 isCoreReadyFlow = container.isCoreReadyFlow,
                 networkMonitor = container.networkMonitor,
                 faviconCacheRepository = container.faviconCacheRepository,
+                xrayCredentialStoreProvider = { container.xrayCredentialStore },
+                xrayIndexRepositoryProvider = { container.xrayIndexRepository },
             ) as T
         }
 

@@ -31,6 +31,14 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.StorageStats
 import com.epod.reader.data.TabSyncStatus
+import com.epod.reader.data.XRayBookStateEntity
+import com.epod.reader.data.XRayCacheStats
+import com.epod.reader.data.XRayEntityCard
+import com.epod.reader.data.XRayEntityCategory
+import com.epod.reader.data.XRayIndexingEstimate
+import com.epod.reader.data.XRayMentionExcerpt
+import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.data.XRayRecapSnapshot
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
@@ -44,7 +52,9 @@ sealed interface AppRoute {
     data object Home : AppRoute
     data class Reader(val docId: String) : AppRoute
     data class Toc(val docId: String) : AppRoute
+    data class XRay(val docId: String) : AppRoute
     data object Settings : AppRoute
+    data object XRayConfig : AppRoute
     data object Accounts : AppRoute
     data class ConnectSource(
         val provider: ProviderType,
@@ -59,9 +69,10 @@ sealed interface AppRoute {
 internal fun resolveReaderPushParent(route: AppRoute): AppRoute? = when (route) {
     AppRoute.Home -> null
     is AppRoute.Reader, AppRoute.Settings -> AppRoute.Home
-    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings -> AppRoute.Settings
+    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings, AppRoute.XRayConfig -> AppRoute.Settings
     is AppRoute.ConnectSource -> if (route.returnToAccounts) AppRoute.Accounts else AppRoute.Home
     is AppRoute.Toc -> AppRoute.Reader(route.docId)
+    is AppRoute.XRay -> AppRoute.Reader(route.docId)
 }
 
 internal fun isReaderRootRoute(route: AppRoute): Boolean = route is AppRoute.Home
@@ -107,6 +118,93 @@ data class ReadwiseTokenMismatchPrompt(
     val existingDisplayLabel: String,
     val verifiedAccount: AccountRecord,
 )
+
+enum class XRayTab {
+    RECAP,
+    INDEX,
+}
+
+enum class XRayRecapMode(val label: String) {
+    LAST_SESSION("Last Session"),
+    RECENT("Recent"),
+    STORY_SO_FAR("Story So Far"),
+}
+
+enum class XRayEntityFilter(
+    val label: String,
+    val category: XRayEntityCategory?,
+) {
+    ALL("All", null),
+    PEOPLE("People", XRayEntityCategory.CHARACTER),
+    LORE("Lore", XRayEntityCategory.CONCEPT),
+    PLACES("Places", XRayEntityCategory.PLACE),
+}
+
+sealed interface XRayConfigTestStatus {
+    data object Idle : XRayConfigTestStatus
+    data object Testing : XRayConfigTestStatus
+    data class Success(val message: String) : XRayConfigTestStatus
+    data class Error(val message: String) : XRayConfigTestStatus
+}
+
+data class WordLookupSheetState(
+    val docId: String,
+    val tappedWord: String,
+    val expandedPhrase: String,
+    val globalCharOffset: Int,
+    val matchedEntity: XRayEntityCard? = null,
+    val priorExcerpts: List<XRayMentionExcerpt> = emptyList(),
+    val onlineExplanation: String? = null,
+    val isExplainingOnline: Boolean = false,
+    val onlineError: String? = null,
+    val hasApiKey: Boolean = false,
+    val isOnline: Boolean = true,
+)
+
+data class XRayUiState(
+    val hasApiKey: Boolean = false,
+    val modelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
+    val autoIndexOnWifi: Boolean = false,
+    val xrayEnabled: Boolean = true,
+    val bookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
+    val configDraftKey: String = "",
+    val configTestStatus: XRayConfigTestStatus = XRayConfigTestStatus.Idle,
+    val configCacheStats: XRayCacheStats? = null,
+    val isClearingAllData: Boolean = false,
+    val activeTab: XRayTab = XRayTab.RECAP,
+    val recapMode: XRayRecapMode = XRayRecapMode.LAST_SESSION,
+    val recapPage: Int = 0,
+    val recapTotalPages: Int = 1,
+    val selectedRecentBlockIndex: Int? = null,
+    val recapSnapshot: XRayRecapSnapshot? = null,
+    val visibleEntities: List<XRayEntityCard> = emptyList(),
+    val onThisPageEntities: List<XRayEntityCard> = emptyList(),
+    val entityFilter: XRayEntityFilter = XRayEntityFilter.ALL,
+    val entitySearchQuery: String = "",
+    val indexPage: Int = 0,
+    val indexTotalPages: Int = 1,
+    val selectedEntityCard: XRayEntityCard? = null,
+    val currentChapterRefinedText: String? = null,
+    val currentChapterRefinedCutoff: Int? = null,
+    val isRefiningCurrentChapter: Boolean = false,
+    val currentChapterRefineError: String? = null,
+    val exactSessionRefinedText: String? = null,
+    val exactSessionRefinedSessionId: Long? = null,
+    val isRefiningExactSession: Boolean = false,
+    val exactSessionRefineError: String? = null,
+    val cellularConfirmDocId: String? = null,
+    val isLoadingXRayData: Boolean = false,
+    val indexingEstimate: XRayIndexingEstimate? = null,
+) {
+    fun formatConfigSummary(): String {
+        if (!hasApiKey) return "Not Set"
+        return when (XRayModelCatalog.presetKindFor(modelId)) {
+            com.epod.reader.data.XRayModelPresetKind.FLASH -> "Flash"
+            com.epod.reader.data.XRayModelPresetKind.PRO -> "Pro"
+            com.epod.reader.data.XRayModelPresetKind.CUSTOM -> modelId
+        }
+    }
+}
 
 data class ConnectSourceUiState(
     val provider: ProviderType = ProviderType.READWISE,
@@ -241,6 +339,8 @@ data class ReaderUiState(
     val tocPage: Int = 0,
     val tocTotalPages: Int = 1,
     val faviconCacheVersion: Int = 0,
+    val xrayState: XRayUiState = XRayUiState(),
+    val wordLookupSheet: WordLookupSheetState? = null,
 ) {
     val activeFootnote: FootnoteDefinition?
         get() = activeFootnoteId?.let { parsedDocument?.footnotes?.get(it) }
@@ -273,14 +373,15 @@ data class ReaderUiState(
             AppRoute.Home -> !nonEInkMode && isTabConfigured(selectedTab.toTabSlot())
             is AppRoute.Reader -> isEffectiveReaderPaginated
             is AppRoute.Toc -> !nonEInkMode
+            is AppRoute.XRay -> !nonEInkMode
             else -> false
         }
 
     val isImmersiveReader: Boolean
-        get() = route is AppRoute.Reader || (nonEInkMode && route is AppRoute.Toc)
+        get() = route is AppRoute.Reader || (nonEInkMode && (route is AppRoute.Toc || route is AppRoute.XRay))
 
     val isStatusBarVisible: Boolean
-        get() = (route !is AppRoute.Reader && !(nonEInkMode && route is AppRoute.Toc)) || showOverlay
+        get() = (route !is AppRoute.Reader && !(nonEInkMode && (route is AppRoute.Toc || route is AppRoute.XRay))) || showOverlay
 
     fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
@@ -292,6 +393,7 @@ data class ReaderUiState(
         confirmAction: ConfirmAction = ConfirmAction.NONE,
         clearSelectedLink: Boolean = true,
         clearFootnoteReturnAnchor: Boolean = false,
+        clearWordLookup: Boolean = true,
     ): ReaderUiState = copy(
         showOverlay = showOverlay,
         showFormattingSheet = showFormattingSheet,
@@ -307,6 +409,7 @@ data class ReaderUiState(
         activeTableTotalRowPages = 1,
         activeTableTitle = null,
         activeImageAlt = null,
+        wordLookupSheet = if (clearWordLookup) null else wordLookupSheet,
         footnoteReturnAnchor = if (clearFootnoteReturnAnchor) null else footnoteReturnAnchor,
     )
 }

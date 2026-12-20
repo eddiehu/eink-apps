@@ -2261,12 +2261,12 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         )
         assertEquals(5, feedWithShareCount)
         val feedSpacingDp = resolveReaderTopBarActionSpacingDp(feedWithShareCount)
-        assertEquals(8, feedSpacingDp)
+        assertEquals(4, feedSpacingDp)
         val minimumSpacerDp = 6
         val barWidthDp = READER_TOP_BAR_BUTTON_SIZE_DP + minimumSpacerDp +
             feedWithShareCount * READER_TOP_BAR_BUTTON_SIZE_DP +
             (feedWithShareCount - 1) * feedSpacingDp + 20
-        assertEquals(274, barWidthDp)
+        assertEquals(258, barWidthDp)
         assertTrue("Expected unified 5-action + Back top bar <= 320dp, was $barWidthDp", barWidthDp <= 320)
 
         val feedWithoutShareCount = countReaderTopBarActions(
@@ -2302,8 +2302,17 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             isBook = true,
             showShare = true,
         )
-        assertEquals(4, bookActionCount)
-        assertEquals(8, resolveReaderTopBarActionSpacingDp(bookActionCount))
+        assertEquals(5, bookActionCount)
+        assertEquals(4, resolveReaderTopBarActionSpacingDp(bookActionCount))
+
+        val bookNoTocCount = countReaderTopBarActions(
+            hasToc = false,
+            isFeedDoc = false,
+            isBook = true,
+            showShare = false,
+        )
+        assertEquals(4, bookNoTocCount)
+        assertEquals(8, resolveReaderTopBarActionSpacingDp(bookNoTocCount))
 
         assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = true))
         assertEquals(56, resolveFinalPageFooterReserveDp(showFetchFullArticle = false))

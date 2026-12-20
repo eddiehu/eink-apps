@@ -397,4 +397,13 @@ object EInkFormatters {
             )
         }
     }
+
+    fun formatByteSize(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024f)
+            else -> String.format(Locale.US, "%.1f MB", safe / (1024f * 1024f))
+        }
+    }
 }
