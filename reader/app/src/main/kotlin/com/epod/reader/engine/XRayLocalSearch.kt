@@ -1,6 +1,7 @@
 package com.epod.reader.engine
 
 import java.util.Locale
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
@@ -207,6 +208,96 @@ object XRayLocalSearch {
                 .thenByDescending { it.timeline.size }
                 .thenBy { it.canonicalName.lowercase(Locale.US) },
         )
+    }
+
+    private data class RankedIndexEntity(
+        val card: XRayEntityCard,
+        val matchTier: Int,
+        val isOnPage: Boolean,
+        val score: Double,
+        val lowerCanonicalName: String,
+    )
+
+    /**
+     * Ranks visible X-Ray entities for the Index tab by current-page presence, mention count
+     * (with diminishing returns), and recency relative to [effectiveCutoff].
+     *
+     * When [query] is non-blank, matching entries are tiered by:
+     * - `0`: canonical name or alias starts with the trimmed lowercase query
+     * - `1`: canonical name or alias contains the query
+     * - `2`: latest bio contains the query, or exact category keyword match via
+     *   [XRayEntityCategory.fromWireOrNull] (never substring matching on category labels).
+     */
+    fun rankEntitiesForIndex(
+        entities: List<XRayEntityCard>,
+        onThisPageEntityIds: Set<String>,
+        effectiveCutoff: Int,
+        query: String = "",
+    ): List<XRayEntityCard> {
+        if (entities.isEmpty()) return emptyList()
+        val maxLastSeen = entities.maxOfOrNull { it.lastSeenBlockIndex } ?: 0
+        val referenceBlock = maxOf((effectiveCutoff - 1).coerceAtLeast(0), maxLastSeen)
+        val needle = query.trim().lowercase(Locale.US)
+        val queryCategory = if (needle.isNotEmpty()) XRayEntityCategory.fromWireOrNull(needle) else null
+
+        val ranked = ArrayList<RankedIndexEntity>(entities.size)
+        for (card in entities) {
+            val lowerName = card.canonicalName.lowercase(Locale.US)
+            val matchTier = if (needle.isEmpty()) {
+                0
+            } else {
+                var tier = -1
+                if (lowerName.startsWith(needle)) {
+                    tier = 0
+                } else {
+                    var aliasContains = false
+                    for (alias in card.aliases) {
+                        val lowerAlias = alias.lowercase(Locale.US)
+                        if (lowerAlias.startsWith(needle)) {
+                            tier = 0
+                            break
+                        }
+                        if (!aliasContains && lowerAlias.contains(needle)) {
+                            aliasContains = true
+                        }
+                    }
+                    if (tier < 0) {
+                        tier = when {
+                            lowerName.contains(needle) || aliasContains -> 1
+                            card.latestBio.lowercase(Locale.US).contains(needle) ||
+                                (queryCategory != null && card.category == queryCategory) -> 2
+                            else -> -1
+                        }
+                    }
+                }
+                if (tier < 0) continue
+                tier
+            }
+
+            val mentions = card.timeline.size.coerceAtLeast(1)
+            val blocksAgo = (referenceBlock - card.lastSeenBlockIndex).coerceAtLeast(0)
+            val score = ln(1.0 + mentions) + 2.0 / (1.0 + blocksAgo / 3.0)
+            ranked.add(
+                RankedIndexEntity(
+                    card = card,
+                    matchTier = matchTier,
+                    isOnPage = card.entityId in onThisPageEntityIds,
+                    score = score,
+                    lowerCanonicalName = lowerName,
+                ),
+            )
+        }
+
+        if (ranked.isEmpty()) return emptyList()
+        ranked.sortWith(
+            compareBy<RankedIndexEntity> { it.matchTier }
+                .thenByDescending { it.isOnPage }
+                .thenByDescending { it.score }
+                .thenByDescending { it.card.lastSeenBlockIndex }
+                .thenByDescending { it.card.timeline.size }
+                .thenBy { it.lowerCanonicalName },
+        )
+        return ranked.map { it.card }
     }
 
     /**

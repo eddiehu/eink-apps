@@ -465,7 +465,6 @@ private fun ReaderAppShell(
                             onStepRecentBlock = viewModel::stepXRayRecentBlock,
                             onRecapPageChange = viewModel::setXRayRecapPage,
                             onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
-                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
                             onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
                             onIndexPageChange = viewModel::setXRayIndexPage,
                             onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,

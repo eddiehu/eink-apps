@@ -2042,9 +2042,6 @@ class ReaderViewModel(
     fun setXRayRecapTotalPages(totalPages: Int) =
         xrayController.setRecapTotalPages(totalPages)
 
-    fun setXRayEntityFilter(filter: XRayEntityFilter) =
-        xrayController.setEntityFilter(filter)
-
     fun setXRayEntitySearchQuery(query: String) =
         xrayController.setEntitySearchQuery(query)
 

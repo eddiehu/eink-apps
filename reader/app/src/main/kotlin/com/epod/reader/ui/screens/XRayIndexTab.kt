@@ -1,21 +1,16 @@
 package com.epod.reader.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
@@ -40,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
-import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.paginateItemsByHeight
@@ -48,31 +42,13 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayEntityCard
-import com.epod.reader.ui.XRayEntityFilter
+import com.epod.reader.engine.XRayLocalSearch
 import com.epod.reader.ui.XRayUiState
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
-private const val MAX_ON_THIS_PAGE_CHIPS = 4
 private const val SEARCH_DEBOUNCE_MS = 150L
-
-internal fun filterXRayEntities(
-    entities: List<XRayEntityCard>,
-    filter: XRayEntityFilter,
-    query: String,
-): List<XRayEntityCard> {
-    val cat = filter.category
-    val needle = query.trim().lowercase(Locale.US)
-    return entities.filter { card ->
-        if (cat != null && card.category != cat) return@filter false
-        if (needle.isEmpty()) return@filter true
-        card.canonicalName.lowercase(Locale.US).contains(needle) ||
-            card.aliases.any { it.lowercase(Locale.US).contains(needle) } ||
-            card.latestBio.lowercase(Locale.US).contains(needle)
-    }
-}
 
 @Composable
 internal fun XRayIndexTabContent(
@@ -80,17 +56,14 @@ internal fun XRayIndexTabContent(
     status: XRayBookIndexStatus,
     horizontalPadding: Dp,
     nonEInkMode: Boolean,
-    onSelectEntityFilter: (XRayEntityFilter) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onIndexPageChange: (Int) -> Unit,
     onIndexTotalPagesChange: (Int) -> Unit,
     onOpenEntityCard: (XRayEntityCard) -> Unit,
 ) {
     val colors = EInkTheme.colors
-    val style = EInkTheme.style
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val searchState = remember { TextFieldState(initialText = xrayState.entitySearchQuery) }
     LaunchedEffect(xrayState.entitySearchQuery) {
@@ -109,107 +82,55 @@ internal fun XRayIndexTabContent(
             }
     }
 
-    val filtered = remember(
+    val onThisPageIds = remember(xrayState.onThisPageEntities) {
+        xrayState.onThisPageEntities.mapTo(HashSet()) { it.entityId }
+    }
+    val effectiveCutoff = xrayState.recapSnapshot?.effectiveCutoff ?: 0
+    val ranked = remember(
         xrayState.visibleEntities,
-        xrayState.entityFilter,
+        onThisPageIds,
+        effectiveCutoff,
         xrayState.entitySearchQuery,
     ) {
-        filterXRayEntities(
+        XRayLocalSearch.rankEntitiesForIndex(
             entities = xrayState.visibleEntities,
-            filter = xrayState.entityFilter,
+            onThisPageEntityIds = onThisPageIds,
+            effectiveCutoff = effectiveCutoff,
             query = xrayState.entitySearchQuery,
         )
     }
 
-    val showOnThisPage = xrayState.onThisPageEntities.isNotEmpty() &&
-        searchState.text.isBlank() &&
-        xrayState.entitySearchQuery.isBlank() &&
-        !imeVisible
-
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = horizontalPadding, vertical = 6.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            if (showOnThisPage) {
-                BasicText(
-                    text = "ON THIS PAGE",
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    xrayState.onThisPageEntities.take(MAX_ON_THIS_PAGE_CHIPS).forEach { card ->
-                        Box(
-                            modifier = Modifier
-                                .clip(EInkButtonShape)
-                                .background(colors.surface, EInkButtonShape)
-                                .border(style.controlBorderWidth, colors.border, EInkButtonShape)
-                                .eInkClickable(
-                                    contentDescription = "On this page: ${card.canonicalName}",
-                                    onClick = { onOpenEntityCard(card) },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            BasicText(
-                                text = card.canonicalName,
-                                style = EInkTypography.caption.copy(
-                                    color = colors.ink,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Box(contentAlignment = Alignment.CenterStart) {
-                EInkTextField(
-                    state = searchState,
-                    contentDescription = "Search X-Ray index",
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Search,
-                    ),
-                    autofillTypes = emptyList(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (searchState.text.isEmpty()) {
-                    BasicText(
-                        text = "Search people, lore, places…",
-                        style = EInkTypography.body.copy(color = colors.inkSecondary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 13.dp),
-                    )
-                }
-            }
-
-            EInkSegmentedToggle(
-                options = XRayEntityFilter.entries.map { it.label },
-                selectedIndex = XRayEntityFilter.entries.indexOf(xrayState.entityFilter).coerceAtLeast(0),
-                onSelect = { idx ->
-                    XRayEntityFilter.entries.getOrNull(idx)?.let(onSelectEntityFilter)
-                },
-                minHeight = 34.dp,
-                horizontalPadding = 4.dp,
-                maxLines = 1,
-                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+            EInkTextField(
+                state = searchState,
+                contentDescription = "Search X-Ray index",
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search,
+                ),
+                autofillTypes = emptyList(),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (searchState.text.isEmpty()) {
+                BasicText(
+                    text = "Search people, lore, places…",
+                    style = EInkTypography.body.copy(color = colors.inkSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 13.dp),
+                )
+            }
         }
 
         EInkDivider(thickness = 1.dp)
 
-        if (filtered.isEmpty()) {
+        if (ranked.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -240,11 +161,12 @@ internal fun XRayIndexTabContent(
                     .fillMaxWidth(),
             ) {
                 items(
-                    items = filtered,
+                    items = ranked,
                     key = { it.entityId },
                 ) { card ->
                     XRayEntityRow(
                         card = card,
+                        isOnPage = card.entityId in onThisPageIds,
                         horizontalPadding = horizontalPadding,
                         onClick = { onOpenEntityCard(card) },
                     )
@@ -256,6 +178,8 @@ internal fun XRayIndexTabContent(
             val captionStyle = EInkTypography.caption
             val rowHeightCache = remember(
                 xrayState.visibleEntities,
+                onThisPageIds,
+                effectiveCutoff,
                 density.density,
                 density.fontScale,
                 titleStyle,
@@ -275,7 +199,7 @@ internal fun XRayIndexTabContent(
             EInkPagedContainer(
                 currentPage = xrayState.indexPage,
                 onPageChange = onIndexPageChange,
-                contentKey = Triple(filtered, horizontalPadding, density.fontScale),
+                contentKey = Triple(ranked, horizontalPadding, density.fontScale),
                 showPagerBar = true,
                 onTotalPagesChanged = onIndexTotalPagesChange,
                 paginateWithLimit = { availableWidth, availableHeight, stopAfterPages ->
@@ -300,7 +224,7 @@ internal fun XRayIndexTabContent(
                     }
 
                     paginateItemsByHeight(
-                        items = filtered,
+                        items = ranked,
                         availableHeightPx = heightPx,
                         stopAfterPages = stopAfterPages,
                     ) { card ->
@@ -334,6 +258,7 @@ internal fun XRayIndexTabContent(
                     pageItems.forEach { card ->
                         XRayEntityRow(
                             card = card,
+                            isOnPage = card.entityId in onThisPageIds,
                             horizontalPadding = horizontalPadding,
                             onClick = { onOpenEntityCard(card) },
                         )
@@ -348,6 +273,7 @@ internal fun XRayIndexTabContent(
 @Composable
 private fun XRayEntityRow(
     card: XRayEntityCard,
+    isOnPage: Boolean,
     horizontalPadding: Dp,
     onClick: () -> Unit,
 ) {
@@ -378,7 +304,17 @@ private fun XRayEntityRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            XRayCategoryBadge(label = card.category.displayLabel)
+            if (isOnPage) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    XRayOnPageBadge()
+                    XRayCategoryBadge(label = card.category.displayLabel)
+                }
+            } else {
+                XRayCategoryBadge(label = card.category.displayLabel)
+            }
         }
         if (card.latestBio.isNotBlank()) {
             BasicText(
@@ -388,5 +324,30 @@ private fun XRayEntityRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun XRayOnPageBadge(
+    modifier: Modifier = Modifier,
+) {
+    val colors = EInkTheme.colors
+    val style = EInkTheme.style
+    val fillColor = if (style.isTonal) colors.accent else colors.ink
+    val textColor = if (style.isTonal) colors.onAccent else colors.background
+    Box(
+        modifier = modifier
+            .clip(EInkButtonShape)
+            .background(fillColor, EInkButtonShape)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+    ) {
+        BasicText(
+            text = "ON PAGE",
+            style = EInkTypography.caption.copy(
+                color = textColor,
+                fontWeight = FontWeight.Bold,
+            ),
+            maxLines = 1,
+        )
     }
 }

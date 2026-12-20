@@ -463,4 +463,217 @@ class XRayLocalSearchTest {
         )
         assertEquals(listOf("dinios_kol", "afp"), exactMatches.map { it.entityId })
     }
+
+    private fun testCard(
+        entityId: String,
+        category: XRayEntityCategory = XRayEntityCategory.CHARACTER,
+        canonicalName: String = entityId,
+        aliases: List<String> = emptyList(),
+        latestBio: String = "",
+        lastSeenBlockIndex: Int = 0,
+        mentionCount: Int = 1,
+    ): XRayEntityCard {
+        val timeline = (0 until mentionCount).map { idx ->
+            XRayEntityTimelineEntry(
+                blockIndex = (lastSeenBlockIndex - idx).coerceAtLeast(0),
+                blockTitle = "Section",
+                bioSnapshot = latestBio,
+                eventInBlock = "Event $idx",
+            )
+        }
+        return XRayEntityCard(
+            entityId = entityId,
+            category = category,
+            canonicalName = canonicalName,
+            aliases = aliases,
+            firstBlockIndex = 0,
+            latestBio = latestBio,
+            timeline = timeline,
+            lastSeenBlockIndex = lastSeenBlockIndex,
+        )
+    }
+
+    @Test
+    fun rankEntitiesForIndex_prioritizesOnPageMentionsAndRecencyWithDeterministicTiebreakers() {
+        assertTrue(
+            XRayLocalSearch.rankEntitiesForIndex(
+                entities = emptyList(),
+                onThisPageEntityIds = setOf("kaladin"),
+                effectiveCutoff = 10,
+            ).isEmpty(),
+        )
+
+        val onPageMinorOld = testCard(
+            entityId = "minor_on_page",
+            canonicalName = "Zebra Guard",
+            lastSeenBlockIndex = 1,
+            mentionCount = 1,
+        )
+        val majorRecent = testCard(
+            entityId = "major_recent",
+            canonicalName = "Kaladin",
+            lastSeenBlockIndex = 19,
+            mentionCount = 20,
+        )
+        val minorCurrent = testCard(
+            entityId = "minor_current",
+            canonicalName = "Messenger",
+            lastSeenBlockIndex = 20,
+            mentionCount = 1,
+        )
+        val minorEarlyForgotten = testCard(
+            entityId = "minor_forgotten",
+            canonicalName = "Early Innkeeper",
+            lastSeenBlockIndex = 0,
+            mentionCount = 1,
+        )
+        val tieAlpha = testCard(
+            entityId = "tie_a",
+            canonicalName = "Alpha",
+            lastSeenBlockIndex = 5,
+            mentionCount = 2,
+        )
+        val tieBeta = testCard(
+            entityId = "tie_b",
+            canonicalName = "beta",
+            lastSeenBlockIndex = 5,
+            mentionCount = 2,
+        )
+
+        val ranked = XRayLocalSearch.rankEntitiesForIndex(
+            entities = listOf(
+                minorEarlyForgotten,
+                tieBeta,
+                minorCurrent,
+                majorRecent,
+                onPageMinorOld,
+                tieAlpha,
+            ),
+            onThisPageEntityIds = setOf("minor_on_page"),
+            effectiveCutoff = 21,
+        )
+
+        // 1. On-page always first regardless of low mention count / older block
+        // 2. Major character (20 mentions, 1 block ago) outranks 1-mention latest-block minor character
+        // 3. Newly introduced minor character (blocksAgo = 0) outranks tied/older forgotten ones
+        // 4. Ties fall back alphabetically case-insensitively (Alpha before beta)
+        assertEquals(
+            listOf(
+                "minor_on_page",
+                "major_recent",
+                "minor_current",
+                "tie_a",
+                "tie_b",
+                "minor_forgotten",
+            ),
+            ranked.map { it.entityId },
+        )
+    }
+
+    @Test
+    fun rankEntitiesForIndex_searchTiersAndExactCategoryKeywordsPreventFalsePositives() {
+        val bioMatch = testCard(
+            entityId = "bio_kal",
+            category = XRayEntityCategory.PLACE,
+            canonicalName = "Hearthstone",
+            latestBio = "Where Kal spent his youth.",
+            lastSeenBlockIndex = 10,
+            mentionCount = 15,
+        )
+        val aliasPrefixMatch = testCard(
+            entityId = "alias_prefix",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Bridge Four Leader",
+            aliases = listOf("Kaladin"),
+            lastSeenBlockIndex = 2,
+            mentionCount = 1,
+        )
+        val canonicalContainsMatch = testCard(
+            entityId = "name_contains",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Young Kal",
+            lastSeenBlockIndex = 10,
+            mentionCount = 15,
+        )
+        val canonicalPrefixMatch = testCard(
+            entityId = "name_prefix",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Kaladin Stormblessed",
+            lastSeenBlockIndex = 5,
+            mentionCount = 3,
+        )
+        val loreStormlight = testCard(
+            entityId = "stormlight",
+            category = XRayEntityCategory.CONCEPT,
+            canonicalName = "Stormlight",
+            latestBio = "Luminous sphere energy.",
+            lastSeenBlockIndex = 8,
+            mentionCount = 10,
+        )
+        val placePlains = testCard(
+            entityId = "shattered_plains",
+            category = XRayEntityCategory.PLACE,
+            canonicalName = "Shattered Plains",
+            latestBio = "Fractured plateau.",
+            lastSeenBlockIndex = 6,
+            mentionCount = 5,
+        )
+
+        val entities = listOf(
+            bioMatch,
+            aliasPrefixMatch,
+            canonicalContainsMatch,
+            canonicalPrefixMatch,
+            loreStormlight,
+            placePlains,
+        )
+
+        // Tier 0 (prefix on canonical/alias) > Tier 1 (substring on canonical/alias) > Tier 2 (bio)
+        // Within Tier 0, canonicalPrefixMatch has higher score (more recent + more mentions) than aliasPrefixMatch
+        val kalResults = XRayLocalSearch.rankEntitiesForIndex(
+            entities = entities,
+            onThisPageEntityIds = emptySet(),
+            effectiveCutoff = 12,
+            query = "  kal ",
+        )
+        assertEquals(
+            listOf("name_prefix", "alias_prefix", "name_contains", "bio_kal"),
+            kalResults.map { it.entityId },
+        )
+
+        // Exact category keyword matches only that category
+        assertEquals(
+            listOf("bio_kal", "shattered_plains"),
+            XRayLocalSearch.rankEntitiesForIndex(entities, emptySet(), 12, query = "places").map { it.entityId },
+        )
+        assertEquals(
+            listOf("stormlight"),
+            XRayLocalSearch.rankEntitiesForIndex(entities, emptySet(), 12, query = "lore").map { it.entityId },
+        )
+        assertEquals(
+            listOf("name_contains", "name_prefix", "alias_prefix"),
+            XRayLocalSearch.rankEntitiesForIndex(entities, emptySet(), 12, query = "people").map { it.entityId },
+        )
+
+        // Partial substrings like "or" or "lor" must NOT match "Lore" category label
+        // ("or" matches "Stormlight" bio/name? Wait: "Stormlight" contains "or", "Bridge Four Leader" does not;
+        // "lor" does NOT appear in any name/alias/bio -> empty!)
+        assertTrue(
+            XRayLocalSearch.rankEntitiesForIndex(entities, emptySet(), 12, query = "lor").isEmpty(),
+        )
+        // "or" matches "Stormlight" (name contains "or") but NOT unrelated Lore cards without "or"
+        val extraLoreWithoutOr = testCard(
+            entityId = "spren",
+            category = XRayEntityCategory.CONCEPT,
+            canonicalName = "Spren",
+            latestBio = "Spirits of emotion.",
+        )
+        val orResults = XRayLocalSearch.rankEntitiesForIndex(
+            entities = listOf(extraLoreWithoutOr, loreStormlight),
+            onThisPageEntityIds = emptySet(),
+            effectiveCutoff = 12,
+            query = "or",
+        )
+        assertEquals(listOf("stormlight"), orResults.map { it.entityId })
+    }
 }

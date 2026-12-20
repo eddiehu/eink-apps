@@ -33,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -435,7 +436,6 @@ class XRayUiInteractionTest {
                         onStepRecentBlock = {},
                         onRecapPageChange = {},
                         onRecapTotalPagesChange = {},
-                        onSelectEntityFilter = {},
                         onSearchQueryChanged = {},
                         onIndexPageChange = {},
                         onIndexTotalPagesChange = {},
@@ -705,7 +705,6 @@ class XRayUiInteractionTest {
                     },
                     onRecapPageChange = { state = state.copy(recapPage = it) },
                     onRecapTotalPagesChange = { state = state.copy(recapTotalPages = it) },
-                    onSelectEntityFilter = { state = state.copy(entityFilter = it, indexPage = 0) },
                     onSearchQueryChanged = { state = state.copy(entitySearchQuery = it, indexPage = 0) },
                     onIndexPageChange = { state = state.copy(indexPage = it) },
                     onIndexTotalPagesChange = { state = state.copy(indexTotalPages = it) },
@@ -753,25 +752,33 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithText("Up through Chapter 2: Honor Is Dead").assertIsDisplayed().assert(inSelectionContainer)
         assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
 
-        // Switch to Index -> On This Page chips, category filters, search, and EntityCard opening with selectable text
+        // Switch to Index -> compact search, no ON THIS PAGE strip or filter toggles, ON PAGE pills sorted first, category keyword & name search, and EntityCard opening with selectable text
         composeRule.onNodeWithText("Index").performClick()
-        composeRule.onNodeWithText("ON THIS PAGE").assertIsDisplayed()
-        composeRule.onNodeWithText("Places").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Shattered Plains").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Shattered Plains").assertIsDisplayed()
-        assertEquals(
-            0,
-            composeRule.onAllNodesWithText("Luminous energy infused into spheres during highstorms; powers fabrials and Surgebinding.")
-                .fetchSemanticsNodes().size,
-        )
+        assertTrue(composeRule.onAllNodesWithText("ON THIS PAGE").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("All").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("People", ignoreCase = false).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Lore", ignoreCase = false).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Places", ignoreCase = false).fetchSemanticsNodes().isEmpty())
 
-        composeRule.onNodeWithText("All").performClick()
-        composeRule.onNodeWithContentDescription("Search X-Ray index").performTextInput("Kal")
+        assertEquals(2, composeRule.onAllNodesWithText("ON PAGE").fetchSemanticsNodes().size)
+        val kaladinTop = composeRule.onNodeWithText("Kaladin").getBoundsInRoot().top
+        val stormlightTop = composeRule.onNodeWithText("Stormlight").getBoundsInRoot().top
+        val shatteredPlainsTop = composeRule.onNodeWithText("Shattered Plains").getBoundsInRoot().top
+        assertTrue("Expected on-page Kaladin above off-page Shattered Plains", kaladinTop < shatteredPlainsTop)
+        assertTrue("Expected on-page Stormlight above off-page Shattered Plains", stormlightTop < shatteredPlainsTop)
+
+        composeRule.onNodeWithContentDescription("Search X-Ray index").performTextInput("places")
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Former army surgeon turned spearman", substring = true)
-                .fetchSemanticsNodes().isNotEmpty() ||
+            composeRule.onAllNodesWithText("Stormlight").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Shattered Plains").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Search X-Ray index").performTextReplacement("Kal")
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Shattered Plains").fetchSemanticsNodes().isEmpty() &&
                 composeRule.onAllNodesWithText("Slave assigned to Bridge Four", substring = true)
                     .fetchSemanticsNodes().isNotEmpty()
         }
@@ -811,7 +818,6 @@ class XRayUiInteractionTest {
                     onStepRecentBlock = {},
                     onRecapPageChange = {},
                     onRecapTotalPagesChange = {},
-                    onSelectEntityFilter = {},
                     onSearchQueryChanged = {},
                     onIndexPageChange = {},
                     onIndexTotalPagesChange = {},
@@ -1420,7 +1426,7 @@ class XRayUiInteractionTest {
     }
 
     @Test
-    fun `XRayScreen shows NOT_INDEXED setup prompt, offline hints, hides On This Page while searching, and paginates long recaps across pages`() {
+    fun `XRayScreen shows NOT_INDEXED setup prompt, offline hints, compact Index with ON PAGE badges, and paginates long recaps across pages`() {
         val longParagraph1 = (1..120).joinToString(" ") { "Stormlight sentence $it illuminates the Shattered Plains." }
         val longParagraph2 = (121..240).joinToString(" ") { "TrailingBridgeFour sentence $it marches forward." }
         val base = previewSampleXRayState(XRayTab.RECAP)
@@ -1451,7 +1457,6 @@ class XRayUiInteractionTest {
                     onStepRecentBlock = {},
                     onRecapPageChange = { state = state.copy(recapPage = it) },
                     onRecapTotalPagesChange = { state = state.copy(recapTotalPages = it) },
-                    onSelectEntityFilter = { state = state.copy(entityFilter = it, indexPage = 0) },
                     onSearchQueryChanged = { state = state.copy(entitySearchQuery = it, indexPage = 0) },
                     onIndexPageChange = { state = state.copy(indexPage = it) },
                     onIndexTotalPagesChange = { state = state.copy(indexTotalPages = it) },
@@ -1512,13 +1517,18 @@ class XRayUiInteractionTest {
         }
         assertTrue("Expected TrailingBridgeFour on page 2+ (totalPages=${state.recapTotalPages})", foundTrailing)
 
-        // #21: Searching hides ON THIS PAGE chips immediately
+        // #21: Compact Index renders inline ON PAGE pills without header chips or filter toggles, and search filters cleanly
         state = base.copy(activeTab = XRayTab.INDEX)
-        composeRule.onNodeWithText("ON THIS PAGE").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("ON PAGE").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithText("ON THIS PAGE").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithContentDescription("Search X-Ray index").performTextInput("Kal")
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("ON THIS PAGE").fetchSemanticsNodes().isEmpty()
+            composeRule.onAllNodesWithText("Shattered Plains").fetchSemanticsNodes().isEmpty()
         }
+        composeRule.onNodeWithText("Kaladin").assertIsDisplayed()
+        composeRule.onNodeWithText("ON PAGE").assertIsDisplayed()
     }
 
     @Test
@@ -2124,7 +2134,6 @@ class XRayUiInteractionTest {
                     onStepRecentBlock = {},
                     onRecapPageChange = {},
                     onRecapTotalPagesChange = {},
-                    onSelectEntityFilter = {},
                     onSearchQueryChanged = {},
                     onIndexPageChange = {},
                     onIndexTotalPagesChange = {},
@@ -3166,7 +3175,6 @@ class XRayUiInteractionTest {
                             onStepRecentBlock = {},
                             onRecapPageChange = {},
                             onRecapTotalPagesChange = {},
-                            onSelectEntityFilter = {},
                             onSearchQueryChanged = {},
                             onIndexPageChange = {},
                             onIndexTotalPagesChange = {},

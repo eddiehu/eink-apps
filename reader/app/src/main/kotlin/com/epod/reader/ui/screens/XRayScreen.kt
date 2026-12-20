@@ -66,7 +66,6 @@ import com.epod.reader.engine.XRayEntityTimelineEntry
 import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayRecapSnapshot
 import com.epod.reader.engine.XRaySessionRecapRange
-import com.epod.reader.ui.XRayEntityFilter
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
 
@@ -138,7 +137,6 @@ fun XRayScreen(
     onStepRecentBlock: (Int) -> Unit,
     onRecapPageChange: (Int) -> Unit,
     onRecapTotalPagesChange: (Int) -> Unit,
-    onSelectEntityFilter: (XRayEntityFilter) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onIndexPageChange: (Int) -> Unit,
     onIndexTotalPagesChange: (Int) -> Unit,
@@ -631,7 +629,6 @@ fun XRayScreen(
                         status = status,
                         horizontalPadding = contentHorizPadDp,
                         nonEInkMode = nonEInkMode,
-                        onSelectEntityFilter = onSelectEntityFilter,
                         onSearchQueryChanged = onSearchQueryChanged,
                         onIndexPageChange = onIndexPageChange,
                         onIndexTotalPagesChange = onIndexTotalPagesChange,
@@ -690,7 +687,6 @@ internal fun XRayScreenRecapKompaktPreview() {
             onStepRecentBlock = {},
             onRecapPageChange = {},
             onRecapTotalPagesChange = {},
-            onSelectEntityFilter = {},
             onSearchQueryChanged = {},
             onIndexPageChange = {},
             onIndexTotalPagesChange = {},
@@ -726,7 +722,6 @@ internal fun XRayScreenIndexTonalKompaktPreview() {
             onStepRecentBlock = {},
             onRecapPageChange = {},
             onRecapTotalPagesChange = {},
-            onSelectEntityFilter = {},
             onSearchQueryChanged = {},
             onIndexPageChange = {},
             onIndexTotalPagesChange = {},

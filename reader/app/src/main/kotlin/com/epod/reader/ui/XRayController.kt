@@ -858,17 +858,6 @@ internal class XRayController(
         }
     }
 
-    fun setEntityFilter(filter: XRayEntityFilter) {
-        updateState { cur ->
-            cur.copy(
-                xrayState = cur.xrayState.copy(
-                    entityFilter = filter,
-                    indexPage = 0,
-                ),
-            )
-        }
-    }
-
     fun setEntitySearchQuery(query: String) {
         updateState { cur ->
             cur.copy(

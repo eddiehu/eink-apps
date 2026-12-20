@@ -129,16 +129,6 @@ enum class XRayTab(val label: String) {
     INDEX("Index"),
 }
 
-enum class XRayEntityFilter(
-    val label: String,
-    val category: XRayEntityCategory?,
-) {
-    ALL("All", null),
-    PEOPLE("People", XRayEntityCategory.CHARACTER),
-    LORE("Lore", XRayEntityCategory.CONCEPT),
-    PLACES("Places", XRayEntityCategory.PLACE),
-}
-
 sealed interface XRayConfigTestStatus {
     data object Idle : XRayConfigTestStatus
     data object Testing : XRayConfigTestStatus
@@ -181,7 +171,6 @@ data class XRayUiState(
     val recapSnapshot: XRayRecapSnapshot? = null,
     val visibleEntities: List<XRayEntityCard> = emptyList(),
     val onThisPageEntities: List<XRayEntityCard> = emptyList(),
-    val entityFilter: XRayEntityFilter = XRayEntityFilter.ALL,
     val entitySearchQuery: String = "",
     val indexPage: Int = 0,
     val indexTotalPages: Int = 1,
