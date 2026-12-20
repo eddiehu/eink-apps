@@ -212,7 +212,7 @@ fun HomeScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
     inlineActionState: EInkInlineActionState = rememberEInkInlineActionState(),
     nowMsProvider: () -> Long = { System.currentTimeMillis() },
-    xrayBookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
+    selectedBookXRayState: XRayBookStateEntity? = null,
     xrayHasApiKey: Boolean = false,
     xrayCellularConfirmDocId: String? = null,
     onPrepareOrResumeXRay: ((String) -> Unit)? = null,
@@ -1373,7 +1373,7 @@ fun HomeScreen(
                 } else {
                     null
                 },
-                xrayBookState = xrayBookStatesByDocId[detailsBook.id],
+                xrayBookState = selectedBookXRayState?.takeIf { it.docId == detailsBook.id },
                 xrayHasApiKey = xrayHasApiKey,
                 onPrepareOrResumeXRay = onPrepareOrResumeXRay,
                 onPauseXRay = onPauseXRay,

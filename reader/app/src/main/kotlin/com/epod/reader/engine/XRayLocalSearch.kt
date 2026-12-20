@@ -557,6 +557,8 @@ object XRayLocalSearch {
             recentBlocks = visibleCompletedBlocks,
             storySoFar = lastCompletedBlock?.storySoFar?.takeIf { it.isNotBlank() },
             lastError = bookState?.lastError,
+            currentChapterStartCharOffset = currentBlock?.startCharOffset,
+            leftPageStartCharOffset = leftPageStartCharOffset.coerceAtLeast(0),
         )
     }
 

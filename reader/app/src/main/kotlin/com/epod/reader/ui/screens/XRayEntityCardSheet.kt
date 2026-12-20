@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,12 +59,12 @@ import com.epod.reader.engine.XRayMentionExcerpt
 import com.epod.reader.ui.WordLookupSheetState
 
 @Composable
-internal fun XRayEntityCardSheet(
-    card: XRayEntityCard,
+private fun XRayModalSheetContainer(
     onDismiss: () -> Unit,
+    hostedInSheet: Boolean,
     modifier: Modifier = Modifier,
     horizontalCutoutInset: Dp = 0.dp,
-    hostedInSheet: Boolean = false,
+    content: @Composable ColumnScope.(horizontalPad: Dp) -> Unit,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -72,7 +73,7 @@ internal fun XRayEntityCardSheet(
         BackHandler(enabled = true) { latestOnDismiss() }
     }
 
-    val sheetContent: @Composable (Modifier, Dp) -> Unit = { sheetMod, maxCardHeight ->
+    val renderSheet: @Composable (Dp) -> Unit = { maxCardHeight ->
         val shape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
         val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
         val shadowTint = colors.shadowTint()
@@ -88,13 +89,8 @@ internal fun XRayEntityCardSheet(
             Modifier
         }
         val hPadDp = 14.dp + horizontalCutoutInset
-        val scrollState = rememberScrollState()
-        LaunchedEffect(card.entityId) {
-            scrollState.scrollTo(0)
-        }
-
         Column(
-            modifier = sheetMod
+            modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxCardHeight)
@@ -109,121 +105,14 @@ internal fun XRayEntityCardSheet(
             } else {
                 EInkDivider(thickness = style.barDividerWidth)
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = hPadDp, vertical = 10.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        XRayCategoryBadge(label = card.category.displayLabel)
-                        if (card.timeline.isNotEmpty()) {
-                            BasicText(
-                                text = "${card.timeline.size} ${if (card.timeline.size == 1) "entry" else "entries"}",
-                                style = EInkTypography.caption.copy(
-                                    color = colors.inkSecondary,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    BasicText(
-                        text = card.canonicalName,
-                        style = EInkTypography.heading.copy(color = colors.ink),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (card.aliases.isNotEmpty()) {
-                        BasicText(
-                            text = "Also: ${card.aliases.joinToString(", ")}",
-                            style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                EInkIconButton(
-                    contentDescription = "Close X-Ray card",
-                    onClick = latestOnDismiss,
-                    buttonSize = 34.dp,
-                    modifier = Modifier.size(34.dp),
-                ) { fgColor ->
-                    CloseCrossGlyph(
-                        color = fgColor,
-                        strokeWidth = null,
-                        insetFraction = 0.20f,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-
-            EInkDivider(thickness = 1.dp)
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = hPadDp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (card.latestBio.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        BasicText(
-                            text = "SO FAR",
-                            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                        )
-                        BasicText(
-                            text = card.latestBio,
-                            style = EInkTypography.body.copy(color = colors.ink),
-                        )
-                    }
-                }
-                if (card.timeline.isNotEmpty()) {
-                    if (card.latestBio.isNotBlank()) {
-                        EInkDivider(thickness = 1.dp)
-                    }
-                    BasicText(
-                        text = "TIMELINE",
-                        style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        card.timeline.forEach { entry ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                BasicText(
-                                    text = entry.blockTitle,
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.ink,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                BasicText(
-                                    text = entry.eventInBlock.ifBlank { entry.bioSnapshot },
-                                    style = EInkTypography.body.copy(color = colors.inkSecondary),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            content(hPadDp)
         }
     }
 
     if (hostedInSheet) {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
             val maxCardHeight = (maxHeight * 0.82f).coerceAtLeast(240.dp)
-            sheetContent(Modifier, maxCardHeight)
+            renderSheet(maxCardHeight)
         }
     } else {
         BoxWithConstraints(
@@ -236,7 +125,139 @@ internal fun XRayEntityCardSheet(
             contentAlignment = Alignment.BottomCenter,
         ) {
             val maxCardHeight = (maxHeight * 0.82f).coerceAtLeast(240.dp)
-            sheetContent(Modifier, maxCardHeight)
+            renderSheet(maxCardHeight)
+        }
+    }
+}
+
+@Composable
+internal fun XRayEntityCardSheet(
+    card: XRayEntityCard,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    horizontalCutoutInset: Dp = 0.dp,
+    hostedInSheet: Boolean = false,
+) {
+    val colors = EInkTheme.colors
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val scrollState = rememberScrollState()
+    LaunchedEffect(card.entityId) {
+        scrollState.scrollTo(0)
+    }
+
+    XRayModalSheetContainer(
+        onDismiss = latestOnDismiss,
+        hostedInSheet = hostedInSheet,
+        modifier = modifier,
+        horizontalCutoutInset = horizontalCutoutInset,
+    ) { hPadDp ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = hPadDp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    XRayCategoryBadge(label = card.category.displayLabel)
+                    if (card.timeline.isNotEmpty()) {
+                        BasicText(
+                            text = "${card.timeline.size} ${if (card.timeline.size == 1) "entry" else "entries"}",
+                            style = EInkTypography.caption.copy(
+                                color = colors.inkSecondary,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                BasicText(
+                    text = card.canonicalName,
+                    style = EInkTypography.heading.copy(color = colors.ink),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (card.aliases.isNotEmpty()) {
+                    BasicText(
+                        text = "Also: ${card.aliases.joinToString(", ")}",
+                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            EInkIconButton(
+                contentDescription = "Close X-Ray card",
+                onClick = latestOnDismiss,
+                buttonSize = 34.dp,
+                modifier = Modifier.size(34.dp),
+            ) { fgColor ->
+                CloseCrossGlyph(
+                    color = fgColor,
+                    strokeWidth = null,
+                    insetFraction = 0.20f,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+
+        EInkDivider(thickness = 1.dp)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
+                .padding(horizontal = hPadDp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (card.latestBio.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BasicText(
+                        text = "SO FAR",
+                        style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                    )
+                    BasicText(
+                        text = card.latestBio,
+                        style = EInkTypography.body.copy(color = colors.ink),
+                    )
+                }
+            }
+            if (card.timeline.isNotEmpty()) {
+                if (card.latestBio.isNotBlank()) {
+                    EInkDivider(thickness = 1.dp)
+                }
+                BasicText(
+                    text = "TIMELINE",
+                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    card.timeline.forEach { entry ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            BasicText(
+                                text = entry.blockTitle,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                text = entry.eventInBlock.ifBlank { entry.bioSnapshot },
+                                style = EInkTypography.body.copy(color = colors.inkSecondary),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -251,10 +272,6 @@ internal fun WordLookupSheet(
     hostedInSheet: Boolean = false,
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    if (!hostedInSheet) {
-        BackHandler(enabled = true) { latestOnDismiss() }
-    }
-
     val matched = state.matchedEntity
     if (matched != null) {
         XRayEntityCardSheet(
@@ -269,214 +286,167 @@ internal fun WordLookupSheet(
 
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val sheetContent: @Composable (Modifier, Dp) -> Unit = { sheetMod, maxCardHeight ->
-        val shape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
-        val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
-        val shadowTint = colors.shadowTint()
-        val shadowModifier = if (style.overlayShadowElevation > 0.dp) {
-            Modifier.shadow(
-                elevation = style.overlayShadowElevation,
-                shape = shape,
-                clip = false,
-                ambientColor = shadowTint,
-                spotColor = shadowTint,
-            )
-        } else {
-            Modifier
-        }
-        val hPadDp = 14.dp + horizontalCutoutInset
-        val scrollState = rememberScrollState()
-        LaunchedEffect(state.globalCharOffset, state.expandedPhrase) {
-            scrollState.scrollTo(0)
+    val scrollState = rememberScrollState()
+    LaunchedEffect(state.globalCharOffset, state.expandedPhrase) {
+        scrollState.scrollTo(0)
+    }
+
+    XRayModalSheetContainer(
+        onDismiss = latestOnDismiss,
+        hostedInSheet = hostedInSheet,
+        modifier = modifier,
+        horizontalCutoutInset = horizontalCutoutInset,
+    ) { hPadDp ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = hPadDp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                BasicText(
+                    text = state.expandedPhrase.ifBlank { state.tappedWord },
+                    style = EInkTypography.heading.copy(color = colors.ink),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                    text = "Prior mentions in book",
+                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                    maxLines = 1,
+                )
+            }
+            EInkIconButton(
+                contentDescription = "Close lookup",
+                onClick = latestOnDismiss,
+                buttonSize = 34.dp,
+                modifier = Modifier.size(34.dp),
+            ) { fgColor ->
+                CloseCrossGlyph(
+                    color = fgColor,
+                    strokeWidth = null,
+                    insetFraction = 0.20f,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
         }
 
+        EInkDivider(thickness = 1.dp)
+
         Column(
-            modifier = sheetMod
-                .widthIn(max = 680.dp)
+            modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxCardHeight)
-                .then(shadowModifier)
-                .background(sheetBg, shape)
-                .pointerInput(Unit) {
-                    detectTapGestures { /* Consume taps inside sheet */ }
-                },
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
+                .padding(horizontal = hPadDp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (style.isTonal) {
-                EInkSheetHandle()
+            BasicText(
+                text = "EARLIER MENTIONS",
+                style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+            )
+            if (state.priorExcerpts.isEmpty()) {
+                BasicText(
+                    text = "No earlier mentions found before this point.",
+                    style = EInkTypography.body.copy(color = colors.inkSecondary),
+                )
             } else {
-                EInkDivider(thickness = style.barDividerWidth)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = hPadDp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    BasicText(
-                        text = state.expandedPhrase.ifBlank { state.tappedWord },
-                        style = EInkTypography.heading.copy(color = colors.ink),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    BasicText(
-                        text = "Prior mentions in book",
-                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                        maxLines = 1,
-                    )
-                }
-                EInkIconButton(
-                    contentDescription = "Close lookup",
-                    onClick = latestOnDismiss,
-                    buttonSize = 34.dp,
-                    modifier = Modifier.size(34.dp),
-                ) { fgColor ->
-                    CloseCrossGlyph(
-                        color = fgColor,
-                        strokeWidth = null,
-                        insetFraction = 0.20f,
-                        modifier = Modifier.size(13.dp),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    state.priorExcerpts.forEach { excerpt ->
+                        val highlighted = remember(excerpt) {
+                            buildAnnotatedString {
+                                append(excerpt.snippet)
+                                val s = excerpt.matchStartInSnippet.coerceIn(0, excerpt.snippet.length)
+                                val e = excerpt.matchEndInSnippet.coerceIn(s, excerpt.snippet.length)
+                                if (e > s) {
+                                    addStyle(
+                                        SpanStyle(
+                                            fontWeight = FontWeight.Bold,
+                                            textDecoration = TextDecoration.Underline,
+                                        ),
+                                        s,
+                                        e,
+                                    )
+                                }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            excerpt.chapterTitle?.takeIf { it.isNotBlank() }?.let { chTitle ->
+                                BasicText(
+                                    text = chTitle,
+                                    style = EInkTypography.caption.copy(
+                                        color = colors.ink,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicText(
+                                text = highlighted,
+                                style = EInkTypography.body.copy(color = colors.ink),
+                            )
+                        }
+                    }
                 }
             }
 
             EInkDivider(thickness = 1.dp)
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = hPadDp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            val explainText = if (state.isExplainingOnline) "Explaining…" else "Explain with AI"
+            EInkButton(
+                text = explainText,
+                onClick = onExplainOnline,
+                filled = true,
+                enabled = state.isOnline && state.hasApiKey && !state.isExplainingOnline,
+                minHeight = 40.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (!state.hasApiKey) {
                 BasicText(
-                    text = "EARLIER MENTIONS",
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                    text = "Add a Gemini API key in Settings \u2192 AI X-Ray for online explanations.",
+                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
                 )
-                if (state.priorExcerpts.isEmpty()) {
-                    BasicText(
-                        text = "No earlier mentions found before this point.",
-                        style = EInkTypography.body.copy(color = colors.inkSecondary),
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        state.priorExcerpts.forEach { excerpt ->
-                            val highlighted = remember(excerpt) {
-                                buildAnnotatedString {
-                                    append(excerpt.snippet)
-                                    val s = excerpt.matchStartInSnippet.coerceIn(0, excerpt.snippet.length)
-                                    val e = excerpt.matchEndInSnippet.coerceIn(s, excerpt.snippet.length)
-                                    if (e > s) {
-                                        addStyle(
-                                            SpanStyle(
-                                                fontWeight = FontWeight.Bold,
-                                                textDecoration = TextDecoration.Underline,
-                                            ),
-                                            s,
-                                            e,
-                                        )
-                                    }
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                excerpt.chapterTitle?.takeIf { it.isNotBlank() }?.let { chTitle ->
-                                    BasicText(
-                                        text = chTitle,
-                                        style = EInkTypography.caption.copy(
-                                            color = colors.ink,
-                                            fontWeight = FontWeight.Bold,
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                BasicText(
-                                    text = highlighted,
-                                    style = EInkTypography.body.copy(color = colors.ink),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                EInkDivider(thickness = 1.dp)
-
-                val explainText = if (state.isExplainingOnline) "Explaining…" else "Explain with AI"
-                EInkButton(
-                    text = explainText,
-                    onClick = onExplainOnline,
-                    filled = true,
-                    enabled = state.isOnline && state.hasApiKey && !state.isExplainingOnline,
-                    minHeight = 40.dp,
-                    modifier = Modifier.fillMaxWidth(),
+            } else if (!state.isOnline) {
+                BasicText(
+                    text = "Offline — AI explanation unavailable.",
+                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
                 )
+            }
 
-                if (!state.hasApiKey) {
-                    BasicText(
-                        text = "Add a Gemini API key in Settings \u2192 AI X-Ray for online explanations.",
-                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                    )
-                } else if (!state.isOnline) {
-                    BasicText(
-                        text = "Offline — AI explanation unavailable.",
-                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                    )
-                }
+            state.onlineError?.takeIf { it.isNotBlank() }?.let { err ->
+                BasicText(
+                    text = err,
+                    style = EInkTypography.caption.copy(
+                        color = colors.danger,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+            }
 
-                state.onlineError?.takeIf { it.isNotBlank() }?.let { err ->
+            state.onlineExplanation?.takeIf { it.isNotBlank() }?.let { explanation ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(style.controlBorderWidth, colors.border, EInkButtonShape)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     BasicText(
-                        text = err,
-                        style = EInkTypography.caption.copy(
-                            color = colors.danger,
-                            fontWeight = FontWeight.Bold,
-                        ),
+                        text = "AI EXPLANATION",
+                        style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                     )
-                }
-
-                state.onlineExplanation?.takeIf { it.isNotBlank() }?.let { explanation ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(style.controlBorderWidth, colors.border, EInkButtonShape)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        BasicText(
-                            text = "AI EXPLANATION",
-                            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                        )
-                        BasicText(
-                            text = explanation,
-                            style = EInkTypography.body.copy(color = colors.ink),
-                        )
-                    }
+                    BasicText(
+                        text = explanation,
+                        style = EInkTypography.body.copy(color = colors.ink),
+                    )
                 }
             }
-        }
-    }
-
-    if (hostedInSheet) {
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-            val maxCardHeight = (maxHeight * 0.82f).coerceAtLeast(240.dp)
-            sheetContent(Modifier, maxCardHeight)
-        }
-    } else {
-        BoxWithConstraints(
-            modifier = modifier
-                .fillMaxSize()
-                .background(colors.scrim)
-                .pointerInput(Unit) {
-                    detectTapGestures { latestOnDismiss() }
-                },
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            val maxCardHeight = (maxHeight * 0.82f).coerceAtLeast(240.dp)
-            sheetContent(Modifier, maxCardHeight)
         }
     }
 }

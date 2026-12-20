@@ -470,4 +470,7 @@ internal class ReaderSessionController(
 }
 
 internal fun AppRoute.isDocumentSessionRoute(): Boolean =
-    this is AppRoute.Reader || this is AppRoute.Toc || this is AppRoute.XRay
+    this is AppRoute.Reader ||
+        this is AppRoute.Toc ||
+        this is AppRoute.XRay ||
+        (this is AppRoute.XRayConfig && this.returnRoute.isDocumentSessionRoute())

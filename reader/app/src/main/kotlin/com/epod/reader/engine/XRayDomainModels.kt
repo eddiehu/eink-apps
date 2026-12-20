@@ -131,6 +131,8 @@ data class XRayRecapSnapshot(
     val recentBlocks: List<XRayBlockSummary>,
     val storySoFar: String?,
     val lastError: String? = null,
+    val currentChapterStartCharOffset: Int? = null,
+    val leftPageStartCharOffset: Int = 0,
 )
 
 /** Lightweight persistence-agnostic inputs for [XRayLocalSearch]. */

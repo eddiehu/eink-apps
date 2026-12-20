@@ -66,6 +66,7 @@ internal class ReaderDocumentOpenHelper(
     private val evictDeletedBookFromUiState: (String) -> Unit,
     private val evictDeletedLaterArticleFromUiState: (String) -> Unit,
     private val refreshStorageStatsIfSettingsOpen: () -> Unit,
+    private val cancelActiveBookXRayJobs: () -> Unit = {},
 ) {
     private var loadDocumentJob: Job? = null
     private var reloadImagesJob: Job? = null
@@ -124,6 +125,7 @@ internal class ReaderDocumentOpenHelper(
         loadDocumentJob?.cancel()
         reloadImagesJob?.cancel()
         paginateJob?.cancel()
+        cancelActiveBookXRayJobs()
         lastViewportSpec = null
         lastPaginationRequestKey = null
         anchoredCharOffset = null
@@ -197,6 +199,7 @@ internal class ReaderDocumentOpenHelper(
                 footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
+                xrayState = it.xrayState.withoutActiveBookTransientState(),
             )
             val organized = if (isActiveBook) updated.withOrganizedBooks() else updated
             resolveReaderModes(organized)
@@ -1783,6 +1786,7 @@ internal class ReaderDocumentOpenHelper(
     fun resetReaderToHomeState(
         transform: (ReaderUiState) -> ReaderUiState = { it },
     ) {
+        cancelActiveBookXRayJobs()
         val pendingSnap = consumeDeferredLibrarySnapshot()
         uiState.update { cur ->
             val reset = resolveReaderModes(
@@ -1794,6 +1798,7 @@ internal class ReaderDocumentOpenHelper(
                     isLoadingDocument = false,
                     isDownloadingDocument = false,
                     documentLoadError = null,
+                    xrayState = cur.xrayState.withoutActiveBookTransientState(),
                 ),
             )
             val withShelves = if (pendingSnap != null) {

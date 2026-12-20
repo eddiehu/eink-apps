@@ -347,8 +347,10 @@ fun XRayConfigScreen(
                     EInkSettingSection(title = "OFFLINE CACHE") {
                         val summaryText = if (cacheStats == null) {
                             "Loading X-Ray cache…"
-                        } else if (cacheStats.indexedBookCount == 0) {
+                        } else if (cacheStats.indexedBookCount == 0 && cacheStats.totalTrackedBookCount == 0) {
                             "No books indexed yet (0 B)"
+                        } else if (cacheStats.indexedBookCount == 0) {
+                            "${cacheStats.totalTrackedBookCount} tracked (pending/0 sections) \u00B7 0 B"
                         } else {
                             val sizeLabel = EInkFormatters.formatByteSize(cacheStats.estimatedBytes)
                             "${cacheStats.indexedBookCount} books (${cacheStats.readyBookCount} ready) \u00B7 " +
@@ -369,7 +371,8 @@ fun XRayConfigScreen(
                                 onClick = { confirmClearAll = true },
                                 filled = false,
                                 tone = EInkButtonTone.DESTRUCTIVE,
-                                enabled = !isClearingAllData && (cacheStats == null || cacheStats.indexedBookCount > 0),
+                                enabled = !isClearingAllData &&
+                                    (cacheStats == null || cacheStats.totalTrackedBookCount > 0),
                                 minHeight = 40.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             )

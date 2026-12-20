@@ -8,15 +8,18 @@ import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.data.redactApiKey
+import com.epod.reader.data.validateGeminiApiKey
 import com.epod.reader.data.validateGeminiModelId
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayChunker
 import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayLocalSearch
-import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
+import java.lang.ref.WeakReference
 import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -52,9 +56,18 @@ internal class XRayController(
     private var refineSessionJob: Job? = null
     private var wordLookupJob: Job? = null
     private var explainWordJob: Job? = null
+    private var saveKeyJob: Job? = null
     private var testKeyJob: Job? = null
     private var clearAllJob: Job? = null
     private var autoIndexJob: Job? = null
+
+    private val contentHashLock = Any()
+    private var cachedContentHashDoc: WeakReference<ParsedDocument>? = null
+    private var cachedContentHash: String? = null
+
+    private val estimateLock = Any()
+    private var cachedEstimateKey: Pair<String, Int>? = null
+    private var cachedEstimate: XRayIndexingEstimate? = null
 
     private val autoIndexAttemptedDocIds: MutableSet<String> =
         Collections.synchronizedSet(HashSet())
@@ -80,8 +93,10 @@ internal class XRayController(
                 }
             }
             launch {
-                val store = withContext(ioDispatcher) { credentialStoreProvider?.invoke() }
-                store?.hasApiKeyFlow?.collect { hasKey ->
+                val hasKeyFlow = withContext(ioDispatcher) {
+                    credentialStoreProvider?.invoke()?.hasApiKeyFlow
+                }
+                hasKeyFlow?.collect { hasKey ->
                     updateState { cur ->
                         cur.copy(
                             xrayState = cur.xrayState.copy(hasApiKey = hasKey),
@@ -90,15 +105,33 @@ internal class XRayController(
                     }
                 }
             }
+            networkMonitor?.let { monitor ->
+                launch {
+                    monitor.networkStateFlow
+                        .map { it.isConnected }
+                        .distinctUntilChanged()
+                        .collect { online ->
+                            updateState { cur ->
+                                cur.copy(
+                                    xrayState = cur.xrayState.copy(isOnline = online),
+                                    wordLookupSheet = cur.wordLookupSheet?.copy(isOnline = online),
+                                )
+                            }
+                        }
+                }
+            }
             launch {
                 val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
                 repo?.observeAllBookStates()?.collect { states ->
                     val byId = states.associateBy { it.docId }
-                    updateState { cur ->
-                        cur.copy(xrayState = cur.xrayState.copy(bookStatesByDocId = byId))
+                    val prevById = currentState().xrayState.bookStatesByDocId
+                    if (byId != prevById) {
+                        updateState { cur ->
+                            cur.copy(xrayState = cur.xrayState.copy(bookStatesByDocId = byId))
+                        }
                     }
                     val route = currentState().route
-                    if (route is AppRoute.XRay) {
+                    if (route is AppRoute.XRay && byId[route.docId] != prevById[route.docId]) {
                         refreshActiveXRayData(route.docId)
                     }
                 }
@@ -108,17 +141,33 @@ internal class XRayController(
 
     // ---- Config Screen ----
 
-    fun openXRayConfig() {
+    fun openXRayConfig(returnRoute: AppRoute? = null) {
         updateState { cur ->
+            val resolvedReturn = returnRoute ?: (cur.route as? AppRoute.XRayConfig)?.returnRoute ?: cur.route
             cur.copy(
-                route = AppRoute.XRayConfig,
+                route = AppRoute.XRayConfig(returnRoute = resolvedReturn),
                 xrayState = cur.xrayState.copy(
+                    configDraftKey = "",
                     configTestStatus = XRayConfigTestStatus.Idle,
                     isClearingAllData = false,
                 ),
             )
         }
         refreshCacheStats()
+    }
+
+    fun navigateBackFromXRayConfig() {
+        testKeyJob?.cancel()
+        updateState { cur ->
+            val configRoute = cur.route as? AppRoute.XRayConfig ?: return@updateState cur
+            cur.copy(
+                route = configRoute.returnRoute,
+                xrayState = cur.xrayState.copy(
+                    configDraftKey = "",
+                    configTestStatus = XRayConfigTestStatus.Idle,
+                ),
+            )
+        }
     }
 
     fun updateConfigDraftKey(key: String) {
@@ -137,8 +186,8 @@ internal class XRayController(
     }
 
     fun saveApiKey() {
-        val draft = currentState().xrayState.configDraftKey.trim()
-        if (draft.isEmpty()) {
+        val raw = currentState().xrayState.configDraftKey.trim(' ')
+        if (raw.isEmpty()) {
             updateState { cur ->
                 cur.copy(
                     xrayState = cur.xrayState.copy(
@@ -148,7 +197,19 @@ internal class XRayController(
             }
             return
         }
-        scope.launch {
+        val validated = validateGeminiApiKey(raw)
+        if (validated == null) {
+            updateState { cur ->
+                cur.copy(
+                    xrayState = cur.xrayState.copy(
+                        configTestStatus = XRayConfigTestStatus.Error("Gemini API key contains invalid characters."),
+                    ),
+                )
+            }
+            return
+        }
+        saveKeyJob?.cancel()
+        saveKeyJob = scope.launch {
             val store = withContext(ioDispatcher) { credentialStoreProvider?.invoke() }
             if (store == null) {
                 updateState { cur ->
@@ -161,13 +222,14 @@ internal class XRayController(
                 return@launch
             }
             withContext(ioDispatcher) {
-                store.setGeminiApiKey(draft)
+                store.setGeminiApiKey(validated)
             }
             autoIndexAttemptedDocIds.clear()
             updateState { cur ->
                 cur.copy(
                     xrayState = cur.xrayState.copy(
                         hasApiKey = true,
+                        configDraftKey = "",
                         configTestStatus = XRayConfigTestStatus.Success("API key saved"),
                     ),
                 )
@@ -177,17 +239,30 @@ internal class XRayController(
 
     fun clearApiKey() {
         testKeyJob?.cancel()
+        saveKeyJob?.cancel()
+        refineChapterJob?.cancel()
+        refineSessionJob?.cancel()
+        explainWordJob?.cancel()
+        autoIndexJob?.cancel()
         scope.launch {
             val store = withContext(ioDispatcher) { credentialStoreProvider?.invoke() }
+            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
             withContext(ioDispatcher) {
                 store?.clearGeminiApiKey()
+                repo?.cancelForApiKeyCleared()
             }
             updateState { cur ->
                 cur.copy(
                     xrayState = cur.xrayState.copy(
                         hasApiKey = false,
                         configDraftKey = "",
+                        isRefiningCurrentChapter = false,
+                        isRefiningExactSession = false,
                         configTestStatus = XRayConfigTestStatus.Success("API key cleared"),
+                    ),
+                    wordLookupSheet = cur.wordLookupSheet?.copy(
+                        hasApiKey = false,
+                        isExplainingOnline = false,
                     ),
                 )
             }
@@ -196,7 +271,17 @@ internal class XRayController(
 
     fun testApiKey() {
         val state = currentState().xrayState
-        val draft = state.configDraftKey.trim()
+        val draft = state.configDraftKey.trim(' ')
+        if (draft.isNotEmpty() && validateGeminiApiKey(draft) == null) {
+            updateState { cur ->
+                cur.copy(
+                    xrayState = cur.xrayState.copy(
+                        configTestStatus = XRayConfigTestStatus.Error("Gemini API key contains invalid characters."),
+                    ),
+                )
+            }
+            return
+        }
         val modelId = state.modelId
         testKeyJob?.cancel()
         updateState { cur ->
@@ -322,18 +407,13 @@ internal class XRayController(
                 repo?.clearAllXRayData()
                 val stats = repo?.getCacheStats()
                 autoIndexAttemptedDocIds.clear()
+                clearCachedHashesAndEstimates()
                 updateState { cur ->
                     cur.copy(
-                        xrayState = cur.xrayState.copy(
+                        xrayState = cur.xrayState.withoutActiveBookTransientState().copy(
                             isClearingAllData = false,
                             configCacheStats = stats,
                             bookStatesByDocId = emptyMap(),
-                            recapSnapshot = null,
-                            visibleEntities = emptyList(),
-                            onThisPageEntities = emptyList(),
-                            selectedEntityCard = null,
-                            currentChapterRefinedText = null,
-                            exactSessionRefinedText = null,
                             configTestStatus = XRayConfigTestStatus.Success("Cleared all X-Ray data"),
                         ),
                     )
@@ -357,6 +437,14 @@ internal class XRayController(
 
     // ---- X-Ray Screen ----
 
+    fun cancelActiveBookJobs() {
+        refreshJob?.cancel()
+        refineChapterJob?.cancel()
+        refineSessionJob?.cancel()
+        wordLookupJob?.cancel()
+        explainWordJob?.cancel()
+    }
+
     fun openXRay(docId: String) {
         val doc = currentState().activeDoc
         if (doc == null || doc.id != docId || !doc.isBook) return
@@ -364,6 +452,7 @@ internal class XRayController(
             cur.clearReaderOverlays(showOverlay = false, showFormattingSheet = false).copy(
                 route = AppRoute.XRay(docId),
                 xrayState = cur.xrayState.copy(
+                    isOnline = isNetworkOnline(),
                     recapPage = 0,
                     indexPage = 0,
                     selectedRecentBlockIndex = null,
@@ -372,7 +461,6 @@ internal class XRayController(
                     cellularConfirmDocId = null,
                     currentChapterRefineError = null,
                     exactSessionRefineError = null,
-                    isLoadingXRayData = true,
                 ),
             )
         }
@@ -391,24 +479,17 @@ internal class XRayController(
 
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
-            if (repo == null) {
-                updateState { cur ->
-                    cur.copy(xrayState = cur.xrayState.copy(isLoadingXRayData = false))
-                }
-                return@launch
-            }
-            val recap = repo.getRecapSnapshot(
+            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
+            val currentContentHash = parsed?.let { getOrComputeContentHash(it) }
+            val bundle = repo.getBookXRayBundle(
                 docId = docId,
                 leftPageStartCharOffset = leftStartCharOffset,
                 totalDocChars = totalChars,
                 isFinishedBook = isFinishedBook,
+                currentContentHash = currentContentHash,
             )
-            val entities = repo.getVisibleEntities(
-                docId = docId,
-                leftPageStartCharOffset = leftStartCharOffset,
-                isFinishedBook = isFinishedBook,
-            )
+            val recap = bundle.recapSnapshot
+            val entities = bundle.visibleEntities
             val onPage = withContext(defaultDispatcher) {
                 XRayLocalSearch.matchEntitiesOnPage(
                     pageText = pageText,
@@ -418,7 +499,7 @@ internal class XRayController(
             val estimate = if (parsed != null &&
                 recap.status == XRayBookIndexStatus.NOT_INDEXED
             ) {
-                runCatching { repo.estimateIndexing(parsed) }.getOrNull()
+                getOrComputeEstimate(repo, docId, parsed)
             } else {
                 null
             }
@@ -446,7 +527,6 @@ internal class XRayController(
                             selectedRecentBlockIndex = clampedRecent,
                             selectedEntityCard = updatedCard,
                             indexingEstimate = estimate,
-                            isLoadingXRayData = false,
                         ),
                     )
                 }
@@ -585,17 +665,22 @@ internal class XRayController(
         updateState { cur ->
             cur.copy(xrayState = cur.xrayState.copy(cellularConfirmDocId = null))
         }
-        val forceReindex = state.xrayState.bookStatesByDocId[docId]?.resolvedStatus ==
-            XRayBookIndexStatus.STALE
+        val bookState = state.xrayState.bookStatesByDocId[docId]
+        val recapSnapshot = state.xrayState.recapSnapshot
+        val forceReindex = (bookState?.resolvedStatus == XRayBookIndexStatus.STALE) ||
+            (recapSnapshot?.let { it.docId == docId && it.isStale } == true)
+        val activeParsed = state.parsedDocument?.takeIf { state.activeDoc?.id == docId }
         val useCellular = allowCellular == true
         scope.launch {
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
+            val currentContentHash = activeParsed?.let { getOrComputeContentHash(it) }
             when (
                 repo.enqueueBookIndex(
                     docId = docId,
                     allowCellular = useCellular,
                     forceReindex = forceReindex,
                     scheduleJob = true,
+                    currentContentHash = currentContentHash,
                 )
             ) {
                 is XRayEnqueueResult.Queued -> {
@@ -640,16 +725,15 @@ internal class XRayController(
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
             repo.clearBookXRay(docId)
             autoIndexAttemptedDocIds.remove(docId)
+            synchronized(estimateLock) {
+                if (cachedEstimateKey?.first == docId) {
+                    cachedEstimateKey = null
+                    cachedEstimate = null
+                }
+            }
             updateState { cur ->
                 cur.copy(
-                    xrayState = cur.xrayState.copy(
-                        recapSnapshot = null,
-                        visibleEntities = emptyList(),
-                        onThisPageEntities = emptyList(),
-                        selectedEntityCard = null,
-                        currentChapterRefinedText = null,
-                        exactSessionRefinedText = null,
-                    ),
+                    xrayState = cur.xrayState.withoutActiveBookTransientState(),
                 )
             }
             if (currentState().route is AppRoute.XRay) {
@@ -663,82 +747,57 @@ internal class XRayController(
         val doc = state.activeDoc ?: return
         val parsed = state.parsedDocument ?: return
         val recap = state.xrayState.recapSnapshot ?: return
-        if (!isNetworkOnline()) {
-            updateState { cur ->
-                cur.copy(
-                    xrayState = cur.xrayState.copy(
-                        currentChapterRefineError = "Offline — connect to refine online.",
-                    ),
-                )
-            }
-            return
-        }
-        val currentCharOffset = resolveActiveReaderCharOffset(
-            paginatedDocument = state.paginatedDocument,
-            currentPage = state.currentReaderPage,
-            dualPane = state.isEffectiveDualPane,
-        ).coerceAtLeast(resolveLeftStartCharOffset(state))
+        val anchorOffset = resolveLeftStartCharOffset(state)
 
         val currentToc = parsed.toc.lastOrNull { entry ->
-            parsed.globalCharOffset(entry.blockIndex, entry.charOffset) <= currentCharOffset
+            parsed.globalCharOffset(entry.blockIndex, entry.charOffset) <= anchorOffset
         }
-        val chapterStartOffset = currentToc?.let {
-            parsed.globalCharOffset(it.blockIndex, it.charOffset)
-        } ?: 0
+        val tocStart = currentToc?.let { parsed.globalCharOffset(it.blockIndex, it.charOffset) }
+        val lastCompletedBlockEndOffset = recap.recentBlocks.lastOrNull()?.endCharOffset ?: 0
+        val activeBlockStartOffset = recap.currentChapterStartCharOffset
+        val chapterStartOffset = if (tocStart != null) {
+            maxOf(tocStart, lastCompletedBlockEndOffset)
+        } else {
+            activeBlockStartOffset ?: lastCompletedBlockEndOffset
+        }.coerceIn(0, anchorOffset)
         val chapterTitle = currentToc?.title ?: recap.currentChapterTitle
 
         refineChapterJob?.cancel()
-        updateState { cur ->
-            cur.copy(
-                xrayState = cur.xrayState.copy(
+        refineChapterJob = launchOnlineAction(
+            docId = doc.id,
+            offlineError = "Offline — connect to refine online.",
+            fallbackError = "Failed to refine chapter",
+            setError = { xray, msg ->
+                xray.copy(
+                    isRefiningCurrentChapter = false,
+                    currentChapterRefineError = msg,
+                )
+            },
+            setLoading = { xray ->
+                xray.copy(
                     isRefiningCurrentChapter = true,
                     currentChapterRefineError = null,
-                ),
-            )
-        }
-        refineChapterJob = scope.launch {
-            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
-            if (repo == null) {
-                updateState { cur ->
-                    cur.copy(
-                        xrayState = cur.xrayState.copy(
-                            isRefiningCurrentChapter = false,
-                            currentChapterRefineError = "X-Ray unavailable",
-                        ),
-                    )
-                }
-                return@launch
-            }
-            val result = repo.refineCurrentChapterRecap(
+                )
+            },
+            onSuccess = { xray, text ->
+                xray.copy(
+                    isRefiningCurrentChapter = false,
+                    currentChapterRefinedText = text,
+                    currentChapterRefinedDocId = doc.id,
+                    currentChapterRefinedCutoff = recap.effectiveCutoff,
+                    currentChapterRefinedCharOffset = anchorOffset,
+                    currentChapterRefineError = null,
+                )
+            },
+        ) { repo ->
+            repo.refineCurrentChapterRecap(
                 doc = doc,
                 parsedDoc = parsed,
-                currentCharOffset = currentCharOffset,
+                currentCharOffset = anchorOffset,
                 priorStorySoFar = recap.storySoFar,
                 chapterStartCharOffset = chapterStartOffset,
                 chapterTitle = chapterTitle,
             )
-            updateState { cur ->
-                result.fold(
-                    onSuccess = { text ->
-                        cur.copy(
-                            xrayState = cur.xrayState.copy(
-                                isRefiningCurrentChapter = false,
-                                currentChapterRefinedText = text,
-                                currentChapterRefinedCutoff = recap.effectiveCutoff,
-                                currentChapterRefineError = null,
-                            ),
-                        )
-                    },
-                    onFailure = { err ->
-                        cur.copy(
-                            xrayState = cur.xrayState.copy(
-                                isRefiningCurrentChapter = false,
-                                currentChapterRefineError = err.message ?: "Failed to refine chapter",
-                            ),
-                        )
-                    },
-                )
-            }
         }
     }
 
@@ -748,72 +807,83 @@ internal class XRayController(
         val parsed = state.parsedDocument ?: return
         val recap = state.xrayState.recapSnapshot ?: return
         val session = recap.lastSession ?: return
-        if (!isNetworkOnline()) {
-            updateState { cur ->
-                cur.copy(
-                    xrayState = cur.xrayState.copy(
-                        exactSessionRefineError = "Offline — connect to refine online.",
-                    ),
-                )
-            }
-            return
-        }
-        val currentCharOffset = resolveActiveReaderCharOffset(
-            paginatedDocument = state.paginatedDocument,
-            currentPage = state.currentReaderPage,
-            dualPane = state.isEffectiveDualPane,
-        ).coerceAtLeast(resolveLeftStartCharOffset(state))
+        val anchorOffset = resolveLeftStartCharOffset(state)
 
         refineSessionJob?.cancel()
-        updateState { cur ->
-            cur.copy(
-                xrayState = cur.xrayState.copy(
+        refineSessionJob = launchOnlineAction(
+            docId = doc.id,
+            offlineError = "Offline — connect to refine online.",
+            fallbackError = "Failed to refine session",
+            setError = { xray, msg ->
+                xray.copy(
+                    isRefiningExactSession = false,
+                    exactSessionRefineError = msg,
+                )
+            },
+            setLoading = { xray ->
+                xray.copy(
                     isRefiningExactSession = true,
                     exactSessionRefineError = null,
-                ),
-            )
-        }
-        refineSessionJob = scope.launch {
-            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
-            if (repo == null) {
-                updateState { cur ->
-                    cur.copy(
-                        xrayState = cur.xrayState.copy(
-                            isRefiningExactSession = false,
-                            exactSessionRefineError = "X-Ray unavailable",
-                        ),
-                    )
-                }
-                return@launch
-            }
-            val result = repo.refineExactSessionRecap(
+                )
+            },
+            onSuccess = { xray, text ->
+                xray.copy(
+                    isRefiningExactSession = false,
+                    exactSessionRefinedText = text,
+                    exactSessionRefinedDocId = doc.id,
+                    exactSessionRefinedSessionId = session.sessionId,
+                    exactSessionRefineError = null,
+                )
+            },
+        ) { repo ->
+            repo.refineExactSessionRecap(
                 doc = doc,
                 parsedDoc = parsed,
                 session = session,
-                currentCharOffset = currentCharOffset,
+                currentCharOffset = anchorOffset,
                 priorStorySoFar = recap.storySoFar,
             )
+        }
+    }
+
+    private inline fun launchOnlineAction(
+        docId: String,
+        offlineError: String,
+        fallbackError: String,
+        crossinline setError: (XRayUiState, String) -> XRayUiState,
+        crossinline setLoading: (XRayUiState) -> XRayUiState,
+        crossinline onSuccess: (XRayUiState, String) -> XRayUiState,
+        crossinline call: suspend (XRayIndexRepository) -> Result<String>,
+    ): Job? {
+        if (!isNetworkOnline()) {
             updateState { cur ->
-                result.fold(
-                    onSuccess = { text ->
-                        cur.copy(
-                            xrayState = cur.xrayState.copy(
-                                isRefiningExactSession = false,
-                                exactSessionRefinedText = text,
-                                exactSessionRefinedSessionId = session.sessionId,
-                                exactSessionRefineError = null,
-                            ),
-                        )
-                    },
-                    onFailure = { err ->
-                        cur.copy(
-                            xrayState = cur.xrayState.copy(
-                                isRefiningExactSession = false,
-                                exactSessionRefineError = err.message ?: "Failed to refine session",
-                            ),
-                        )
-                    },
+                if (cur.activeDoc?.id != docId) cur else cur.copy(xrayState = setError(cur.xrayState, offlineError))
+            }
+            return null
+        }
+        updateState { cur ->
+            if (cur.activeDoc?.id != docId) cur else cur.copy(xrayState = setLoading(cur.xrayState))
+        }
+        return scope.launch {
+            val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
+            if (repo == null) {
+                updateState { cur ->
+                    if (cur.activeDoc?.id != docId) {
+                        cur
+                    } else {
+                        cur.copy(xrayState = setError(cur.xrayState, "X-Ray unavailable"))
+                    }
+                }
+                return@launch
+            }
+            val result = call(repo)
+            updateState { cur ->
+                if (cur.activeDoc?.id != docId) return@updateState cur
+                val nextXray = result.fold(
+                    onSuccess = { text -> onSuccess(cur.xrayState, text) },
+                    onFailure = { err -> setError(cur.xrayState, err.message ?: fallbackError) },
                 )
+                cur.copy(xrayState = nextXray)
             }
         }
     }
@@ -831,10 +901,12 @@ internal class XRayController(
         explainWordJob?.cancel()
         wordLookupJob = scope.launch {
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() }
+            val currentContentHash = getOrComputeContentHash(parsed)
             val visibleEntities = repo?.getVisibleEntities(
                 docId = doc.id,
                 leftPageStartCharOffset = leftStartCharOffset,
                 isFinishedBook = doc.isDoneBook,
+                currentContentHash = currentContentHash,
             ).orEmpty()
 
             val (matchedEntity, excerpts) = withContext(defaultDispatcher) {
@@ -993,27 +1065,63 @@ internal class XRayController(
     }
 
     fun onBooksTabDisconnected() {
-        refreshJob?.cancel()
-        refineChapterJob?.cancel()
-        refineSessionJob?.cancel()
-        wordLookupJob?.cancel()
-        explainWordJob?.cancel()
+        cancelActiveBookJobs()
         autoIndexJob?.cancel()
         autoIndexAttemptedDocIds.clear()
+        clearCachedHashesAndEstimates()
         updateState { cur ->
             cur.copy(
                 wordLookupSheet = null,
-                xrayState = cur.xrayState.copy(
+                xrayState = cur.xrayState.withoutActiveBookTransientState().copy(
                     bookStatesByDocId = emptyMap(),
-                    recapSnapshot = null,
-                    visibleEntities = emptyList(),
-                    onThisPageEntities = emptyList(),
-                    selectedEntityCard = null,
-                    cellularConfirmDocId = null,
-                    currentChapterRefinedText = null,
-                    exactSessionRefinedText = null,
                 ),
             )
+        }
+    }
+
+    private suspend fun getOrComputeContentHash(parsedDoc: ParsedDocument): String {
+        synchronized(contentHashLock) {
+            if (cachedContentHashDoc?.get() === parsedDoc) {
+                cachedContentHash?.let { return it }
+            }
+        }
+        val computed = withContext(defaultDispatcher) {
+            XRayChunker.computeContentHash(parsedDoc)
+        }
+        synchronized(contentHashLock) {
+            cachedContentHashDoc = WeakReference(parsedDoc)
+            cachedContentHash = computed
+        }
+        return computed
+    }
+
+    private suspend fun getOrComputeEstimate(
+        repo: XRayIndexRepository,
+        docId: String,
+        parsedDoc: ParsedDocument,
+    ): XRayIndexingEstimate? {
+        val key = docId to parsedDoc.totalChars
+        synchronized(estimateLock) {
+            if (cachedEstimateKey == key) {
+                cachedEstimate?.let { return it }
+            }
+        }
+        val estimate = runCatching { repo.estimateIndexing(parsedDoc) }.getOrNull() ?: return null
+        synchronized(estimateLock) {
+            cachedEstimateKey = key
+            cachedEstimate = estimate
+        }
+        return estimate
+    }
+
+    private fun clearCachedHashesAndEstimates() {
+        synchronized(contentHashLock) {
+            cachedContentHashDoc = null
+            cachedContentHash = null
+        }
+        synchronized(estimateLock) {
+            cachedEstimateKey = null
+            cachedEstimate = null
         }
     }
 

@@ -1,69 +1,42 @@
 package com.epod.reader.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
-import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
-import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSheetHandle
-import com.epod.eink.ui.components.EInkTextField
 import com.epod.eink.ui.components.EInkTopBar
-import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -82,9 +55,6 @@ import com.epod.reader.ui.XRayEntityFilter
 import com.epod.reader.ui.XRayRecapMode
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
-import com.epod.reader.ui.components.EInkFormatters
-import java.util.Locale
-import kotlinx.coroutines.flow.drop
 
 internal fun formatXRayHeaderBadge(
     snapshot: XRayRecapSnapshot?,
@@ -130,38 +100,6 @@ internal fun formatXRayHeaderBadge(
             "Ready ($total sections)"
         }
     }
-}
-
-internal fun filterXRayEntities(
-    entities: List<XRayEntityCard>,
-    filter: XRayEntityFilter,
-    query: String,
-): List<XRayEntityCard> {
-    val cat = filter.category
-    val needle = query.trim().lowercase(Locale.US)
-    return entities.filter { card ->
-        if (cat != null && card.category != cat) return@filter false
-        if (needle.isEmpty()) return@filter true
-        card.canonicalName.lowercase(Locale.US).contains(needle) ||
-            card.aliases.any { it.lowercase(Locale.US).contains(needle) } ||
-            card.latestBio.lowercase(Locale.US).contains(needle)
-    }
-}
-
-private sealed interface RecapBlockItem {
-    data class SectionText(
-        val heading: String?,
-        val body: String,
-        val isSecondary: Boolean = false,
-    ) : RecapBlockItem
-
-    data class OnlineAction(
-        val label: String,
-        val enabled: Boolean,
-        val hint: String?,
-        val error: String?,
-        val isCurrentChapterAction: Boolean,
-    ) : RecapBlockItem
 }
 
 @Composable
@@ -321,8 +259,6 @@ fun XRayScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val badgeText = formatXRayHeaderBadge(snapshot, bookState)
-                val completed = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
-                val total = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -366,16 +302,14 @@ fun XRayScreen(
                         XRayBookIndexStatus.QUEUED,
                         XRayBookIndexStatus.INDEXING,
                         -> {
-                            val label = if (total > 0) "Indexing $completed/$total \u00B7 Pause" else "Pause"
                             EInkButton(
-                                text = label,
+                                text = "Pause",
                                 onClick = { onPauseIndexing(bookId) },
                                 filled = false,
                                 minHeight = 36.dp,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 textStyle = EInkTypography.caption.copy(
                                     fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
                                 ),
                             )
                         }
@@ -564,720 +498,22 @@ fun XRayScreen(
             }
         }
 
-        if (xrayState.cellularConfirmDocId == bookId) {
-            XRayCellularConfirmDialog(
-                onUseCellular = { onConfirmCellular(true) },
-                onQueueWifiOnly = { onConfirmCellular(false) },
-                onCancel = onDismissCellularConfirm,
-            )
-        }
-
-        xrayState.selectedEntityCard?.let { card ->
-            XRayEntityCardSheet(
-                card = card,
-                onDismiss = onDismissEntityCard,
-                horizontalCutoutInset = (contentHorizPadDp - 14.dp).coerceAtLeast(0.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun XRayRecapTabContent(
-    xrayState: XRayUiState,
-    snapshot: XRayRecapSnapshot?,
-    status: XRayBookIndexStatus,
-    isOnline: Boolean,
-    canRefineOnline: Boolean,
-    horizontalPadding: Dp,
-    nonEInkMode: Boolean,
-    onSelectRecapMode: (XRayRecapMode) -> Unit,
-    onStepRecentBlock: (Int) -> Unit,
-    onRecapPageChange: (Int) -> Unit,
-    onRecapTotalPagesChange: (Int) -> Unit,
-    onRefineCurrentChapter: () -> Unit,
-    onRefineExactSession: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer(cacheSize = 128)
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            EInkSegmentedToggle(
-                options = XRayRecapMode.entries.map { it.label },
-                selectedIndex = XRayRecapMode.entries.indexOf(xrayState.recapMode).coerceAtLeast(0),
-                onSelect = { idx ->
-                    XRayRecapMode.entries.getOrNull(idx)?.let(onSelectRecapMode)
-                },
-                minHeight = 36.dp,
-                horizontalPadding = 4.dp,
-                maxLines = 2,
-                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (xrayState.recapMode == XRayRecapMode.RECENT &&
-                snapshot != null &&
-                snapshot.recentBlocks.isNotEmpty()
-            ) {
-                val recentBlocks = snapshot.recentBlocks
-                val currentIdx = xrayState.selectedRecentBlockIndex?.let { sel ->
-                    recentBlocks.indexOfFirst { it.blockIndex == sel }
-                }?.takeIf { it >= 0 } ?: recentBlocks.lastIndex
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    EInkButton(
-                        text = "Prev",
-                        onClick = { onStepRecentBlock(-1) },
-                        enabled = currentIdx > 0,
-                        minHeight = 32.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        leadingIcon = { fg ->
-                            ChevronGlyph(color = fg, directionLeft = true, modifier = Modifier.size(11.dp))
-                        },
-                    )
-                    BasicText(
-                        text = "${currentIdx + 1} / ${recentBlocks.size}",
-                        style = EInkTypography.caption.copy(
-                            color = colors.ink,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                            textAlign = TextAlign.Center,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    EInkButton(
-                        text = "Next",
-                        onClick = { onStepRecentBlock(+1) },
-                        enabled = currentIdx < recentBlocks.lastIndex,
-                        minHeight = 32.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        trailingIcon = { fg ->
-                            ChevronGlyph(color = fg, directionLeft = false, modifier = Modifier.size(11.dp))
-                        },
-                    )
-                }
-            }
-        }
-
-        val items = remember(xrayState, snapshot, status, isOnline, canRefineOnline) {
-            buildRecapItems(
-                xrayState = xrayState,
-                snapshot = snapshot,
-                status = status,
-                isOnline = isOnline,
-                canRefineOnline = canRefineOnline,
-            )
-        }
-
-        if (nonEInkMode) {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = horizontalPadding,
-                    end = horizontalPadding,
-                    top = 4.dp,
-                    bottom = 14.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(items.size) { idx ->
-                    RecapBlockItemView(
-                        item = items[idx],
-                        onRefineCurrentChapter = onRefineCurrentChapter,
-                        onRefineExactSession = onRefineExactSession,
-                    )
-                }
-            }
-        } else {
-            val bodyStyle = EInkTypography.body
-            val headingStyle = EInkTypography.rowTitle.copy(fontWeight = FontWeight.Bold)
-            val captionStyle = EInkTypography.caption
-            EInkPagedContainer(
-                currentPage = xrayState.recapPage,
-                onPageChange = onRecapPageChange,
-                contentKey = Triple(items, horizontalPadding, density.fontScale),
-                showPagerBar = true,
-                onTotalPagesChanged = onRecapTotalPagesChange,
-                paginate = { availableWidth, availableHeight ->
-                    val innerWidthPx = with(density) {
-                        (availableWidth - horizontalPadding * 2).coerceAtLeast(80.dp).roundToPx()
-                    }
-                    val heightPx = with(density) { availableHeight.roundToPx() }
-                    val gapPx = with(density) { 10.dp.roundToPx() }
-                    val buttonHeightPx = with(density) { 46.dp.roundToPx() }
-                    paginateItemsByHeight(
-                        items = items,
-                        availableHeightPx = (heightPx - with(density) { 12.dp.roundToPx() }).coerceAtLeast(60),
-                    ) { item ->
-                        when (item) {
-                            is RecapBlockItem.SectionText -> {
-                                val hH = item.heading?.let { hdr ->
-                                    textMeasurer.measure(
-                                        text = AnnotatedString(hdr),
-                                        style = headingStyle,
-                                        constraints = Constraints(maxWidth = innerWidthPx),
-                                    ).size.height + with(density) { 4.dp.roundToPx() }
-                                } ?: 0
-                                val bH = textMeasurer.measure(
-                                    text = AnnotatedString(item.body),
-                                    style = bodyStyle,
-                                    constraints = Constraints(maxWidth = innerWidthPx),
-                                ).size.height
-                                hH + bH + gapPx
-                            }
-                            is RecapBlockItem.OnlineAction -> {
-                                val extraText = item.error ?: item.hint
-                                val hintH = extraText?.let { msg ->
-                                    textMeasurer.measure(
-                                        text = AnnotatedString(msg),
-                                        style = captionStyle,
-                                        constraints = Constraints(maxWidth = innerWidthPx),
-                                    ).size.height + with(density) { 4.dp.roundToPx() }
-                                } ?: 0
-                                buttonHeightPx + hintH + gapPx
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) { pageItems, _, _ ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = horizontalPadding, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    pageItems.forEach { item ->
-                        RecapBlockItemView(
-                            item = item,
-                            onRefineCurrentChapter = onRefineCurrentChapter,
-                            onRefineExactSession = onRefineExactSession,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun buildRecapItems(
-    xrayState: XRayUiState,
-    snapshot: XRayRecapSnapshot?,
-    status: XRayBookIndexStatus,
-    isOnline: Boolean,
-    canRefineOnline: Boolean,
-): List<RecapBlockItem> {
-    if (snapshot == null || status == XRayBookIndexStatus.STALE) {
-        val msg = when {
-            status == XRayBookIndexStatus.STALE ->
-                "This book changed since it was last indexed. Re-index to view recaps."
-            status == XRayBookIndexStatus.NOT_INDEXED ->
-                "Prepare X-Ray above to generate spoiler-free chapter and session recaps."
-            else ->
-                "Recap will appear as soon as chapters before your current page finish indexing."
-        }
-        return listOf(RecapBlockItem.SectionText(heading = null, body = msg, isSecondary = true))
-    }
-
-    val result = ArrayList<RecapBlockItem>()
-    when (xrayState.recapMode) {
-        XRayRecapMode.LAST_SESSION -> {
-            val session = snapshot.lastSession
-            val summaries = snapshot.lastSessionSummaries
-            if (session == null || summaries.isEmpty()) {
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = null,
-                        body = if (snapshot.effectiveCutoff <= 0) {
-                            "No indexed chapters precede your current page yet."
-                        } else {
-                            "No completed reading session recorded for this book yet."
-                        },
-                        isSecondary = true,
-                    ),
-                )
-            } else {
-                val mins = (session.durationSeconds / 60).coerceAtLeast(1)
-                val startPct = EInkFormatters.formatProgressPercent(session.startProgress)
-                val endPct = EInkFormatters.formatProgressPercent(session.endProgress)
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = "Last session \u00B7 ${mins}m \u00B7 $startPct% \u2192 $endPct%",
-                        body = summaries.joinToString("\n\n") { blk ->
-                            "${blk.title}: ${blk.blockSummary.orEmpty()}"
-                        },
-                    ),
-                )
-                val refined = xrayState.exactSessionRefinedText
-                    ?.takeIf { xrayState.exactSessionRefinedSessionId == session.sessionId }
-                if (!refined.isNullOrBlank()) {
-                    result.add(
-                        RecapBlockItem.SectionText(
-                            heading = "EXACT SESSION RECAP",
-                            body = refined,
-                        ),
-                    )
-                } else {
-                    val hint = when {
-                        !xrayState.hasApiKey -> "Add Gemini API key in Settings to refine online."
-                        !isOnline -> "Offline \u2014 online refinement unavailable."
-                        else -> null
-                    }
-                    result.add(
-                        RecapBlockItem.OnlineAction(
-                            label = if (xrayState.isRefiningExactSession) "Refining…" else "Refine exact session",
-                            enabled = isOnline &&
-                                xrayState.hasApiKey &&
-                                canRefineOnline &&
-                                !xrayState.isRefiningExactSession,
-                            hint = hint,
-                            error = xrayState.exactSessionRefineError,
-                            isCurrentChapterAction = false,
-                        ),
-                    )
-                }
-            }
-        }
-        XRayRecapMode.RECENT -> {
-            val recentBlocks = snapshot.recentBlocks
-            if (recentBlocks.isEmpty()) {
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = null,
-                        body = "No chapters before your current reading position are indexed yet.",
-                        isSecondary = true,
-                    ),
-                )
-            } else {
-                val selected = recentBlocks.firstOrNull { it.blockIndex == xrayState.selectedRecentBlockIndex }
-                    ?: recentBlocks.last()
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = selected.title,
-                        body = selected.blockSummary.orEmpty().ifBlank { "Summary unavailable." },
-                    ),
+        if (!hostedInSheet) {
+            if (xrayState.cellularConfirmDocId == bookId) {
+                XRayCellularConfirmDialog(
+                    onUseCellular = { onConfirmCellular(true) },
+                    onQueueWifiOnly = { onConfirmCellular(false) },
+                    onCancel = onDismissCellularConfirm,
                 )
             }
-            appendCurrentChapterRefineAction(
-                result = result,
-                xrayState = xrayState,
-                snapshot = snapshot,
-                isOnline = isOnline,
-                canRefineOnline = canRefineOnline,
-            )
-        }
-        XRayRecapMode.STORY_SO_FAR -> {
-            val story = snapshot.storySoFar
-            if (story.isNullOrBlank()) {
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = null,
-                        body = "Story summary up to your current page will appear once prior chapters are indexed.",
-                        isSecondary = true,
-                    ),
-                )
-            } else {
-                result.add(
-                    RecapBlockItem.SectionText(
-                        heading = snapshot.lastCompletedBlockTitle?.let { "Up through $it" },
-                        body = story,
-                    ),
+
+            xrayState.selectedEntityCard?.let { card ->
+                XRayEntityCardSheet(
+                    card = card,
+                    onDismiss = onDismissEntityCard,
+                    horizontalCutoutInset = (contentHorizPadDp - 14.dp).coerceAtLeast(0.dp),
                 )
             }
-            appendCurrentChapterRefineAction(
-                result = result,
-                xrayState = xrayState,
-                snapshot = snapshot,
-                isOnline = isOnline,
-                canRefineOnline = canRefineOnline,
-            )
-        }
-    }
-    return result
-}
-
-private fun appendCurrentChapterRefineAction(
-    result: MutableList<RecapBlockItem>,
-    xrayState: XRayUiState,
-    snapshot: XRayRecapSnapshot,
-    isOnline: Boolean,
-    canRefineOnline: Boolean,
-) {
-    val refined = xrayState.currentChapterRefinedText
-        ?.takeIf { xrayState.currentChapterRefinedCutoff == snapshot.effectiveCutoff }
-    if (!refined.isNullOrBlank()) {
-        result.add(
-            RecapBlockItem.SectionText(
-                heading = snapshot.currentChapterTitle?.let { "Current chapter: $it" }
-                    ?: "CURRENT CHAPTER SO FAR",
-                body = refined,
-            ),
-        )
-        return
-    }
-    val completedMeetsCutoff = snapshot.completedBlocks >= snapshot.cutoffBlockExclusive
-    val hint = when {
-        !completedMeetsCutoff -> "Wait for indexing to reach your current chapter first."
-        !xrayState.hasApiKey -> "Add Gemini API key in Settings to include current chapter."
-        !isOnline -> "Offline \u2014 connect to include current chapter."
-        else -> null
-    }
-    result.add(
-        RecapBlockItem.OnlineAction(
-            label = if (xrayState.isRefiningCurrentChapter) "Generating…" else "Include current chapter",
-            enabled = isOnline &&
-                xrayState.hasApiKey &&
-                canRefineOnline &&
-                completedMeetsCutoff &&
-                !xrayState.isRefiningCurrentChapter,
-            hint = hint,
-            error = xrayState.currentChapterRefineError,
-            isCurrentChapterAction = true,
-        ),
-    )
-}
-
-@Composable
-private fun RecapBlockItemView(
-    item: RecapBlockItem,
-    onRefineCurrentChapter: () -> Unit,
-    onRefineExactSession: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    when (item) {
-        is RecapBlockItem.SectionText -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item.heading?.takeIf { it.isNotBlank() }?.let { hdr ->
-                    BasicText(
-                        text = hdr,
-                        style = EInkTypography.rowTitle.copy(
-                            color = colors.ink,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    )
-                }
-                BasicText(
-                    text = item.body,
-                    style = EInkTypography.body.copy(
-                        color = if (item.isSecondary) colors.inkSecondary else colors.ink,
-                    ),
-                )
-            }
-        }
-        is RecapBlockItem.OnlineAction -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                EInkButton(
-                    text = item.label,
-                    onClick = if (item.isCurrentChapterAction) {
-                        onRefineCurrentChapter
-                    } else {
-                        onRefineExactSession
-                    },
-                    filled = false,
-                    enabled = item.enabled,
-                    minHeight = 40.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                item.error?.takeIf { it.isNotBlank() }?.let { err ->
-                    BasicText(
-                        text = err,
-                        style = EInkTypography.caption.copy(
-                            color = colors.danger,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    )
-                } ?: item.hint?.takeIf { it.isNotBlank() }?.let { hint ->
-                    BasicText(
-                        text = hint,
-                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun XRayIndexTabContent(
-    xrayState: XRayUiState,
-    status: XRayBookIndexStatus,
-    horizontalPadding: Dp,
-    nonEInkMode: Boolean,
-    onSelectEntityFilter: (XRayEntityFilter) -> Unit,
-    onSearchQueryChanged: (String) -> Unit,
-    onIndexPageChange: (Int) -> Unit,
-    onIndexTotalPagesChange: (Int) -> Unit,
-    onOpenEntityCard: (XRayEntityCard) -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
-
-    val searchState = remember { TextFieldState(initialText = xrayState.entitySearchQuery) }
-    LaunchedEffect(xrayState.entitySearchQuery) {
-        if (searchState.text.toString() != xrayState.entitySearchQuery) {
-            searchState.setTextAndPlaceCursorAtEnd(xrayState.entitySearchQuery)
-        }
-    }
-    LaunchedEffect(searchState) {
-        snapshotFlow { searchState.text.toString() }
-            .drop(1)
-            .collect { onSearchQueryChanged(it) }
-    }
-
-    val filtered = remember(
-        xrayState.visibleEntities,
-        xrayState.entityFilter,
-        xrayState.entitySearchQuery,
-    ) {
-        filterXRayEntities(
-            entities = xrayState.visibleEntities,
-            filter = xrayState.entityFilter,
-            query = xrayState.entitySearchQuery,
-        )
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = horizontalPadding, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (xrayState.onThisPageEntities.isNotEmpty()) {
-                BasicText(
-                    text = "ON THIS PAGE",
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    xrayState.onThisPageEntities.forEach { card ->
-                        Box(
-                            modifier = Modifier
-                                .clip(EInkButtonShape)
-                                .background(colors.surface, EInkButtonShape)
-                                .border(style.controlBorderWidth, colors.border, EInkButtonShape)
-                                .eInkClickable(
-                                    contentDescription = "X-Ray entry: ${card.canonicalName}",
-                                    onClick = { onOpenEntityCard(card) },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            BasicText(
-                                text = card.canonicalName,
-                                style = EInkTypography.caption.copy(
-                                    color = colors.ink,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Box(contentAlignment = Alignment.CenterStart) {
-                EInkTextField(
-                    state = searchState,
-                    contentDescription = "Search X-Ray index",
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Search,
-                    ),
-                    autofillTypes = emptyList(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (searchState.text.isEmpty()) {
-                    BasicText(
-                        text = "Search people, lore, places…",
-                        style = EInkTypography.body.copy(color = colors.inkSecondary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 13.dp),
-                    )
-                }
-            }
-
-            EInkSegmentedToggle(
-                options = XRayEntityFilter.entries.map { it.label },
-                selectedIndex = XRayEntityFilter.entries.indexOf(xrayState.entityFilter).coerceAtLeast(0),
-                onSelect = { idx ->
-                    XRayEntityFilter.entries.getOrNull(idx)?.let(onSelectEntityFilter)
-                },
-                minHeight = 34.dp,
-                horizontalPadding = 4.dp,
-                maxLines = 1,
-                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        EInkDivider(thickness = 1.dp)
-
-        if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val emptyMessage = when {
-                    status == XRayBookIndexStatus.STALE ->
-                        "Book updated \u2014 re-index to browse entries."
-                    xrayState.visibleEntities.isEmpty() ->
-                        "No entries before your current page yet."
-                    else ->
-                        "No matching X-Ray entries."
-                }
-                BasicText(
-                    text = emptyMessage,
-                    style = EInkTypography.body.copy(
-                        color = colors.inkSecondary,
-                        textAlign = TextAlign.Center,
-                    ),
-                )
-            }
-        } else if (nonEInkMode) {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                items(
-                    items = filtered,
-                    key = { it.entityId },
-                ) { card ->
-                    XRayEntityRow(
-                        card = card,
-                        horizontalPadding = horizontalPadding,
-                        onClick = { onOpenEntityCard(card) },
-                    )
-                    EInkDivider(thickness = 1.dp)
-                }
-            }
-        } else {
-            val titleStyle = EInkTypography.rowTitle.copy(fontWeight = FontWeight.Bold)
-            val captionStyle = EInkTypography.caption
-            EInkPagedContainer(
-                currentPage = xrayState.indexPage,
-                onPageChange = onIndexPageChange,
-                contentKey = Triple(filtered, horizontalPadding, density.fontScale),
-                showPagerBar = true,
-                onTotalPagesChanged = onIndexTotalPagesChange,
-                paginate = { availableWidth, availableHeight ->
-                    val innerWidthPx = with(density) {
-                        (availableWidth - horizontalPadding * 2).coerceAtLeast(80.dp).roundToPx()
-                    }
-                    val heightPx = with(density) { availableHeight.roundToPx() }
-                    val vPadPx = with(density) { 18.dp.roundToPx() }
-                    val dividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
-                    paginateItemsByHeight(
-                        items = filtered,
-                        availableHeightPx = heightPx,
-                    ) { card ->
-                        val titleH = textMeasurer.measure(
-                            text = AnnotatedString("${card.canonicalName} · ${card.category.displayLabel}"),
-                            style = titleStyle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            constraints = Constraints(maxWidth = innerWidthPx),
-                        ).size.height
-                        val bioH = if (card.latestBio.isNotBlank()) {
-                            textMeasurer.measure(
-                                text = AnnotatedString(card.latestBio),
-                                style = captionStyle,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                constraints = Constraints(maxWidth = innerWidthPx),
-                            ).size.height + with(density) { 3.dp.roundToPx() }
-                        } else {
-                            0
-                        }
-                        vPadPx + titleH + bioH + dividerPx
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) { pageItems, _, _ ->
-                Column(modifier = Modifier.fillMaxSize()) {
-                    pageItems.forEach { card ->
-                        XRayEntityRow(
-                            card = card,
-                            horizontalPadding = horizontalPadding,
-                            onClick = { onOpenEntityCard(card) },
-                        )
-                        EInkDivider(thickness = 1.dp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun XRayEntityRow(
-    card: XRayEntityCard,
-    horizontalPadding: Dp,
-    onClick: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
-            .eInkClickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BasicText(
-                text = card.canonicalName,
-                style = EInkTypography.rowTitle.copy(
-                    color = colors.ink,
-                    fontWeight = FontWeight.Bold,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            XRayCategoryBadge(label = card.category.displayLabel)
-        }
-        if (card.latestBio.isNotBlank()) {
-            BasicText(
-                text = card.latestBio,
-                style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

@@ -1248,6 +1248,9 @@ class ResponsiveLayoutHelperTest {
                 gapCount = actualGapCount,
             )
             assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
+            val expectedGestureSpacing = ((461f - 24f - actualHeightDp) / actualGapCount.toFloat())
+                .coerceIn(SETTINGS_MIN_SECTION_SPACING_DP, SETTINGS_MAX_SECTION_SPACING_DP)
+            assertEquals(expectedGestureSpacing, kompaktGestureNav.sectionSpacingDp, 0.001f)
             val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
                 kompaktGestureNav.sectionSpacingDp * actualGapCount.toFloat() +
                 actualHeightDp
@@ -1260,10 +1263,20 @@ class ResponsiveLayoutHelperTest {
                 estimatedContentHeightDp = nonEInkHeightDp,
                 gapCount = nonEInkGapCount,
             )
-            assertTrue(
-                "Expected Non E-Ink spacing (${kompaktNonEInkGestureNav.sectionSpacingDp}) in 8..16 for 461f (showPostToFeed=$showPostToFeed)",
-                kompaktNonEInkGestureNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
-            )
+            val nonEInkGestureTotalDp = kompaktNonEInkGestureNav.verticalPaddingDp * 2f +
+                kompaktNonEInkGestureNav.sectionSpacingDp * nonEInkGapCount.toFloat() +
+                nonEInkHeightDp
+            if (!showPostToFeed) {
+                assertEquals(9.0f, kompaktNonEInkGestureNav.sectionSpacingDp, 0.01f)
+                assertTrue(
+                    "Expected Non E-Ink total ($nonEInkGestureTotalDp) <= 461f without Post to Feed",
+                    nonEInkGestureTotalDp <= 461.01f,
+                )
+            } else {
+                // With Post to Feed + Non E-Ink theme row, spacing clamps to 8dp and verticalScroll absorbs the extra 33dp
+                assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompaktNonEInkGestureNav.sectionSpacingDp, 0.001f)
+                assertEquals(494f, nonEInkGestureTotalDp, 0.01f)
+            }
 
             val kompakt3ButtonNav = computeSettingsVerticalRhythm(
                 availableHeightDp = 413f,
@@ -1271,15 +1284,16 @@ class ResponsiveLayoutHelperTest {
                 gapCount = actualGapCount,
             )
             assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
-            assertTrue(
-                "Expected spacing (${kompakt3ButtonNav.sectionSpacingDp}) in 8..16 for 413f (showPostToFeed=$showPostToFeed)",
-                kompakt3ButtonNav.sectionSpacingDp in SETTINGS_MIN_SECTION_SPACING_DP..SETTINGS_MAX_SECTION_SPACING_DP,
-            )
+            val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
+                kompakt3ButtonNav.sectionSpacingDp * actualGapCount.toFloat() +
+                actualHeightDp
             if (!showPostToFeed) {
-                val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
-                    kompakt3ButtonNav.sectionSpacingDp * actualGapCount.toFloat() +
-                    actualHeightDp
+                assertEquals(9.1f, kompakt3ButtonNav.sectionSpacingDp, 0.01f)
                 assertTrue("Expected total ($total413Dp) <= 413f (showPostToFeed=$showPostToFeed)", total413Dp <= 413.01f)
+            } else {
+                // With Post to Feed on 413dp 3-button nav, spacing clamps to 8dp and verticalScroll absorbs the extra 33dp
+                assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, kompakt3ButtonNav.sectionSpacingDp, 0.001f)
+                assertEquals(446f, total413Dp, 0.01f)
             }
 
             val largeFont = computeSettingsVerticalRhythm(

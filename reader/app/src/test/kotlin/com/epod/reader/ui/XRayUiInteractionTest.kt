@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -29,14 +30,19 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkState
 import com.epod.eink.testutil.FakeNetworkMonitor
+import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
@@ -46,6 +52,9 @@ import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
+import com.epod.reader.data.XRayIndexRepository
+import com.epod.reader.data.XRayLlmBlockResult
+import com.epod.reader.data.XRayLlmEntityDelta
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
@@ -62,6 +71,7 @@ import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.XRayBlockSummary
 import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayChunker
 import com.epod.reader.engine.XRayEntityCard
 import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayEntityTimelineEntry
@@ -74,10 +84,15 @@ import com.epod.reader.hasActiveReaderOverlay
 import com.epod.reader.isReaderSwipeBackEnabled
 import com.epod.reader.resolveReaderMuditaDisplayMode
 import com.epod.reader.testutil.FakeBooksBackend
+import com.epod.reader.testutil.FakeXRayLlmClient
+import com.epod.reader.testutil.InMemoryAccountStore
 import com.epod.reader.testutil.InMemoryAppPreferences
 import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
+import com.epod.reader.testutil.InMemoryReadingSessionHistoryDao
+import com.epod.reader.testutil.InMemoryXRayDao
 import com.epod.reader.testutil.ReaderTestFixtures
+import com.epod.reader.testutil.RecordingXRaySchedulerPort
 import com.epod.reader.testutil.TEST_READWISE_BOOKS_CAPS
 import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.ui.screens.BookDetailsSheet
@@ -97,16 +112,25 @@ import com.epod.reader.ui.screens.previewSampleXRayState
 import com.epod.reader.ui.screens.resolvePaginatedReaderLongPressHit
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -122,6 +146,11 @@ class XRayUiInteractionTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    fun setUpFonts() {
+        prewarmBundledEInkFontsOnce()
+    }
 
     @Test
     fun `XRayConfigScreen supports key entry, save, test, model presets, custom validation, and clear confirmation`() {
@@ -261,6 +290,7 @@ class XRayUiInteractionTest {
                         refinedSessionCalls++
                         state = state.copy(
                             exactSessionRefinedText = "Kaladin rallied Bridge Four during the chasm run.",
+                            exactSessionRefinedDocId = "book_1",
                             exactSessionRefinedSessionId = 1L,
                         )
                     },
@@ -564,15 +594,30 @@ class XRayUiInteractionTest {
             }
         }
 
+        fun assertSingleLineNoOverflow(label: String) {
+            val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
+            val results = mutableListOf<TextLayoutResult>()
+            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
+            val layout = results.first()
+            val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
+            val textW = layout.multiParagraph.maxIntrinsicWidth
+            assertTrue(
+                "Expected '$label' not to overflow width (textW=$textW, maxW=$maxW)",
+                textW <= maxW + 0.5f,
+            )
+            assertFalse("Expected no vertical overflow on '$label'", layout.didOverflowHeight)
+            assertEquals("Expected single line on '$label'", 1, layout.lineCount)
+        }
+
         composeRule.onNodeWithContentDescription("AI X-Ray").assertIsDisplayed()
-        composeRule.onNodeWithText("Finished").assertIsDisplayed()
+        assertSingleLineNoOverflow("Finished")
         val finishedNode = composeRule.onNodeWithContentDescription("Book status: Finished")
         val finishedBounds100 = finishedNode.getUnclippedBoundsInRoot()
         assertTrue(finishedBounds100.right <= 320.5.dp)
 
         shelf = "currently_reading"
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Reading").assertIsDisplayed()
+        assertSingleLineNoOverflow("Reading")
         val readingBounds100 = composeRule.onNodeWithContentDescription("Book status: Reading").getUnclippedBoundsInRoot()
         assertTrue(readingBounds100.right <= 320.5.dp)
 
@@ -824,13 +869,46 @@ class XRayUiInteractionTest {
         // BackHandler stack: WordLookupSheet dismisses BEFORE footnoteReturnAnchor,
         // XRayEntityCardSheet dismisses BEFORE XRayScreen, and openXRay clears showOverlay = false.
         val tempDir = Files.createTempDirectory("xray_vm_nav_test").toFile()
+        val testDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
         try {
-            val testDispatcher = StandardTestDispatcher()
             runTest(testDispatcher) {
+                val epubFile = File(tempDir, "nav_book.epub")
+                val bodyPara = "Kaladin stood on the plateau watching the storm gather over Roshar."
+                val filler = (1..24).joinToString(" ") { "Paragraph $it on the Shattered Plains." }
+                ReaderTestFixtures.writeMinimalEpub(
+                    dest = epubFile,
+                    title = "Nav Book",
+                    chapters = listOf(
+                        "Chapter 1" to """
+                            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                              <p>$bodyPara<sup><a href="ch2.xhtml#fn1">1</a></sup></p>
+                              <p>$filler</p>
+                            </body></html>
+                        """.trimIndent(),
+                        "Chapter 2" to """
+                            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                              <p>Bridge Four gathered at the chasm.</p>
+                              <div class="footnotes"><ol><li id="fn1"><p>Bridge Four squad note.</p></li></ol></div>
+                            </body></html>
+                        """.trimIndent(),
+                    ),
+                )
                 val harness = TestSyncHarness(
                     tempDir = tempDir,
                     ioDispatcher = testDispatcher,
                 )
+                val book = ReaderDocumentEntity(
+                    id = "book_nav",
+                    tabSlot = TabSlot.BOOKS.name,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Nav Book",
+                    isDownloaded = true,
+                    localContentPath = epubFile.absolutePath,
+                )
+                harness.documentDao.upsert(book)
                 val vm = ReaderViewModel(
                     accountStore = harness.accountStore,
                     backendRegistry = harness.backendRegistry,
@@ -846,15 +924,11 @@ class XRayUiInteractionTest {
                     defaultDispatcher = testDispatcher,
                     networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 )
-                val book = ReaderDocumentEntity(
-                    id = "book_nav",
-                    kind = DocumentKinds.BOOK,
-                    location = DocumentLocations.LATER,
-                    shelf = "currently_reading",
-                    title = "Nav Book",
-                )
                 vm.openDocument(book)
                 advanceUntilIdle()
+                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                advanceUntilIdle()
+                assertNotNull(vm.uiState.value.parsedDocument)
 
                 vm.setReaderOverlayVisible(true)
                 assertTrue(vm.uiState.value.showOverlay)
@@ -881,15 +955,615 @@ class XRayUiInteractionTest {
                 vm.navigateBack()
                 assertEquals(AppRoute.Reader(book.id), vm.uiState.value.route)
 
+                // Jump to footnote in chapter 2 so footnoteReturnAnchor is active
+                val fnId = vm.uiState.value.parsedDocument!!.footnotes.keys.first()
+                vm.openFootnote(fnId)
+                vm.jumpToActiveFootnote()
+                advanceUntilIdle()
+                assertNotNull(vm.uiState.value.footnoteReturnAnchor)
+
+                // Long-press on word opens non-null WordLookupSheet while keeping footnoteReturnAnchor
                 vm.onBookWordLongPressed(
-                    PageWordHit("Kaladin", "Kaladin", 0, 0, 7, 100),
+                    PageWordHit("Kaladin", "Kaladin", 0, 0, 7, 10),
                 )
                 advanceUntilIdle()
-                // Even if footnoteReturnAnchor were present, navigateBack clears wordLookupSheet first
+                assertNotNull(vm.uiState.value.wordLookupSheet)
+                assertNotNull(vm.uiState.value.footnoteReturnAnchor)
+
+                // 1st Back clears WordLookupSheet while preserving footnoteReturnAnchor
                 vm.navigateBack()
+                advanceUntilIdle()
                 assertNull(vm.uiState.value.wordLookupSheet)
+                assertNotNull(vm.uiState.value.footnoteReturnAnchor)
+                assertEquals(AppRoute.Reader(book.id), vm.uiState.value.route)
+
+                // 2nd Back clears footnoteReturnAnchor and returns to pre-jump page
+                vm.navigateBack()
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.footnoteReturnAnchor)
+                assertEquals(AppRoute.Reader(book.id), vm.uiState.value.route)
             }
         } finally {
+            Dispatchers.resetMain()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `XRayScreen shows NOT_INDEXED setup prompt, offline hints, hides On This Page while searching, and paginates long recaps across pages`() {
+        val longParagraph1 = (1..120).joinToString(" ") { "Stormlight sentence $it illuminates the Shattered Plains." }
+        val longParagraph2 = (121..240).joinToString(" ") { "TrailingBridgeFour sentence $it marches forward." }
+        val base = previewSampleXRayState(XRayTab.RECAP)
+        var state by mutableStateOf(
+            base.copy(
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.NOT_INDEXED,
+                    totalBlocks = 0,
+                    completedBlocks = 0,
+                    cutoffBlockExclusive = 0,
+                    effectiveCutoff = 0,
+                ),
+            ),
+        )
+        var isOnline by mutableStateOf(true)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                XRayScreen(
+                    bookId = "book_1",
+                    bookTitle = "The Way of Kings",
+                    xrayState = state,
+                    isOnline = isOnline,
+                    canRefineOnline = true,
+                    onBack = {},
+                    onOpenConfig = {},
+                    onSelectTab = { state = state.copy(activeTab = it) },
+                    onSelectRecapMode = { state = state.copy(recapMode = it, recapPage = 0) },
+                    onStepRecentBlock = {},
+                    onRecapPageChange = { state = state.copy(recapPage = it) },
+                    onRecapTotalPagesChange = { state = state.copy(recapTotalPages = it) },
+                    onSelectEntityFilter = { state = state.copy(entityFilter = it, indexPage = 0) },
+                    onSearchQueryChanged = { state = state.copy(entitySearchQuery = it, indexPage = 0) },
+                    onIndexPageChange = { state = state.copy(indexPage = it) },
+                    onIndexTotalPagesChange = { state = state.copy(indexTotalPages = it) },
+                    onOpenEntityCard = {},
+                    onDismissEntityCard = {},
+                    onPrepareOrResume = {},
+                    onPauseIndexing = {},
+                    onClearBookXRay = {},
+                    onConfirmCellular = {},
+                    onDismissCellularConfirm = {},
+                    onRefineCurrentChapter = {},
+                    onRefineExactSession = {},
+                    nonEInkMode = false,
+                )
+            }
+        }
+
+        // #15: NOT_INDEXED displays setup prompt and does not enable Include current chapter
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(
+                "Prepare X-Ray above to generate spoiler-free chapter and session recaps.",
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, composeRule.onAllNodesWithText("Include current chapter").fetchSemanticsNodes().size)
+
+        // #12: Offline disables online refinement buttons and shows offline hint
+        state = base.copy(recapMode = XRayRecapMode.STORY_SO_FAR)
+        isOnline = false
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Offline — connect to include current chapter.")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Include current chapter").assertIsNotEnabled()
+
+        state = base.copy(recapMode = XRayRecapMode.LAST_SESSION)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Offline — online refinement unavailable.")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Refine exact session").assertIsNotEnabled()
+
+        // #10: Long multi-paragraph Story So Far recap splits across >= 2 E-Ink pages and displays trailing text on page 2+
+        isOnline = true
+        state = base.copy(
+            recapMode = XRayRecapMode.STORY_SO_FAR,
+            recapPage = 0,
+            recapSnapshot = base.recapSnapshot!!.copy(
+                storySoFar = "$longParagraph1\n\n$longParagraph2",
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitForIdle()
+            state.recapTotalPages >= 2
+        }
+        assertTrue("Expected >= 2 recap pages, got ${state.recapTotalPages}", state.recapTotalPages >= 2)
+        state = state.copy(recapPage = state.recapTotalPages - 1)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("TrailingBridgeFour", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("TrailingBridgeFour", substring = true).assertIsDisplayed()
+
+        // #21: Searching hides ON THIS PAGE chips immediately
+        state = base.copy(activeTab = XRayTab.INDEX)
+        composeRule.onNodeWithText("ON THIS PAGE").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Search X-Ray index").performTextInput("Kal")
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("ON THIS PAGE").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun `ReaderViewModel X-Ray config validates key, clears draftKey, opens keystore off-Main, cancels on clear, and pops to caller`() {
+        val tempDir = Files.createTempDirectory("xray_vm_config_test").toFile()
+        val testDispatcher = StandardTestDispatcher()
+        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "xray-io-check") }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        Dispatchers.setMain(testDispatcher)
+        try {
+            runTest(testDispatcher) {
+                val mainThread = Thread.currentThread()
+                var prefsOpenedOnThread: Thread? = null
+                val store = AndroidXRayCredentialStore {
+                    prefsOpenedOnThread = Thread.currentThread()
+                    EphemeralMemorySharedPreferences()
+                }
+                val refineGate = CompletableDeferred<String>()
+                val llm = FakeXRayLlmClient(
+                    onRefineRecap = { _, _ -> refineGate.await() },
+                )
+                val harness = TestSyncHarness(
+                    tempDir = tempDir,
+                    ioDispatcher = testDispatcher,
+                    accountStore = InMemoryAccountStore.singleAccount(
+                        InMemoryAccountStore.readwiseLegacyRecord(),
+                        TabSlot.BOOKS,
+                    ),
+                    booksBackend = FakeBooksBackend(),
+                )
+                val xrayDao = InMemoryXRayDao()
+                val sessionDao = InMemoryReadingSessionHistoryDao()
+                val scheduler = RecordingXRaySchedulerPort()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                val coreReady = MutableStateFlow(false)
+
+                val repo = XRayIndexRepository(
+                    documentDao = harness.documentDao,
+                    xrayDao = xrayDao,
+                    sessionHistoryDao = sessionDao,
+                    credentialStore = store,
+                    preferences = harness.preferences,
+                    llmClient = llm,
+                    networkMonitor = net,
+                    scheduler = scheduler,
+                    parseBookTextOnly = { null },
+                    ioDispatcher = testDispatcher,
+                )
+
+                val epubFile = File(tempDir, "cfg_book.epub")
+                ReaderTestFixtures.writeMinimalEpub(
+                    dest = epubFile,
+                    title = "Config Book",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><p>Alpha Kaladin prose.</p></body></html>",
+                        "Chapter 2" to "<html><body><p>Beta Shallan prose.</p></body></html>",
+                    ),
+                )
+                val book = ReaderDocumentEntity(
+                    id = "book_cfg",
+                    tabSlot = TabSlot.BOOKS.name,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Config Book",
+                    isDownloaded = true,
+                    localContentPath = epubFile.absolutePath,
+                )
+                harness.documentDao.upsert(book)
+
+                val vm = ReaderViewModel(
+                    accountStore = harness.accountStore,
+                    backendRegistry = harness.backendRegistry,
+                    outboxDao = harness.outboxDao,
+                    preferences = harness.preferences,
+                    documentDao = harness.documentDao,
+                    syncCoordinator = harness.syncCoordinator,
+                    downloadManager = harness.downloadManager,
+                    artworkRepository = harness.artworkRepository,
+                    sessionTracker = ReadingSessionTracker(),
+                    pageLayoutEngine = PageLayoutEngine(AndroidStaticLayoutMeasurer(ApplicationProvider.getApplicationContext())),
+                    ioDispatcher = ioDispatcher,
+                    defaultDispatcher = testDispatcher,
+                    isCoreReadyFlow = coreReady,
+                    networkMonitor = net,
+                    xrayCredentialStoreProvider = { store },
+                    xrayIndexRepositoryProvider = { repo },
+                )
+
+                // #5: Keystore/EncryptedSharedPreferences does not open until coreReady and opens on ioDispatcher
+                assertNull(prefsOpenedOnThread)
+                coreReady.value = true
+                advanceUntilIdle()
+                // Wait briefly for ioExecutor task to complete
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (prefsOpenedOnThread == null && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10)
+                }
+                assertNotNull(prefsOpenedOnThread)
+                assertNotEquals(mainThread, prefsOpenedOnThread)
+                assertTrue(prefsOpenedOnThread!!.name.startsWith("xray-io-check"))
+
+                // #1 & #11: Invalid key char rejection without echoing key; valid save clears configDraftKey
+                vm.openSettings()
+                vm.openXRayConfig()
+                assertEquals(AppRoute.XRayConfig(AppRoute.Settings), vm.uiState.value.route)
+
+                vm.updateXRayConfigDraftKey("AIzaSy\u200BBadKey")
+                vm.saveXRayApiKey()
+                val errStatus = vm.uiState.value.xrayState.configTestStatus as XRayConfigTestStatus.Error
+                assertFalse(errStatus.message.contains("AIzaSy"))
+                assertFalse(errStatus.message.contains('\u200B'))
+                assertFalse(vm.uiState.value.xrayState.hasApiKey)
+
+                vm.updateXRayConfigDraftKey("AIzaSyValidKey_12345")
+                vm.saveXRayApiKey()
+                advanceUntilIdle()
+                val saveDeadline = System.currentTimeMillis() + 3_000L
+                while (!vm.uiState.value.xrayState.hasApiKey && System.currentTimeMillis() < saveDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                assertTrue(vm.uiState.value.xrayState.hasApiKey)
+                assertEquals("", vm.uiState.value.xrayState.configDraftKey)
+
+                // #11 & #13: Back from XRayConfig clears draft key, resets status, and returns to exact caller route
+                vm.updateXRayConfigDraftKey("temp_draft")
+                vm.navigateBack()
+                assertEquals(AppRoute.Settings, vm.uiState.value.route)
+                assertEquals("", vm.uiState.value.xrayState.configDraftKey)
+                assertEquals(XRayConfigTestStatus.Idle, vm.uiState.value.xrayState.configTestStatus)
+
+                // #13: Open XRayConfig from Home -> returns to Home; from XRay(docId) -> returns to XRay(docId)
+                vm.navigateBack()
+                assertEquals(AppRoute.Home, vm.uiState.value.route)
+                vm.openXRayConfig()
+                assertEquals(AppRoute.XRayConfig(AppRoute.Home), vm.uiState.value.route)
+                assertFalse(vm.uiState.value.route.isDocumentSessionRoute())
+                vm.navigateBack()
+                assertEquals(AppRoute.Home, vm.uiState.value.route)
+
+                vm.openDocument(book)
+                advanceUntilIdle()
+                // Wait for IO loadDocument
+                val docDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.parsedDocument == null && System.currentTimeMillis() < docDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                advanceUntilIdle()
+                vm.openXRay(book.id)
+                advanceUntilIdle()
+                vm.openXRayConfig()
+                assertEquals(AppRoute.XRayConfig(AppRoute.XRay(book.id)), vm.uiState.value.route)
+                assertTrue(vm.uiState.value.route.isDocumentSessionRoute())
+                vm.navigateBack()
+                assertEquals(AppRoute.XRay(book.id), vm.uiState.value.route)
+
+                // #2: clearApiKey cancels in-flight refineChapterJob and calls repo.cancelForApiKeyCleared()
+                xrayDao.upsertBookState(
+                    XRayBookStateEntity(
+                        docId = book.id,
+                        contentHash = XRayChunker.computeContentHash(vm.uiState.value.parsedDocument!!),
+                        modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                        status = XRayBookIndexStatus.INDEXING.name,
+                        totalBlocks = 2,
+                        completedBlocks = 1,
+                        estimatedTokens = 100,
+                        updatedAtMs = 1L,
+                    ),
+                )
+                repo.enqueueBookIndex(book.id, allowCellular = false)
+                vm.openXRay(book.id)
+                advanceUntilIdle()
+                val snapDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.xrayState.recapSnapshot == null && System.currentTimeMillis() < snapDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                vm.refineXRayCurrentChapterRecap()
+                advanceUntilIdle()
+                assertTrue(vm.uiState.value.xrayState.isRefiningCurrentChapter)
+
+                vm.clearXRayApiKey()
+                val clearDeadline = System.currentTimeMillis() + 3_000L
+                while (vm.uiState.value.xrayState.hasApiKey && System.currentTimeMillis() < clearDeadline) {
+                    Thread.sleep(10)
+                    advanceUntilIdle()
+                }
+                assertFalse(vm.uiState.value.xrayState.hasApiKey)
+                assertFalse(vm.uiState.value.xrayState.isRefiningCurrentChapter)
+                assertEquals(XRayBookIndexStatus.PAUSED, xrayDao.getBookState(book.id)?.resolvedStatus)
+            }
+        } finally {
+            Dispatchers.resetMain()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ReaderViewModel X-Ray handles contentHash staleness, dual-pane chapter anchor, refinement scoping, volume keys, and Books disconnect`() {
+        val tempDir = Files.createTempDirectory("xray_vm_full_test").toFile()
+        val testDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(testDispatcher)
+        try {
+            runTest(testDispatcher) {
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
+                store.setGeminiApiKey("AIzaSyFullIntegrationKey12345")
+                val refineCalls = ArrayList<Pair<String, String>>()
+                val bookAGate = CompletableDeferred<String>()
+                var useBookAGate = false
+                val llm = FakeXRayLlmClient(
+                    onIndexBlock = { idx, title, _, _, _, _ ->
+                        XRayLlmBlockResult(
+                            blockSummary = "Summary $title ($idx)",
+                            storySoFar = "Story $idx",
+                            entityDeltas = listOf(
+                                XRayLlmEntityDelta(
+                                    entityId = "kaladin",
+                                    name = "Kaladin",
+                                    category = XRayEntityCategory.CHARACTER,
+                                    bioSnapshot = "Squad leader",
+                                    eventInBlock = "Marched in $title",
+                                ),
+                            ),
+                        )
+                    },
+                    onRefineRecap = { label, excerpt ->
+                        refineCalls += label to excerpt
+                        if (useBookAGate) bookAGate.await() else "Refined[$label]: $excerpt"
+                    },
+                )
+                val xrayDao = InMemoryXRayDao()
+                val sessionDao = InMemoryReadingSessionHistoryDao()
+                val scheduler = RecordingXRaySchedulerPort()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                var repoRef: XRayIndexRepository? = null
+                val harness = TestSyncHarness(
+                    tempDir = tempDir,
+                    ioDispatcher = testDispatcher,
+                    accountStore = InMemoryAccountStore.singleAccount(
+                        InMemoryAccountStore.readwiseLegacyRecord(),
+                        TabSlot.BOOKS,
+                    ),
+                    booksBackend = FakeBooksBackend(),
+                    onBooksDisconnected = { repoRef?.cancelAndClearForBooksDisconnect() },
+                )
+                val repo = XRayIndexRepository(
+                    documentDao = harness.documentDao,
+                    xrayDao = xrayDao,
+                    sessionHistoryDao = sessionDao,
+                    credentialStore = store,
+                    preferences = harness.preferences,
+                    llmClient = llm,
+                    networkMonitor = net,
+                    scheduler = scheduler,
+                    parseBookTextOnly = { doc ->
+                        harness.downloadManager.loadParsedDocument(doc, 1000f)
+                    },
+                    ioDispatcher = testDispatcher,
+                )
+                repoRef = repo
+
+                val epubA = File(tempDir, "book_a.epub")
+                val ch1Prose = (1..250).joinToString(" ") { "ChapterOneAlphaWord$it." }
+                val ch2Prose = (1..250).joinToString(" ") { "ChapterTwoBetaWord$it." }
+                ReaderTestFixtures.writeMinimalEpub(
+                    dest = epubA,
+                    title = "Book A",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><p>$ch1Prose</p></body></html>",
+                        "Chapter 2" to "<html><body><p>$ch2Prose</p></body></html>",
+                    ),
+                )
+                val epubB = File(tempDir, "book_b.epub")
+                val part1Prose = (1..170).joinToString(" ") { "BookBPartOneText$it." }
+                val part2Prose = (1..170).joinToString(" ") { "BookBPartTwoText$it." }
+                ReaderTestFixtures.writeMinimalEpub(
+                    dest = epubB,
+                    title = "Book B",
+                    chapters = listOf(
+                        "Part 1" to "<html><body><p>$part1Prose</p></body></html>",
+                        "Part 2" to "<html><body><p>$part2Prose</p></body></html>",
+                    ),
+                    includeNav = false,
+                )
+
+                val bookA = ReaderDocumentEntity(
+                    id = "book_a",
+                    tabSlot = TabSlot.BOOKS.name,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Book A",
+                    isDownloaded = true,
+                    localContentPath = epubA.absolutePath,
+                )
+                val bookB = ReaderDocumentEntity(
+                    id = "book_b",
+                    tabSlot = TabSlot.BOOKS.name,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Book B",
+                    isDownloaded = true,
+                    localContentPath = epubB.absolutePath,
+                )
+                harness.documentDao.upsert(bookA)
+                harness.documentDao.upsert(bookB)
+
+                val vm = ReaderViewModel(
+                    accountStore = harness.accountStore,
+                    backendRegistry = harness.backendRegistry,
+                    outboxDao = harness.outboxDao,
+                    preferences = harness.preferences,
+                    documentDao = harness.documentDao,
+                    syncCoordinator = harness.syncCoordinator,
+                    downloadManager = harness.downloadManager,
+                    artworkRepository = harness.artworkRepository,
+                    sessionTracker = ReadingSessionTracker(),
+                    pageLayoutEngine = PageLayoutEngine(AndroidStaticLayoutMeasurer(ApplicationProvider.getApplicationContext())),
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                    networkMonitor = net,
+                    xrayCredentialStoreProvider = { store },
+                    xrayIndexRepositoryProvider = { repoRef },
+                )
+                advanceUntilIdle()
+
+                // Index Book A v1
+                repo.enqueueBookIndex(bookA.id, allowCellular = false)
+                repo.processPendingBooks()
+                assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState(bookA.id)?.resolvedStatus)
+                val v1Hash = xrayDao.getBookState(bookA.id)!!.contentHash
+
+                // #6: Replace EPUB A on disk -> contentHash mismatch marks snapshot stale & prepareOrResumeXRay forces reindex
+                ReaderTestFixtures.writeMinimalEpub(
+                    dest = epubA,
+                    title = "Book A",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><p>$ch1Prose UpdatedTextV2.</p></body></html>",
+                        "Chapter 2" to "<html><body><p>$ch2Prose</p></body></html>",
+                    ),
+                )
+                vm.openDocument(bookA)
+                advanceUntilIdle()
+                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                advanceUntilIdle()
+                vm.openXRay(bookA.id)
+                advanceUntilIdle()
+
+                assertTrue(vm.uiState.value.xrayState.recapSnapshot?.isStale == true)
+                assertTrue(vm.uiState.value.xrayState.visibleEntities.isEmpty())
+
+                vm.prepareOrResumeXRay(bookA.id, allowCellular = false)
+                advanceUntilIdle()
+                repo.processPendingBooks()
+                advanceUntilIdle()
+                val v2Hash = xrayDao.getBookState(bookA.id)!!.contentHash
+                assertNotEquals(v1Hash, v2Hash)
+                assertFalse(vm.uiState.value.xrayState.recapSnapshot?.isStale ?: true)
+
+                // #7: Dual-pane spread across Chapter 1 -> Chapter 2 anchors strictly to left page start (< right page!)
+                vm.navigateBack() // back to Reader
+                vm.setDualPane(true)
+                vm.paginateReaderViewport(1200, 700, 1.5f, 1.5f, 84)
+                advanceUntilIdle()
+                val dualPaginated = vm.uiState.value.paginatedDocument!!
+                val ch2Start = vm.uiState.value.parsedDocument!!.globalCharOffset(
+                    vm.uiState.value.parsedDocument!!.toc[1].blockIndex,
+                    0,
+                )
+                // Pick a spread where left page is in Chapter 1 (< ch2Start) and right page crosses into Chapter 2
+                val leftPageInCh1 = dualPaginated.pages.indexOfLast {
+                    it.pageIndex % 2 == 0 && it.startCharOffset > 0 && it.startCharOffset < ch2Start
+                }
+                assertTrue("Expected a dual-pane left page in Ch 1 > 0", leftPageInCh1 >= 2)
+                vm.goToReaderPage(leftPageInCh1)
+                advanceUntilIdle()
+                val expectedLeftAnchor = vm.uiState.value.paginatedDocument!!.pages[leftPageInCh1].startCharOffset
+                vm.openXRay(bookA.id)
+                advanceUntilIdle()
+                refineCalls.clear()
+                vm.refineXRayCurrentChapterRecap()
+                advanceUntilIdle()
+                assertEquals(1, refineCalls.size)
+                assertEquals("Chapter 1", refineCalls.first().first)
+                assertFalse(
+                    "Left-page anchor must never leak Chapter 2 text",
+                    refineCalls.first().second.contains("ChapterTwoBetaWord"),
+                )
+                assertEquals(expectedLeftAnchor, vm.uiState.value.xrayState.currentChapterRefinedCharOffset)
+                assertEquals(bookA.id, vm.uiState.value.xrayState.currentChapterRefinedDocId)
+
+                // #8: Advancing pages mid-chapter clears cached match when charOffset changes
+                vm.navigateBack()
+                vm.nextReaderPage()
+                advanceUntilIdle()
+                vm.openXRay(bookA.id)
+                advanceUntilIdle()
+                val nextSnap = vm.uiState.value.xrayState.recapSnapshot!!
+                assertNotEquals(expectedLeftAnchor, nextSnap.leftPageStartCharOffset)
+                assertNotEquals(
+                    vm.uiState.value.xrayState.currentChapterRefinedCharOffset,
+                    nextSnap.leftPageStartCharOffset,
+                )
+
+                // #8: Stale in-flight refinement from Book A does not overwrite Book B after switching books
+                useBookAGate = true
+                vm.refineXRayCurrentChapterRecap()
+                advanceUntilIdle()
+                vm.openDocument(bookB)
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.xrayState.currentChapterRefinedText)
+                bookAGate.complete("Leaked Book A")
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.xrayState.currentChapterRefinedText)
+
+                // #7 (TOC-less EPUB): chapterStartOffset uses active uncompleted X-Ray block's startCharOffset, not 0
+                repo.enqueueBookIndex(bookB.id, allowCellular = false)
+                repo.processPendingBooks()
+                advanceUntilIdle()
+                vm.setDualPane(false)
+                vm.paginateReaderViewport(480, 700, 1.5f, 1.5f, 84)
+                advanceUntilIdle()
+                val bBlocks = xrayDao.getBlocks(bookB.id)
+                assertTrue("Expected >= 2 blocks for TOC-less Book B, got ${bBlocks.size}", bBlocks.size >= 2)
+                val bBlock1Start = bBlocks[1].startCharOffset
+                val bPageInBlock1 = vm.uiState.value.paginatedDocument!!.pages.indexOfFirst {
+                    it.startCharOffset > bBlock1Start
+                }.coerceAtLeast(1)
+                vm.goToReaderPage(bPageInBlock1)
+                advanceUntilIdle()
+                vm.openXRay(bookB.id)
+                advanceUntilIdle()
+                useBookAGate = false
+                refineCalls.clear()
+                vm.refineXRayCurrentChapterRecap()
+                advanceUntilIdle()
+                assertEquals(1, refineCalls.size)
+                assertFalse(
+                    "TOC-less refinement must not fall back to offset 0",
+                    refineCalls.first().second.contains("BookBPartOneText"),
+                )
+                assertTrue(refineCalls.first().second.contains("BookBPartTwoText"))
+
+                // Volume-key paging on AppRoute.XRay (Recap + Index)
+                vm.setXRayRecapTotalPages(3)
+                assertTrue(vm.onVolumeDownPressed())
+                assertEquals(1, vm.uiState.value.xrayState.recapPage)
+                assertTrue(vm.onVolumeUpPressed())
+                assertEquals(0, vm.uiState.value.xrayState.recapPage)
+                vm.selectXRayTab(XRayTab.INDEX)
+                vm.setXRayIndexTotalPages(2)
+                assertTrue(vm.onVolumeDownPressed())
+                assertEquals(1, vm.uiState.value.xrayState.indexPage)
+
+                // Disconnect Books tab clears X-Ray state and returns to Home
+                vm.disconnectTab(TabSlot.BOOKS)
+                advanceUntilIdle()
+                assertEquals(AppRoute.Home, vm.uiState.value.route)
+                assertTrue(vm.uiState.value.xrayState.bookStatesByDocId.isEmpty())
+                assertNull(vm.uiState.value.xrayState.recapSnapshot)
+                assertTrue(vm.uiState.value.xrayState.visibleEntities.isEmpty())
+                assertNull(xrayDao.getBookState(bookA.id))
+            }
+        } finally {
+            Dispatchers.resetMain()
             tempDir.deleteRecursively()
         }
     }

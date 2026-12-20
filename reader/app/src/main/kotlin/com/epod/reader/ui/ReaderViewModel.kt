@@ -289,6 +289,7 @@ class ReaderViewModel(
             evictDeletedBookFromUiState = { homeBooksStateHelper.evictDeletedBookFromUiState(it) },
             evictDeletedLaterArticleFromUiState = ::evictDeletedLaterArticleFromUiState,
             refreshStorageStatsIfSettingsOpen = ::refreshStorageStatsIfSettingsOpen,
+            cancelActiveBookXRayJobs = { xrayController.cancelActiveBookJobs() },
         )
     }
 
@@ -928,11 +929,7 @@ class ReaderViewModel(
             documentOpenHelper.cancelReaderJobsAndCaches()
             deferredLibrarySnapshot = null
             _uiState.update { cur ->
-                val targetRoute = if (
-                    cur.route is AppRoute.Reader ||
-                    cur.route is AppRoute.Toc ||
-                    cur.route is AppRoute.XRay
-                ) {
+                val targetRoute = if (cur.route.isDocumentSessionRoute()) {
                     AppRoute.Home
                 } else {
                     cur.route
@@ -2093,7 +2090,13 @@ class ReaderViewModel(
                 else -> Unit
             }
             AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
-            AppRoute.XRayConfig -> _uiState.update { it.copy(route = AppRoute.Settings) }
+            is AppRoute.XRayConfig -> {
+                xrayController.navigateBackFromXRayConfig()
+                if (_uiState.value.route.isDocumentSessionRoute()) {
+                    sessionController.ensureBookSessionActive(_uiState.value)
+                    sessionController.notifyReaderVisibilityChanged(_uiState.value)
+                }
+            }
             AppRoute.Accounts -> accountController.navigateBackFromAccounts()
             is AppRoute.ConnectSource -> accountController.navigateBackFromConnectSource(r.returnToAccounts)
             AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }

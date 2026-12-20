@@ -54,7 +54,7 @@ sealed interface AppRoute {
     data class Toc(val docId: String) : AppRoute
     data class XRay(val docId: String) : AppRoute
     data object Settings : AppRoute
-    data object XRayConfig : AppRoute
+    data class XRayConfig(val returnRoute: AppRoute = AppRoute.Settings) : AppRoute
     data object Accounts : AppRoute
     data class ConnectSource(
         val provider: ProviderType,
@@ -69,7 +69,8 @@ sealed interface AppRoute {
 internal fun resolveReaderPushParent(route: AppRoute): AppRoute? = when (route) {
     AppRoute.Home -> null
     is AppRoute.Reader, AppRoute.Settings -> AppRoute.Home
-    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings, AppRoute.XRayConfig -> AppRoute.Settings
+    AppRoute.Accounts, AppRoute.UiFontPicker, AppRoute.DevSettings -> AppRoute.Settings
+    is AppRoute.XRayConfig -> route.returnRoute
     is AppRoute.ConnectSource -> if (route.returnToAccounts) AppRoute.Accounts else AppRoute.Home
     is AppRoute.Toc -> AppRoute.Reader(route.docId)
     is AppRoute.XRay -> AppRoute.Reader(route.docId)
@@ -163,6 +164,7 @@ data class WordLookupSheetState(
 
 data class XRayUiState(
     val hasApiKey: Boolean = false,
+    val isOnline: Boolean = true,
     val modelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
     val autoIndexOnWifi: Boolean = false,
     val bookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
@@ -184,15 +186,17 @@ data class XRayUiState(
     val indexTotalPages: Int = 1,
     val selectedEntityCard: XRayEntityCard? = null,
     val currentChapterRefinedText: String? = null,
+    val currentChapterRefinedDocId: String? = null,
     val currentChapterRefinedCutoff: Int? = null,
+    val currentChapterRefinedCharOffset: Int? = null,
     val isRefiningCurrentChapter: Boolean = false,
     val currentChapterRefineError: String? = null,
     val exactSessionRefinedText: String? = null,
+    val exactSessionRefinedDocId: String? = null,
     val exactSessionRefinedSessionId: Long? = null,
     val isRefiningExactSession: Boolean = false,
     val exactSessionRefineError: String? = null,
     val cellularConfirmDocId: String? = null,
-    val isLoadingXRayData: Boolean = false,
     val indexingEstimate: XRayIndexingEstimate? = null,
 ) {
     fun formatConfigSummary(): String {
@@ -203,6 +207,30 @@ data class XRayUiState(
             com.epod.reader.data.XRayModelPresetKind.CUSTOM -> modelId
         }
     }
+
+    internal fun withoutActiveBookTransientState(): XRayUiState = copy(
+        recapPage = 0,
+        indexPage = 0,
+        selectedRecentBlockIndex = null,
+        recapSnapshot = null,
+        visibleEntities = emptyList(),
+        onThisPageEntities = emptyList(),
+        entitySearchQuery = "",
+        selectedEntityCard = null,
+        currentChapterRefinedText = null,
+        currentChapterRefinedDocId = null,
+        currentChapterRefinedCutoff = null,
+        currentChapterRefinedCharOffset = null,
+        isRefiningCurrentChapter = false,
+        currentChapterRefineError = null,
+        exactSessionRefinedText = null,
+        exactSessionRefinedDocId = null,
+        exactSessionRefinedSessionId = null,
+        isRefiningExactSession = false,
+        exactSessionRefineError = null,
+        cellularConfirmDocId = null,
+        indexingEstimate = null,
+    )
 }
 
 data class ConnectSourceUiState(

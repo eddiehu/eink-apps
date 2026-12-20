@@ -92,7 +92,9 @@ import com.epod.reader.ui.screens.HomeScreen
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.SettingsScreen
 import com.epod.reader.ui.screens.TocScreen
+import com.epod.reader.ui.screens.XRayCellularConfirmDialog
 import com.epod.reader.ui.screens.XRayConfigScreen
+import com.epod.reader.ui.screens.XRayEntityCardSheet
 import com.epod.reader.ui.screens.XRayScreen
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.shouldShowFetchFullArticle
@@ -442,6 +444,46 @@ private fun ReaderAppShell(
                     onExitPreview = { viewModel.setKompaktPreviewMode(KompaktPreviewMode.OFF) },
                 ) {
                 Box(modifier = Modifier.fillMaxSize()) {
+                    @Composable
+                    fun XRayScreenHost(
+                        docId: String,
+                        nonEInkMode: Boolean,
+                        hostedInSheet: Boolean,
+                    ) {
+                        XRayScreen(
+                            bookId = docId,
+                            bookTitle = state.activeDoc?.title.orEmpty(),
+                            xrayState = state.xrayState,
+                            isOnline = state.xrayState.isOnline,
+                            canRefineOnline = state.parsedDocument != null,
+                            onBack = viewModel::navigateBack,
+                            onOpenConfig = viewModel::openXRayConfig,
+                            onSelectTab = viewModel::selectXRayTab,
+                            onSelectRecapMode = viewModel::selectXRayRecapMode,
+                            onStepRecentBlock = viewModel::stepXRayRecentBlock,
+                            onRecapPageChange = viewModel::setXRayRecapPage,
+                            onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
+                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
+                            onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
+                            onIndexPageChange = viewModel::setXRayIndexPage,
+                            onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,
+                            onOpenEntityCard = viewModel::openXRayEntityCard,
+                            onDismissEntityCard = viewModel::dismissXRayEntityCard,
+                            onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onPauseIndexing = viewModel::pauseXRayIndexing,
+                            onClearBookXRay = viewModel::clearBookXRay,
+                            onConfirmCellular = { allow ->
+                                viewModel.prepareOrResumeXRay(docId, allowCellular = allow)
+                            },
+                            onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
+                            onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
+                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
+                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                            nonEInkMode = nonEInkMode,
+                            hostedInSheet = hostedInSheet,
+                        )
+                    }
+
                     EInkPushNavigationHost(
                         currentKey = pushNavRoute,
                         parentKey = ::resolveReaderPushParent,
@@ -635,7 +677,9 @@ private fun ReaderAppShell(
                             loadFaviconsForPage = viewModel::loadFaviconsForPage,
                             loadFaviconBitmap = viewModel::loadFaviconBitmap,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                            xrayBookStatesByDocId = state.xrayState.bookStatesByDocId,
+                            selectedBookXRayState = state.selectedBookForDetails?.id?.let {
+                                state.xrayState.bookStatesByDocId[it]
+                            },
                             xrayHasApiKey = state.xrayState.hasApiKey,
                             xrayCellularConfirmDocId = state.xrayState.cellularConfirmDocId,
                             onPrepareOrResumeXRay = { id -> viewModel.prepareOrResumeXRay(id) },
@@ -810,35 +854,10 @@ private fun ReaderAppShell(
                     }
 
                     is AppRoute.XRay -> {
-                        XRayScreen(
-                            bookId = route.docId,
-                            bookTitle = state.activeDoc?.title.orEmpty(),
-                            xrayState = state.xrayState,
-                            isOnline = state.wordLookupSheet?.isOnline ?: true,
-                            canRefineOnline = state.parsedDocument != null,
-                            onBack = viewModel::navigateBack,
-                            onOpenConfig = viewModel::openXRayConfig,
-                            onSelectTab = viewModel::selectXRayTab,
-                            onSelectRecapMode = viewModel::selectXRayRecapMode,
-                            onStepRecentBlock = viewModel::stepXRayRecentBlock,
-                            onRecapPageChange = viewModel::setXRayRecapPage,
-                            onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
-                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
-                            onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
-                            onIndexPageChange = viewModel::setXRayIndexPage,
-                            onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,
-                            onOpenEntityCard = viewModel::openXRayEntityCard,
-                            onDismissEntityCard = viewModel::dismissXRayEntityCard,
-                            onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
-                            onPauseIndexing = viewModel::pauseXRayIndexing,
-                            onClearBookXRay = viewModel::clearBookXRay,
-                            onConfirmCellular = { allow ->
-                                viewModel.prepareOrResumeXRay(route.docId, allowCellular = allow)
-                            },
-                            onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
-                            onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
-                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
-                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        XRayScreenHost(
+                            docId = route.docId,
+                            nonEInkMode = false,
+                            hostedInSheet = false,
                         )
                     }
 
@@ -888,7 +907,7 @@ private fun ReaderAppShell(
                         )
                     }
 
-                    AppRoute.XRayConfig -> {
+                    is AppRoute.XRayConfig -> {
                         XRayConfigScreen(
                             hasApiKey = state.xrayState.hasApiKey,
                             apiKeyInput = state.xrayState.configDraftKey,
@@ -985,38 +1004,33 @@ private fun ReaderAppShell(
                     ) {
                         val xrayDocId = (state.route as? AppRoute.XRay)?.docId
                             ?: state.activeDoc?.id.orEmpty()
-                        XRayScreen(
-                            bookId = xrayDocId,
-                            bookTitle = state.activeDoc?.title.orEmpty(),
-                            xrayState = state.xrayState,
-                            isOnline = state.wordLookupSheet?.isOnline ?: true,
-                            canRefineOnline = state.parsedDocument != null,
-                            onBack = viewModel::navigateBack,
-                            onOpenConfig = viewModel::openXRayConfig,
-                            onSelectTab = viewModel::selectXRayTab,
-                            onSelectRecapMode = viewModel::selectXRayRecapMode,
-                            onStepRecentBlock = viewModel::stepXRayRecentBlock,
-                            onRecapPageChange = viewModel::setXRayRecapPage,
-                            onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
-                            onSelectEntityFilter = viewModel::setXRayEntityFilter,
-                            onSearchQueryChanged = viewModel::setXRayEntitySearchQuery,
-                            onIndexPageChange = viewModel::setXRayIndexPage,
-                            onIndexTotalPagesChange = viewModel::setXRayIndexTotalPages,
-                            onOpenEntityCard = viewModel::openXRayEntityCard,
-                            onDismissEntityCard = viewModel::dismissXRayEntityCard,
-                            onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
-                            onPauseIndexing = viewModel::pauseXRayIndexing,
-                            onClearBookXRay = viewModel::clearBookXRay,
-                            onConfirmCellular = { allow ->
-                                viewModel.prepareOrResumeXRay(xrayDocId, allowCellular = allow)
-                            },
-                            onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
-                            onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
-                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
-                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                        XRayScreenHost(
+                            docId = xrayDocId,
                             nonEInkMode = true,
                             hostedInSheet = true,
                         )
+                    }
+
+                    val activeXRayRoute = state.route as? AppRoute.XRay
+                    if (state.nonEInkMode && activeXRayRoute != null) {
+                        if (state.xrayState.cellularConfirmDocId == activeXRayRoute.docId) {
+                            XRayCellularConfirmDialog(
+                                onUseCellular = {
+                                    viewModel.prepareOrResumeXRay(activeXRayRoute.docId, allowCellular = true)
+                                },
+                                onQueueWifiOnly = {
+                                    viewModel.prepareOrResumeXRay(activeXRayRoute.docId, allowCellular = false)
+                                },
+                                onCancel = viewModel::dismissXRayCellularConfirm,
+                            )
+                        }
+                        state.xrayState.selectedEntityCard?.let { card ->
+                            XRayEntityCardSheet(
+                                card = card,
+                                onDismiss = viewModel::dismissXRayEntityCard,
+                                horizontalCutoutInset = appliedHorizontalCutoutDp,
+                            )
+                        }
                     }
                 }
             }
