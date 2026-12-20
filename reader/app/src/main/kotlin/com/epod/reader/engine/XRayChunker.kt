@@ -16,17 +16,28 @@ object XRayChunker {
     const val DEFAULT_TARGET_MAX_WORDS = 6_000
     const val DEFAULT_TARGET_MAX_CHARS = 28_000
     const val DEFAULT_MERGE_SHORT_CHAPTER_WORDS = 800
+    const val DEFAULT_STRUCTURAL_DIVIDER_MAX_WORDS = 200
     const val DEFAULT_MIN_SECTIONS_BEFORE_MERGING = 16
     const val ACT_SIZE_BLOCKS = 8
 
     private const val ESTIMATED_OVERHEAD_INPUT_TOKENS_PER_BLOCK = 1_200
     private const val ESTIMATED_OUTPUT_TOKENS_PER_BLOCK = 900
     private const val MAX_BOILERPLATE_WORDS_SOFT = 1_500
+    private const val FRONT_COPYRIGHT_MAX_WORDS = 600
     private const val SHORT_COPYRIGHT_MAX_WORDS = 120
     private const val MAX_SECTION_TITLE_CHARS = 80
-    private const val CONTENT_HASH_SCHEMA_TAG = "xray_content_v1\n"
+    private const val CONTENT_HASH_SCHEMA_TAG = "xray_content_v2\n"
 
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val PROTECTED_NARRATIVE_PREFIXES = listOf(
+        "chapter",
+        "prologue",
+        "preface",
+        "introduction",
+        "foreword",
+        "epigraph",
+        "epilogue",
+    )
     private val FRONT_BOILERPLATE_TITLES = setOf(
         "cover",
         "cover page",
@@ -46,6 +57,8 @@ object XRayChunker {
         "praise for",
         "acclaim for",
         "dedication",
+        "maps",
+        "list of maps",
         "frontispiece",
         "colophon",
         "front matter",
@@ -54,34 +67,55 @@ object XRayChunker {
         "imprint",
         "isbn",
     )
-    private val BACK_BOILERPLATE_TITLES = setOf(
-        "about the author",
-        "about the publisher",
+    private val UNMISTAKABLE_FRONT_PREFIXES = listOf(
+        "table of contents",
+        "copyright",
+        "also by ",
+        "books by ",
+        "other books by ",
+        "praise for ",
+        "acclaim for ",
+        "list of maps",
+    )
+    private val UNMISTAKABLE_BACK_TITLES = setOf(
+        "author's note",
+        "a note on sourcing",
+        "note on sources",
+        "afterword",
+        "cartographic notes",
+        "glossary",
+        "appendix",
+        "appendices",
+        "notes",
+        "endnotes",
         "acknowledgments",
         "acknowledgements",
+        "about the author",
+        "about the publisher",
+        "bibliography",
+        "index",
+        "references",
         "copyright",
         "colophon",
-        "index",
-        "bibliography",
-        "references",
-        "also by",
-        "books by",
-        "other books by",
-        "preview",
-        "excerpt",
-        "sneak peek",
-        "newsletter",
-        "back matter",
-        "backmatter",
         "credits",
         "permissions",
         "further reading",
-        "endnotes",
-        "notes",
+        "also by",
+        "books by",
+        "other books by",
+        "back matter",
+        "backmatter",
     )
-    private val UNMISTAKABLE_BOILERPLATE_PREFIXES = listOf(
-        "table of contents",
-        "copyright",
+    private val UNMISTAKABLE_BACK_PREFIXES = listOf(
+        "terminology of ",
+        "appendix ",
+        "appendix:",
+        "author's note",
+        "a note on sourcing",
+        "note on sources",
+        "afterword",
+        "cartographic notes",
+        "glossary",
         "acknowledgments",
         "acknowledgements",
         "about the author",
@@ -89,10 +123,15 @@ object XRayChunker {
         "also by ",
         "books by ",
         "other books by ",
-        "praise for ",
-        "acclaim for ",
         "bibliography",
-        "index",
+        "endnotes",
+        "copyright",
+    )
+    private val SOFT_BACK_BOILERPLATE_TITLES = setOf(
+        "preview",
+        "excerpt",
+        "sneak peek",
+        "newsletter",
     )
     private val COPYRIGHT_BODY_MARKERS = listOf(
         "all rights reserved",
@@ -100,10 +139,13 @@ object XRayChunker {
         "isbn ",
         "isbn:",
         "isbn-",
+        "ebook isbn",
         "published by ",
         "copyright ©",
         "copyright (c)",
         "first edition",
+        "no part of this book",
+        "cataloging-in-publication",
     )
 
     private data class PlannedSection(
@@ -303,12 +345,21 @@ object XRayChunker {
         // 1. Partition document into initial logical sections using TOC (or PageBreaks when TOC absent)
         val rawSections = buildInitialSections(parsedDoc, blockTexts, blockWords)
 
-        // 2. Skip obvious front/back non-narrative boilerplate (keeping safety fallback)
+        // 2. Skip obvious front/back non-narrative boilerplate BEFORE folding/splitting/coalescing
         val narrativeSections = filterBoilerplateSections(rawSections, blockTexts)
 
+        // 2b. Fold tiny structural dividers (<200w, e.g. Part/Act/Book headers) into adjacent chapters
+        val foldedSections = foldStructuralDividers(
+            sections = narrativeSections,
+            blocks = blocks,
+            blockTexts = blockTexts,
+            blockWords = blockWords,
+            dividerMaxWords = DEFAULT_STRUCTURAL_DIVIDER_MAX_WORDS,
+        )
+
         // 3. Split any oversized section along scene breaks, paragraph boundaries, or intra-block boundaries
-        val splitSections = ArrayList<PlannedSection>(narrativeSections.size)
-        for (section in narrativeSections) {
+        val splitSections = ArrayList<PlannedSection>(foldedSections.size)
+        for (section in foldedSections) {
             if (section.wordCount <= safeMaxWords && section.charLength <= safeMaxChars) {
                 splitSections.add(section)
             } else {
@@ -464,23 +515,197 @@ object XRayChunker {
     ): Boolean {
         if (section.wordCount == 0) return true
         val normTitle = normalizeTitle(section.title)
-        val exactTitles = if (isFront) FRONT_BOILERPLATE_TITLES else BACK_BOILERPLATE_TITLES
-        val matchesExactTitle = normTitle in exactTitles
-        val matchesPrefix = UNMISTAKABLE_BOILERPLATE_PREFIXES.any { prefix ->
-            normTitle == prefix.trim() || normTitle.startsWith(prefix)
-        }
-        if (matchesPrefix) return true
-        if (matchesExactTitle && section.wordCount <= MAX_BOILERPLATE_WORDS_SOFT) return true
+        if (isProtectedNarrativeTitle(normTitle)) return false
 
-        if (section.wordCount <= SHORT_COPYRIGHT_MAX_WORDS) {
-            for (idx in section.startDocBlockIndex until section.endDocBlockIndexExclusive) {
-                val lowerBlock = blockTexts[idx].lowercase(Locale.US)
-                if (COPYRIGHT_BODY_MARKERS.any { marker -> marker in lowerBlock }) {
+        if (isFront) {
+            val matchesUnmistakableFront = normTitle == "contents" ||
+                UNMISTAKABLE_FRONT_PREFIXES.any { prefix ->
+                    normTitle == prefix.trim() || normTitle.startsWith(prefix)
+                }
+            if (matchesUnmistakableFront) return true
+            if (normTitle in FRONT_BOILERPLATE_TITLES && section.wordCount <= MAX_BOILERPLATE_WORDS_SOFT) {
+                return true
+            }
+            if (section.wordCount <= FRONT_COPYRIGHT_MAX_WORDS) {
+                if (hasCopyrightBodyMarker(section, blockTexts)) {
+                    return true
+                }
+                if (normTitle.startsWith("by ") && isShortTitleListSection(section, blockTexts, normTitle)) {
                     return true
                 }
             }
+            return false
+        }
+
+        // Back matter (strictly backward from lastIndex, stopping at first chapter/epilogue)
+        if (normTitle in UNMISTAKABLE_BACK_TITLES) return true
+        if (UNMISTAKABLE_BACK_PREFIXES.any { prefix ->
+                normTitle == prefix.trim() || normTitle.startsWith(prefix)
+            }
+        ) {
+            return true
+        }
+        if (normTitle in SOFT_BACK_BOILERPLATE_TITLES && section.wordCount <= MAX_BOILERPLATE_WORDS_SOFT) {
+            return true
+        }
+        if (section.wordCount <= SHORT_COPYRIGHT_MAX_WORDS && hasCopyrightBodyMarker(section, blockTexts)) {
+            return true
         }
         return false
+    }
+
+    private fun isProtectedNarrativeTitle(normTitle: String): Boolean {
+        if (normTitle.isEmpty()) return false
+        return PROTECTED_NARRATIVE_PREFIXES.any { prefix ->
+            if (normTitle == prefix) {
+                true
+            } else if (normTitle.startsWith(prefix) && normTitle.length > prefix.length) {
+                val next = normTitle[prefix.length]
+                next == ' ' || next == ':' || next == '-' || next == '—' || next == '–' || next.isDigit()
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun hasCopyrightBodyMarker(
+        section: PlannedSection,
+        blockTexts: Array<String>,
+    ): Boolean {
+        for (idx in section.startDocBlockIndex until section.endDocBlockIndexExclusive) {
+            val lowerBlock = blockTexts[idx].lowercase(Locale.US)
+            if (COPYRIGHT_BODY_MARKERS.any { marker -> marker in lowerBlock }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isShortTitleListSection(
+        section: PlannedSection,
+        blockTexts: Array<String>,
+        normTitle: String,
+    ): Boolean {
+        if (section.wordCount > 250) return false
+        val bodyLines = ArrayList<String>()
+        var skippedHeading = false
+        for (idx in section.startDocBlockIndex until section.endDocBlockIndexExclusive) {
+            val raw = blockTexts[idx]
+            if (raw.isBlank()) continue
+            for (line in raw.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (!skippedHeading && normalizeTitle(trimmed) == normTitle) {
+                    skippedHeading = true
+                    continue
+                }
+                bodyLines.add(trimmed)
+            }
+        }
+        if (bodyLines.isEmpty()) return true
+        var totalWords = 0
+        for (line in bodyLines) {
+            val words = countWords(line)
+            if (words > 14) return false
+            totalWords += words
+        }
+        return (totalWords.toFloat() / bodyLines.size.toFloat()) <= 8f
+    }
+
+    /**
+     * Folds tiny structural dividers (`< dividerMaxWords`, e.g. `Act I`, `Part II`, `Book One: Dune`,
+     * `Epilogue: The Watchman`) forward into the immediately following chapter (even when that chapter
+     * is `>= 800` words), or backward into the preceding block if a divider sits at the very end.
+     *
+     * Books composed exclusively of `< dividerMaxWords` sections (e.g., all-micro vignette books or
+     * tiny synthetic tests) are left untouched so [coalesceMicroSections] handles them cleanly.
+     */
+    private fun foldStructuralDividers(
+        sections: List<PlannedSection>,
+        blocks: List<DocBlock>,
+        blockTexts: Array<String>,
+        blockWords: IntArray,
+        dividerMaxWords: Int,
+    ): List<PlannedSection> {
+        if (sections.size <= 1 || dividerMaxWords <= 0) return sections
+        if (sections.none { it.wordCount >= dividerMaxWords }) return sections
+
+        val out = ArrayList<PlannedSection>(sections.size)
+        val pendingDividers = ArrayList<PlannedSection>(2)
+        var pendingWords = 0
+
+        fun combineRun(run: List<PlannedSection>): PlannedSection {
+            if (run.size == 1) return run[0]
+            val start = run.first().startDocBlockIndex
+            val endExcl = run.last().endDocBlockIndexExclusive
+            val distinctTitles = ArrayList<String>(run.size)
+            for (s in run) {
+                val t = s.title.trim()
+                if (t.isNotEmpty() && (distinctTitles.isEmpty() || !distinctTitles.last().equals(t, ignoreCase = true))) {
+                    distinctTitles.add(t)
+                }
+            }
+            val title = sanitizeTitle(distinctTitles.joinToString(" – "))
+                .ifBlank { run.last().title }
+            return PlannedSection(
+                title = title,
+                startDocBlockIndex = start,
+                endDocBlockIndexExclusive = endExcl,
+                wordCount = rangeWords(blockWords, start, endExcl),
+                charLength = rangeEstimatedChars(blockTexts, start, endExcl),
+            )
+        }
+
+        for (sec in sections) {
+            val isDivider = sec.wordCount < dividerMaxWords && !sec.isSubBlockSliced
+            if (isDivider) {
+                val canJoinPending = pendingDividers.isEmpty() || (
+                    pendingWords + sec.wordCount < dividerMaxWords &&
+                        onlyNonNarrativeBetween(blocks, pendingDividers.last().endDocBlockIndexExclusive, sec.startDocBlockIndex)
+                    )
+                if (!canJoinPending) {
+                    out.addAll(pendingDividers)
+                    pendingDividers.clear()
+                    pendingWords = 0
+                }
+                pendingDividers.add(sec)
+                pendingWords += sec.wordCount
+            } else {
+                if (pendingDividers.isNotEmpty()) {
+                    val canFoldForward = !sec.isSubBlockSliced &&
+                        onlyNonNarrativeBetween(blocks, pendingDividers.last().endDocBlockIndexExclusive, sec.startDocBlockIndex)
+                    if (canFoldForward) {
+                        val combined = ArrayList<PlannedSection>(pendingDividers.size + 1)
+                        combined.addAll(pendingDividers)
+                        combined.add(sec)
+                        out.add(combineRun(combined))
+                    } else {
+                        out.addAll(pendingDividers)
+                        out.add(sec)
+                    }
+                    pendingDividers.clear()
+                    pendingWords = 0
+                } else {
+                    out.add(sec)
+                }
+            }
+        }
+
+        if (pendingDividers.isNotEmpty()) {
+            val prev = out.lastOrNull()
+            val canFoldBackward = prev != null &&
+                !prev.isSubBlockSliced &&
+                onlyNonNarrativeBetween(blocks, prev.endDocBlockIndexExclusive, pendingDividers.first().startDocBlockIndex)
+            if (canFoldBackward) {
+                val combined = ArrayList<PlannedSection>(1 + pendingDividers.size)
+                combined.add(out.removeAt(out.lastIndex))
+                combined.addAll(pendingDividers)
+                out.add(combineRun(combined))
+            } else {
+                out.addAll(pendingDividers)
+            }
+        }
+        return out
     }
 
     private fun splitOversizedSection(
@@ -1021,7 +1246,12 @@ object XRayChunker {
     }
 
     private fun normalizeTitle(raw: String): String =
-        raw.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, " ").trimEnd(':', '.', '—', '-')
+        raw.replace('\u2019', '\'')
+            .replace('\u2018', '\'')
+            .trim()
+            .lowercase(Locale.US)
+            .replace(WHITESPACE_REGEX, " ")
+            .trimEnd(':', '.', '—', '–', '-')
 
     private fun blockKindTag(block: DocBlock): String = when (block) {
         is DocBlock.Heading -> "H${block.level}"

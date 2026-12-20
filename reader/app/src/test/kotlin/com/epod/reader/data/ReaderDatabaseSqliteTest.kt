@@ -56,6 +56,7 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_9_10,
                 ReaderDatabase.MIGRATION_10_11,
                 ReaderDatabase.MIGRATION_11_12,
+                ReaderDatabase.MIGRATION_12_13,
             )
             .build()
         return db to executor
@@ -1418,6 +1419,7 @@ class ReaderDatabaseSqliteTest {
                 newMerges = listOf(XRayAliasMergeRow("book_v11", "bridgeboy_id", "kaladin", 0)),
                 completedBlocks = 1,
                 nextStatus = XRayBookIndexStatus.INDEXING.name,
+                targetBlocks = null,
                 updatedAtMs = 4_000L,
             )
             historyDao.insert(
@@ -1476,6 +1478,252 @@ class ReaderDatabaseSqliteTest {
             assertTrue(xrayDao.getAliases("book_v11").isEmpty())
             assertTrue(xrayDao.getDeltas("book_v11").isEmpty())
             assertTrue(xrayDao.getAliasMerges("book_v11").isEmpty())
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun migration_v12ToV13_addsNullableTargetBlocksAndPreservesExistingXRayRowsWithoutCascade() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v12_v13.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        providerId TEXT NOT NULL DEFAULT 'readwise',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        remoteId TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        summary TEXT NOT NULL DEFAULT '',
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        charCount INTEGER NOT NULL DEFAULT 0,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        isSeen INTEGER NOT NULL DEFAULT 0,
+                        seenAtMs INTEGER NOT NULL DEFAULT 0,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        feedPublishedAtMs INTEGER NOT NULL DEFAULT 0,
+                        sortTimestampMs INTEGER NOT NULL,
+                        sourceUrl TEXT,
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        tagsJson TEXT NOT NULL DEFAULT '[]',
+                        seriesName TEXT NOT NULL DEFAULT '',
+                        seriesIndex REAL,
+                        seriesMetadataScanned INTEGER NOT NULL DEFAULT 0,
+                        isFullTextFetched INTEGER NOT NULL DEFAULT 1,
+                        extractedContentUrl TEXT,
+                        feedId TEXT,
+                        feedHomeUrl TEXT,
+                        sourceIconUrl TEXT,
+                        isSavedToLater INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_sortTimestampMs` ON `reader_documents` (`tabSlot`, `kind`, `location`, `sortTimestampMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_feedPublishedAtMs_id` ON `reader_documents` (`tabSlot`, `kind`, `location`, `feedPublishedAtMs`, `id`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_accountId` ON `reader_documents` (`tabSlot`, `accountId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_readwiseBookId` ON `reader_documents` (`readwiseBookId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_accountId_remoteId` ON `reader_documents` (`accountId`, `remoteId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_tabSlot_createdAtMs` ON `sync_outbox` (`tabSlot`, `createdAtMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_docId` ON `sync_outbox` (`docId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_createdAtMs` ON `sync_outbox` (`createdAtMs`)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_book_state` (
+                        `docId` TEXT NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalBlocks` INTEGER NOT NULL,
+                        `completedBlocks` INTEGER NOT NULL,
+                        `estimatedTokens` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `requestedOnCellular` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_blocks` (
+                        `docId` TEXT NOT NULL,
+                        `blockIndex` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `startCharOffset` INTEGER NOT NULL,
+                        `endCharOffset` INTEGER NOT NULL,
+                        `blockSummary` TEXT,
+                        `storySoFar` TEXT,
+                        `actIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `blockIndex`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entities` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `canonicalName` TEXT NOT NULL,
+                        `firstBlockIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_xray_entities_docId_firstBlockIndex_entityId` ON `xray_entities` (`docId`, `firstBlockIndex`, `entityId`)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entity_aliases` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `aliasLower` TEXT NOT NULL,
+                        `alias` TEXT NOT NULL,
+                        `firstBlockIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`, `aliasLower`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_xray_entity_aliases_docId_firstBlockIndex` ON `xray_entity_aliases` (`docId`, `firstBlockIndex`)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entity_deltas` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `blockIndex` INTEGER NOT NULL,
+                        `bioSnapshot` TEXT NOT NULL,
+                        `eventInBlock` TEXT NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`, `blockIndex`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_xray_entity_deltas_docId_blockIndex` ON `xray_entity_deltas` (`docId`, `blockIndex`)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_alias_merges` (
+                        `docId` TEXT NOT NULL,
+                        `sourceEntityId` TEXT NOT NULL,
+                        `targetEntityId` TEXT NOT NULL,
+                        `revealedAtBlock` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `sourceEntityId`, `targetEntityId`)
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_xray_alias_merges_docId_revealedAtBlock` ON `xray_alias_merges` (`docId`, `revealedAtBlock`)")
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_session_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `docId` TEXT NOT NULL,
+                        `startTimeMs` INTEGER NOT NULL,
+                        `endTimeMs` INTEGER NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `startProgress` REAL NOT NULL,
+                        `endProgress` REAL NOT NULL,
+                        `startCharOffset` INTEGER,
+                        `endCharOffset` INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reading_session_history_docId_endTimeMs` ON `reading_session_history` (`docId`, `endTimeMs`)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, tabSlot, providerId, accountId, remoteId, kind, location, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, isDownloaded, isSeen, seenAtMs, readingProgress,
+                        lastReadAtMs, remoteUpdatedAtMs, addedAtMs, feedPublishedAtMs, sortTimestampMs
+                    ) VALUES
+                        ('book_v12', 'BOOKS', 'readwise', 'rw_1', '101', 'BOOK', 'later', 'V12 Book', 'Author', 'EPUB', 60000, 240, 320, 1, 1, 1000, 0.5, 2000, 2000, 1000, 0, 2000)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO xray_book_state (
+                        docId, contentHash, modelId, status, totalBlocks, completedBlocks, estimatedTokens, lastError, updatedAtMs, requestedOnCellular
+                    ) VALUES
+                        ('book_v12', 'hash_v12', 'gemini-flash-latest', 'READY', 4, 4, 12000, NULL, 5000, 0)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO xray_blocks (docId, blockIndex, title, startCharOffset, endCharOffset, blockSummary, storySoFar, actIndex)
+                    VALUES ('book_v12', 0, 'Chapter 1', 0, 1000, 'Ch1 summary', 'Story through ch1', 0)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO xray_entities (docId, entityId, category, canonicalName, firstBlockIndex)
+                    VALUES ('book_v12', 'paul_atreides', 'CHARACTER', 'Paul Atreides', 0)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 12")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val xrayDao = db.xrayDao()
+            val migratedState = xrayDao.getBookState("book_v12")!!
+            assertEquals("READY", migratedState.status)
+            assertEquals(4, migratedState.completedBlocks)
+            assertNull("Existing v12 rows must default targetBlocks to NULL", migratedState.targetBlocks)
+            assertEquals(1, xrayDao.getBlocks("book_v12").size)
+            assertEquals("Story through ch1", xrayDao.getBlocks("book_v12").single().storySoFar)
+            assertEquals(1, xrayDao.getEntities("book_v12").size)
+
+            // Verify targetBlocks updates and nullable storySoFar commits cleanly on v13
+            xrayDao.updateBookTargetBlocks("book_v12", targetBlocks = 8, updatedAtMs = 6_000L)
+            assertEquals(8, xrayDao.getBookState("book_v12")!!.targetBlocks)
+
+            xrayDao.insertBlocks(listOf(XRayBlockEntity("book_v12", 1, "Chapter 2", 1_000, 2_000)))
+            xrayDao.commitBlockResult(
+                docId = "book_v12",
+                blockIndex = 1,
+                blockSummary = "Ch2 summary",
+                storySoFar = null,
+                newEntities = emptyList(),
+                newAliases = emptyList(),
+                newDeltas = listOf(XRayEntityDeltaRow("book_v12", "paul_atreides", 1, "", "Leaves Caladan.")),
+                newMerges = emptyList(),
+                completedBlocks = 2,
+                nextStatus = XRayBookIndexStatus.INDEXING.name,
+                targetBlocks = 8,
+                updatedAtMs = 7_000L,
+            )
+            assertNull(xrayDao.getBlocks("book_v12").single { it.blockIndex == 1 }.storySoFar)
+            assertEquals("", xrayDao.getDeltas("book_v12").single { it.blockIndex == 1 }.bioSnapshot)
+            assertEquals(8, xrayDao.getBookState("book_v12")!!.targetBlocks)
         } finally {
             db.close()
             executor.shutdownNow()

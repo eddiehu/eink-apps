@@ -275,10 +275,10 @@ class XRayUiInteractionTest {
         assertEquals(1, testKeyCalled)
         composeRule.onNodeWithText("Verified \u00B7 gemini-3-flash-preview").assertIsDisplayed()
 
-        // Switch presets Flash <-> Pro (-latest)
+        // Switch presets Flash <-> Pro (gemini-4-helium / gemini-4-neon)
         composeRule.onNodeWithText("Pro").performScrollTo().performClick()
         assertEquals(XRayModelCatalog.PRO_MODEL_ID, modelId)
-        composeRule.onNodeWithText("Active: gemini-pro-latest").assertIsDisplayed()
+        composeRule.onNodeWithText("Active: ${XRayModelCatalog.PRO_MODEL_ID}").assertIsDisplayed()
 
         // Tap Select -> enters Loading... -> finishes -> auto-opens dropdown -> pick live model
         composeRule.onNodeWithText("Select").performScrollTo().performClick()

@@ -133,7 +133,14 @@ data class XRayRecapSnapshot(
     val lastError: String? = null,
     val currentChapterStartCharOffset: Int? = null,
     val leftPageStartCharOffset: Int = 0,
-)
+    val targetBlocks: Int? = null,
+) {
+    val isFullBookIndexed: Boolean
+        get() = totalBlocks > 0 && completedBlocks >= totalBlocks
+
+    val isPartiallyIndexed: Boolean
+        get() = totalBlocks > 0 && completedBlocks < totalBlocks
+}
 
 /** Lightweight persistence-agnostic inputs for [XRayLocalSearch]. */
 data class XRayBookStateRecord(
@@ -143,6 +150,7 @@ data class XRayBookStateRecord(
     val totalBlocks: Int,
     val completedBlocks: Int,
     val lastError: String? = null,
+    val targetBlocks: Int? = null,
 )
 
 data class XRayEntityRecord(

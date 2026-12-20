@@ -3,6 +3,7 @@ package com.epod.reader.data
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.XRayBlockChunk
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayChunker
 import com.epod.reader.engine.XRayEntityCard
@@ -121,12 +122,18 @@ class XRayIndexRepository internal constructor(
     suspend fun testConnection(
         apiKey: String = credentialStore.getGeminiApiKey().orEmpty(),
         modelId: String = preferences.xrayModelIdFlow.value,
+        thinkingLevel: XRayThinkingLevel = preferences.xrayThinkingLevelFlow.value,
     ): Result<String> = runOnlineLlmCall(
         apiKeyOverride = apiKey,
         modelIdOverride = modelId,
         fallbackErrorMessage = "Connection failed",
     ) { resolvedKey, resolvedModel ->
-        llmClient.testConnection(apiKey = resolvedKey, modelId = resolvedModel)
+        val effectiveThinking = XRayModelCatalog.effectiveThinkingLevel(resolvedModel, thinkingLevel)
+        llmClient.testConnection(
+            apiKey = resolvedKey,
+            modelId = resolvedModel,
+            thinkingLevel = effectiveThinking,
+        )
     }
 
     suspend fun listAvailableModels(
@@ -150,6 +157,8 @@ class XRayIndexRepository internal constructor(
         forceReindex: Boolean = false,
         scheduleJob: Boolean = true,
         currentContentHash: String? = null,
+        targetBlocks: Int? = null,
+        rollingFromCharOffset: Int? = null,
     ): XRayEnqueueResult = withContext(ioDispatcher) {
         val cleanId = docId.trim()
         if (cleanId.isEmpty()) return@withContext XRayEnqueueResult.BookNotFound
@@ -158,6 +167,20 @@ class XRayIndexRepository internal constructor(
         val startEpoch = clearEpoch.get()
         if (forceReindex) {
             cancelAndJoinBookJob(cleanId)
+        }
+
+        // Resolve rolling window target OUTSIDE mutexes if EPUB parsing is needed
+        val requestedTargetBlocks: Int? = if (targetBlocks != null) {
+            targetBlocks.coerceAtLeast(1)
+        } else if (rollingFromCharOffset != null) {
+            resolveRollingTargetBlocksOutsideLocks(
+                docId = cleanId,
+                rollingFromCharOffset = rollingFromCharOffset,
+                forceReindex = forceReindex,
+                currentContentHash = currentContentHash,
+            )
+        } else {
+            null
         }
 
         val result = mutexFor(cleanId).withLock {
@@ -180,27 +203,48 @@ class XRayIndexRepository internal constructor(
                             )
                     )
                 val shouldReset = forceReindex || isStaleOrMismatched
-                if (existing != null &&
-                    !shouldReset &&
-                    existing.resolvedStatus == XRayBookIndexStatus.READY
-                ) {
-                    return@withLock XRayEnqueueResult.AlreadyReady(existing)
-                }
-
                 val now = nowMs()
+
                 val nextState = if (existing != null && !shouldReset) {
+                    val normalizedRequested = XRayBookIndexer.normalizeTargetBlocks(
+                        targetBlocks = requestedTargetBlocks,
+                        totalBlocks = existing.totalBlocks,
+                    )
+                    // Never shrink an existing full-book target (null) or higher rolling window ceiling
+                    val mergedTarget: Int? = when {
+                        existing.targetBlocks == null || normalizedRequested == null -> null
+                        else -> XRayBookIndexer.normalizeTargetBlocks(
+                            targetBlocks = maxOf(existing.targetBlocks, normalizedRequested),
+                            totalBlocks = existing.totalBlocks,
+                        )
+                    }
+                    if (existing.resolvedStatus == XRayBookIndexStatus.READY) {
+                        val isFullBookReady = existing.totalBlocks > 0 && existing.completedBlocks >= existing.totalBlocks
+                        val needsExpansion = !isFullBookReady &&
+                            (mergedTarget == null || mergedTarget > existing.completedBlocks)
+                        if (!needsExpansion) {
+                            return@withLock XRayEnqueueResult.AlreadyReady(existing)
+                        }
+                    }
+                    val preservedStatus = if (existing.resolvedStatus == XRayBookIndexStatus.INDEXING) {
+                        XRayBookIndexStatus.INDEXING.name
+                    } else {
+                        XRayBookIndexStatus.QUEUED.name
+                    }
                     existing.copy(
                         modelId = modelId,
-                        status = XRayBookIndexStatus.QUEUED.name,
+                        status = preservedStatus,
                         lastError = null,
                         updatedAtMs = now,
                         requestedOnCellular = existing.requestedOnCellular || allowCellular,
+                        targetBlocks = mergedTarget,
                     ).also {
                         xrayDao.updateBookQueueState(
                             docId = cleanId,
                             status = it.status,
                             modelId = it.modelId,
                             requestedOnCellular = it.requestedOnCellular,
+                            targetBlocks = it.targetBlocks,
                             lastError = null,
                             updatedAtMs = now,
                         )
@@ -217,6 +261,7 @@ class XRayIndexRepository internal constructor(
                         lastError = null,
                         updatedAtMs = now,
                         requestedOnCellular = allowCellular,
+                        targetBlocks = requestedTargetBlocks,
                     )
                     if (existing != null) {
                         xrayDao.deleteBookXRay(cleanId)
@@ -234,25 +279,109 @@ class XRayIndexRepository internal constructor(
         result
     }
 
+    private suspend fun resolveRollingTargetBlocksOutsideLocks(
+        docId: String,
+        rollingFromCharOffset: Int,
+        forceReindex: Boolean,
+        currentContentHash: String?,
+    ): Int? {
+        val safeOffset = rollingFromCharOffset.coerceAtLeast(0)
+        if (!forceReindex) {
+            val existing = xrayDao.getBookState(docId)
+            val hashMatches = existing != null &&
+                existing.resolvedStatus != XRayBookIndexStatus.STALE &&
+                (currentContentHash == null || existing.contentHash.isEmpty() || existing.contentHash == currentContentHash)
+            if (hashMatches) {
+                val existingBlocks = xrayDao.getBlocks(docId)
+                if (existingBlocks.isNotEmpty()) {
+                    val curBlockIdx = resolveCurrentBlockIndex(existingBlocks, safeOffset)
+                    val rawTarget = curBlockIdx + ROLLING_WINDOW_AHEAD_BLOCKS
+                    return if (rawTarget >= existingBlocks.size) null else rawTarget
+                }
+            }
+        }
+        if (safeOffset <= 0) {
+            return ROLLING_WINDOW_AHEAD_BLOCKS
+        }
+        val doc = documentDao.getById(docId)
+        if (doc == null || !doc.isBook) {
+            return ROLLING_WINDOW_AHEAD_BLOCKS
+        }
+        val parsed = runCatching { parseBookTextOnly(doc) }.getOrNull() ?: return ROLLING_WINDOW_AHEAD_BLOCKS
+        val chunked = XRayChunker.chunk(parsed)
+        if (chunked.chunks.isEmpty()) return ROLLING_WINDOW_AHEAD_BLOCKS
+        val curBlockIdx = resolveCurrentChunkIndex(chunked.chunks, safeOffset)
+        val rawTarget = curBlockIdx + ROLLING_WINDOW_AHEAD_BLOCKS
+        return if (rawTarget >= chunked.chunks.size) null else rawTarget
+    }
+
+    /**
+     * Extends an active partial rolling-window X-Ray index when the reader advances within
+     * [ROLLING_WINDOW_TOPUP_THRESHOLD] blocks of `completedBlocks`.
+     */
+    suspend fun maybeTopUpRollingWindow(
+        docId: String,
+        currentCharOffset: Int,
+        allowCellular: Boolean = false,
+        requireAutoIndexPref: Boolean = true,
+    ): Boolean = withContext(ioDispatcher) {
+        val cleanId = docId.trim()
+        if (cleanId.isEmpty()) return@withContext false
+        if (requireAutoIndexPref && !preferences.xrayAutoIndexOnWifiFlow.value) {
+            return@withContext false
+        }
+        if (!credentialStore.hasGeminiApiKey()) return@withContext false
+
+        val doc = documentDao.getById(cleanId) ?: return@withContext false
+        if (!doc.isBook || !doc.isDownloaded) return@withContext false
+
+        val existing = xrayDao.getBookState(cleanId) ?: return@withContext false
+        if (existing.resolvedStatus != XRayBookIndexStatus.READY) return@withContext false
+        if (existing.targetBlocks == null) return@withContext false
+        if (existing.totalBlocks <= 0 || existing.completedBlocks >= existing.totalBlocks) {
+            return@withContext false
+        }
+
+        val blocks = xrayDao.getBlocks(cleanId)
+        if (blocks.isEmpty()) return@withContext false
+        val currentBlockIndex = resolveCurrentBlockIndex(blocks, currentCharOffset)
+        if (currentBlockIndex + ROLLING_WINDOW_TOPUP_THRESHOLD < existing.completedBlocks) {
+            return@withContext false
+        }
+
+        val net = networkMonitor.networkStateFlow.value
+        if (!net.isConnected) return@withContext false
+        val cellularAllowed = allowCellular || existing.requestedOnCellular
+        if (!cellularAllowed && !net.isUnmeteredWifi) return@withContext false
+
+        val desiredTarget = minOf(existing.totalBlocks, currentBlockIndex + ROLLING_WINDOW_AHEAD_BLOCKS)
+        if (desiredTarget <= existing.completedBlocks) return@withContext false
+        val finalTarget = if (desiredTarget >= existing.totalBlocks) null else desiredTarget
+        enqueueBookIndex(
+            docId = cleanId,
+            allowCellular = cellularAllowed,
+            forceReindex = false,
+            scheduleJob = true,
+            targetBlocks = finalTarget,
+        ) is XRayEnqueueResult.Queued
+    }
+
     /**
      * Opt-in Wi-Fi auto-index trigger once user is actively reading a downloaded book
-     * (`activeSessionElapsedMs >= 2m` or `sessionProgressDelta >= 1%`).
+     * (`activeSessionElapsedMs >= 2m` or `sessionProgressDelta >= 1%`), using an 8-block rolling
+     * window for unindexed books and seamlessly topping up partially-indexed rolling windows when
+     * the reader advances within 3 blocks of `completedBlocks`.
      */
     suspend fun maybeTriggerAutoIndex(
         docId: String,
         activeSessionElapsedMs: Long,
         sessionProgressDelta: Float,
+        currentCharOffset: Int = 0,
     ): Boolean = withContext(ioDispatcher) {
         if (!preferences.xrayAutoIndexOnWifiFlow.value) {
             return@withContext false
         }
         if (!credentialStore.hasGeminiApiKey()) return@withContext false
-        val metEngagementThreshold = activeSessionElapsedMs >= AUTO_INDEX_MIN_SESSION_MS ||
-            sessionProgressDelta >= AUTO_INDEX_MIN_PROGRESS_DELTA
-        if (!metEngagementThreshold) return@withContext false
-
-        val net = networkMonitor.networkStateFlow.value
-        if (!net.isConnected || !net.isUnmeteredWifi) return@withContext false
 
         val cleanId = docId.trim()
         if (cleanId.isEmpty()) return@withContext false
@@ -260,6 +389,25 @@ class XRayIndexRepository internal constructor(
         if (!doc.isBook || !doc.isDownloaded) return@withContext false
 
         val existing = xrayDao.getBookState(cleanId)
+        if (existing != null && existing.resolvedStatus == XRayBookIndexStatus.READY) {
+            if (existing.targetBlocks != null && existing.completedBlocks < existing.totalBlocks) {
+                return@withContext maybeTopUpRollingWindow(
+                    docId = cleanId,
+                    currentCharOffset = currentCharOffset,
+                    allowCellular = false,
+                    requireAutoIndexPref = true,
+                )
+            }
+            return@withContext false
+        }
+
+        val metEngagementThreshold = activeSessionElapsedMs >= AUTO_INDEX_MIN_SESSION_MS ||
+            sessionProgressDelta >= AUTO_INDEX_MIN_PROGRESS_DELTA
+        if (!metEngagementThreshold) return@withContext false
+
+        val net = networkMonitor.networkStateFlow.value
+        if (!net.isConnected || !net.isUnmeteredWifi) return@withContext false
+
         if (existing != null && existing.resolvedStatus != XRayBookIndexStatus.NOT_INDEXED) {
             return@withContext false
         }
@@ -268,6 +416,7 @@ class XRayIndexRepository internal constructor(
             allowCellular = false,
             forceReindex = false,
             scheduleJob = true,
+            rollingFromCharOffset = currentCharOffset,
         ) is XRayEnqueueResult.Queued
     }
 
@@ -519,6 +668,10 @@ class XRayIndexRepository internal constructor(
         if (excerpt.isBlank()) {
             throw XRayError.MalformedResponse("No text read in current chapter yet")
         }
+        val effectiveThinking = XRayModelCatalog.effectiveThinkingLevel(
+            modelId = modelId,
+            preferred = preferences.xrayThinkingLevelFlow.value,
+        )
         llmClient.refineRecap(
             apiKey = apiKey,
             modelId = modelId,
@@ -527,6 +680,7 @@ class XRayIndexRepository internal constructor(
             priorStorySoFar = priorStorySoFar,
             excerptLabel = chapterTitle?.takeIf { it.isNotBlank() } ?: "Current chapter so far",
             excerptText = excerpt,
+            thinkingLevel = effectiveThinking,
         )
     }
 
@@ -553,6 +707,10 @@ class XRayIndexRepository internal constructor(
         if (excerpt.isBlank()) {
             throw XRayError.MalformedResponse("No readable excerpt for last session")
         }
+        val effectiveThinking = XRayModelCatalog.effectiveThinkingLevel(
+            modelId = modelId,
+            preferred = preferences.xrayThinkingLevelFlow.value,
+        )
         llmClient.refineRecap(
             apiKey = apiKey,
             modelId = modelId,
@@ -561,6 +719,7 @@ class XRayIndexRepository internal constructor(
             priorStorySoFar = priorStorySoFar,
             excerptLabel = "Last reading session",
             excerptText = excerpt,
+            thinkingLevel = effectiveThinking,
         )
     }
 
@@ -585,6 +744,10 @@ class XRayIndexRepository internal constructor(
             maxChars = 500,
         ).takeIf { it.isNotBlank() }
 
+        val effectiveThinking = XRayModelCatalog.effectiveThinkingLevel(
+            modelId = modelId,
+            preferred = preferences.xrayThinkingLevelFlow.value,
+        )
         llmClient.explainFromExcerpts(
             apiKey = apiKey,
             modelId = modelId,
@@ -596,6 +759,7 @@ class XRayIndexRepository internal constructor(
                 "$prefix${ex.snippet}"
             },
             currentPageContext = currentContext,
+            thinkingLevel = effectiveThinking,
         )
     }
 
@@ -769,7 +933,36 @@ class XRayIndexRepository internal constructor(
     companion object {
         const val AUTO_INDEX_MIN_SESSION_MS = 2 * 60_000L
         const val AUTO_INDEX_MIN_PROGRESS_DELTA = 0.01f
+        const val ROLLING_WINDOW_AHEAD_BLOCKS = XRayBookIndexer.ROLLING_WINDOW_AHEAD_BLOCKS
+        const val ROLLING_WINDOW_TOPUP_THRESHOLD = XRayBookIndexer.ROLLING_WINDOW_TOPUP_THRESHOLD
+        const val STORY_SO_FAR_ROLLUP_INTERVAL = XRayBookIndexer.STORY_SO_FAR_ROLLUP_INTERVAL
         const val ERROR_REDOWNLOAD_TO_RESUME = "Re-download book to resume"
+
+        internal fun resolveCurrentBlockIndex(
+            blocks: List<XRayBlockEntity>,
+            charOffset: Int,
+        ): Int {
+            if (blocks.isEmpty()) return 0
+            val safeOffset = charOffset.coerceAtLeast(0)
+            blocks.firstOrNull { safeOffset in it.startCharOffset until it.endCharOffset }?.let {
+                return it.blockIndex
+            }
+            val passedCount = blocks.count { it.endCharOffset <= safeOffset }
+            return passedCount.coerceIn(0, blocks.lastIndex)
+        }
+
+        internal fun resolveCurrentChunkIndex(
+            chunks: List<XRayBlockChunk>,
+            charOffset: Int,
+        ): Int {
+            if (chunks.isEmpty()) return 0
+            val safeOffset = charOffset.coerceAtLeast(0)
+            chunks.firstOrNull { safeOffset in it.startCharOffset until it.endCharOffset }?.let {
+                return it.blockIndex
+            }
+            val passedCount = chunks.count { it.endCharOffset <= safeOffset }
+            return passedCount.coerceIn(0, chunks.lastIndex)
+        }
 
         internal fun resolveLocalEpubFile(
             doc: ReaderDocumentEntity,

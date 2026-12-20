@@ -211,7 +211,8 @@ object XRayLocalSearch {
 
     /**
      * Matches visible entities (by canonical name or any visible alias) appearing in [pageText]
-     * with case-insensitive word-boundary checks, ordered by first appearance on the page.
+     * with word-boundary checks (case-sensitive for `<= 3`-char capitalized aliases like `"Din"` or
+     * `"AFP"`, case-insensitive otherwise), ordered by first appearance on the page.
      */
     fun matchEntitiesOnPage(
         pageText: String,
@@ -228,14 +229,16 @@ object XRayLocalSearch {
                 addAll(card.aliases)
             }
             for (term in terms) {
-                val needle = normalizeTerm(term)
-                if (needle.length < 2) continue
-                val pos = indexOfWordBoundary(lowerPage, needle, startIndex = 0)
-                if (pos >= 0) {
-                    if (pos < earliestPos || (pos == earliestPos && needle.length > bestLen)) {
-                        earliestPos = pos
-                        bestLen = needle.length
-                    }
+                val found = findTermMatchIndex(
+                    text = pageText,
+                    lowerText = lowerPage,
+                    rawTerm = term,
+                    minTermLength = 2,
+                ) ?: continue
+                val (pos, matchLen) = found
+                if (pos < earliestPos || (pos == earliestPos && matchLen > bestLen)) {
+                    earliestPos = pos
+                    bestLen = matchLen
                 }
             }
             if (earliestPos != Int.MAX_VALUE) {
@@ -542,6 +545,15 @@ object XRayLocalSearch {
             emptyList()
         }
 
+        val lastRolledUp = visibleCompletedBlocks.lastOrNull { !it.storySoFar.isNullOrBlank() }
+        val trailingSummaries = visibleCompletedBlocks
+            .filter { it.blockIndex > (lastRolledUp?.blockIndex ?: -1) && !it.blockSummary.isNullOrBlank() }
+            .map { it.blockSummary!!.trim() }
+        val composedStorySoFar = buildList(1 + trailingSummaries.size) {
+            lastRolledUp?.storySoFar?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            addAll(trailingSummaries)
+        }.joinToString("\n\n").takeIf { it.isNotBlank() }
+
         return XRayRecapSnapshot(
             docId = docId,
             status = effectiveStatus,
@@ -555,10 +567,11 @@ object XRayLocalSearch {
             lastSession = lastSessionRange,
             lastSessionSummaries = lastSessionSummaries,
             recentBlocks = visibleCompletedBlocks,
-            storySoFar = lastCompletedBlock?.storySoFar?.takeIf { it.isNotBlank() },
+            storySoFar = composedStorySoFar,
             lastError = bookState?.lastError,
             currentChapterStartCharOffset = currentBlock?.startCharOffset,
             leftPageStartCharOffset = leftPageStartCharOffset.coerceAtLeast(0),
+            targetBlocks = bookState?.targetBlocks,
         )
     }
 
@@ -629,27 +642,65 @@ object XRayLocalSearch {
         -> ""
     }
 
-    internal fun normalizeTerm(raw: String): String {
-        var cleaned = raw.trim().lowercase(Locale.US)
-        if (cleaned.endsWith("'s") || cleaned.endsWith("\u2019s")) {
+    private fun stripPossessiveSuffix(raw: String): String {
+        var cleaned = raw.trim()
+        if (cleaned.endsWith("'s", ignoreCase = true) || cleaned.endsWith("\u2019s", ignoreCase = true)) {
             cleaned = cleaned.dropLast(2)
         }
         return cleaned.trim()
     }
 
+    internal fun normalizeTerm(raw: String): String =
+        stripPossessiveSuffix(raw).lowercase(Locale.US)
+
+    /**
+     * Finds the first word-boundary match for [rawTerm] inside [text]/[lowerText].
+     * Short capitalized terms (`length <= 3 && any(Char::isUpperCase)`, e.g. `"Din"`, `"Kal"`,
+     * `"AFP"`, `"FBI"`) match case-sensitively against [text] to avoid false positives on common
+     * lowercase words; all other terms match case-insensitively against [lowerText].
+     */
+    internal fun findTermMatchIndex(
+        text: String,
+        lowerText: String,
+        rawTerm: String,
+        minTermLength: Int = 2,
+    ): Pair<Int, Int>? {
+        val stripped = stripPossessiveSuffix(rawTerm)
+        if (stripped.length < minTermLength) return null
+        val pos = if (stripped.length <= 3 && stripped.any { it.isUpperCase() }) {
+            indexOfWordBoundaryCaseSensitive(text, stripped, startIndex = 0)
+        } else {
+            indexOfWordBoundary(lowerText, stripped.lowercase(Locale.US), startIndex = 0)
+        }
+        return if (pos >= 0) pos to stripped.length else null
+    }
+
+    internal fun matchesTermInText(
+        text: String,
+        lowerText: String,
+        rawTerm: String,
+        minTermLength: Int = 2,
+    ): Boolean = findTermMatchIndex(text, lowerText, rawTerm, minTermLength) != null
+
     internal fun indexOfWordBoundary(
         lowerHaystack: String,
         lowerNeedle: String,
         startIndex: Int = 0,
+    ): Int = indexOfWordBoundaryCaseSensitive(lowerHaystack, lowerNeedle, startIndex)
+
+    private fun indexOfWordBoundaryCaseSensitive(
+        haystack: String,
+        needle: String,
+        startIndex: Int = 0,
     ): Int {
-        if (lowerNeedle.isEmpty() || startIndex >= lowerHaystack.length) return -1
-        var idx = lowerHaystack.indexOf(lowerNeedle, startIndex = startIndex)
+        if (needle.isEmpty() || startIndex >= haystack.length) return -1
+        var idx = haystack.indexOf(needle, startIndex = startIndex)
         while (idx >= 0) {
-            val end = idx + lowerNeedle.length
-            val leftOk = idx == 0 || !isWordTokenChar(lowerHaystack[idx - 1])
-            val rightOk = end >= lowerHaystack.length || !isWordTokenChar(lowerHaystack[end])
+            val end = idx + needle.length
+            val leftOk = idx == 0 || !isWordTokenChar(haystack[idx - 1])
+            val rightOk = end >= haystack.length || !isWordTokenChar(haystack[end])
             if (leftOk && rightOk) return idx
-            idx = lowerHaystack.indexOf(lowerNeedle, startIndex = idx + 1)
+            idx = haystack.indexOf(needle, startIndex = idx + 1)
         }
         return -1
     }

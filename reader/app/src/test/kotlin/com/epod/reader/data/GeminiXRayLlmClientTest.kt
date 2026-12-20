@@ -5,9 +5,11 @@ import com.epod.reader.backends.api.StrictTransportGuardInterceptor
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.engine.XRayEntityCategory
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -328,7 +330,7 @@ class GeminiXRayLlmClientTest {
         assertEquals(GeminiXRayLlmClient.MAX_ALIASES_PER_ENTITY, parsed.entityDeltas[0].aliases.size)
         assertTrue(parsed.entityDeltas[0].bioSnapshot.length <= GeminiXRayLlmClient.MAX_BIO_CHARS)
         assertTrue(parsed.blockSummary.length <= GeminiXRayLlmClient.MAX_BLOCK_SUMMARY_CHARS)
-        assertTrue(parsed.storySoFar.length <= GeminiXRayLlmClient.MAX_STORY_SO_FAR_CHARS)
+        assertTrue(parsed.storySoFar!!.length <= GeminiXRayLlmClient.MAX_STORY_SO_FAR_CHARS)
         assertEquals(listOf(XRayLlmAliasMerge("entity_1", "entity_2")), parsed.aliasMerges)
 
         // 4. Explain & refineRecap succeed cleanly on valid JSON schema output
@@ -813,23 +815,68 @@ class GeminiXRayLlmClientTest {
         assertNull(GeminiXRayLlmClient.buildThinkingConfig("gemini-2.0-flash"))
         assertNull(GeminiXRayLlmClient.buildThinkingConfig("gemini-1.5-pro"))
 
-        for (flashModel in listOf("gemini-flash-latest", "gemini-3-flash", "gemini-3.8-flash-preview")) {
-            val cfg = GeminiXRayLlmClient.buildThinkingConfig(flashModel)!!
-            assertEquals("MINIMAL", cfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
-            assertNull(cfg["thinkingBudget"])
-        }
-        for (proModel in listOf("gemini-pro-latest", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-argon")) {
-            val cfg = GeminiXRayLlmClient.buildThinkingConfig(proModel)!!
-            assertEquals("LOW", cfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
-            assertNull(cfg["thinkingBudget"])
+        // Gemini 4 Helium/Hydrogen: MEDIUM for indexing (AUTO), LOW for interactive; fallback [MEDIUM, LOW, null]
+        for (heliumModel in listOf("gemini-4-helium", "gemini-helium", "gemini-4-hydrogen")) {
+            val idxCfg = GeminiXRayLlmClient.buildThinkingConfig(heliumModel, XRayThinkingLevel.AUTO, isInteractive = false)!!
+            assertEquals("MEDIUM", idxCfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            assertNull(idxCfg["thinkingBudget"])
+            val idxChain = GeminiXRayLlmClient.buildThinkingConfigFallbackChain(heliumModel, XRayThinkingLevel.AUTO, isInteractive = false)
+            assertEquals(listOf("MEDIUM", "LOW", null), idxChain.map { it?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull })
+
+            val interCfg = GeminiXRayLlmClient.buildThinkingConfig(heliumModel, XRayThinkingLevel.AUTO, isInteractive = true)!!
+            assertEquals("LOW", interCfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            val interChain = GeminiXRayLlmClient.buildThinkingConfigFallbackChain(heliumModel, XRayThinkingLevel.AUTO, isInteractive = true)
+            assertEquals(listOf("LOW", null), interChain.map { it?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull })
         }
 
-        // Verify indexBlock sends maxOutputTokens=16384, thinkingLevel=MINIMAL, compact 200-char seed bio,
-        // and falls back MINIMAL -> LOW -> omitted when Gemini returns HTTP 400 mentioning "thinking"
+        // Neon/Carbon/Argon/Pro -> LOW (fallback [LOW, null])
+        for (proModel in listOf("gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-latest", "gemini-3.1-pro-preview")) {
+            val cfg = GeminiXRayLlmClient.buildThinkingConfig(proModel, XRayThinkingLevel.AUTO, isInteractive = false)!!
+            assertEquals("LOW", cfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            assertNull(cfg["thinkingBudget"])
+            val chain = GeminiXRayLlmClient.buildThinkingConfigFallbackChain(proModel, XRayThinkingLevel.AUTO, isInteractive = false)
+            assertEquals(listOf("LOW", null), chain.map { it?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull })
+        }
+
+        // Other *flash* models: LOW for indexing/interactive, MINIMAL for testConnection ping
+        for (flashModel in listOf("gemini-flash-latest", "gemini-3-flash", "gemini-3.8-flash-preview", "gemini-3.5-flash-lite")) {
+            val idxCfg = GeminiXRayLlmClient.buildThinkingConfig(flashModel, XRayThinkingLevel.AUTO, isInteractive = false)!!
+            assertEquals("LOW", idxCfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+            val pingCfg = GeminiXRayLlmClient.buildThinkingConfig(flashModel, XRayThinkingLevel.AUTO, isInteractive = true, isPing = true)!!
+            assertEquals("MINIMAL", pingCfg["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+        }
+
+        // Explicit custom thinkingLevel applies ONLY on SELECTED models (never overrides Flash/Pro presets!)
+        val presetOverride = GeminiXRayLlmClient.buildThinkingConfig(
+            modelId = XRayModelCatalog.FLASH_MODEL_ID,
+            thinkingLevel = XRayThinkingLevel.HIGH,
+            isInteractive = false,
+        )!!
+        assertEquals("MEDIUM", presetOverride["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+        val proPresetOverride = GeminiXRayLlmClient.buildThinkingConfig(
+            modelId = XRayModelCatalog.PRO_MODEL_ID,
+            thinkingLevel = XRayThinkingLevel.HIGH,
+            isInteractive = false,
+        )!!
+        assertEquals("LOW", proPresetOverride["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+        val customHigh = GeminiXRayLlmClient.buildThinkingConfig(
+            modelId = "gemini-3.8-flash",
+            thinkingLevel = XRayThinkingLevel.HIGH,
+            isInteractive = false,
+        )!!
+        assertEquals("HIGH", customHigh["thinkingLevel"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(
+            listOf("HIGH", null),
+            GeminiXRayLlmClient.buildThinkingConfigFallbackChain("gemini-3.8-flash", XRayThinkingLevel.HIGH, isInteractive = false)
+                .map { it?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull },
+        )
+
+        // Verify indexBlock on gemini-4-helium sends maxOutputTokens=16384, thinkingLevel=MEDIUM, compact 200-char seed bio,
+        // and falls back MEDIUM -> LOW -> omitted when Gemini returns HTTP 400 mentioning "thinking"
         val validBlockJson = """{"blockSummary":"Done.","storySoFar":"Done.","entityDeltas":[]}"""
         server.enqueue(
             MockResponse().setResponseCode(400)
-                .setBody("""{"error":{"message":"Invalid value at 'generation_config.thinking_config.thinking_level': MINIMAL"}}"""),
+                .setBody("""{"error":{"message":"Invalid value at 'generation_config.thinking_config.thinking_level': MEDIUM"}}"""),
         )
         server.enqueue(
             MockResponse().setResponseCode(400)
@@ -840,7 +887,7 @@ class GeminiXRayLlmClientTest {
         val longBio = "X".repeat(200) + "BIO_TAIL_MUST_BE_TRIMMED"
         val res = client.indexBlock(
             apiKey = key,
-            modelId = "gemini-flash-latest",
+            modelId = "gemini-4-helium",
             bookTitle = "A Drop of Corruption",
             bookAuthor = "Robert Jackson Bennett",
             blockIndex = 2,
@@ -865,7 +912,7 @@ class GeminiXRayLlmClientTest {
         val req1Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         val genCfg1 = req1Body["generationConfig"]!!.jsonObject
         assertEquals(16_384, genCfg1["maxOutputTokens"]?.jsonPrimitive?.intOrNull)
-        assertEquals("MINIMAL", genCfg1["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull)
+        assertEquals("MEDIUM", genCfg1["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.contentOrNull)
         assertFalse(req1Body.toString().contains("BIO_TAIL_MUST_BE_TRIMMED"))
 
         val req2Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
@@ -971,5 +1018,144 @@ class GeminiXRayLlmClientTest {
         } catch (err: XRayError.ContentFiltered) {
             assertEquals("SAFETY", err.reason)
         }
+    }
+
+    @Test
+    fun indexBlock_supportsPeriodicStorySoFarOmissionOptionalReturningBioCompactRosterAndSchemaDescriptions() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyV32SchemaTestKey1234567890A"
+
+        // 1. includeStorySoFar=false omits storySoFar from responseSchema, swaps Rule 5, renders compactEntityRoster,
+        //    preserves blank bioSnapshot for knownEntityIds, and falls back to eventInBlock for brand-new entities.
+        val blockJson = """
+            {
+              "blockSummary": "Din inspects the ledger and uncovers a forged seal.",
+              "entityDeltas": [
+                {
+                  "entityId": "dinios_kol",
+                  "name": "Dinios Kol",
+                  "category": "CHARACTER",
+                  "aliases": ["Din"],
+                  "eventInBlock": "Inspects the forged tax ledger in the archive."
+                },
+                {
+                  "entityId": "forged_seal",
+                  "name": "Forged Seal",
+                  "category": "CONCEPT",
+                  "eventInBlock": "Marked on every tampered shipping manifest."
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope(blockJson)))
+
+        val res = client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "A Drop of Corruption",
+            bookAuthor = "Robert Jackson Bennett",
+            blockIndex = 0,
+            totalBlocks = 10,
+            blockTitle = "Chapter 1",
+            blockText = "Din inspected the ledger.",
+            priorBlockSummaries = emptyList(),
+            priorStorySoFar = null,
+            activeEntities = listOf(
+                XRayLlmActiveEntitySeed("dinios_kol", "Dinios Kol", XRayEntityCategory.CHARACTER, listOf("Din"), "Engraver."),
+            ),
+            compactEntityRoster = listOf(
+                XRayLlmCompactEntitySeed("ana_dolabra", "Ana Dolabra", XRayEntityCategory.CHARACTER, listOf("Ana")),
+            ),
+            includeStorySoFar = false,
+            knownEntityIds = setOf("dinios_kol"),
+        )
+
+        assertEquals("Din inspects the ledger and uncovers a forged seal.", res.blockSummary)
+        assertNull("storySoFar must be null when includeStorySoFar=false", res.storySoFar)
+        val dinDelta = res.entityDeltas.single { it.entityId == "dinios_kol" }
+        assertEquals("Returning known entity with omitted bio must preserve blank string", "", dinDelta.bioSnapshot)
+        assertEquals("Inspects the forged tax ledger in the archive.", dinDelta.eventInBlock)
+        val newDelta = res.entityDeltas.single { it.entityId == "forged_seal" }
+        assertEquals(
+            "Brand-new entity with omitted bio must fall back to eventInBlock",
+            "Marked on every tampered shipping manifest.",
+            newDelta.bioSnapshot,
+        )
+
+        val sentJson = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val sysText = sentJson["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysText.contains("5. STORY SO FAR: Omitted on this section (rolled up periodically)."))
+        val userText = sentJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(userText.contains("Other Earlier Known Entity IDs (reuse exact entityId if reappearing):"))
+        assertTrue(userText.contains("- [ana_dolabra] Ana Dolabra (CHARACTER) (Ana)"))
+
+        val schema = sentJson["generationConfig"]!!.jsonObject["responseSchema"]!!.jsonObject
+        val props = schema["properties"]!!.jsonObject
+        assertNull("storySoFar must be omitted from responseSchema.properties", props["storySoFar"])
+        val topRequired = schema["required"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("blockSummary", "entityDeltas"), topRequired)
+
+        // Verify descriptions on every schema property and bioSnapshot removed from entityDeltas.items.required
+        assertFalse(props["blockSummary"]!!.jsonObject["description"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        assertFalse(props["entityDeltas"]!!.jsonObject["description"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        assertFalse(props["aliasMerges"]!!.jsonObject["description"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
+        val deltaItem = props["entityDeltas"]!!.jsonObject["items"]!!.jsonObject
+        val deltaReq = deltaItem["required"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("entityId", "name", "category", "eventInBlock"), deltaReq)
+        val deltaProps = deltaItem["properties"]!!.jsonObject
+        for (propName in listOf("entityId", "name", "category", "aliases", "bioSnapshot", "eventInBlock")) {
+            assertFalse(
+                "Missing description on entityDeltas.$propName",
+                deltaProps[propName]!!.jsonObject["description"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
+            )
+        }
+
+        // 2. includeStorySoFar=true includes storySoFar in schema & required with description
+        val rollupSchema = client.buildIndexResponseSchema(includeStorySoFar = true)
+        assertNotNull(rollupSchema["properties"]!!.jsonObject["storySoFar"])
+        assertFalse(
+            rollupSchema["properties"]!!.jsonObject["storySoFar"]!!.jsonObject["description"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
+        )
+        assertTrue(rollupSchema["required"]!!.jsonArray.map { it.jsonPrimitive.content }.contains("storySoFar"))
+    }
+
+    @Test
+    fun listModels_filtersSpecialtyNonTextModelsAndSortsGemini4Families() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyG4ListModelsKey1234567890AB"
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {"name":"models/gemini-4-nano-banana","displayName":"Nano Banana","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-omni-live","displayName":"Omni","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-transcribe-001","displayName":"Transcribe","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-argon","displayName":"Gemini 4 Argon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-carbon","displayName":"Gemini 4 Carbon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-helium","displayName":"Gemini 4 Helium","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-flash-lite","displayName":"Gemini 4 Flash-Lite","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-other","displayName":"Gemini 4 Other","supportedGenerationMethods":["generateContent"]}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val models = client.listModels(key)
+        assertEquals(
+            listOf(
+                "gemini-4-neon",
+                "gemini-4-helium",
+                "gemini-4-hydrogen",
+                "gemini-4-argon",
+                "gemini-4-carbon",
+                "gemini-4-flash-lite",
+                "gemini-4-other",
+            ),
+            models.map { it.id },
+        )
     }
 }

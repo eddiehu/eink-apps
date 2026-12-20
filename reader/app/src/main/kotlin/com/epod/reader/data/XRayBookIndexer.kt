@@ -5,6 +5,7 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayChunkedBook
 import com.epod.reader.engine.XRayChunker
+import com.epod.reader.engine.XRayEntityCard
 import com.epod.reader.engine.XRayLocalSearch
 import java.io.FileNotFoundException
 import java.util.Locale
@@ -66,9 +67,20 @@ internal class XRayBookIndexer(
             val priorSummaries: List<String>,
             val priorStorySoFar: String?,
             val activeSeeds: List<XRayLlmActiveEntitySeed>,
+            val compactRoster: List<XRayLlmCompactEntitySeed>,
+            val knownEntityIds: Set<String>,
+            val includeStorySoFar: Boolean,
         ) : BlockContextOrDefer
 
         data object Deferred : BlockContextOrDefer
+
+        data object ReachedTarget : BlockContextOrDefer
+    }
+
+    private enum class CommitOutcome {
+        CONTINUE,
+        COMPLETED_WINDOW_OR_BOOK,
+        ABORTED,
     }
 
     suspend fun processPendingBooks(
@@ -181,8 +193,9 @@ internal class XRayBookIndexer(
                 is PrepareResult.Abort -> return@withContext prepared.outcome
             }
 
+            val totalBlocks = plan.chunked.chunks.size
             var requestedOnCellular = plan.requestedOnCellular
-            for (blockIndex in plan.startBlockIndex until plan.chunked.chunks.size) {
+            for (blockIndex in plan.startBlockIndex until totalBlocks) {
                 currentCoroutineContext().ensureActive()
                 // Re-read API key before every block so clearing or rotating the key takes effect immediately
                 val blockApiKey = credentialStore.getGeminiApiKey()
@@ -212,7 +225,9 @@ internal class XRayBookIndexer(
                     return@withContext BookIndexOutcome.TransientFailure
                 }
 
-                // Re-check live state & build causal context strictly < blockIndex
+                val chunk = plan.chunked.chunks[blockIndex]
+
+                // Re-check live state, rolling window target & build causal context strictly < blockIndex
                 val blockContext = mutexFor(cleanId).withLock {
                     if (clearEpoch.get() != startEpoch) return@withLock null
                     val live = xrayDao.getBookState(cleanId)
@@ -221,6 +236,25 @@ internal class XRayBookIndexer(
                         live.contentHash != plan.chunked.contentHash
                     ) {
                         return@withLock null
+                    }
+                    val normalizedTarget = normalizeTargetBlocks(live.targetBlocks, totalBlocks)
+                    val effectiveEndExclusive = (normalizedTarget ?: totalBlocks).coerceIn(0, totalBlocks)
+                    if (blockIndex >= effectiveEndExclusive) {
+                        bulkClearMutex.withLock {
+                            if (isEpochAndDocValid(cleanId, startEpoch)) {
+                                val finalCompleted = live.completedBlocks.coerceIn(0, totalBlocks)
+                                val finalTarget = if (finalCompleted >= totalBlocks) null else normalizedTarget
+                                xrayDao.updateBookProgress(
+                                    docId = cleanId,
+                                    completedBlocks = finalCompleted,
+                                    status = XRayBookIndexStatus.READY.name,
+                                    targetBlocks = finalTarget,
+                                    lastError = null,
+                                    updatedAtMs = nowMs(),
+                                )
+                            }
+                        }
+                        return@withLock BlockContextOrDefer.ReachedTarget
                     }
                     requestedOnCellular = live.requestedOnCellular
                     if (!requestedOnCellular && !isUnmeteredNetwork()) {
@@ -250,29 +284,34 @@ internal class XRayBookIndexer(
                         blocksByIndex = priorBlockMap,
                         effectiveCutoff = blockIndex,
                     )
-                    val activeSeeds = visibleCards
-                        .take(MAX_PROMPT_ACTIVE_ENTITIES)
-                        .map { card ->
-                            XRayLlmActiveEntitySeed(
-                                entityId = card.entityId,
-                                canonicalName = card.canonicalName,
-                                category = card.category,
-                                aliases = card.aliases,
-                                latestBio = card.latestBio,
-                            )
-                        }
+                    val (activeSeeds, compactRoster) = selectEntitySeedsForBlock(
+                        visibleCards = visibleCards,
+                        blockText = chunk.text,
+                    )
+                    val priorStorySoFar = priorBlocks
+                        .lastOrNull { !it.storySoFar.isNullOrBlank() }
+                        ?.storySoFar
+                    val knownEntityIds = priorEntities.mapTo(HashSet(priorEntities.size)) { it.entityId }
                     BlockContextOrDefer.Ready(
                         priorSummaries = buildPriorBlockSummaryContext(priorBlocks),
-                        priorStorySoFar = priorBlocks.lastOrNull()?.storySoFar,
+                        priorStorySoFar = priorStorySoFar,
                         activeSeeds = activeSeeds,
+                        compactRoster = compactRoster,
+                        knownEntityIds = knownEntityIds,
+                        includeStorySoFar = shouldRollUpStorySoFar(blockIndex, totalBlocks),
                     )
                 } ?: return@withContext BookIndexOutcome.PausedOrSkipped
 
-                if (blockContext is BlockContextOrDefer.Deferred) {
-                    return@withContext BookIndexOutcome.DeferredToUnmetered
+                when (blockContext) {
+                    BlockContextOrDefer.Deferred -> return@withContext BookIndexOutcome.DeferredToUnmetered
+                    BlockContextOrDefer.ReachedTarget -> return@withContext BookIndexOutcome.Completed
+                    is BlockContextOrDefer.Ready -> Unit
                 }
                 val readyCtx = blockContext as BlockContextOrDefer.Ready
-                val chunk = plan.chunked.chunks[blockIndex]
+                val effectiveThinkingLevel = XRayModelCatalog.effectiveThinkingLevel(
+                    modelId = modelId,
+                    preferred = preferences.xrayThinkingLevelFlow.value,
+                )
 
                 // HTTP call strictly OUTSIDE per-docId mutex and bulkClearMutex
                 val llmResult = try {
@@ -282,13 +321,17 @@ internal class XRayBookIndexer(
                         bookTitle = plan.bookTitle,
                         bookAuthor = plan.bookAuthor,
                         blockIndex = blockIndex,
-                        totalBlocks = plan.chunked.chunks.size,
+                        totalBlocks = totalBlocks,
                         blockTitle = chunk.title,
                         blockText = chunk.text,
                         priorBlockSummaries = readyCtx.priorSummaries,
                         priorStorySoFar = readyCtx.priorStorySoFar,
                         activeEntities = readyCtx.activeSeeds,
                         deadlineEpochMs = deadlineEpochMs,
+                        compactEntityRoster = readyCtx.compactRoster,
+                        includeStorySoFar = readyCtx.includeStorySoFar,
+                        knownEntityIds = readyCtx.knownEntityIds,
+                        thinkingLevel = effectiveThinkingLevel,
                     )
                 } catch (err: CancellationException) {
                     throw err
@@ -326,18 +369,18 @@ internal class XRayBookIndexer(
                     }
                 }
 
-                // Re-check epoch, doc existence, and status != PAUSED under per-docId + bulkClear mutexes before commit
-                val committed = mutexFor(cleanId).withLock {
+                // Re-check epoch, doc existence, live targetBlocks, and status != PAUSED under per-docId + bulkClear mutexes before commit
+                val commitOutcome = mutexFor(cleanId).withLock {
                     bulkClearMutex.withLock {
                         if (!isEpochAndDocValid(cleanId, startEpoch)) {
-                            return@withLock false
+                            return@withLock CommitOutcome.ABORTED
                         }
                         val live = xrayDao.getBookState(cleanId)
                         if (live == null ||
                             live.resolvedStatus == XRayBookIndexStatus.PAUSED ||
                             live.contentHash != plan.chunked.contentHash
                         ) {
-                            return@withLock false
+                            return@withLock CommitOutcome.ABORTED
                         }
                         val existingEntityIds = xrayDao.getEntities(cleanId).mapTo(HashSet()) { it.entityId }
                         val newEntities = ArrayList<XRayEntityRow>(llmResult.entityDeltas.size)
@@ -404,11 +447,16 @@ internal class XRayBookIndexer(
                         )
 
                         val nextCompleted = blockIndex + 1
-                        val nextStatus = if (nextCompleted >= plan.chunked.chunks.size) {
+                        val normalizedTarget = normalizeTargetBlocks(live.targetBlocks, totalBlocks)
+                        val effectiveEndExclusive = (normalizedTarget ?: totalBlocks).coerceIn(0, totalBlocks)
+                        val reachedFullBook = nextCompleted >= totalBlocks
+                        val reachedWindowCeiling = !reachedFullBook && nextCompleted >= effectiveEndExclusive
+                        val nextStatus = if (reachedFullBook || reachedWindowCeiling) {
                             XRayBookIndexStatus.READY
                         } else {
                             XRayBookIndexStatus.INDEXING
                         }
+                        val nextTargetBlocks = if (reachedFullBook) null else normalizedTarget
                         xrayDao.commitBlockResult(
                             docId = cleanId,
                             blockIndex = blockIndex,
@@ -420,13 +468,20 @@ internal class XRayBookIndexer(
                             newMerges = validatedMerges,
                             completedBlocks = nextCompleted,
                             nextStatus = nextStatus.name,
+                            targetBlocks = nextTargetBlocks,
                             updatedAtMs = nowMs(),
                         )
-                        true
+                        if (reachedFullBook || reachedWindowCeiling) {
+                            CommitOutcome.COMPLETED_WINDOW_OR_BOOK
+                        } else {
+                            CommitOutcome.CONTINUE
+                        }
                     }
                 }
-                if (!committed) {
-                    return@withContext BookIndexOutcome.PausedOrSkipped
+                when (commitOutcome) {
+                    CommitOutcome.ABORTED -> return@withContext BookIndexOutcome.PausedOrSkipped
+                    CommitOutcome.COMPLETED_WINDOW_OR_BOOK -> return@withContext BookIndexOutcome.Completed
+                    CommitOutcome.CONTINUE -> Unit
                 }
             }
             BookIndexOutcome.Completed
@@ -538,19 +593,24 @@ internal class XRayBookIndexer(
                 return@withLock PrepareResult.Abort(BookIndexOutcome.PermanentFailure)
             }
 
+            val totalChunks = chunked.chunks.size
+            val normalizedTarget = normalizeTargetBlocks(state.targetBlocks, totalChunks)
             val existingBlocks = xrayDao.getBlocks(docId)
             val sameContent = state.contentHash.isNotEmpty() &&
                 state.contentHash == chunked.contentHash &&
-                state.totalBlocks == chunked.chunks.size &&
-                existingBlocks.size == chunked.chunks.size
+                state.totalBlocks == totalChunks &&
+                existingBlocks.size == totalChunks
 
             val startBlockIndex = if (sameContent) {
-                val completed = state.completedBlocks.coerceIn(0, chunked.chunks.size)
-                if (completed >= chunked.chunks.size) {
+                val completed = state.completedBlocks.coerceIn(0, totalChunks)
+                val effectiveEndExclusive = (normalizedTarget ?: totalChunks).coerceIn(0, totalChunks)
+                if (completed >= effectiveEndExclusive) {
+                    val finalTarget = if (completed >= totalChunks) null else normalizedTarget
                     xrayDao.updateBookProgress(
                         docId = docId,
-                        completedBlocks = chunked.chunks.size,
+                        completedBlocks = completed,
                         status = XRayBookIndexStatus.READY.name,
+                        targetBlocks = finalTarget,
                         lastError = null,
                         updatedAtMs = nowMs(),
                     )
@@ -561,6 +621,7 @@ internal class XRayBookIndexer(
                     status = XRayBookIndexStatus.INDEXING.name,
                     modelId = modelId,
                     requestedOnCellular = state.requestedOnCellular,
+                    targetBlocks = normalizedTarget,
                     lastError = null,
                     updatedAtMs = nowMs(),
                 )
@@ -572,12 +633,13 @@ internal class XRayBookIndexer(
                     contentHash = chunked.contentHash,
                     modelId = modelId,
                     status = XRayBookIndexStatus.INDEXING.name,
-                    totalBlocks = chunked.chunks.size,
+                    totalBlocks = totalChunks,
                     completedBlocks = 0,
                     estimatedTokens = chunked.estimate.estimatedTotalTokens,
                     lastError = null,
                     updatedAtMs = nowMs(),
                     requestedOnCellular = state.requestedOnCellular,
+                    targetBlocks = normalizedTarget,
                 )
                 val initialBlocks = chunked.chunks.map { c ->
                     XRayBlockEntity(
@@ -606,9 +668,127 @@ internal class XRayBookIndexer(
     }
 
     companion object {
+        internal const val STORY_SO_FAR_ROLLUP_INTERVAL = 3
         internal const val MAX_PROMPT_ACTIVE_ENTITIES = 40
-        internal const val ACT_GROUPING_THRESHOLD_BLOCKS = 12
-        internal const val RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED = 6
+        internal const val MAX_PROMPT_COMPACT_ROSTER = 120
+        internal const val ROLLING_WINDOW_AHEAD_BLOCKS = 8
+        internal const val ROLLING_WINDOW_TOPUP_THRESHOLD = 3
+        internal const val MIN_RECENT_PRIOR_BLOCK_SUMMARIES = 4
+        internal const val MAX_RECENT_PRIOR_BLOCK_SUMMARIES = 6
+
+        private val GENERIC_LEXICAL_STOP_TERMS = setOf(
+            "man", "woman", "boy", "girl", "child", "kid", "stranger", "guard", "soldier",
+            "captain", "commander", "general", "lord", "lady", "king", "queen", "prince", "princess",
+            "doctor", "professor", "father", "mother", "brother", "sister", "son", "daughter",
+            "husband", "wife", "master", "servant", "narrator", "author", "detective", "inspector",
+            "investigator", "agent", "officer", "warden",
+            "the man", "the woman", "the boy", "the girl", "the king", "the queen", "the captain",
+            "the stranger", "the detective", "the investigator", "the narrator", "the doctor",
+        )
+
+        internal fun shouldRollUpStorySoFar(blockIndex: Int, totalBlocks: Int): Boolean =
+            ((blockIndex + 1) % STORY_SO_FAR_ROLLUP_INTERVAL == 0) || (blockIndex == totalBlocks - 1)
+
+        internal fun normalizeTargetBlocks(targetBlocks: Int?, totalBlocks: Int): Int? {
+            if (targetBlocks == null) return null
+            if (totalBlocks > 0 && targetBlocks >= totalBlocks) return null
+            return targetBlocks.coerceAtLeast(1)
+        }
+
+        /**
+         * Selects up to [MAX_PROMPT_ACTIVE_ENTITIES] (40) detailed entity seeds by lexically
+         * pre-matching [visibleCards] against [blockText] (honoring the short-alias case-sensitive
+         * guard in [XRayLocalSearch]), filling remaining slots with most recently seen unmatched
+         * cards, and placing up to [MAX_PROMPT_COMPACT_ROSTER] (120) remaining cards in a compact
+         * ID roster—both sorted stably by `(firstBlockIndex, entityId)`.
+         */
+        internal fun selectEntitySeedsForBlock(
+            visibleCards: List<XRayEntityCard>,
+            blockText: String,
+        ): Pair<List<XRayLlmActiveEntitySeed>, List<XRayLlmCompactEntitySeed>> {
+            if (visibleCards.isEmpty()) return emptyList<XRayLlmActiveEntitySeed>() to emptyList()
+            val lowerText = blockText.lowercase(Locale.US)
+            val matchedCards = ArrayList<XRayEntityCard>()
+            val unmatchedCards = ArrayList<XRayEntityCard>()
+
+            for (card in visibleCards) {
+                var hit = false
+                if (isLexicalMatchCandidate(card.canonicalName) &&
+                    XRayLocalSearch.matchesTermInText(
+                        text = blockText,
+                        lowerText = lowerText,
+                        rawTerm = card.canonicalName,
+                        minTermLength = 3,
+                    )
+                ) {
+                    hit = true
+                }
+                if (!hit) {
+                    for (alias in card.aliases) {
+                        if (isLexicalMatchCandidate(alias) &&
+                            XRayLocalSearch.matchesTermInText(
+                                text = blockText,
+                                lowerText = lowerText,
+                                rawTerm = alias,
+                                minTermLength = 3,
+                            )
+                        ) {
+                            hit = true
+                            break
+                        }
+                    }
+                }
+                if (hit) {
+                    matchedCards.add(card)
+                } else {
+                    unmatchedCards.add(card)
+                }
+            }
+
+            val selectedCards = ArrayList<XRayEntityCard>(MAX_PROMPT_ACTIVE_ENTITIES)
+            for (card in matchedCards) {
+                if (selectedCards.size >= MAX_PROMPT_ACTIVE_ENTITIES) break
+                selectedCards.add(card)
+            }
+            if (selectedCards.size < MAX_PROMPT_ACTIVE_ENTITIES) {
+                for (card in unmatchedCards) {
+                    if (selectedCards.size >= MAX_PROMPT_ACTIVE_ENTITIES) break
+                    selectedCards.add(card)
+                }
+            }
+            val selectedIds = selectedCards.mapTo(HashSet(selectedCards.size)) { it.entityId }
+            val stableOrder = compareBy<XRayEntityCard> { it.firstBlockIndex }.thenBy { it.entityId }
+
+            val activeSeeds = selectedCards
+                .sortedWith(stableOrder)
+                .map { card ->
+                    XRayLlmActiveEntitySeed(
+                        entityId = card.entityId,
+                        canonicalName = card.canonicalName,
+                        category = card.category,
+                        aliases = card.aliases,
+                        latestBio = card.latestBio,
+                    )
+                }
+            val compactRoster = visibleCards
+                .filter { it.entityId !in selectedIds }
+                .take(MAX_PROMPT_COMPACT_ROSTER)
+                .sortedWith(stableOrder)
+                .map { card ->
+                    XRayLlmCompactEntitySeed(
+                        entityId = card.entityId,
+                        canonicalName = card.canonicalName,
+                        category = card.category,
+                        aliases = card.aliases,
+                    )
+                }
+            return activeSeeds to compactRoster
+        }
+
+        private fun isLexicalMatchCandidate(rawTerm: String): Boolean {
+            val normalized = XRayLocalSearch.normalizeTerm(rawTerm)
+            return normalized.length >= 3 && normalized !in GENERIC_LEXICAL_STOP_TERMS
+        }
 
         internal fun buildPriorBlockSummaryContext(
             completedBlocks: List<XRayBlockEntity>,
@@ -617,35 +797,15 @@ internal class XRayBookIndexer(
                 .filter { !it.blockSummary.isNullOrBlank() }
                 .sortedBy { it.blockIndex }
             if (withSummary.isEmpty()) return emptyList()
-            if (withSummary.size <= ACT_GROUPING_THRESHOLD_BLOCKS) {
-                return withSummary.map { b ->
-                    "Section ${b.blockIndex + 1} (${sanitizeSingleLine(b.title)}): ${sanitizeSingleLine(b.blockSummary!!)}"
-                }
-            }
-            val splitIdx = (withSummary.size - RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED).coerceAtLeast(1)
-            val older = withSummary.subList(0, splitIdx)
-            val recent = withSummary.subList(splitIdx, withSummary.size)
-
-            val groupedOlder = older.groupBy { it.actIndex }.entries
-                .sortedBy { it.key }
-                .map { (actIdx, blocksInAct) ->
-                    val rangeLabel = if (blocksInAct.size == 1) {
-                        sanitizeSingleLine(blocksInAct.first().title)
-                    } else {
-                        "${sanitizeSingleLine(blocksInAct.first().title)} – ${sanitizeSingleLine(blocksInAct.last().title)}"
-                    }
-                    val condensed = blocksInAct
-                        .map { firstSentence(sanitizeSingleLine(it.blockSummary.orEmpty())) }
-                        .filter { it.isNotEmpty() }
-                        .joinToString(" ")
-                        .take(360)
-                    "Act ${actIdx + 1} ($rangeLabel): $condensed"
-                }
-
-            val recentLines = recent.map { b ->
+            val lastRolledUpIndex = withSummary
+                .lastOrNull { !it.storySoFar.isNullOrBlank() }
+                ?.blockIndex ?: -1
+            val unrolledCount = withSummary.count { it.blockIndex > lastRolledUpIndex }
+            val windowSize = maxOf(unrolledCount, MIN_RECENT_PRIOR_BLOCK_SUMMARIES)
+                .coerceAtMost(MAX_RECENT_PRIOR_BLOCK_SUMMARIES)
+            return withSummary.takeLast(windowSize).map { b ->
                 "Section ${b.blockIndex + 1} (${sanitizeSingleLine(b.title)}): ${sanitizeSingleLine(b.blockSummary!!)}"
             }
-            return groupedOlder + recentLines
         }
 
         internal fun validateNewAliasMerges(
@@ -697,17 +857,6 @@ internal class XRayBookIndexer(
                 cur = parentMap[cur]
             }
             return false
-        }
-
-        private fun firstSentence(text: String): String {
-            val trimmed = text.trim()
-            if (trimmed.isEmpty()) return ""
-            val dot = trimmed.indexOf('.')
-            return if (dot in 1..200) {
-                trimmed.substring(0, dot + 1)
-            } else {
-                trimmed.take(140)
-            }
         }
 
         private fun sanitizeSingleLine(raw: String): String =

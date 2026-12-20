@@ -816,6 +816,7 @@ data class XRayBookStateEntity(
     val lastError: String? = null,
     val updatedAtMs: Long,
     val requestedOnCellular: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val targetBlocks: Int? = null,
 ) {
     val resolvedStatus: XRayBookIndexStatus
         get() = XRayBookIndexStatus.fromStorage(status)
@@ -827,6 +828,7 @@ data class XRayBookStateEntity(
         totalBlocks = totalBlocks,
         completedBlocks = completedBlocks,
         lastError = lastError,
+        targetBlocks = targetBlocks,
     )
 }
 
@@ -1033,6 +1035,7 @@ interface XRayDao {
         SET status = :status,
             modelId = :modelId,
             requestedOnCellular = :requestedOnCellular,
+            targetBlocks = :targetBlocks,
             lastError = :lastError,
             updatedAtMs = :updatedAtMs
         WHERE docId = :docId
@@ -1043,7 +1046,22 @@ interface XRayDao {
         status: String,
         modelId: String,
         requestedOnCellular: Boolean,
+        targetBlocks: Int?,
         lastError: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE xray_book_state
+        SET targetBlocks = :targetBlocks,
+            updatedAtMs = :updatedAtMs
+        WHERE docId = :docId
+        """,
+    )
+    suspend fun updateBookTargetBlocks(
+        docId: String,
+        targetBlocks: Int?,
         updatedAtMs: Long,
     )
 
@@ -1052,6 +1070,7 @@ interface XRayDao {
         UPDATE xray_book_state
         SET completedBlocks = :completedBlocks,
             status = :status,
+            targetBlocks = :targetBlocks,
             lastError = :lastError,
             updatedAtMs = :updatedAtMs
         WHERE docId = :docId
@@ -1061,6 +1080,7 @@ interface XRayDao {
         docId: String,
         completedBlocks: Int,
         status: String,
+        targetBlocks: Int?,
         lastError: String?,
         updatedAtMs: Long,
     )
@@ -1092,7 +1112,7 @@ interface XRayDao {
         docId: String,
         blockIndex: Int,
         blockSummary: String,
-        storySoFar: String,
+        storySoFar: String?,
     )
 
     @Query("SELECT * FROM xray_entities WHERE docId = :docId ORDER BY firstBlockIndex ASC, entityId ASC")
@@ -1200,13 +1220,14 @@ interface XRayDao {
         docId: String,
         blockIndex: Int,
         blockSummary: String,
-        storySoFar: String,
+        storySoFar: String?,
         newEntities: List<XRayEntityRow>,
         newAliases: List<XRayEntityAliasRow>,
         newDeltas: List<XRayEntityDeltaRow>,
         newMerges: List<XRayAliasMergeRow>,
         completedBlocks: Int,
         nextStatus: String,
+        targetBlocks: Int?,
         updatedAtMs: Long,
     ) {
         updateBlockSummary(
@@ -1231,6 +1252,7 @@ interface XRayDao {
             docId = docId,
             completedBlocks = completedBlocks,
             status = nextStatus,
+            targetBlocks = targetBlocks,
             lastError = null,
             updatedAtMs = updatedAtMs,
         )
@@ -1342,7 +1364,7 @@ interface ReadingSessionHistoryDao {
         XRayAliasMergeRow::class,
         ReadingSessionHistoryEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -1646,6 +1668,12 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE xray_book_state ADD COLUMN targetBlocks INTEGER DEFAULT NULL")
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -1664,6 +1692,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_9_10,
                     MIGRATION_10_11,
                     MIGRATION_11_12,
+                    MIGRATION_12_13,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

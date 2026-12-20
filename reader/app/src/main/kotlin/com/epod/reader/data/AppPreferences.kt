@@ -90,6 +90,8 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
         get() = MutableStateFlow(emptyMap())
     val xrayModelIdFlow: StateFlow<String>
         get() = MutableStateFlow(XRayModelCatalog.DEFAULT_MODEL_ID)
+    val xrayThinkingLevelFlow: StateFlow<XRayThinkingLevel>
+        get() = MutableStateFlow(XRayThinkingLevel.AUTO)
     val xrayAutoIndexOnWifiFlow: StateFlow<Boolean>
         get() = MutableStateFlow(false)
 
@@ -172,6 +174,7 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     fun getGoogleDefaultFaviconCheckedAtMs(): Long = 0L
     fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
     fun setXRayModelId(modelId: String) {}
+    fun setXRayThinkingLevel(level: XRayThinkingLevel) {}
     fun setXRayAutoIndexOnWifi(enabled: Boolean) {}
     fun resetSyncState()
     fun warmForStartup() {}
@@ -290,6 +293,9 @@ class SharedPrefsAppPreferences private constructor(
     private val _xrayModelIdFlow by lazy {
         MutableStateFlow(loadXRayModelId())
     }
+    private val _xrayThinkingLevelFlow by lazy {
+        MutableStateFlow(XRayThinkingLevel.fromStorage(prefs.getString(KEY_XRAY_THINKING_LEVEL, null)))
+    }
     private val _xrayAutoIndexOnWifiFlow by lazy {
         MutableStateFlow(prefs.getBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, false))
     }
@@ -344,6 +350,9 @@ class SharedPrefsAppPreferences private constructor(
     }
     override val xrayModelIdFlow: StateFlow<String> by lazy {
         _xrayModelIdFlow.asStateFlow()
+    }
+    override val xrayThinkingLevelFlow: StateFlow<XRayThinkingLevel> by lazy {
+        _xrayThinkingLevelFlow.asStateFlow()
     }
     override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> by lazy {
         _xrayAutoIndexOnWifiFlow.asStateFlow()
@@ -698,17 +707,25 @@ class SharedPrefsAppPreferences private constructor(
         prefs.edit()
             .putString(KEY_XRAY_MODEL_ID, valid)
             .putBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, true)
+            .putBoolean(KEY_XRAY_MODEL_MIGRATED_G4_V2, true)
             .apply()
         _xrayModelIdFlow.value = valid
     }
 
+    override fun setXRayThinkingLevel(level: XRayThinkingLevel) {
+        prefs.edit().putString(KEY_XRAY_THINKING_LEVEL, level.name).apply()
+        _xrayThinkingLevelFlow.value = level
+    }
+
     private fun loadXRayModelId(): String {
         val raw = prefs.getString(KEY_XRAY_MODEL_ID, null)
-        if (!prefs.getBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, false)) {
+        if (!prefs.getBoolean(KEY_XRAY_MODEL_MIGRATED_G4_V2, false)) {
             val migrated = raw?.trim()?.let(XRayModelCatalog::migrateLegacyModelId)
             val resolved = XRayModelCatalog.resolveOrDefault(migrated)
             if (raw != null) {
-                val editor = prefs.edit().putBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, true)
+                val editor = prefs.edit()
+                    .putBoolean(KEY_XRAY_MODEL_MIGRATED_LATEST_V1, true)
+                    .putBoolean(KEY_XRAY_MODEL_MIGRATED_G4_V2, true)
                 if (resolved != raw) {
                     editor.putString(KEY_XRAY_MODEL_ID, resolved)
                 }
@@ -1208,6 +1225,8 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
         private const val KEY_XRAY_MODEL_ID = "xray_model_id"
         private const val KEY_XRAY_MODEL_MIGRATED_LATEST_V1 = "xray_model_migrated_latest_v1"
+        private const val KEY_XRAY_MODEL_MIGRATED_G4_V2 = "xray_model_migrated_g4_v2"
+        private const val KEY_XRAY_THINKING_LEVEL = "xray_thinking_level"
         private const val KEY_XRAY_AUTO_INDEX_ON_WIFI = "xray_auto_index_on_wifi"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(

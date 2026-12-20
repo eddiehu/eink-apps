@@ -262,4 +262,175 @@ class XRayChunkerTest {
         assertTrue(title.startsWith("Chapter 1: The Long Title "))
         assertEquals(result.estimate, XRayChunker.estimate(doc))
     }
+
+    @Test
+    fun chunk_stripsFrontBoilerplateOver120WordsAndByAuthorWhilePreservingPrefaceAndPrologue() {
+        val longCopyrightBody = "Copyright © 2025 Example Press. All rights reserved. ISBN 978-1-23456-789-0. " +
+            words("legal_", 300)
+        val blocks = listOf(
+            DocBlock.Heading(1, RichText.plain("By Robert Jackson Bennett")),
+            DocBlock.Paragraph(RichText.plain("The Tainted Cup")),
+            DocBlock.Paragraph(RichText.plain("Foundryside")),
+            DocBlock.Paragraph(RichText.plain("Shorefall")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Publication Notice")),
+            DocBlock.Paragraph(RichText.plain(longCopyrightBody)),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Contents")),
+            DocBlock.Paragraph(RichText.plain("Act I ... Act II ... Act III ... Chapter 1")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Maps")),
+            DocBlock.Paragraph(RichText.plain("Map of the Empire")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Preface")),
+            DocBlock.Paragraph(RichText.plain("In this first edition preface the narrator introduces the setting. " + words("pref_", 260))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Prologue")),
+            DocBlock.Paragraph(RichText.plain(words("prol_", 320))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter 1")),
+            DocBlock.Paragraph(RichText.plain(words("ch1_", 950))),
+        )
+        val toc = listOf(
+            TocEntry("By Robert Jackson Bennett", blockIndex = 0, charOffset = 0),
+            TocEntry("Publication Notice", blockIndex = 5, charOffset = 0),
+            TocEntry("Contents", blockIndex = 8, charOffset = 0),
+            TocEntry("Maps", blockIndex = 11, charOffset = 0),
+            TocEntry("Preface", blockIndex = 14, charOffset = 0),
+            TocEntry("Prologue", blockIndex = 17, charOffset = 0),
+            TocEntry("Chapter 1", blockIndex = 20, charOffset = 0),
+        )
+        val doc = ParsedDocument.create("book_front", "A Drop of Corruption", "Robert Jackson Bennett", blocks, toc)
+
+        val result = XRayChunker.chunk(doc)
+        assertEquals(listOf("Preface", "Prologue", "Chapter 1"), result.chunks.map { it.title })
+        assertFalse(result.chunks.any { it.text.contains("Foundryside") || it.text.contains("legal_word1") })
+        assertEquals(result.estimate, XRayChunker.estimate(doc))
+    }
+
+    @Test
+    fun chunk_foldsSub200WordDividersForwardIntoLargeChaptersAndTrailingDividerBackwardWithoutMergingNormalChapters() {
+        val blocks = listOf(
+            DocBlock.Heading(1, RichText.plain("Act I")),
+            DocBlock.Paragraph(RichText.plain("The Opening Gambit")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter 1")),
+            DocBlock.Paragraph(RichText.plain(words("ch1_", 1_050))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Part II")),
+            DocBlock.Paragraph(RichText.plain("Into the Desert")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter 2")),
+            DocBlock.Paragraph(RichText.plain(words("ch2_", 1_100))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter 3")),
+            DocBlock.Paragraph(RichText.plain(words("ch3_", 950))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Epilogue: The Watchman")),
+            DocBlock.Paragraph(RichText.plain("A brief twenty-word closing note looking out over the sea at dawn.")),
+        )
+        val toc = listOf(
+            TocEntry("Act I", blockIndex = 0, charOffset = 0),
+            TocEntry("Chapter 1", blockIndex = 3, charOffset = 0),
+            TocEntry("Part II", blockIndex = 6, charOffset = 0),
+            TocEntry("Chapter 2", blockIndex = 9, charOffset = 0),
+            TocEntry("Chapter 3", blockIndex = 12, charOffset = 0),
+            TocEntry("Epilogue: The Watchman", blockIndex = 15, charOffset = 0),
+        )
+        val doc = ParsedDocument.create("book_dividers", "Epic", "Author", blocks, toc)
+
+        val result = XRayChunker.chunk(doc)
+        // Normal >=800w chapters stay unmerged (3 blocks total), with Act I -> Ch1, Part II -> Ch2, and trailing <200w Epilogue -> Ch3
+        assertEquals(3, result.chunks.size)
+        assertEquals("Act I – Chapter 1", result.chunks[0].title)
+        assertEquals(0, result.chunks[0].startDocBlockIndex)
+        assertEquals(doc.blockStartOffsets[0], result.chunks[0].startCharOffset)
+        assertTrue(result.chunks[0].text.contains("The Opening Gambit"))
+        assertTrue(result.chunks[0].text.contains("ch1_word1"))
+
+        assertEquals("Part II – Chapter 2", result.chunks[1].title)
+        assertEquals(6, result.chunks[1].startDocBlockIndex)
+        assertEquals(doc.blockStartOffsets[6], result.chunks[1].startCharOffset)
+        assertTrue(result.chunks[1].text.contains("Into the Desert"))
+        assertTrue(result.chunks[1].text.contains("ch2_word1"))
+
+        assertEquals("Chapter 3 – Epilogue: The Watchman", result.chunks[2].title)
+        assertEquals(doc.totalChars, result.chunks[2].endCharOffset)
+        assertTrue(result.chunks[2].text.contains("ch3_word1"))
+        assertTrue(result.chunks[2].text.contains("closing note"))
+        assertEquals(result.estimate, XRayChunker.estimate(doc))
+    }
+
+    @Test
+    fun chunk_trimsExpandedBackMatterRegardlessOfLengthWhilePreservingRealEpilogue() {
+        val blocks = listOf(
+            DocBlock.Heading(1, RichText.plain("Chapter 1")),
+            DocBlock.Paragraph(RichText.plain(words("ch1_", 900))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Epilogue")),
+            DocBlock.Paragraph(RichText.plain(words("epi_", 450))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Author\u2019s Note")),
+            DocBlock.Paragraph(RichText.plain(words("anote_", 2_000))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("A Note on Sourcing")),
+            DocBlock.Paragraph(RichText.plain(words("src_", 500))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Afterword")),
+            DocBlock.Paragraph(RichText.plain(words("aft_", 600))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Appendix I: The Ecology of Dune")),
+            DocBlock.Paragraph(RichText.plain(words("app_", 2_500))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Terminology of the Imperium")),
+            DocBlock.Paragraph(RichText.plain(words("term_", 2_200))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Cartographic Notes")),
+            DocBlock.Paragraph(RichText.plain(words("cart_", 300))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Notes")),
+            DocBlock.Paragraph(RichText.plain(words("notes_", 3_000))),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Acknowledgments")),
+            DocBlock.Paragraph(RichText.plain(words("ack_", 800))),
+        )
+        val toc = listOf(
+            TocEntry("Chapter 1", blockIndex = 0, charOffset = 0),
+            TocEntry("Epilogue", blockIndex = 3, charOffset = 0),
+            TocEntry("Author\u2019s Note", blockIndex = 6, charOffset = 0),
+            TocEntry("A Note on Sourcing", blockIndex = 9, charOffset = 0),
+            TocEntry("Afterword", blockIndex = 12, charOffset = 0),
+            TocEntry("Appendix I: The Ecology of Dune", blockIndex = 15, charOffset = 0),
+            TocEntry("Terminology of the Imperium", blockIndex = 18, charOffset = 0),
+            TocEntry("Cartographic Notes", blockIndex = 21, charOffset = 0),
+            TocEntry("Notes", blockIndex = 24, charOffset = 0),
+            TocEntry("Acknowledgments", blockIndex = 27, charOffset = 0),
+        )
+        val doc = ParsedDocument.create("book_back", "Dune", "Frank Herbert", blocks, toc)
+
+        val result = XRayChunker.chunk(doc)
+        assertEquals(listOf("Chapter 1", "Epilogue"), result.chunks.map { it.title })
+        assertEquals(result.estimate, XRayChunker.estimate(doc))
+    }
+
+    @Test
+    fun computeContentHash_usesSchemaV2Tag() {
+        val doc = ParsedDocument.create(
+            docId = "hash_v2",
+            title = "Hash Check",
+            author = null,
+            blocks = listOf(DocBlock.Paragraph(RichText.plain("Hello world."))),
+        )
+        val mdV1 = java.security.MessageDigest.getInstance("SHA-256")
+        mdV1.update("xray_content_v1\ntotal=${doc.totalChars};blocks=1\nP:${doc.blocks[0].charLength()}:Hello world.\n".toByteArray())
+        val v1Hash = mdV1.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
+
+        val mdV2 = java.security.MessageDigest.getInstance("SHA-256")
+        mdV2.update("xray_content_v2\ntotal=${doc.totalChars};blocks=1\nP:${doc.blocks[0].charLength()}:Hello world.\n".toByteArray())
+        val v2Hash = mdV2.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
+
+        val actual = XRayChunker.computeContentHash(doc)
+        assertEquals(v2Hash, actual)
+        assertNotEquals(v1Hash, actual)
+    }
 }

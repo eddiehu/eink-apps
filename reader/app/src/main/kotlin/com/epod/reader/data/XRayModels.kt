@@ -3,6 +3,7 @@ package com.epod.reader.data
 import com.epod.reader.engine.XRayEntityCategory
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 const val XRAY_MAX_ERROR_MESSAGE_CHARS = 256
 
@@ -88,12 +89,31 @@ data class XRayAvailableModel(
     val displayName: String,
 )
 
+enum class XRayThinkingLevel(
+    val wireValue: String?,
+    val label: String,
+) {
+    AUTO(null, "Auto"),
+    LOW("LOW", "Low"),
+    MEDIUM("MEDIUM", "Med"),
+    HIGH("HIGH", "High");
+
+    companion object {
+        fun fromStorage(raw: String?): XRayThinkingLevel {
+            val normalized = raw?.trim()?.uppercase(Locale.US) ?: return AUTO
+            return entries.firstOrNull { it.name == normalized || it.wireValue == normalized } ?: AUTO
+        }
+    }
+}
+
 object XRayModelCatalog {
-    const val FLASH_MODEL_ID = "gemini-flash-latest"
-    const val PRO_MODEL_ID = "gemini-pro-latest"
+    const val FLASH_MODEL_ID = "gemini-4-helium"
+    const val PRO_MODEL_ID = "gemini-4-neon"
     const val DEFAULT_MODEL_ID = FLASH_MODEL_ID
     internal const val LEGACY_FLASH_MODEL_ID = "gemini-2.5-flash"
     internal const val LEGACY_PRO_MODEL_ID = "gemini-2.5-pro"
+    internal const val LEGACY_FLASH_LATEST_MODEL_ID = "gemini-flash-latest"
+    internal const val LEGACY_PRO_LATEST_MODEL_ID = "gemini-pro-latest"
 
     val presets: List<XRayModelPreset> = listOf(
         XRayModelPreset(
@@ -109,8 +129,8 @@ object XRayModelCatalog {
     )
 
     fun migrateLegacyModelId(modelId: String): String = when (val trimmed = modelId.trim()) {
-        LEGACY_FLASH_MODEL_ID -> FLASH_MODEL_ID
-        LEGACY_PRO_MODEL_ID -> PRO_MODEL_ID
+        LEGACY_FLASH_MODEL_ID, LEGACY_FLASH_LATEST_MODEL_ID -> FLASH_MODEL_ID
+        LEGACY_PRO_MODEL_ID, LEGACY_PRO_LATEST_MODEL_ID -> PRO_MODEL_ID
         else -> trimmed
     }
 
@@ -118,6 +138,15 @@ object XRayModelCatalog {
         FLASH_MODEL_ID -> XRayModelPresetKind.FLASH
         PRO_MODEL_ID -> XRayModelPresetKind.PRO
         else -> XRayModelPresetKind.SELECTED
+    }
+
+    fun effectiveThinkingLevel(
+        modelId: String,
+        preferred: XRayThinkingLevel,
+    ): XRayThinkingLevel = if (presetKindFor(modelId) == XRayModelPresetKind.SELECTED) {
+        preferred
+    } else {
+        XRayThinkingLevel.AUTO
     }
 
     fun formatModelSummary(modelId: String): String = when (presetKindFor(modelId)) {
@@ -147,6 +176,13 @@ data class XRayLlmActiveEntitySeed(
     val latestBio: String,
 )
 
+data class XRayLlmCompactEntitySeed(
+    val entityId: String,
+    val canonicalName: String,
+    val category: XRayEntityCategory,
+    val aliases: List<String> = emptyList(),
+)
+
 data class XRayLlmEntityDelta(
     val entityId: String,
     val name: String,
@@ -163,7 +199,7 @@ data class XRayLlmAliasMerge(
 
 data class XRayLlmBlockResult(
     val blockSummary: String,
-    val storySoFar: String,
+    val storySoFar: String?,
     val entityDeltas: List<XRayLlmEntityDelta>,
     val aliasMerges: List<XRayLlmAliasMerge> = emptyList(),
 )

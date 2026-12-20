@@ -94,7 +94,9 @@ import com.epod.reader.data.XRayIndexSchedulerPort
 import com.epod.reader.data.XRayLlmActiveEntitySeed
 import com.epod.reader.data.XRayLlmBlockResult
 import com.epod.reader.data.XRayLlmClient
+import com.epod.reader.data.XRayLlmCompactEntitySeed
 import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.data.validateGeminiModelId
 import com.epod.reader.engine.BlockTextStyle
 import com.epod.reader.engine.DisplayConfigBucket
@@ -171,6 +173,7 @@ class InMemoryAppPreferences(
     defaultBookPublisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
     bookPublisherStyleOverrides: Map<String, PublisherStyleOptions> = emptyMap(),
     xrayModelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
+    xrayThinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     xrayAutoIndexOnWifi: Boolean = false,
 ) : AppPreferences {
 
@@ -268,6 +271,7 @@ class InMemoryAppPreferences(
     }
     private val _bookPublisherStyleOverridesFlow = MutableStateFlow(_bookPublisherStyleOverridesMap.toMap())
     private val _xrayModelIdFlow = MutableStateFlow(XRayModelCatalog.resolveOrDefault(xrayModelId))
+    private val _xrayThinkingLevelFlow = MutableStateFlow(xrayThinkingLevel)
     private val _xrayAutoIndexOnWifiFlow = MutableStateFlow(xrayAutoIndexOnWifi)
     private var _googleDefaultFaviconSha256: String? = null
     private var _googleDefaultFaviconCheckedAtMs: Long = 0L
@@ -316,6 +320,7 @@ class InMemoryAppPreferences(
     override val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>> =
         _bookPublisherStyleOverridesFlow.asStateFlow()
     override val xrayModelIdFlow: StateFlow<String> = _xrayModelIdFlow.asStateFlow()
+    override val xrayThinkingLevelFlow: StateFlow<XRayThinkingLevel> = _xrayThinkingLevelFlow.asStateFlow()
     override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> = _xrayAutoIndexOnWifiFlow.asStateFlow()
 
     @Synchronized
@@ -548,6 +553,10 @@ class InMemoryAppPreferences(
     override fun setXRayModelId(modelId: String) {
         val valid = validateGeminiModelId(modelId.trim()) ?: return
         _xrayModelIdFlow.value = valid
+    }
+
+    override fun setXRayThinkingLevel(level: XRayThinkingLevel) {
+        _xrayThinkingLevelFlow.value = level
     }
 
     override fun setXRayAutoIndexOnWifi(enabled: Boolean) {
@@ -1904,6 +1913,7 @@ class InMemoryXRayDao : XRayDao {
         status: String,
         modelId: String,
         requestedOnCellular: Boolean,
+        targetBlocks: Int?,
         lastError: String?,
         updatedAtMs: Long,
     ) = synchronized(lock) {
@@ -1913,7 +1923,22 @@ class InMemoryXRayDao : XRayDao {
                 status = status,
                 modelId = modelId,
                 requestedOnCellular = requestedOnCellular,
+                targetBlocks = targetBlocks,
                 lastError = lastError,
+                updatedAtMs = updatedAtMs,
+            )
+        )
+    }
+
+    override suspend fun updateBookTargetBlocks(
+        docId: String,
+        targetBlocks: Int?,
+        updatedAtMs: Long,
+    ) = synchronized(lock) {
+        val cur = bookStates.value[docId] ?: return
+        bookStates.value = bookStates.value + (
+            docId to cur.copy(
+                targetBlocks = targetBlocks,
                 updatedAtMs = updatedAtMs,
             )
         )
@@ -1923,6 +1948,7 @@ class InMemoryXRayDao : XRayDao {
         docId: String,
         completedBlocks: Int,
         status: String,
+        targetBlocks: Int?,
         lastError: String?,
         updatedAtMs: Long,
     ) = synchronized(lock) {
@@ -1931,6 +1957,7 @@ class InMemoryXRayDao : XRayDao {
             docId to cur.copy(
                 completedBlocks = completedBlocks,
                 status = status,
+                targetBlocks = targetBlocks,
                 lastError = lastError,
                 updatedAtMs = updatedAtMs,
             )
@@ -1958,7 +1985,7 @@ class InMemoryXRayDao : XRayDao {
         docId: String,
         blockIndex: Int,
         blockSummary: String,
-        storySoFar: String,
+        storySoFar: String?,
     ) = synchronized(lock) {
         val key = docId to blockIndex
         val cur = blocks[key] ?: return
@@ -2174,10 +2201,22 @@ class FakeXRayLlmClient(
 ) : XRayLlmClient {
     val indexedBlockIndices = ArrayList<Int>()
     val observedPriorSummariesByBlock = LinkedHashMap<Int, List<String>>()
+    val observedPriorStoryByBlock = LinkedHashMap<Int, String?>()
+    val observedActiveSeedsByBlock = LinkedHashMap<Int, List<XRayLlmActiveEntitySeed>>()
+    val observedCompactRosterByBlock = LinkedHashMap<Int, List<XRayLlmCompactEntitySeed>>()
+    val observedIncludeStorySoFarByBlock = LinkedHashMap<Int, Boolean>()
+    val observedKnownEntityIdsByBlock = LinkedHashMap<Int, Set<String>>()
+    val observedThinkingLevels = ArrayList<XRayThinkingLevel>()
     val observedApiKeys = ArrayList<String>()
 
-    override suspend fun testConnection(apiKey: String, modelId: String): String =
-        onTestConnection(apiKey, modelId)
+    override suspend fun testConnection(
+        apiKey: String,
+        modelId: String,
+        thinkingLevel: XRayThinkingLevel,
+    ): String {
+        observedThinkingLevels.add(thinkingLevel)
+        return onTestConnection(apiKey, modelId)
+    }
 
     override suspend fun listModels(apiKey: String): List<XRayAvailableModel> =
         onListModels(apiKey)
@@ -2195,10 +2234,20 @@ class FakeXRayLlmClient(
         priorStorySoFar: String?,
         activeEntities: List<XRayLlmActiveEntitySeed>,
         deadlineEpochMs: Long?,
+        compactEntityRoster: List<XRayLlmCompactEntitySeed>,
+        includeStorySoFar: Boolean,
+        knownEntityIds: Set<String>,
+        thinkingLevel: XRayThinkingLevel,
     ): XRayLlmBlockResult {
         indexedBlockIndices.add(blockIndex)
         observedApiKeys.add(apiKey)
         observedPriorSummariesByBlock[blockIndex] = priorBlockSummaries
+        observedPriorStoryByBlock[blockIndex] = priorStorySoFar
+        observedActiveSeedsByBlock[blockIndex] = activeEntities
+        observedCompactRosterByBlock[blockIndex] = compactEntityRoster
+        observedIncludeStorySoFarByBlock[blockIndex] = includeStorySoFar
+        observedKnownEntityIdsByBlock[blockIndex] = knownEntityIds
+        observedThinkingLevels.add(thinkingLevel)
         return onIndexBlock(blockIndex, blockTitle, blockText, priorBlockSummaries, priorStorySoFar, activeEntities)
     }
 
@@ -2210,7 +2259,11 @@ class FakeXRayLlmClient(
         priorStorySoFar: String?,
         excerptLabel: String,
         excerptText: String,
-    ): String = onRefineRecap(excerptLabel, excerptText)
+        thinkingLevel: XRayThinkingLevel,
+    ): String {
+        observedThinkingLevels.add(thinkingLevel)
+        return onRefineRecap(excerptLabel, excerptText)
+    }
 
     override suspend fun explainFromExcerpts(
         apiKey: String,
@@ -2220,5 +2273,9 @@ class FakeXRayLlmClient(
         term: String,
         priorExcerpts: List<String>,
         currentPageContext: String?,
-    ): String = onExplain(term, priorExcerpts)
+        thinkingLevel: XRayThinkingLevel,
+    ): String {
+        observedThinkingLevels.add(thinkingLevel)
+        return onExplain(term, priorExcerpts)
+    }
 }

@@ -8,6 +8,7 @@ interface XRayLlmClient {
     suspend fun testConnection(
         apiKey: String,
         modelId: String,
+        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     ): String
 
     suspend fun listModels(
@@ -27,6 +28,10 @@ interface XRayLlmClient {
         priorStorySoFar: String?,
         activeEntities: List<XRayLlmActiveEntitySeed>,
         deadlineEpochMs: Long? = null,
+        compactEntityRoster: List<XRayLlmCompactEntitySeed> = emptyList(),
+        includeStorySoFar: Boolean = true,
+        knownEntityIds: Set<String> = emptySet(),
+        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     ): XRayLlmBlockResult
 
     suspend fun refineRecap(
@@ -37,6 +42,7 @@ interface XRayLlmClient {
         priorStorySoFar: String?,
         excerptLabel: String,
         excerptText: String,
+        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     ): String
 
     suspend fun explainFromExcerpts(
@@ -47,5 +53,6 @@ interface XRayLlmClient {
         term: String,
         priorExcerpts: List<String>,
         currentPageContext: String?,
+        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     ): String
 }

@@ -300,12 +300,15 @@ class XRayIndexRepositoryAndSchedulerTest {
     }
 
     @Test
-    fun priorBlockSummaryContext_groupsByActWhenMoreThan12BlocksAndEnforcesCompactBounds() {
-        assertEquals(12, XRayBookIndexer.ACT_GROUPING_THRESHOLD_BLOCKS)
-        assertEquals(6, XRayBookIndexer.RECENT_INDIVIDUAL_BLOCKS_WHEN_ACT_GROUPED)
+    fun priorBlockSummaryContext_coversUnrolledBlocksAndEnforcesCompactBounds() {
+        assertEquals(3, XRayBookIndexer.STORY_SO_FAR_ROLLUP_INTERVAL)
         assertEquals(40, XRayBookIndexer.MAX_PROMPT_ACTIVE_ENTITIES)
+        assertEquals(120, XRayBookIndexer.MAX_PROMPT_COMPACT_ROSTER)
+        assertEquals(8, XRayBookIndexer.ROLLING_WINDOW_AHEAD_BLOCKS)
+        assertEquals(3, XRayBookIndexer.ROLLING_WINDOW_TOPUP_THRESHOLD)
 
-        fun makeBlocks(count: Int) = (0 until count).map { idx ->
+        fun makeBlocks(count: Int, rollupEvery: Int = 3) = (0 until count).map { idx ->
+            val hasRollup = (idx + 1) % rollupEvery == 0
             XRayBlockEntity(
                 docId = "epic",
                 blockIndex = idx,
@@ -313,25 +316,50 @@ class XRayIndexRepositoryAndSchedulerTest {
                 startCharOffset = idx * 1000,
                 endCharOffset = (idx + 1) * 1000,
                 blockSummary = "Key event in chapter ${idx + 1}. Extra detail sentence.",
-                storySoFar = "Story $idx",
+                storySoFar = if (hasRollup) "Story $idx" else null,
                 actIndex = idx / 8,
             )
         }
 
-        // At threshold (12 blocks): stays individual
-        val atThreshold = XRayIndexRepository.buildPriorBlockSummaryContext(makeBlocks(12))
-        assertEquals(12, atThreshold.size)
-        assertTrue(atThreshold.first().startsWith("Section 1"))
-        assertTrue(atThreshold.last().startsWith("Section 12"))
+        // Standard 3-block rollup cadence (30 completed blocks, last rollup at block 29): keeps last 4 summaries
+        val standardLines = XRayIndexRepository.buildPriorBlockSummaryContext(makeBlocks(30))
+        assertEquals(4, standardLines.size)
+        assertTrue(standardLines.first().startsWith("Section 27"))
+        assertTrue(standardLines.last().startsWith("Section 30"))
 
-        // Above threshold (30 blocks): 24 older blocks across acts 0, 1, 2 -> 3 act lines + 6 recent individual lines = 9 lines
-        val lines = XRayIndexRepository.buildPriorBlockSummaryContext(makeBlocks(30))
-        assertEquals(9, lines.size)
-        assertTrue(lines[0].startsWith("Act 1"))
-        assertTrue(lines[1].startsWith("Act 2"))
-        assertTrue(lines[2].startsWith("Act 3"))
-        assertTrue(lines[3].startsWith("Section 25"))
-        assertTrue(lines.last().startsWith("Section 30"))
+        // When 5 blocks are unrolled after the last rollup, includes all 5 unrolled blocks (<=6 cap)
+        val fiveUnrolled = (0 until 10).map { idx ->
+            XRayBlockEntity(
+                docId = "epic",
+                blockIndex = idx,
+                title = "Chapter ${idx + 1}",
+                startCharOffset = idx * 1000,
+                endCharOffset = (idx + 1) * 1000,
+                blockSummary = "Beat $idx.",
+                storySoFar = if (idx == 4) "Rollup at 4" else null,
+            )
+        }
+        val unrolledFiveLines = XRayIndexRepository.buildPriorBlockSummaryContext(fiveUnrolled)
+        assertEquals(5, unrolledFiveLines.size)
+        assertTrue(unrolledFiveLines.first().startsWith("Section 6"))
+        assertTrue(unrolledFiveLines.last().startsWith("Section 10"))
+
+        // Caps at 6 even if >6 blocks have null storySoFar
+        val manyUnrolled = (0 until 12).map { idx ->
+            XRayBlockEntity(
+                docId = "epic",
+                blockIndex = idx,
+                title = "Chapter ${idx + 1}",
+                startCharOffset = idx * 1000,
+                endCharOffset = (idx + 1) * 1000,
+                blockSummary = "Beat $idx.",
+                storySoFar = null,
+            )
+        }
+        val cappedLines = XRayIndexRepository.buildPriorBlockSummaryContext(manyUnrolled)
+        assertEquals(6, cappedLines.size)
+        assertTrue(cappedLines.first().startsWith("Section 7"))
+        assertTrue(cappedLines.last().startsWith("Section 12"))
     }
 
     @Test
@@ -1011,5 +1039,341 @@ class XRayIndexRepositoryAndSchedulerTest {
         assertNull(xrayDao.getBookState("book_2"))
         assertNotNull(sessionHistoryDao.getLatestForDoc("book_1"))
         assertNull(sessionHistoryDao.getLatestForDoc("book_2"))
+    }
+
+    @Test
+    fun rollingWindow_stopsAt8BlocksAutoTopsUpWithin3BlocksExpandsToFullBookMidRunAndNeverShrinks() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_long")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyRollingWindowKey1234567890A")
+        val prefs = InMemoryAppPreferences(xrayAutoIndexOnWifi = true)
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+        val parsed = sampleParsedBook("book_long", chapterCount = 14)
+
+        val llm = FakeXRayLlmClient(
+            onIndexBlock = { idx, _, _, _, _, _ ->
+                val rollup = XRayBookIndexer.shouldRollUpStorySoFar(idx, 14)
+                XRayLlmBlockResult(
+                    blockSummary = "Summary $idx.",
+                    storySoFar = if (rollup) "Rollup through $idx." else null,
+                    entityDeltas = emptyList(),
+                )
+            },
+        )
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        // 1. Auto-index triggers 8-block rolling window from offset 0
+        assertTrue(
+            repo.maybeTriggerAutoIndex(
+                docId = "book_long",
+                activeSessionElapsedMs = 130_000L,
+                sessionProgressDelta = 0.02f,
+                currentCharOffset = 0,
+            ),
+        )
+        assertEquals(8, xrayDao.getBookState("book_long")?.targetBlocks)
+
+        // Indexing stops cleanly at READY with completedBlocks = 8 (< 14) and preserves targetBlocks = 8
+        val run1 = repo.processPendingBooks()
+        assertTrue(run1.processedAny)
+        val afterWindow1 = xrayDao.getBookState("book_long")!!
+        assertEquals(XRayBookIndexStatus.READY, afterWindow1.resolvedStatus)
+        assertEquals(8, afterWindow1.completedBlocks)
+        assertEquals(14, afterWindow1.totalBlocks)
+        assertEquals(8, afterWindow1.targetBlocks)
+        assertEquals((0..7).toList(), llm.indexedBlockIndices)
+
+        // Verify periodic 3-block storySoFar rollup cadence: blocks 2 & 5 rolled up; 0,1,3,4,6,7 omitted
+        assertEquals(
+            mapOf(
+                0 to false,
+                1 to false,
+                2 to true,
+                3 to false,
+                4 to false,
+                5 to true,
+                6 to false,
+                7 to false,
+            ),
+            llm.observedIncludeStorySoFarByBlock,
+        )
+        assertNull(xrayDao.getBlocks("book_long")[0].storySoFar)
+        assertEquals("Rollup through 2.", xrayDao.getBlocks("book_long")[2].storySoFar)
+        assertNull(xrayDao.getBlocks("book_long")[7].storySoFar)
+
+        // 2. Reader at block 4 (4 + 3 = 7 < 8) -> does NOT top up
+        val blocks = xrayDao.getBlocks("book_long")
+        assertFalse(repo.maybeTopUpRollingWindow("book_long", currentCharOffset = blocks[4].startCharOffset))
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_long")!!.resolvedStatus)
+
+        // 3. Reader advances to block 5 (5 + 3 = 8 >= 8) -> auto-tops-up targetBlocks to 13!
+        assertTrue(
+            repo.maybeTriggerAutoIndex(
+                docId = "book_long",
+                activeSessionElapsedMs = 5_000L,
+                sessionProgressDelta = 0.001f,
+                currentCharOffset = blocks[5].startCharOffset,
+            ),
+        )
+        val queuedTopUp = xrayDao.getBookState("book_long")!!
+        assertEquals(XRayBookIndexStatus.QUEUED, queuedTopUp.resolvedStatus)
+        assertEquals(13, queuedTopUp.targetBlocks)
+
+        // 4. Mid-run expansion: pause HTTP on block 12 (the ceiling block of target=13), tap "Index Full Book"
+        //    (targetBlocks = null) while INDEXING, and verify the loop seamlessly continues to block 13 -> full book READY!
+        val block12Started = CompletableDeferred<Unit>()
+        val releaseBlock12 = CompletableDeferred<Unit>()
+        llm.onIndexBlock = { idx, _, _, _, _, _ ->
+            if (idx == 12) {
+                block12Started.complete(Unit)
+                releaseBlock12.await()
+            }
+            val rollup = XRayBookIndexer.shouldRollUpStorySoFar(idx, 14)
+            XRayLlmBlockResult(
+                blockSummary = "Summary $idx.",
+                storySoFar = if (rollup) "Rollup through $idx." else null,
+                entityDeltas = emptyList(),
+            )
+        }
+        llm.indexedBlockIndices.clear()
+        val midRunJob = launch(dispatcher) { repo.processPendingBooks() }
+        runCurrent()
+        block12Started.await()
+
+        assertEquals(XRayBookIndexStatus.INDEXING, xrayDao.getBookState("book_long")!!.resolvedStatus)
+        val expandResult = repo.enqueueBookIndex(
+            docId = "book_long",
+            allowCellular = false,
+            targetBlocks = null,
+        )
+        assertTrue(expandResult is XRayEnqueueResult.Queued)
+        val expandedMidRun = xrayDao.getBookState("book_long")!!
+        assertEquals("Expanding mid-run must preserve INDEXING status", XRayBookIndexStatus.INDEXING, expandedMidRun.resolvedStatus)
+        assertNull("Expanding to Full Book must clear targetBlocks to null", expandedMidRun.targetBlocks)
+
+        // Never-shrink guard: requesting a smaller rolling window while full-book target is active must keep null
+        repo.enqueueBookIndex("book_long", allowCellular = false, targetBlocks = 10)
+        assertNull("Full-book targetBlocks=null must never shrink back to 10", xrayDao.getBookState("book_long")!!.targetBlocks)
+
+        releaseBlock12.complete(Unit)
+        midRunJob.join()
+
+        val finalState = xrayDao.getBookState("book_long")!!
+        assertEquals(XRayBookIndexStatus.READY, finalState.resolvedStatus)
+        assertEquals(14, finalState.completedBlocks)
+        assertNull("Full-book completion must clear targetBlocks", finalState.targetBlocks)
+        assertEquals((8..13).toList(), llm.indexedBlockIndices)
+        assertEquals(true, llm.observedIncludeStorySoFarByBlock[13])
+    }
+
+    @Test
+    fun indexer_appliesLexicalEntityPreMatchingCompact120RosterShortAliasGuardAndThinkingLevel() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_seeds")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyLexicalSeedsKey1234567890AB")
+        val prefs = InMemoryAppPreferences(
+            xrayModelId = "gemini-3.8-flash",
+            xrayThinkingLevel = XRayThinkingLevel.HIGH,
+        )
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+
+        // Build a 2-chapter book where block 1 mentions dormant entity #1 ("Din") and entity #45 ("Shattered Plains"),
+        // plus lowercase "din and chaos" to verify short capitalized alias "Din" doesn't falsely trigger on entity #2 ("Kov")
+        val docBlocks = listOf(
+            DocBlock.Heading(1, RichText.plain("Chapter 1")),
+            DocBlock.Paragraph(RichText.plain("Introductory chapter introducing a cast of fifty named characters.")),
+            DocBlock.PageBreak,
+            DocBlock.Heading(1, RichText.plain("Chapter 2")),
+            DocBlock.Paragraph(RichText.plain("A loud din and chaos echoed until Din reached the Shattered Plains.")),
+        )
+        val parsed = ParsedDocument.create(
+            docId = "book_seeds",
+            title = "Chronicles",
+            author = "Author",
+            blocks = docBlocks,
+            toc = listOf(
+                TocEntry("Chapter 1", blockIndex = 0, charOffset = 0),
+                TocEntry("Chapter 2", blockIndex = 3, charOffset = 0),
+            ),
+        )
+
+        val llm = FakeXRayLlmClient(
+            onIndexBlock = { idx, _, _, _, _, _ ->
+                if (idx == 0) {
+                    val deltas = (1..50).map { n ->
+                        when (n) {
+                            1 -> XRayLlmEntityDelta("ent_01", "Dinios Kol", XRayEntityCategory.CHARACTER, listOf("Din"), "Engraver.", "Arrives.")
+                            2 -> XRayLlmEntityDelta("ent_02", "Kov", XRayEntityCategory.CHARACTER, listOf("Din_unused"), "Guard.", "Stands watch.")
+                            45 -> XRayLlmEntityDelta("ent_45", "Shattered Plains", XRayEntityCategory.PLACE, emptyList(), "War plateau.", "Mentioned.")
+                            else -> XRayLlmEntityDelta(
+                                entityId = "ent_%02d".format(n),
+                                name = "Character %02d".format(n),
+                                category = XRayEntityCategory.CHARACTER,
+                                aliases = emptyList(),
+                                bioSnapshot = "Bio $n.",
+                                eventInBlock = "Appears in ch 1.",
+                            )
+                        }
+                    }
+                    XRayLlmBlockResult("Ch1 summary.", null, deltas)
+                } else {
+                    // Emit blank bioSnapshot for returning ent_01 to verify blank bio persists cleanly
+                    XRayLlmBlockResult(
+                        blockSummary = "Ch2 summary.",
+                        storySoFar = "Story through ch2.",
+                        entityDeltas = listOf(
+                            XRayLlmEntityDelta("ent_01", "Dinios Kol", XRayEntityCategory.CHARACTER, emptyList(), "", "Reaches the plains."),
+                        ),
+                    )
+                }
+            },
+        )
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        repo.enqueueBookIndex("book_seeds", allowCellular = false)
+        repo.processPendingBooks()
+
+        val activeOnBlock1 = llm.observedActiveSeedsByBlock[1]!!
+        val compactOnBlock1 = llm.observedCompactRosterByBlock[1]!!
+        assertEquals(40, activeOnBlock1.size)
+        assertEquals(10, compactOnBlock1.size)
+        val activeIds = activeOnBlock1.map { it.entityId }
+        assertTrue("Lexically matched 'Din' must be promoted into top-40 active seeds", "ent_01" in activeIds)
+        assertTrue("Lexically matched 'Shattered Plains' (#45) must be promoted into top-40 active seeds", "ent_45" in activeIds)
+        // Verify stable (firstBlockIndex, entityId) ordering on both lists
+        assertEquals(activeIds.sorted(), activeIds)
+        val compactIds = compactOnBlock1.map { it.entityId }
+        assertEquals(compactIds.sorted(), compactIds)
+        assertTrue("Active and compact roster must be disjoint", activeIds.intersect(compactIds.toSet()).isEmpty())
+
+        // Verify knownEntityIds passed to block 1 & blank returning bio persisted cleanly
+        assertEquals(50, llm.observedKnownEntityIdsByBlock[1]!!.size)
+        assertEquals("", xrayDao.getDeltas("book_seeds").single { it.entityId == "ent_01" && it.blockIndex == 1 }.bioSnapshot)
+
+        // Verify custom thinkingLevel threaded through indexBlock and online calls
+        assertEquals(listOf(XRayThinkingLevel.HIGH, XRayThinkingLevel.HIGH), llm.observedThinkingLevels)
+        llm.observedThinkingLevels.clear()
+        repo.testConnection()
+        assertEquals(listOf(XRayThinkingLevel.HIGH), llm.observedThinkingLevels)
+
+        // Switching to Flash preset resets effective thinking level to AUTO even if pref remains HIGH
+        prefs.setXRayModelId(XRayModelCatalog.FLASH_MODEL_ID)
+        llm.observedThinkingLevels.clear()
+        repo.testConnection()
+        assertEquals(listOf(XRayThinkingLevel.AUTO), llm.observedThinkingLevels)
+
+        // Direct lexical pre-matching negative check: lowercase "din and chaos" does NOT promote "Din" over 40 newer cards
+        val manyCards = (1..45).map { idx ->
+            com.epod.reader.engine.XRayEntityCard(
+                entityId = "c_%02d".format(idx),
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = if (idx == 45) "Dinios Kol" else "Person %02d".format(idx),
+                aliases = if (idx == 45) listOf("Din") else emptyList(),
+                firstBlockIndex = if (idx == 45) 0 else idx,
+                latestBio = "Bio $idx",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 45 - idx,
+            )
+        }
+        val (seedsLower, rosterLower) = XRayBookIndexer.selectEntitySeedsForBlock(
+            visibleCards = manyCards,
+            blockText = "A loud din and chaos filled the street.",
+        )
+        assertFalse(
+            "Lowercase 'din' must NOT lexically promote capitalized short alias 'Din' into active seeds",
+            seedsLower.any { it.entityId == "c_45" },
+        )
+        assertTrue(rosterLower.any { it.entityId == "c_45" })
+
+        val (seedsExact, _) = XRayBookIndexer.selectEntitySeedsForBlock(
+            visibleCards = manyCards,
+            blockText = "Din arrived at the gate.",
+        )
+        assertTrue("Exact capitalized 'Din' MUST promote card into active seeds", seedsExact.any { it.entityId == "c_45" })
+    }
+
+    @Test
+    fun rollingWindow_indexFullBookFromPartialReadyTransitionsReadyToQueuedAndCompletesBook() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_partial")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyPartialReadyKey1234567890AB")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+        val parsed = sampleParsedBook("book_partial", chapterCount = 12)
+        val llm = FakeXRayLlmClient()
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        // Enqueue 8-block rolling window from offset 0 -> finishes READY at 8/12
+        val enqWindow = repo.enqueueBookIndex("book_partial", allowCellular = false, rollingFromCharOffset = 0)
+        assertTrue(enqWindow is XRayEnqueueResult.Queued)
+        repo.processPendingBooks()
+        val partial = xrayDao.getBookState("book_partial")!!
+        assertEquals(XRayBookIndexStatus.READY, partial.resolvedStatus)
+        assertEquals(8, partial.completedBlocks)
+        assertEquals(12, partial.totalBlocks)
+        assertEquals(8, partial.targetBlocks)
+
+        // Re-requesting an already-covered window (targetBlocks = 8) returns AlreadyReady
+        val redundant = repo.enqueueBookIndex("book_partial", allowCellular = false, targetBlocks = 8)
+        assertTrue(redundant is XRayEnqueueResult.AlreadyReady)
+
+        // Tapping "Index Full Book" (targetBlocks = null) transitions partial READY -> QUEUED and finishes 8..11
+        val fullReq = repo.enqueueBookIndex("book_partial", allowCellular = false, targetBlocks = null)
+        assertTrue(fullReq is XRayEnqueueResult.Queued)
+        assertEquals(XRayBookIndexStatus.QUEUED, xrayDao.getBookState("book_partial")!!.resolvedStatus)
+        assertNull(xrayDao.getBookState("book_partial")!!.targetBlocks)
+
+        llm.indexedBlockIndices.clear()
+        repo.processPendingBooks()
+        val complete = xrayDao.getBookState("book_partial")!!
+        assertEquals(XRayBookIndexStatus.READY, complete.resolvedStatus)
+        assertEquals(12, complete.completedBlocks)
+        assertNull(complete.targetBlocks)
+        assertEquals(listOf(8, 9, 10, 11), llm.indexedBlockIndices)
+
+        // Now book is full READY -> subsequent enqueueBookIndex returns AlreadyReady
+        assertTrue(repo.enqueueBookIndex("book_partial", allowCellular = false) is XRayEnqueueResult.AlreadyReady)
     }
 }

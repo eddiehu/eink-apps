@@ -348,4 +348,119 @@ class XRayLocalSearchTest {
         assertFalse(hugeSlice.contains("AFTER_END"))
         assertFalse(hugeSlice.contains("START_MARKER"))
     }
+
+    @Test
+    fun buildRecapSnapshot_composesPeriodicRollupWithTrailingBlockSummariesAndExposesTargetBlocks() {
+        val periodicBlocks = listOf(
+            XRayBlockSummary(0, "Chapter 1", 0, 1_000, "Beat 0.", storySoFar = null),
+            XRayBlockSummary(1, "Chapter 2", 1_000, 2_000, "Beat 1.", storySoFar = null),
+            XRayBlockSummary(2, "Chapter 3", 2_000, 3_000, "Beat 2.", storySoFar = "Rollup through ch 3."),
+            XRayBlockSummary(3, "Chapter 4", 3_000, 4_000, "Beat 3.", storySoFar = null),
+            XRayBlockSummary(4, "Chapter 5", 4_000, 5_000, "Beat 4.", storySoFar = null),
+        )
+        val partialState = XRayBookStateRecord(
+            docId = "b_periodic",
+            contentHash = "h1",
+            status = XRayBookIndexStatus.READY,
+            totalBlocks = 12,
+            completedBlocks = 5,
+            targetBlocks = 8,
+        )
+
+        // Before first rollup (cutoff = 2 -> blocks 0, 1): joins trailing blockSummaries
+        val beforeRollup = XRayLocalSearch.buildRecapSnapshot(
+            docId = "b_periodic",
+            bookState = partialState,
+            blocks = periodicBlocks,
+            latestSession = null,
+            leftPageStartCharOffset = 2_000,
+            totalDocChars = 12_000,
+            isFinishedBook = false,
+        )
+        assertEquals("Beat 0.\n\nBeat 1.", beforeRollup.storySoFar)
+        assertEquals(8, beforeRollup.targetBlocks)
+        assertTrue(beforeRollup.isPartiallyIndexed)
+        assertFalse(beforeRollup.isFullBookIndexed)
+
+        // Exactly at rollup block 2 (cutoff = 3 -> blocks 0, 1, 2): uses rolled-up storySoFar alone
+        val atRollup = XRayLocalSearch.buildRecapSnapshot(
+            docId = "b_periodic",
+            bookState = partialState,
+            blocks = periodicBlocks,
+            latestSession = null,
+            leftPageStartCharOffset = 3_000,
+            totalDocChars = 12_000,
+            isFinishedBook = false,
+        )
+        assertEquals("Rollup through ch 3.", atRollup.storySoFar)
+
+        // After rollup (cutoff = 5 -> blocks 0..4): composes rollup + trailing blocks 3 and 4
+        val afterRollup = XRayLocalSearch.buildRecapSnapshot(
+            docId = "b_periodic",
+            bookState = partialState,
+            blocks = periodicBlocks,
+            latestSession = null,
+            leftPageStartCharOffset = 5_000,
+            totalDocChars = 12_000,
+            isFinishedBook = false,
+        )
+        assertEquals("Rollup through ch 3.\n\nBeat 3.\n\nBeat 4.", afterRollup.storySoFar)
+
+        // Full book indexed helper
+        val fullState = partialState.copy(completedBlocks = 12, targetBlocks = null)
+        val fullSnap = XRayLocalSearch.buildRecapSnapshot(
+            docId = "b_periodic",
+            bookState = fullState,
+            blocks = periodicBlocks,
+            latestSession = null,
+            leftPageStartCharOffset = 5_000,
+            totalDocChars = 12_000,
+            isFinishedBook = false,
+        )
+        assertTrue(fullSnap.isFullBookIndexed)
+        assertFalse(fullSnap.isPartiallyIndexed)
+        assertNull(fullSnap.targetBlocks)
+    }
+
+    @Test
+    fun matchEntitiesOnPage_guardsShortCapitalizedAliasesCaseSensitivelyAndBlankBioFallsBackToPriorBio() {
+        val entities = XRayLocalSearch.resolveVisibleEntities(
+            entities = listOf(
+                XRayEntityRecord("dinios_kol", XRayEntityCategory.CHARACTER, "Dinios Kol", firstBlockIndex = 0),
+                XRayEntityRecord("afp", XRayEntityCategory.CONCEPT, "Australian Federal Police", firstBlockIndex = 0),
+            ),
+            aliases = listOf(
+                XRayEntityAliasRecord("dinios_kol", "Din", firstBlockIndex = 0),
+                XRayEntityAliasRecord("afp", "AFP", firstBlockIndex = 0),
+            ),
+            deltas = listOf(
+                XRayEntityDeltaRecord("dinios_kol", 0, "Engraver serving Ana Dolabra.", "Arrives at the estate."),
+                // Blank bioSnapshot on returning entity must preserve timeline event and keep prior bio
+                XRayEntityDeltaRecord("dinios_kol", 1, "", "Inspects the locked ledger."),
+                XRayEntityDeltaRecord("afp", 0, "Australian law enforcement agency.", "Opens investigation."),
+            ),
+            aliasMerges = emptyList(),
+            blocksByIndex = sampleBlocks.associateBy { it.blockIndex },
+            effectiveCutoff = 2,
+        )
+
+        val dinCard = entities.single { it.entityId == "dinios_kol" }
+        assertEquals("Engraver serving Ana Dolabra.", dinCard.latestBio)
+        assertEquals(listOf(1, 0), dinCard.timeline.map { it.blockIndex })
+        assertEquals("Inspects the locked ledger.", dinCard.timeline[0].eventInBlock)
+
+        // Lowercase "din and chaos" and "afp" must NOT match capitalized <=3-char aliases "Din" / "AFP"
+        val noFalsePositive = XRayLocalSearch.matchEntitiesOnPage(
+            pageText = "A deafening din and chaos filled the market while an afp tag sat unused.",
+            visibleEntities = entities,
+        )
+        assertTrue("Expected no false matches, got ${noFalsePositive.map { it.entityId }}", noFalsePositive.isEmpty())
+
+        // Exact capitalized "Din!" and "AFP" DO match
+        val exactMatches = XRayLocalSearch.matchEntitiesOnPage(
+            pageText = "Din! Did the AFP confirm the arrest?",
+            visibleEntities = entities,
+        )
+        assertEquals(listOf("dinios_kol", "afp"), exactMatches.map { it.entityId })
+    }
 }
