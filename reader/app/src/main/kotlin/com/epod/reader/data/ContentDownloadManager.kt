@@ -158,7 +158,7 @@ class ContentDownloadManager(
     private val _activeDownloadsFlow = MutableStateFlow<Set<String>>(emptySet())
     val activeDownloadsFlow: StateFlow<Set<String>> = _activeDownloadsFlow.asStateFlow()
 
-    private fun mutexFor(docId: String): Mutex =
+    internal fun mutexFor(docId: String): Mutex =
         perDocLocks[(docId.hashCode() and 0x7FFFFFFF) % LOCK_STRIPE_COUNT]
 
     private fun animatedMutexFor(keyStem: String): Mutex =
@@ -383,6 +383,14 @@ class ContentDownloadManager(
         preloadedRawSourceUrl: String? = null,
     ): BookSeriesMetadataUpdate? =
         bookDownloader.sniffRemoteBookSeriesMetadataForBatch(doc, preloadedRawSourceUrl)
+
+    fun peekCachedParsedBook(doc: ReaderDocumentEntity): ParsedDocument? {
+        if (!doc.isBook || !bookDownloaderDelegate.isInitialized()) return null
+        val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: bookEpubFile(doc.id)
+        if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) return null
+        return bookDownloader.peekCachedParsedBook(doc.accountId, doc.id, contentFile)
+    }
 
     suspend fun loadParsedDocument(
         doc: ReaderDocumentEntity,

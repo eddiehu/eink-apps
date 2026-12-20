@@ -27,10 +27,12 @@ import com.epod.reader.backends.auth.AccountStore
 import com.epod.reader.backends.auth.DefaultAccountStore
 import com.epod.reader.data.AndroidCredentialKeyValueStore
 import com.epod.reader.data.AndroidLegacyReadwiseMigrationSource
+import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.AppPreferences
 import com.epod.reader.data.ContentDownloadManager
 import com.epod.reader.data.FaviconCacheRepository
 import com.epod.reader.data.FeedSyncScheduler
+import com.epod.reader.data.GeminiXRayLlmClient
 import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.data.OutboxDao
@@ -38,11 +40,17 @@ import com.epod.reader.data.OutboxFlushScheduler
 import com.epod.reader.data.ReaderDatabase
 import com.epod.reader.data.ReaderDocumentDao
 import com.epod.reader.data.ReadingPaceTracker
+import com.epod.reader.data.ReadingSessionHistoryDao
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.ResolvedTabBackend
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.XRayDao
+import com.epod.reader.data.XRayIndexRepository
+import com.epod.reader.data.XRayIndexScheduler
+import com.epod.reader.data.XRayLlmClient
+import com.epod.reader.data.persistCompletedBookSessionHistory
 import com.epod.reader.data.readDeviceScreenMetricsPx
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.PageLayoutEngine
@@ -91,6 +99,8 @@ class AppContainer(context: Context) {
     val database: ReaderDatabase by lazy { ReaderDatabase.build(appContext) }
     val documentDao: ReaderDocumentDao by lazy { database.documentDao() }
     val outboxDao: OutboxDao by lazy { database.outboxDao() }
+    val xrayDao: XRayDao by lazy { database.xrayDao() }
+    val readingSessionHistoryDao: ReadingSessionHistoryDao by lazy { database.readingSessionHistoryDao() }
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -199,11 +209,41 @@ class AppContainer(context: Context) {
     val sessionTracker: ReadingSessionTracker by lazy {
         ReadingSessionTracker(
             checkpointStore = SessionCheckpointStore.fromPreferences(appPreferences),
+            onSessionCompleted = { completed ->
+                appScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        persistCompletedBookSessionHistory(readingSessionHistoryDao, completed)
+                    }
+                }
+            },
         )
     }
 
     val readingPaceTracker: ReadingPaceTracker by lazy {
         ReadingPaceTracker(nowMs = SystemClock::elapsedRealtime)
+    }
+
+    // Strictly lazy: never initialized before _isCoreReadyFlow = true or on Main thread.
+    val xrayCredentialStore: AndroidXRayCredentialStore by lazy {
+        AndroidXRayCredentialStore(appContext)
+    }
+
+    val xrayLlmClient: XRayLlmClient by lazy {
+        GeminiXRayLlmClient(baseHttpClient = okHttpClient)
+    }
+
+    val xrayIndexRepository: XRayIndexRepository by lazy {
+        XRayIndexRepository(
+            documentDao = documentDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = readingSessionHistoryDao,
+            credentialStore = xrayCredentialStore,
+            preferences = appPreferences,
+            llmClient = xrayLlmClient,
+            contentDownloadManager = contentDownloadManager,
+            networkMonitor = networkMonitor,
+            scheduler = XRayIndexScheduler.forContext(appContext),
+        )
     }
 
     val syncCoordinator: SyncCoordinator by lazy {
@@ -229,12 +269,25 @@ class AppContainer(context: Context) {
             onOutboxEmpty = {
                 OutboxFlushScheduler.cancel(appContext)
             },
+            onBooksDisconnected = {
+                xrayIndexRepository.cancelAndClearForBooksDisconnect()
+            },
+            onBookPurged = { docId ->
+                xrayIndexRepository.cancelAndClearDoc(docId)
+            },
+            onPruneOrphanedBooks = { validBookIds ->
+                xrayIndexRepository.pruneOrphanedBooks(validBookIds)
+            },
+            hasOrphanedBookSideData = {
+                xrayDao.hasAnyBookState() || readingSessionHistoryDao.hasAnySessions()
+            },
         )
     }
 
     fun cancelBackgroundSync() {
         FeedSyncScheduler.cancel(appContext)
         OutboxFlushScheduler.cancel(appContext, force = true)
+        XRayIndexScheduler.cancel(appContext, force = true)
     }
 
     fun trimMemory(level: Int) {

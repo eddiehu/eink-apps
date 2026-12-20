@@ -16,7 +16,7 @@ internal data class LocalOriginAuthProbeTag(
     val port: Int,
 )
 
-internal data class SameOriginOnlyTag(
+data class SameOriginOnlyTag(
     val scheme: String,
     val host: String,
     val port: Int,

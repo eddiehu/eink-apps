@@ -35,7 +35,31 @@ data class CompletedBookSession(
     val startProgress: Float,
     val endProgress: Float,
     val pageCount: Int? = null,
-)
+    val startCharOffset: Int? = null,
+    val endCharOffset: Int? = null,
+) {
+    fun toHistoryEntity(): ReadingSessionHistoryEntity {
+        val parsedStartMs = IsoTimestamps.parseEpochMs(startTimeIso)
+        val parsedEndMs = IsoTimestamps.parseEpochMs(endTimeIso)
+        val safeEndMs = if (parsedEndMs > 0L) parsedEndMs else parsedStartMs + durationSeconds.coerceAtLeast(0) * 1_000L
+        val safeStartMs = if (parsedStartMs > 0L) parsedStartMs else (safeEndMs - durationSeconds.coerceAtLeast(0) * 1_000L).coerceAtLeast(0L)
+        return ReadingSessionHistoryEntity(
+            docId = docId,
+            startTimeMs = safeStartMs,
+            endTimeMs = maxOf(safeEndMs, safeStartMs),
+            durationSeconds = durationSeconds.coerceAtLeast(0),
+            startProgress = startProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
+            endProgress = endProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f,
+            startCharOffset = startCharOffset?.takeIf { it >= 0 },
+            endCharOffset = endCharOffset?.takeIf { it >= 0 },
+        )
+    }
+}
+
+suspend fun persistCompletedBookSessionHistory(
+    sessionHistoryDao: ReadingSessionHistoryDao,
+    session: CompletedBookSession,
+): Long = sessionHistoryDao.insert(session.toHistoryEntity())
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -54,6 +78,8 @@ internal data class PersistedBookSession(
     val pausedAtMs: Long? = null,
     val validPageTurns: Int = 0,
     val pendingPageActiveMs: Long = 0L,
+    val startCharOffset: Int? = null,
+    val endCharOffset: Int? = null,
 )
 
 class ReadingSessionTracker(
@@ -73,6 +99,35 @@ class ReadingSessionTracker(
     val hasPausedSession: Boolean
         @Synchronized get() = activeState?.let { !it.isScreenInteractive && !it.restoredFromPreviousProcess } == true
 
+    /**
+     * Read-only estimate of active elapsed reading time (in milliseconds) for the current
+     * foreground book session, honoring the 90s per-page idle cap and 10m split gap without
+     * mutating session state or writing checkpoints.
+     */
+    @Synchronized
+    fun activeSessionElapsedMs(): Long {
+        val st = activeState ?: return 0L
+        if (st.restoredFromPreviousProcess) return 0L
+        val liveTail = if (isActivelyCounting(st)) {
+            val elapsed = (nowMs() - st.lastInteractionMs).coerceAtLeast(0L)
+            if (elapsed > SESSION_SPLIT_GAP_MS) {
+                0L
+            } else {
+                minOf(st.pendingPageActiveMs + elapsed, IDLE_CAP_MS)
+            }
+        } else {
+            minOf(st.pendingPageActiveMs, IDLE_CAP_MS)
+        }
+        return (st.accumulatedActiveMs + liveTail).coerceAtLeast(0L)
+    }
+
+    @Synchronized
+    fun activeSessionProgressDelta(): Float {
+        val st = activeState ?: return 0f
+        if (st.restoredFromPreviousProcess) return 0f
+        return (st.currentProgress - st.startProgress).coerceAtLeast(0f)
+    }
+
     @Synchronized
     fun onBookOpened(
         docId: String,
@@ -81,10 +136,12 @@ class ReadingSessionTracker(
         pageCount: Int? = null,
         isScreenInteractive: Boolean = true,
         isPageVisible: Boolean = isScreenInteractive,
+        initialCharOffset: Int? = null,
     ): CompletedBookSession? {
         val closedPrevious = finalizeAt()
         val now = nowMs()
         val clamped = initialProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val safeCharOffset = initialCharOffset?.takeIf { it >= 0 }
         activeState = ActiveBookSession(
             docId = docId,
             remoteBookId = remoteBookId,
@@ -101,6 +158,8 @@ class ReadingSessionTracker(
             pausedAtMs = if (isScreenInteractive && isPageVisible) null else now,
             validPageTurns = 0,
             restoredFromPreviousProcess = false,
+            startCharOffset = safeCharOffset,
+            currentCharOffset = safeCharOffset,
         )
         saveCheckpoint()
         return closedPrevious
@@ -143,6 +202,8 @@ class ReadingSessionTracker(
                     startProgress = st.currentProgress,
                     currentProgress = st.currentProgress,
                     validPageTurns = 0,
+                    startCharOffset = st.currentCharOffset,
+                    currentCharOffset = st.currentCharOffset,
                 )
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
@@ -180,12 +241,31 @@ class ReadingSessionTracker(
     }
 
     @Synchronized
-    fun updateCurrentProgress(progress: Float) {
+    fun updateCurrentProgress(
+        progress: Float,
+        charOffset: Int? = null,
+    ) {
         val st = activeState ?: return
-        if (!progress.isFinite()) return
-        val clamped = progress.coerceIn(0f, 1f)
-        if (st.currentProgress != clamped) {
-            st.currentProgress = clamped
+        var changed = false
+        if (progress.isFinite()) {
+            val clamped = progress.coerceIn(0f, 1f)
+            if (st.currentProgress != clamped) {
+                st.currentProgress = clamped
+                changed = true
+            }
+        }
+        val safeCharOffset = charOffset?.takeIf { it >= 0 }
+        if (safeCharOffset != null) {
+            if (st.startCharOffset == null) {
+                st.startCharOffset = safeCharOffset
+                changed = true
+            }
+            if (st.currentCharOffset != safeCharOffset) {
+                st.currentCharOffset = safeCharOffset
+                changed = true
+            }
+        }
+        if (changed) {
             saveCheckpoint()
         }
     }
@@ -195,6 +275,7 @@ class ReadingSessionTracker(
         newProgress: Float,
         pageDelta: Int? = null,
         isJump: Boolean = false,
+        newCharOffset: Int? = null,
     ): CompletedBookSession? {
         val st = activeState ?: return null
         if (pageDelta == 0 && !isJump) {
@@ -202,6 +283,7 @@ class ReadingSessionTracker(
         }
         val now = nowMs()
         val clampedProgress = newProgress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: st.currentProgress
+        val safeNewCharOffset = newCharOffset?.takeIf { it >= 0 }
         val progressDelta = clampedProgress - st.currentProgress
         val absProgressDelta = kotlin.math.abs(progressDelta)
         val detectedJump = isJump || when {
@@ -224,6 +306,8 @@ class ReadingSessionTracker(
                 startProgress = clampedProgress,
                 currentProgress = clampedProgress,
                 validPageTurns = 0,
+                startCharOffset = safeNewCharOffset,
+                currentCharOffset = safeNewCharOffset,
             )
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
@@ -241,6 +325,8 @@ class ReadingSessionTracker(
                 startProgress = st.currentProgress,
                 currentProgress = clampedProgress,
                 validPageTurns = if (isForwardTurn) 1 else 0,
+                startCharOffset = st.currentCharOffset ?: safeNewCharOffset,
+                currentCharOffset = safeNewCharOffset ?: st.currentCharOffset,
             )
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
@@ -259,6 +345,8 @@ class ReadingSessionTracker(
                     startProgress = st.currentProgress,
                     currentProgress = clampedProgress,
                     validPageTurns = if (isForwardTurn) 1 else 0,
+                    startCharOffset = st.currentCharOffset ?: safeNewCharOffset,
+                    currentCharOffset = safeNewCharOffset ?: st.currentCharOffset,
                 )
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
@@ -271,6 +359,10 @@ class ReadingSessionTracker(
             st.lastInteractionMs = now
             st.lastActiveWallMs = maxOf(st.lastActiveWallMs, now)
             st.currentProgress = clampedProgress
+            if (safeNewCharOffset != null) {
+                if (st.startCharOffset == null) st.startCharOffset = safeNewCharOffset
+                st.currentCharOffset = safeNewCharOffset
+            }
             if (isForwardTurn) {
                 st.validPageTurns += 1
             }
@@ -289,6 +381,8 @@ class ReadingSessionTracker(
                 startProgress = st.currentProgress,
                 currentProgress = clampedProgress,
                 validPageTurns = if (isForwardTurn) 1 else 0,
+                startCharOffset = st.currentCharOffset ?: safeNewCharOffset,
+                currentCharOffset = safeNewCharOffset ?: st.currentCharOffset,
             )
             completed?.let { onSessionCompleted?.invoke(it) }
             return completed
@@ -300,6 +394,10 @@ class ReadingSessionTracker(
         st.lastActiveWallMs = maxOf(st.lastActiveWallMs, now)
         st.lastInteractionMs = now
         st.currentProgress = clampedProgress
+        if (safeNewCharOffset != null) {
+            if (st.startCharOffset == null) st.startCharOffset = safeNewCharOffset
+            st.currentCharOffset = safeNewCharOffset
+        }
         if (isForwardTurn) {
             st.validPageTurns += 1
         }
@@ -346,6 +444,8 @@ class ReadingSessionTracker(
                     startProgress = st.currentProgress,
                     currentProgress = st.currentProgress,
                     isPageVisible = st.isPageVisible,
+                    startCharOffset = st.currentCharOffset,
+                    currentCharOffset = st.currentCharOffset,
                 )
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
@@ -371,6 +471,8 @@ class ReadingSessionTracker(
                     pageCount = st.pageCount,
                     startProgress = st.currentProgress,
                     currentProgress = st.currentProgress,
+                    startCharOffset = st.currentCharOffset,
+                    currentCharOffset = st.currentCharOffset,
                 )
                 completed?.let { onSessionCompleted?.invoke(it) }
                 return completed
@@ -404,9 +506,18 @@ class ReadingSessionTracker(
     }
 
     @Synchronized
-    fun closeSession(finalProgress: Float? = null): CompletedBookSession? {
+    fun closeSession(
+        finalProgress: Float? = null,
+        finalCharOffset: Int? = null,
+    ): CompletedBookSession? {
         if (finalProgress != null && finalProgress.isFinite()) {
             activeState?.currentProgress = finalProgress.coerceIn(0f, 1f)
+        }
+        if (finalCharOffset != null && finalCharOffset >= 0) {
+            activeState?.let { st ->
+                if (st.startCharOffset == null) st.startCharOffset = finalCharOffset
+                st.currentCharOffset = finalCharOffset
+            }
         }
         return finalizeAt()
     }
@@ -449,6 +560,8 @@ class ReadingSessionTracker(
             startProgress = st.startProgress,
             endProgress = st.currentProgress,
             pageCount = st.pageCount,
+            startCharOffset = st.startCharOffset,
+            endCharOffset = st.currentCharOffset,
         )
     }
 
@@ -461,6 +574,8 @@ class ReadingSessionTracker(
         currentProgress: Float,
         validPageTurns: Int = 0,
         isPageVisible: Boolean = true,
+        startCharOffset: Int? = null,
+        currentCharOffset: Int? = startCharOffset,
     ) {
         activeState = ActiveBookSession(
             docId = docId,
@@ -478,6 +593,8 @@ class ReadingSessionTracker(
             pausedAtMs = if (isPageVisible) null else now,
             validPageTurns = validPageTurns,
             restoredFromPreviousProcess = false,
+            startCharOffset = startCharOffset?.takeIf { it >= 0 },
+            currentCharOffset = currentCharOffset?.takeIf { it >= 0 },
         )
         saveCheckpoint()
     }
@@ -512,6 +629,8 @@ class ReadingSessionTracker(
             pausedAtMs = persisted.pausedAtMs ?: safeLastActiveMs,
             validPageTurns = persisted.validPageTurns.coerceAtLeast(0),
             restoredFromPreviousProcess = true,
+            startCharOffset = persisted.startCharOffset?.takeIf { it >= 0 },
+            currentCharOffset = persisted.endCharOffset?.takeIf { it >= 0 },
         )
     }
 
@@ -536,6 +655,8 @@ class ReadingSessionTracker(
             pausedAtMs = st.pausedAtMs,
             validPageTurns = st.validPageTurns,
             pendingPageActiveMs = st.pendingPageActiveMs,
+            startCharOffset = st.startCharOffset,
+            endCharOffset = st.currentCharOffset,
         )
         runCatching {
             store.save(SharedJson.json.encodeToString(PersistedBookSession.serializer(), snapshot))
@@ -558,6 +679,8 @@ class ReadingSessionTracker(
         var pausedAtMs: Long?,
         var validPageTurns: Int = 0,
         var restoredFromPreviousProcess: Boolean = false,
+        var startCharOffset: Int? = null,
+        var currentCharOffset: Int? = null,
     )
 
     companion object {

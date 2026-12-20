@@ -13,6 +13,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.epod.reader.backends.common.SharedJson
@@ -792,17 +793,512 @@ interface OutboxDao {
     suspend fun clearAll()
 }
 
+@Entity(
+    tableName = "xray_book_state",
+)
+data class XRayBookStateEntity(
+    @PrimaryKey val docId: String,
+    val contentHash: String,
+    val modelId: String,
+    val status: String,
+    val totalBlocks: Int,
+    val completedBlocks: Int,
+    val estimatedTokens: Int,
+    val lastError: String? = null,
+    val updatedAtMs: Long,
+    val requestedOnCellular: Boolean = false,
+) {
+    val resolvedStatus: XRayBookIndexStatus
+        get() = XRayBookIndexStatus.fromStorage(status)
+}
+
+@Entity(
+    tableName = "xray_blocks",
+    primaryKeys = ["docId", "blockIndex"],
+)
+data class XRayBlockEntity(
+    val docId: String,
+    val blockIndex: Int,
+    val title: String,
+    val startCharOffset: Int,
+    val endCharOffset: Int,
+    val blockSummary: String? = null,
+    val storySoFar: String? = null,
+    val actIndex: Int = 0,
+) {
+    fun toSummary(): XRayBlockSummary = XRayBlockSummary(
+        blockIndex = blockIndex,
+        title = title,
+        startCharOffset = startCharOffset,
+        endCharOffset = endCharOffset,
+        blockSummary = blockSummary,
+        storySoFar = storySoFar,
+        actIndex = actIndex,
+    )
+}
+
+@Entity(
+    tableName = "xray_entities",
+    primaryKeys = ["docId", "entityId"],
+)
+data class XRayEntityRow(
+    val docId: String,
+    val entityId: String,
+    val category: String,
+    val canonicalName: String,
+    val firstBlockIndex: Int,
+)
+
+@Entity(
+    tableName = "xray_entity_aliases",
+    primaryKeys = ["docId", "entityId", "aliasLower"],
+    indices = [
+        Index(value = ["docId", "firstBlockIndex"]),
+    ],
+)
+data class XRayEntityAliasRow(
+    val docId: String,
+    val entityId: String,
+    val aliasLower: String,
+    val alias: String,
+    val firstBlockIndex: Int,
+)
+
+@Entity(
+    tableName = "xray_entity_deltas",
+    primaryKeys = ["docId", "entityId", "blockIndex"],
+    indices = [
+        Index(value = ["docId", "blockIndex"]),
+    ],
+)
+data class XRayEntityDeltaRow(
+    val docId: String,
+    val entityId: String,
+    val blockIndex: Int,
+    val bioSnapshot: String,
+    val eventInBlock: String,
+)
+
+@Entity(
+    tableName = "xray_alias_merges",
+    primaryKeys = ["docId", "sourceEntityId", "targetEntityId"],
+    indices = [
+        Index(value = ["docId", "revealedAtBlock"]),
+    ],
+)
+data class XRayAliasMergeRow(
+    val docId: String,
+    val sourceEntityId: String,
+    val targetEntityId: String,
+    val revealedAtBlock: Int,
+)
+
+@Entity(
+    tableName = "reading_session_history",
+    indices = [
+        Index(value = ["docId", "endTimeMs"]),
+    ],
+)
+data class ReadingSessionHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val docId: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val durationSeconds: Int,
+    val startProgress: Float,
+    val endProgress: Float,
+    val startCharOffset: Int? = null,
+    val endCharOffset: Int? = null,
+)
+
+@Dao
+interface XRayDao {
+    @Query("SELECT * FROM xray_book_state WHERE docId = :docId LIMIT 1")
+    fun observeBookState(docId: String): Flow<XRayBookStateEntity?>
+
+    @Query("SELECT * FROM xray_book_state ORDER BY updatedAtMs DESC")
+    fun observeAllBookStates(): Flow<List<XRayBookStateEntity>>
+
+    @Query("SELECT * FROM xray_book_state WHERE docId = :docId LIMIT 1")
+    suspend fun getBookState(docId: String): XRayBookStateEntity?
+
+    @Query("SELECT * FROM xray_book_state ORDER BY updatedAtMs DESC")
+    suspend fun getAllBookStates(): List<XRayBookStateEntity>
+
+    @Query("SELECT docId FROM xray_book_state")
+    suspend fun getAllBookStateDocIds(): List<String>
+
+    @Query(
+        """
+        SELECT * FROM xray_book_state
+        WHERE status IN ('QUEUED', 'INDEXING')
+        ORDER BY requestedOnCellular DESC, updatedAtMs ASC, docId ASC
+        """,
+    )
+    suspend fun getPendingBookStates(): List<XRayBookStateEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM xray_book_state LIMIT 1)")
+    suspend fun hasAnyBookState(): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBookStateIfAbsent(state: XRayBookStateEntity): Long
+
+    @Update
+    suspend fun updateBookState(state: XRayBookStateEntity)
+
+    @Transaction
+    suspend fun upsertBookState(state: XRayBookStateEntity) {
+        if (insertBookStateIfAbsent(state) == -1L) {
+            updateBookState(state)
+        }
+    }
+
+    @Query(
+        """
+        UPDATE xray_book_state
+        SET status = :status,
+            lastError = :lastError,
+            updatedAtMs = :updatedAtMs
+        WHERE docId = :docId
+        """,
+    )
+    suspend fun updateBookStatus(
+        docId: String,
+        status: String,
+        lastError: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE xray_book_state
+        SET status = :status,
+            modelId = :modelId,
+            requestedOnCellular = :requestedOnCellular,
+            lastError = :lastError,
+            updatedAtMs = :updatedAtMs
+        WHERE docId = :docId
+        """,
+    )
+    suspend fun updateBookQueueState(
+        docId: String,
+        status: String,
+        modelId: String,
+        requestedOnCellular: Boolean,
+        lastError: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE xray_book_state
+        SET completedBlocks = :completedBlocks,
+            status = :status,
+            lastError = :lastError,
+            updatedAtMs = :updatedAtMs
+        WHERE docId = :docId
+        """,
+    )
+    suspend fun updateBookProgress(
+        docId: String,
+        completedBlocks: Int,
+        status: String,
+        lastError: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query("SELECT * FROM xray_blocks WHERE docId = :docId ORDER BY blockIndex ASC")
+    suspend fun getBlocks(docId: String): List<XRayBlockEntity>
+
+    @Query(
+        """
+        SELECT * FROM xray_blocks
+        WHERE docId = :docId AND blockIndex < :cutoffExclusive AND blockSummary IS NOT NULL
+        ORDER BY blockIndex ASC
+        """,
+    )
+    suspend fun getCompletedBlocksUpTo(docId: String, cutoffExclusive: Int): List<XRayBlockEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBlocks(blocks: List<XRayBlockEntity>)
+
+    @Query(
+        """
+        UPDATE xray_blocks
+        SET blockSummary = :blockSummary,
+            storySoFar = :storySoFar
+        WHERE docId = :docId AND blockIndex = :blockIndex
+        """,
+    )
+    suspend fun updateBlockSummary(
+        docId: String,
+        blockIndex: Int,
+        blockSummary: String,
+        storySoFar: String,
+    )
+
+    @Query("SELECT * FROM xray_entities WHERE docId = :docId ORDER BY firstBlockIndex ASC, entityId ASC")
+    suspend fun getEntities(docId: String): List<XRayEntityRow>
+
+    @Query(
+        """
+        SELECT * FROM xray_entities
+        WHERE docId = :docId AND firstBlockIndex < :cutoffExclusive
+        ORDER BY firstBlockIndex ASC, entityId ASC
+        """,
+    )
+    suspend fun getEntitiesUpTo(docId: String, cutoffExclusive: Int): List<XRayEntityRow>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEntitiesIgnore(entities: List<XRayEntityRow>)
+
+    @Query("SELECT * FROM xray_entity_aliases WHERE docId = :docId ORDER BY firstBlockIndex ASC, aliasLower ASC")
+    suspend fun getAliases(docId: String): List<XRayEntityAliasRow>
+
+    @Query(
+        """
+        SELECT * FROM xray_entity_aliases
+        WHERE docId = :docId AND firstBlockIndex < :cutoffExclusive
+        ORDER BY firstBlockIndex ASC, aliasLower ASC
+        """,
+    )
+    suspend fun getAliasesUpTo(docId: String, cutoffExclusive: Int): List<XRayEntityAliasRow>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliasesIgnore(aliases: List<XRayEntityAliasRow>)
+
+    @Query("SELECT * FROM xray_entity_deltas WHERE docId = :docId ORDER BY blockIndex ASC, entityId ASC")
+    suspend fun getDeltas(docId: String): List<XRayEntityDeltaRow>
+
+    @Query(
+        """
+        SELECT * FROM xray_entity_deltas
+        WHERE docId = :docId AND blockIndex < :cutoffExclusive
+        ORDER BY blockIndex ASC, entityId ASC
+        """,
+    )
+    suspend fun getDeltasUpTo(docId: String, cutoffExclusive: Int): List<XRayEntityDeltaRow>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeltas(deltas: List<XRayEntityDeltaRow>)
+
+    @Query("SELECT * FROM xray_alias_merges WHERE docId = :docId ORDER BY revealedAtBlock ASC, sourceEntityId ASC")
+    suspend fun getAliasMerges(docId: String): List<XRayAliasMergeRow>
+
+    @Query(
+        """
+        SELECT * FROM xray_alias_merges
+        WHERE docId = :docId AND revealedAtBlock < :cutoffExclusive
+        ORDER BY revealedAtBlock ASC, sourceEntityId ASC
+        """,
+    )
+    suspend fun getAliasMergesUpTo(docId: String, cutoffExclusive: Int): List<XRayAliasMergeRow>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliasMergesIgnore(merges: List<XRayAliasMergeRow>)
+
+    @Query("DELETE FROM xray_alias_merges WHERE docId = :docId")
+    suspend fun deleteAliasMergesForDoc(docId: String)
+
+    @Query("DELETE FROM xray_entity_deltas WHERE docId = :docId")
+    suspend fun deleteDeltasForDoc(docId: String)
+
+    @Query("DELETE FROM xray_entity_aliases WHERE docId = :docId")
+    suspend fun deleteAliasesForDoc(docId: String)
+
+    @Query("DELETE FROM xray_entities WHERE docId = :docId")
+    suspend fun deleteEntitiesForDoc(docId: String)
+
+    @Query("DELETE FROM xray_blocks WHERE docId = :docId")
+    suspend fun deleteBlocksForDoc(docId: String)
+
+    @Query("DELETE FROM xray_book_state WHERE docId = :docId")
+    suspend fun deleteBookStateForDoc(docId: String)
+
+    @Transaction
+    suspend fun deleteBookXRay(docId: String) {
+        deleteAliasMergesForDoc(docId)
+        deleteDeltasForDoc(docId)
+        deleteAliasesForDoc(docId)
+        deleteEntitiesForDoc(docId)
+        deleteBlocksForDoc(docId)
+        deleteBookStateForDoc(docId)
+    }
+
+    @Transaction
+    suspend fun deleteBooksXRay(docIds: List<String>) {
+        for (docId in docIds.distinct()) {
+            deleteBookXRay(docId)
+        }
+    }
+
+    @Transaction
+    suspend fun initializeBookIndex(
+        state: XRayBookStateEntity,
+        blocks: List<XRayBlockEntity>,
+    ) {
+        deleteBookXRay(state.docId)
+        insertBookStateIfAbsent(state)
+        if (blocks.isNotEmpty()) {
+            insertBlocks(blocks)
+        }
+    }
+
+    @Transaction
+    suspend fun commitBlockResult(
+        docId: String,
+        blockIndex: Int,
+        blockSummary: String,
+        storySoFar: String,
+        newEntities: List<XRayEntityRow>,
+        newAliases: List<XRayEntityAliasRow>,
+        newDeltas: List<XRayEntityDeltaRow>,
+        newMerges: List<XRayAliasMergeRow>,
+        completedBlocks: Int,
+        nextStatus: String,
+        updatedAtMs: Long,
+    ) {
+        updateBlockSummary(
+            docId = docId,
+            blockIndex = blockIndex,
+            blockSummary = blockSummary,
+            storySoFar = storySoFar,
+        )
+        if (newEntities.isNotEmpty()) {
+            insertEntitiesIgnore(newEntities)
+        }
+        if (newAliases.isNotEmpty()) {
+            insertAliasesIgnore(newAliases)
+        }
+        if (newDeltas.isNotEmpty()) {
+            insertDeltas(newDeltas)
+        }
+        if (newMerges.isNotEmpty()) {
+            insertAliasMergesIgnore(newMerges)
+        }
+        updateBookProgress(
+            docId = docId,
+            completedBlocks = completedBlocks,
+            status = nextStatus,
+            lastError = null,
+            updatedAtMs = updatedAtMs,
+        )
+    }
+
+    @Query("DELETE FROM xray_alias_merges")
+    suspend fun clearAllAliasMerges()
+
+    @Query("DELETE FROM xray_entity_deltas")
+    suspend fun clearAllDeltas()
+
+    @Query("DELETE FROM xray_entity_aliases")
+    suspend fun clearAllAliases()
+
+    @Query("DELETE FROM xray_entities")
+    suspend fun clearAllEntities()
+
+    @Query("DELETE FROM xray_blocks")
+    suspend fun clearAllBlocks()
+
+    @Query("DELETE FROM xray_book_state")
+    suspend fun clearAllBookStates()
+
+    @Transaction
+    suspend fun clearAllXRay() {
+        clearAllAliasMerges()
+        clearAllDeltas()
+        clearAllAliases()
+        clearAllEntities()
+        clearAllBlocks()
+        clearAllBookStates()
+    }
+
+    @Query("SELECT COUNT(*) FROM xray_blocks WHERE blockSummary IS NOT NULL")
+    suspend fun getCompletedBlockCount(): Int
+
+    @Query("SELECT COUNT(*) FROM xray_entities")
+    suspend fun getTotalEntityCount(): Int
+
+    @Query(
+        """
+        SELECT (
+            COALESCE((SELECT SUM(LENGTH(CAST(title AS BLOB)) + COALESCE(LENGTH(CAST(blockSummary AS BLOB)), 0) + COALESCE(LENGTH(CAST(storySoFar AS BLOB)), 0)) FROM xray_blocks), 0)
+            + COALESCE((SELECT SUM(LENGTH(CAST(canonicalName AS BLOB))) FROM xray_entities), 0)
+            + COALESCE((SELECT SUM(LENGTH(CAST(alias AS BLOB))) FROM xray_entity_aliases), 0)
+            + COALESCE((SELECT SUM(LENGTH(CAST(bioSnapshot AS BLOB)) + LENGTH(CAST(eventInBlock AS BLOB))) FROM xray_entity_deltas), 0)
+        )
+        """,
+    )
+    suspend fun getEstimatedTextBytes(): Long
+}
+
+@Dao
+interface ReadingSessionHistoryDao {
+    @Insert
+    suspend fun insert(session: ReadingSessionHistoryEntity): Long
+
+    @Query(
+        """
+        SELECT * FROM reading_session_history
+        WHERE docId = :docId
+        ORDER BY endTimeMs DESC, id DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRecentForDoc(docId: String, limit: Int = 20): List<ReadingSessionHistoryEntity>
+
+    @Query(
+        """
+        SELECT * FROM reading_session_history
+        WHERE docId = :docId
+        ORDER BY endTimeMs DESC, id DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun getLatestForDoc(docId: String): ReadingSessionHistoryEntity?
+
+    @Query("SELECT DISTINCT docId FROM reading_session_history")
+    suspend fun getDistinctDocIds(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM reading_session_history LIMIT 1)")
+    suspend fun hasAnySessions(): Boolean
+
+    @Query("DELETE FROM reading_session_history WHERE docId = :docId")
+    suspend fun deleteByDocId(docId: String)
+
+    @Query("DELETE FROM reading_session_history WHERE docId IN (:docIds)")
+    suspend fun deleteByDocIdsBatch(docIds: List<String>)
+
+    @Transaction
+    suspend fun deleteByDocIds(docIds: List<String>) {
+        if (docIds.isEmpty()) return
+        docIds.distinct().chunked(SQLITE_BIND_CHUNK_SIZE).forEach { deleteByDocIdsBatch(it) }
+    }
+
+    @Query("DELETE FROM reading_session_history")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         ReaderDocumentEntity::class,
         OutboxMutationEntity::class,
+        XRayBookStateEntity::class,
+        XRayBlockEntity::class,
+        XRayEntityRow::class,
+        XRayEntityAliasRow::class,
+        XRayEntityDeltaRow::class,
+        XRayAliasMergeRow::class,
+        ReadingSessionHistoryEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
     abstract fun documentDao(): ReaderDocumentDao
     abstract fun outboxDao(): OutboxDao
+    abstract fun xrayDao(): XRayDao
+    abstract fun readingSessionHistoryDao(): ReadingSessionHistoryDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -980,6 +1476,121 @@ abstract class ReaderDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_book_state` (
+                        `docId` TEXT NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalBlocks` INTEGER NOT NULL,
+                        `completedBlocks` INTEGER NOT NULL,
+                        `estimatedTokens` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `requestedOnCellular` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_blocks` (
+                        `docId` TEXT NOT NULL,
+                        `blockIndex` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `startCharOffset` INTEGER NOT NULL,
+                        `endCharOffset` INTEGER NOT NULL,
+                        `blockSummary` TEXT,
+                        `storySoFar` TEXT,
+                        `actIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `blockIndex`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entities` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `canonicalName` TEXT NOT NULL,
+                        `firstBlockIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entity_aliases` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `aliasLower` TEXT NOT NULL,
+                        `alias` TEXT NOT NULL,
+                        `firstBlockIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`, `aliasLower`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_xray_entity_aliases_docId_firstBlockIndex` " +
+                        "ON `xray_entity_aliases` (`docId`, `firstBlockIndex`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_entity_deltas` (
+                        `docId` TEXT NOT NULL,
+                        `entityId` TEXT NOT NULL,
+                        `blockIndex` INTEGER NOT NULL,
+                        `bioSnapshot` TEXT NOT NULL,
+                        `eventInBlock` TEXT NOT NULL,
+                        PRIMARY KEY(`docId`, `entityId`, `blockIndex`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_xray_entity_deltas_docId_blockIndex` " +
+                        "ON `xray_entity_deltas` (`docId`, `blockIndex`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `xray_alias_merges` (
+                        `docId` TEXT NOT NULL,
+                        `sourceEntityId` TEXT NOT NULL,
+                        `targetEntityId` TEXT NOT NULL,
+                        `revealedAtBlock` INTEGER NOT NULL,
+                        PRIMARY KEY(`docId`, `sourceEntityId`, `targetEntityId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_xray_alias_merges_docId_revealedAtBlock` " +
+                        "ON `xray_alias_merges` (`docId`, `revealedAtBlock`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reading_session_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `docId` TEXT NOT NULL,
+                        `startTimeMs` INTEGER NOT NULL,
+                        `endTimeMs` INTEGER NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `startProgress` REAL NOT NULL,
+                        `endProgress` REAL NOT NULL,
+                        `startCharOffset` INTEGER,
+                        `endCharOffset` INTEGER
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_reading_session_history_docId_endTimeMs` " +
+                        "ON `reading_session_history` (`docId`, `endTimeMs`)",
+                )
+            }
+        }
+
         fun build(context: Context): ReaderDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -997,6 +1608,7 @@ abstract class ReaderDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
+                    MIGRATION_11_12,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

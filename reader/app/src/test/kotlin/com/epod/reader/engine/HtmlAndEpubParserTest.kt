@@ -4059,6 +4059,109 @@ class HtmlAndEpubParserTest {
         assertEquals("https://example.com/in-table", tableCellText.plainText.substring(cellLink.start, cellLink.end))
     }
 
+    @Test
+    fun epubParser_textOnlyModeProducesIdenticalBlocksOffsetsTotalCharsAndHashWithZeroImageExtraction() {
+        val tempDir = Files.createTempDirectory("epub_text_only_test").toFile()
+        try {
+            val epubFile = File(tempDir, "book_with_css_and_images.epub")
+            val cssBytes = """
+                body { font-family: serif; }
+                .shout { text-transform: uppercase; font-weight: bold; }
+                p.lead { text-indent: 1.5em; margin-top: 1em; }
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+            writeZip(
+                epubFile,
+                ReaderTestFixtures.buildMinimalEpubEntries(
+                    title = "Oathbringer Sample",
+                    author = "Brandon Sanderson",
+                    coverBytes = makeValidPngHeader(width = 320, height = 480),
+                    extraAssets = mapOf(
+                        "styles.css" to ("text/css" to cssBytes),
+                        "fig1.png" to ("image/png" to makeValidPngHeader(width = 600, height = 400)),
+                    ),
+                    chapters = listOf(
+                        "Chapter 1" to """
+                            <html>
+                              <head><link rel="stylesheet" href="styles.css"/></head>
+                              <body>
+                                <h1 class="shout">Chapter One</h1>
+                                <p class="lead">Kaladin looked out across the storm.</p>
+                                <img src="fig1.png" alt="Highstorm map"/>
+                                <p>Bridge Four assembled at dawn.</p>
+                              </body>
+                            </html>
+                        """.trimIndent(),
+                        "Chapter 2" to """
+                            <html>
+                              <head><link rel="stylesheet" href="styles.css"/></head>
+                              <body>
+                                <h1>Chapter Two</h1>
+                                <p>Shallan opened her sketchbook in Urithiru.</p>
+                              </body>
+                            </html>
+                        """.trimIndent(),
+                    ),
+                ),
+            )
+
+            val fullCacheRoot = File(tempDir, "cache_full")
+            val textOnlyCacheRoot = File(tempDir, "cache_text_only")
+
+            val fullResult = EpubParser.parse(
+                docId = "book_parity",
+                epubFile = epubFile,
+                assetCacheRootDir = fullCacheRoot,
+                extractImages = true,
+                parseCss = true,
+            )
+            val textOnlyResult = EpubParser.parse(
+                docId = "book_parity",
+                epubFile = epubFile,
+                assetCacheRootDir = textOnlyCacheRoot,
+                extractImages = false,
+                parseCss = false,
+            )
+
+            // Zero image extraction in text-only mode
+            assertNotNull(fullResult.extractedCoverFile)
+            assertNull(textOnlyResult.extractedCoverFile)
+            assertFalse("text-only parse must not create asset cache directory", textOnlyCacheRoot.exists())
+            assertTrue(
+                textOnlyResult.document.blocks
+                    .filterIsInstance<DocBlock.ImageBlock>()
+                    .all { it.localPath == null },
+            )
+            assertTrue(
+                textOnlyResult.document.blocks
+                    .filterIsInstance<DocBlock.Paragraph>()
+                    .all { it.publisherStyle == null },
+            )
+
+            // Identical DocBlock sequence (by class, plain text, and charLength), offsets, totalChars, TOC, and contentHash
+            assertEquals(fullResult.document.blocks.size, textOnlyResult.document.blocks.size)
+            for (i in fullResult.document.blocks.indices) {
+                val fb = fullResult.document.blocks[i]
+                val tb = textOnlyResult.document.blocks[i]
+                assertEquals("Block class mismatch at $i", fb::class, tb::class)
+                assertEquals("Block charLength mismatch at $i", fb.charLength(), tb.charLength())
+                assertEquals(
+                    "Block text mismatch at $i",
+                    XRayChunker.extractBlockPlainText(fb),
+                    XRayChunker.extractBlockPlainText(tb),
+                )
+            }
+            assertTrue(fullResult.document.blockStartOffsets.contentEquals(textOnlyResult.document.blockStartOffsets))
+            assertEquals(fullResult.document.totalChars, textOnlyResult.document.totalChars)
+            assertEquals(fullResult.document.toc, textOnlyResult.document.toc)
+            assertEquals(
+                XRayChunker.computeContentHash(fullResult.document),
+                XRayChunker.computeContentHash(textOnlyResult.document),
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     companion object {
         fun makeValidPngHeader(width: Int, height: Int): ByteArray =
             ReaderTestFixtures.makeValidPngHeader(width, height)

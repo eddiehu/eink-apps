@@ -89,6 +89,10 @@ class SyncCoordinator internal constructor(
     private val rssCacheConfig: RssOfflineCacheConfig,
     private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
     private val onOutboxEmpty: (() -> Unit)? = null,
+    private val onBooksDisconnected: (suspend () -> Unit)? = null,
+    private val onBookPurged: (suspend (String) -> Unit)? = null,
+    private val onPruneOrphanedBooks: (suspend (Set<String>) -> Unit)? = null,
+    private val hasOrphanedBookSideData: (suspend () -> Boolean)? = null,
 ) {
     constructor(
         accountStore: AccountStore,
@@ -111,6 +115,10 @@ class SyncCoordinator internal constructor(
         prefetchScope: CoroutineScope? = null,
         onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
         onOutboxEmpty: (() -> Unit)? = null,
+        onBooksDisconnected: (suspend () -> Unit)? = null,
+        onBookPurged: (suspend (String) -> Unit)? = null,
+        onPruneOrphanedBooks: (suspend (Set<String>) -> Unit)? = null,
+        hasOrphanedBookSideData: (suspend () -> Boolean)? = null,
     ) : this(
         accountStore = accountStore,
         backendRegistry = backendRegistry,
@@ -133,6 +141,10 @@ class SyncCoordinator internal constructor(
         rssCacheConfig = RssOfflineCacheConfig.DEFAULT,
         onOutboxPending = onOutboxPending,
         onOutboxEmpty = onOutboxEmpty,
+        onBooksDisconnected = onBooksDisconnected,
+        onBookPurged = onBookPurged,
+        onPruneOrphanedBooks = onPruneOrphanedBooks,
+        hasOrphanedBookSideData = hasOrphanedBookSideData,
     )
 
     internal data class SyncAllOutcome(
@@ -305,6 +317,8 @@ class SyncCoordinator internal constructor(
             onFeedBackfillInvalidateAndJoin = { backfillDelegate.invalidateFeedBackfillAndJoin() },
             onOutboxPending = onOutboxPending,
             onOutboxEmpty = onOutboxEmpty,
+            onBooksDisconnected = onBooksDisconnected,
+            onBookPurged = onBookPurged,
         )
     }
 
@@ -403,6 +417,7 @@ class SyncCoordinator internal constructor(
                     idsToPrune = legacyIds,
                     pruneBookCovers = true,
                     pruneFavicons = false,
+                    pruneOrphanedBookSideData = true,
                 )
                 return@withLock false
             }
@@ -500,10 +515,14 @@ class SyncCoordinator internal constructor(
                 }
             }
 
+            val hasResidualBookSideData = expectedByTab[TabSlot.BOOKS] == null &&
+                runCatching { hasOrphanedBookSideData?.invoke() == true }.getOrDefault(false)
+
             dispatchOrphanFileCleanup(
                 idsToPrune = idsToPrune,
                 pruneBookCovers = pruneBookCovers && idsToPrune.isNotEmpty(),
                 pruneFavicons = pruneFavicons && idsToPrune.isNotEmpty(),
+                pruneOrphanedBookSideData = (pruneBookCovers && idsToPrune.isNotEmpty()) || hasResidualBookSideData,
             )
             true
         }
@@ -513,8 +532,9 @@ class SyncCoordinator internal constructor(
         idsToPrune: Collection<String>,
         pruneBookCovers: Boolean,
         pruneFavicons: Boolean = false,
+        pruneOrphanedBookSideData: Boolean = false,
     ) {
-        if (idsToPrune.isEmpty() && !pruneBookCovers && !pruneFavicons) return
+        if (idsToPrune.isEmpty() && !pruneBookCovers && !pruneFavicons && !pruneOrphanedBookSideData) return
         val idsSnapshot = idsToPrune.toList()
         val cleanup: suspend () -> Unit = {
             for (id in idsSnapshot) {
@@ -522,12 +542,18 @@ class SyncCoordinator internal constructor(
                     outboxDbMutex.withLock { documentDao.getById(id) == null }
                 }
             }
-            if (pruneBookCovers) {
+            if (pruneBookCovers || pruneOrphanedBookSideData) {
                 tabSyncMutexes.getValue(TabSlot.BOOKS).withLock {
                     val activeBookIds = outboxDbMutex.withLock {
                         documentDao.getAllBookIds().toHashSet()
                     }
-                    artworkRepository.pruneOrphanedCovers(activeBookIds)
+                    if (pruneBookCovers) {
+                        artworkRepository.pruneOrphanedCovers(activeBookIds)
+                    }
+                    if (pruneOrphanedBookSideData) {
+                        runCatching { onPruneOrphanedBooks?.invoke(activeBookIds) }
+                            .onFailure { if (it is CancellationException) throw it }
+                    }
                 }
             }
             if (pruneFavicons) {
@@ -1166,7 +1192,10 @@ class SyncCoordinator internal constructor(
                             downloadManager.pruneDocumentContent(prunedId, clearCover = false)
                         }
                         if (tab == TabSlot.BOOKS && reconcileOutcome.removedIds.isNotEmpty()) {
-                            artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                            val activeBookIds = documentDao.getAllBookIds().toHashSet()
+                            artworkRepository.pruneOrphanedCovers(activeBookIds)
+                            runCatching { onPruneOrphanedBooks?.invoke(activeBookIds) }
+                                .onFailure { if (it is CancellationException) throw it }
                         } else if ((tab == TabSlot.FEED || tab == TabSlot.LATER) &&
                             reconcileOutcome.removedIds.isNotEmpty()
                         ) {

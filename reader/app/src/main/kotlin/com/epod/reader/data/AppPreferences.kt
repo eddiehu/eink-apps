@@ -88,6 +88,12 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
         get() = MutableStateFlow(PublisherStyleOptions.DEFAULT)
     val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>>
         get() = MutableStateFlow(emptyMap())
+    val xrayModelIdFlow: StateFlow<String>
+        get() = MutableStateFlow(XRayModelCatalog.DEFAULT_MODEL_ID)
+    val xrayAutoIndexOnWifiFlow: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val xrayEnabledFlow: StateFlow<Boolean>
+        get() = MutableStateFlow(true)
 
     var persistedBookSessionJson: String?
 
@@ -167,6 +173,9 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     fun getGoogleDefaultFaviconSha256(): String? = null
     fun getGoogleDefaultFaviconCheckedAtMs(): Long = 0L
     fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
+    fun setXRayModelId(modelId: String) {}
+    fun setXRayAutoIndexOnWifi(enabled: Boolean) {}
+    fun setXRayEnabled(enabled: Boolean) {}
     fun resetSyncState()
     fun warmForStartup() {}
 
@@ -281,6 +290,17 @@ class SharedPrefsAppPreferences private constructor(
     private val _bookPublisherStyleOverridesFlow by lazy {
         MutableStateFlow(synchronized(publisherStyleOverridesLock) { _bookPublisherStyleOverridesMap.toMap() })
     }
+    private val _xrayModelIdFlow by lazy {
+        MutableStateFlow(
+            XRayModelCatalog.resolveOrDefault(prefs.getString(KEY_XRAY_MODEL_ID, null)),
+        )
+    }
+    private val _xrayAutoIndexOnWifiFlow by lazy {
+        MutableStateFlow(prefs.getBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, false))
+    }
+    private val _xrayEnabledFlow by lazy {
+        MutableStateFlow(prefs.getBoolean(KEY_XRAY_ENABLED, true))
+    }
 
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
@@ -329,6 +349,15 @@ class SharedPrefsAppPreferences private constructor(
     }
     override val bookPublisherStyleOverridesFlow: StateFlow<Map<String, PublisherStyleOptions>> by lazy {
         _bookPublisherStyleOverridesFlow.asStateFlow()
+    }
+    override val xrayModelIdFlow: StateFlow<String> by lazy {
+        _xrayModelIdFlow.asStateFlow()
+    }
+    override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> by lazy {
+        _xrayAutoIndexOnWifiFlow.asStateFlow()
+    }
+    override val xrayEnabledFlow: StateFlow<Boolean> by lazy {
+        _xrayEnabledFlow.asStateFlow()
     }
 
     override var persistedBookSessionJson: String?
@@ -673,6 +702,22 @@ class SharedPrefsAppPreferences private constructor(
             editor.remove(KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS)
         }
         editor.apply()
+    }
+
+    override fun setXRayModelId(modelId: String) {
+        val valid = validateGeminiModelId(modelId.trim()) ?: return
+        prefs.edit().putString(KEY_XRAY_MODEL_ID, valid).apply()
+        _xrayModelIdFlow.value = valid
+    }
+
+    override fun setXRayAutoIndexOnWifi(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, enabled).apply()
+        _xrayAutoIndexOnWifiFlow.value = enabled
+    }
+
+    override fun setXRayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_XRAY_ENABLED, enabled).apply()
+        _xrayEnabledFlow.value = enabled
     }
 
     override fun resetSyncState() {
@@ -1157,6 +1202,9 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_LAST_READ_LATER_ARTICLE_ID = "last_read_later_article_id"
         private const val KEY_GOOGLE_DEFAULT_FAVICON_SHA256 = "google_default_favicon_sha256"
         private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
+        private const val KEY_XRAY_MODEL_ID = "xray_model_id"
+        private const val KEY_XRAY_AUTO_INDEX_ON_WIFI = "xray_auto_index_on_wifi"
+        private const val KEY_XRAY_ENABLED = "xray_enabled"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(
             KEY_SESSION_OWNER_TOKEN_HASH,

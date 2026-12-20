@@ -175,9 +175,9 @@ internal class SyncOutboxProcessor(
             val activeQueue = outboxDbMutex.withLock {
                 if (!isTabValid(tab, callerEpoch, account.id)) return@withLock emptyList()
 
-                if (tab == TabSlot.BOOKS && booksSupportsSessions) {
+                if (tab == TabSlot.BOOKS) {
                     val drainedSession = sessionTracker.drainRestoredOrExpiredSession()
-                    if (drainedSession != null) {
+                    if (booksSupportsSessions && drainedSession != null) {
                         enqueueMutationLocked(
                             tabSlot = TabSlot.BOOKS,
                             accountId = account.id,

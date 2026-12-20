@@ -54,6 +54,7 @@ class ReaderDatabaseSqliteTest {
                 ReaderDatabase.MIGRATION_8_9,
                 ReaderDatabase.MIGRATION_9_10,
                 ReaderDatabase.MIGRATION_10_11,
+                ReaderDatabase.MIGRATION_11_12,
             )
             .build()
         return db to executor
@@ -1276,6 +1277,184 @@ class ReaderDatabaseSqliteTest {
             assertFalse(docDao.getById("rw_malformed_json")!!.isFavorite)
             assertFalse(docDao.getById("fb_fav")!!.isFavorite)
             assertFalse(docDao.getById("gr_fav")!!.isFavorite)
+        } finally {
+            db.close()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun migration_v11ToV12_preservesExistingRowsAddsXRayAndSessionTablesAndDocumentUpsertDoesNotCascadeDelete() = runBlocking {
+        val dbFile = File(tempDir, "migrate_v11_v12.db")
+        DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reader_documents (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        providerId TEXT NOT NULL DEFAULT 'readwise',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        remoteId TEXT NOT NULL DEFAULT '',
+                        kind TEXT NOT NULL,
+                        location TEXT NOT NULL,
+                        readwiseBookId TEXT,
+                        shelf TEXT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        summary TEXT NOT NULL DEFAULT '',
+                        wordCount INTEGER NOT NULL,
+                        readingMinutes INTEGER NOT NULL,
+                        pageCount INTEGER NOT NULL,
+                        charCount INTEGER NOT NULL DEFAULT 0,
+                        coverUrl TEXT,
+                        localCoverPath TEXT,
+                        localContentPath TEXT,
+                        isDownloaded INTEGER NOT NULL,
+                        isSeen INTEGER NOT NULL DEFAULT 0,
+                        seenAtMs INTEGER NOT NULL DEFAULT 0,
+                        readingProgress REAL NOT NULL,
+                        lastReadAtMs INTEGER NOT NULL,
+                        remoteUpdatedAtMs INTEGER NOT NULL,
+                        addedAtMs INTEGER NOT NULL,
+                        feedPublishedAtMs INTEGER NOT NULL DEFAULT 0,
+                        sortTimestampMs INTEGER NOT NULL,
+                        sourceUrl TEXT,
+                        isFavorite INTEGER NOT NULL DEFAULT 0,
+                        tagsJson TEXT NOT NULL DEFAULT '[]',
+                        seriesName TEXT NOT NULL DEFAULT '',
+                        seriesIndex REAL,
+                        seriesMetadataScanned INTEGER NOT NULL DEFAULT 0,
+                        isFullTextFetched INTEGER NOT NULL DEFAULT 1,
+                        extractedContentUrl TEXT,
+                        feedId TEXT,
+                        feedHomeUrl TEXT,
+                        sourceIconUrl TEXT,
+                        isSavedToLater INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        tabSlot TEXT NOT NULL DEFAULT 'LATER',
+                        accountId TEXT NOT NULL DEFAULT 'readwise_legacy',
+                        docId TEXT NOT NULL,
+                        mutationType TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        attemptCount INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_sortTimestampMs` ON `reader_documents` (`tabSlot`, `kind`, `location`, `sortTimestampMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_kind_location_feedPublishedAtMs_id` ON `reader_documents` (`tabSlot`, `kind`, `location`, `feedPublishedAtMs`, `id`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_tabSlot_accountId` ON `reader_documents` (`tabSlot`, `accountId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_readwiseBookId` ON `reader_documents` (`readwiseBookId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_reader_documents_accountId_remoteId` ON `reader_documents` (`accountId`, `remoteId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_tabSlot_createdAtMs` ON `sync_outbox` (`tabSlot`, `createdAtMs`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_docId` ON `sync_outbox` (`docId`)")
+                st.execute("CREATE INDEX IF NOT EXISTS `index_sync_outbox_createdAtMs` ON `sync_outbox` (`createdAtMs`)")
+                st.execute(
+                    """
+                    INSERT INTO reader_documents (
+                        id, tabSlot, providerId, accountId, remoteId, kind, location, title, author, sourceName,
+                        wordCount, readingMinutes, pageCount, isDownloaded, isSeen, seenAtMs, readingProgress,
+                        lastReadAtMs, remoteUpdatedAtMs, addedAtMs, feedPublishedAtMs, sortTimestampMs
+                    ) VALUES
+                        ('book_v11', 'BOOKS', 'readwise', 'rw_1', '100', 'BOOK', 'later', 'V11 Book', 'Author', 'EPUB', 50000, 200, 300, 1, 1, 1000, 0.25, 2000, 2000, 1000, 0, 2000)
+                    """.trimIndent(),
+                )
+                st.execute(
+                    """
+                    INSERT INTO sync_outbox (tabSlot, accountId, docId, mutationType, payloadJson, createdAtMs, attemptCount)
+                    VALUES ('BOOKS', 'rw_1', 'book_v11', 'UPDATE_PROGRESS', '{"readingProgress":0.25}', 2000, 0)
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 11")
+            }
+        }
+
+        val (db, executor) = openReaderDatabase(dbFile)
+        try {
+            val docDao = db.documentDao()
+            val outboxDao = db.outboxDao()
+            val xrayDao = db.xrayDao()
+            val historyDao = db.readingSessionHistoryDao()
+
+            // v11 rows preserved
+            val migratedBook = docDao.getById("book_v11")!!
+            assertEquals("V11 Book", migratedBook.title)
+            assertEquals(1, outboxDao.getAllOrdered().size)
+
+            // Populate all 6 xray_* tables and reading_session_history
+            xrayDao.initializeBookIndex(
+                state = XRayBookStateEntity(
+                    docId = "book_v11",
+                    contentHash = "sha256_hash",
+                    modelId = "gemini-2.5-flash",
+                    status = XRayBookIndexStatus.INDEXING.name,
+                    totalBlocks = 2,
+                    completedBlocks = 0,
+                    estimatedTokens = 5_000,
+                    updatedAtMs = 3_000L,
+                ),
+                blocks = listOf(
+                    XRayBlockEntity("book_v11", 0, "Chapter 1", 0, 1_000),
+                    XRayBlockEntity("book_v11", 1, "Chapter 2", 1_000, 2_000),
+                ),
+            )
+            xrayDao.commitBlockResult(
+                docId = "book_v11",
+                blockIndex = 0,
+                blockSummary = "Ch1 summary",
+                storySoFar = "Story 1",
+                newEntities = listOf(XRayEntityRow("book_v11", "kaladin", "CHARACTER", "Kaladin", 0)),
+                newAliases = listOf(XRayEntityAliasRow("book_v11", "kaladin", "bridgeboy", "Bridgeboy", 0)),
+                newDeltas = listOf(XRayEntityDeltaRow("book_v11", "kaladin", 0, "Bridgeman.", "Carries bridge.")),
+                newMerges = listOf(XRayAliasMergeRow("book_v11", "bridgeboy_id", "kaladin", 0)),
+                completedBlocks = 1,
+                nextStatus = XRayBookIndexStatus.INDEXING.name,
+                updatedAtMs = 4_000L,
+            )
+            historyDao.insert(
+                ReadingSessionHistoryEntity(
+                    docId = "book_v11",
+                    startTimeMs = 1_000L,
+                    endTimeMs = 3_000L,
+                    durationSeconds = 200,
+                    startProgress = 0.10f,
+                    endProgress = 0.25f,
+                    startCharOffset = 200,
+                    endCharOffset = 500,
+                ),
+            )
+
+            // CRITICAL INVARIANT: ReaderDocumentDao.upsert (OnConflictStrategy.REPLACE) must NOT cascade-delete
+            // xray_* or reading_session_history rows (even with SQLite foreign_keys enabled)!
+            db.openHelper.writableDatabase.execSQL("PRAGMA foreign_keys = ON")
+            docDao.upsert(migratedBook.copy(readingProgress = 0.40f, title = "V11 Book Updated"))
+
+            assertEquals("V11 Book Updated", docDao.getById("book_v11")!!.title)
+            assertEquals(1, xrayDao.getBookState("book_v11")!!.completedBlocks)
+            assertEquals(2, xrayDao.getBlocks("book_v11").size)
+            assertEquals(1, xrayDao.getEntities("book_v11").size)
+            assertEquals(1, xrayDao.getAliases("book_v11").size)
+            assertEquals(1, xrayDao.getDeltas("book_v11").size)
+            assertEquals(1, xrayDao.getAliasMerges("book_v11").size)
+            assertEquals(1, historyDao.getRecentForDoc("book_v11").size)
+            assertTrue(xrayDao.getEstimatedTextBytes() > 0L)
+
+            // Explicit transactional deleteBookXRay clears all 6 xray tables cleanly
+            xrayDao.deleteBookXRay("book_v11")
+            assertNull(xrayDao.getBookState("book_v11"))
+            assertTrue(xrayDao.getBlocks("book_v11").isEmpty())
+            assertTrue(xrayDao.getEntities("book_v11").isEmpty())
+            assertTrue(xrayDao.getAliases("book_v11").isEmpty())
+            assertTrue(xrayDao.getDeltas("book_v11").isEmpty())
+            assertTrue(xrayDao.getAliasMerges("book_v11").isEmpty())
         } finally {
             db.close()
             executor.shutdownNow()

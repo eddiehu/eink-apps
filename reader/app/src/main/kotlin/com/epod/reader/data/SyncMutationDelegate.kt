@@ -72,6 +72,8 @@ internal class SyncMutationDelegate(
     private val onFeedBackfillInvalidateAndJoin: (suspend () -> Unit)? = null,
     private val onOutboxPending: ((minLatencyMs: Long) -> Unit)? = null,
     private val onOutboxEmpty: (() -> Unit)? = null,
+    private val onBooksDisconnected: (suspend () -> Unit)? = null,
+    private val onBookPurged: (suspend (String) -> Unit)? = null,
 ) {
     suspend fun flushOutboxForTab(
         tab: TabSlot,
@@ -713,7 +715,6 @@ internal class SyncMutationDelegate(
 
         return withContext(ioDispatcher) {
             val closedSession = if (
-                supportsSessions &&
                 (status == BookStatus.FINISHED ||
                     status == BookStatus.DID_NOT_FINISH ||
                     status == BookStatus.WANT_TO_READ) &&
@@ -732,7 +733,7 @@ internal class SyncMutationDelegate(
                 if (!isTabBoundToAccount(TabSlot.BOOKS, callerEpoch, accountId)) return@withLock null
                 var nextEntity: ReaderDocumentEntity? = null
                 runInTransaction {
-                    if (closedSession != null) {
+                    if (supportsSessions && closedSession != null) {
                         outboxProcessor.enqueueMutationLocked(
                             tabSlot = TabSlot.BOOKS,
                             accountId = accountId,
@@ -989,6 +990,8 @@ internal class SyncMutationDelegate(
                     }
                     if (tab == TabSlot.BOOKS) {
                         artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+                        runCatching { onBooksDisconnected?.invoke() }
+                            .onFailure { if (it is CancellationException) throw it }
                     } else if (tab == TabSlot.FEED || tab == TabSlot.LATER) {
                         downloadManager.clearAnimatedMediaCache()
                         pruneOrphanedFaviconsSnapshot(
@@ -1029,6 +1032,8 @@ internal class SyncMutationDelegate(
         }
         if (tab == TabSlot.BOOKS) {
             artworkRepository.pruneOrphanedCovers(documentDao.getAllBookIds().toHashSet())
+            runCatching { onBookPurged?.invoke(docId) }
+                .onFailure { if (it is CancellationException) throw it }
         } else if (tab == TabSlot.FEED || tab == TabSlot.LATER) {
             pruneOrphanedFaviconsSnapshot(
                 faviconCacheRepository = faviconCacheRepository,

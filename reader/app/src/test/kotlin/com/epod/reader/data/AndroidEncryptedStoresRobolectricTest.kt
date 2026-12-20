@@ -122,4 +122,50 @@ class AndroidEncryptedStoresRobolectricTest {
             assertFalse("Expected $legacyKey to be cleared", appPrefs.contains(legacyKey))
         }
     }
+
+    @Test
+    fun `AndroidXRayCredentialStore round-trips key, survives account sign-out, and recovers from corruption without plaintext fallback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val accountStore = AndroidCredentialKeyValueStore(context)
+        val xrayStore = AndroidXRayCredentialStore(context)
+
+        accountStore.putString("acct_readwise", "rw_token_123")
+        assertNull(xrayStore.getGeminiApiKey())
+        assertFalse(xrayStore.hasGeminiApiKey())
+        assertFalse(xrayStore.hasApiKeyFlow.value)
+
+        // Save Gemini API key & verify round-trip + StateFlow
+        xrayStore.setGeminiApiKey("  AIzaSyRobolectricTestKey1234567890  ")
+        assertEquals("AIzaSyRobolectricTestKey1234567890", xrayStore.getGeminiApiKey())
+        assertTrue(xrayStore.hasGeminiApiKey())
+        assertTrue(xrayStore.hasApiKeyFlow.value)
+
+        // Clearing backend account store must NOT clear isolated X-Ray API key store
+        accountStore.putString("acct_readwise", null)
+        assertNull(accountStore.getString("acct_readwise"))
+        assertEquals("AIzaSyRobolectricTestKey1234567890", xrayStore.getGeminiApiKey())
+
+        // Corruption / keystore failure fallback stays strictly in-memory (no plaintext prefs written)
+        val corruptedStore = AndroidXRayCredentialStore(
+            prefsProvider = {
+                com.epod.eink.security.EncryptedSharedPreferencesFactory.openOrFallback(
+                    context = context,
+                    prefsFileName = "epod_reader_xray_corrupt_test",
+                    legacyPlaintextPrefsFileName = null,
+                )
+            },
+        )
+        corruptedStore.setGeminiApiKey("AIzaSyEphemeralFallbackKey12345678")
+        assertEquals("AIzaSyEphemeralFallbackKey12345678", corruptedStore.getGeminiApiKey())
+        assertFalse(
+            context.getSharedPreferences(SharedPrefsAppPreferences.PREFS_NAME, Context.MODE_PRIVATE)
+                .all.values.any { it.toString().contains("AIzaSy") },
+        )
+
+        // Explicit clear removes Gemini API key
+        xrayStore.clearGeminiApiKey()
+        assertNull(xrayStore.getGeminiApiKey())
+        assertFalse(xrayStore.hasGeminiApiKey())
+        assertFalse(xrayStore.hasApiKeyFlow.value)
+    }
 }

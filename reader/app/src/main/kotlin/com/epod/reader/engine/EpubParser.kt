@@ -47,10 +47,15 @@ object EpubParser {
         imagePostProcessor: ((File) -> File?)? = null,
         preferredImageSuffix: String = MONOCHROME_PNG_SUFFIX,
         isCancelled: () -> Boolean = { false },
+        extractImages: Boolean = true,
+        parseCss: Boolean = true,
     ): EpubParseResult {
-        val docAssetDir = SafeKey.resolveChildDir(assetCacheRootDir, docId)
-        docAssetDir.mkdirs()
-        val canonicalAssetRoot = docAssetDir.canonicalPath
+        val docAssetDir = if (extractImages) {
+            SafeKey.resolveChildDir(assetCacheRootDir, docId).also { it.mkdirs() }
+        } else {
+            null
+        }
+        val canonicalAssetRoot = docAssetDir?.canonicalPath
 
         ZipFile(epubFile).use { zip ->
             val entryIndex = ZipEntryIndex(zip)
@@ -74,6 +79,8 @@ object EpubParser {
             val extractedAssetsCache = HashMap<String, ResolvedImageAsset>()
 
             fun extractImageEntry(zipPath: String): ResolvedImageAsset? {
+                val assetDir = docAssetDir ?: return null
+                val canonicalRoot = canonicalAssetRoot ?: return null
                 val normalized = normalizeZipPath(zipPath)
                 if (normalized.isEmpty()) return null
                 extractedAssetsCache[normalized]?.let { return it }
@@ -90,15 +97,15 @@ object EpubParser {
                     .takeLast(120)
                     .ifEmpty { "asset.bin" }
 
-                val outFile = File(docAssetDir, safeRelPath)
+                val outFile = File(assetDir, safeRelPath)
                 val outCanonical = outFile.canonicalPath
-                if (!outCanonical.startsWith("$canonicalAssetRoot${File.separator}")) {
+                if (!outCanonical.startsWith("$canonicalRoot${File.separator}")) {
                     throw SecurityException("Zip-slip path rejected: $zipPath")
                 }
 
                 val siblingPng = File(outFile.parentFile, "${outFile.nameWithoutExtension}$preferredImageSuffix")
                 val siblingCanonical = siblingPng.canonicalPath
-                val useExistingSibling = siblingCanonical.startsWith("$canonicalAssetRoot${File.separator}") &&
+                val useExistingSibling = siblingCanonical.startsWith("$canonicalRoot${File.separator}") &&
                     siblingPng.exists() && siblingPng.length() > 0L
 
                 val finalFile = if (useExistingSibling) {
@@ -154,10 +161,14 @@ object EpubParser {
                 return asset
             }
 
-            // 3. Resolve & extract cover image if present
-            val coverZipPath = resolveCoverZipPath(opfData, entryIndex)
-            val extractedCoverFile = coverZipPath?.let { path ->
-                extractImageEntry(path)?.localPath?.let(::File)?.takeIf { it.exists() }
+            // 3. Resolve & extract cover image if present (skipped when extractImages = false)
+            val extractedCoverFile = if (extractImages) {
+                val coverZipPath = resolveCoverZipPath(opfData, entryIndex)
+                coverZipPath?.let { path ->
+                    extractImageEntry(path)?.localPath?.let(::File)?.takeIf { it.exists() }
+                }
+            } else {
+                null
             }
 
             // 4. Parse spine chapters in reading order
@@ -209,23 +220,32 @@ object EpubParser {
                 totalSpineXhtmlBytes += chapterBytes
                 val chapterHtml = unwrapSvgCoverImages(rawChapterHtml)
                 val chapterDir = parentZipDir(chapterPath)
-                val (chapterStylesheet, consumedCssBytes) = extractChapterStylesheet(
-                    chapterHtml = chapterHtml,
-                    chapterDir = chapterDir,
-                    entryIndex = entryIndex,
-                    parsedCssCache = parsedCssCache,
-                    remainingTotalCssBudget = (EpubCssParser.MAX_TOTAL_CSS_BYTES.toLong() - totalCssBytes)
-                        .coerceAtLeast(0L),
-                )
-                totalCssBytes += consumedCssBytes
+                val chapterStylesheet = if (parseCss) {
+                    val (sheet, consumedCssBytes) = extractChapterStylesheet(
+                        chapterHtml = chapterHtml,
+                        chapterDir = chapterDir,
+                        entryIndex = entryIndex,
+                        parsedCssCache = parsedCssCache,
+                        remainingTotalCssBudget = (EpubCssParser.MAX_TOTAL_CSS_BYTES.toLong() - totalCssBytes)
+                            .coerceAtLeast(0L),
+                    )
+                    totalCssBytes += consumedCssBytes
+                    sheet
+                } else {
+                    null
+                }
 
+                val chapterImageResolver: ((String) -> ResolvedImageAsset?)? = if (extractImages) {
+                    { rawImgSrc -> resolveChapterImage(chapterDir, rawImgSrc) }
+                } else {
+                    null
+                }
                 val parsedChapter = HtmlBlockParser.parseBlocks(
                     html = chapterHtml,
                     cssStylesheet = chapterStylesheet,
                     chapterZipPath = chapterPath,
-                ) { rawImgSrc ->
-                    resolveChapterImage(chapterDir, rawImgSrc)
-                }
+                    imageResolver = chapterImageResolver,
+                )
 
                 if (allBlocks.isNotEmpty() && parsedChapter.blocks.isNotEmpty()) {
                     allBlocks.add(DocBlock.PageBreak)
@@ -313,23 +333,32 @@ object EpubParser {
                     totalSpineXhtmlBytes += noteBytes
                     val noteHtml = unwrapSvgCoverImages(rawNoteHtml)
                     val noteDir = parentZipDir(notePath)
-                    val (noteStylesheet, consumedCssBytes) = extractChapterStylesheet(
-                        chapterHtml = noteHtml,
-                        chapterDir = noteDir,
-                        entryIndex = entryIndex,
-                        parsedCssCache = parsedCssCache,
-                        remainingTotalCssBudget = (EpubCssParser.MAX_TOTAL_CSS_BYTES.toLong() - totalCssBytes)
-                            .coerceAtLeast(0L),
-                    )
-                    totalCssBytes += consumedCssBytes
+                    val noteStylesheet = if (parseCss) {
+                        val (sheet, consumedCssBytes) = extractChapterStylesheet(
+                            chapterHtml = noteHtml,
+                            chapterDir = noteDir,
+                            entryIndex = entryIndex,
+                            parsedCssCache = parsedCssCache,
+                            remainingTotalCssBudget = (EpubCssParser.MAX_TOTAL_CSS_BYTES.toLong() - totalCssBytes)
+                                .coerceAtLeast(0L),
+                        )
+                        totalCssBytes += consumedCssBytes
+                        sheet
+                    } else {
+                        null
+                    }
 
+                    val noteImageResolver: ((String) -> ResolvedImageAsset?)? = if (extractImages) {
+                        { rawImgSrc -> resolveChapterImage(noteDir, rawImgSrc) }
+                    } else {
+                        null
+                    }
                     val parsedNote = HtmlBlockParser.parseBlocks(
                         html = noteHtml,
                         cssStylesheet = noteStylesheet,
                         chapterZipPath = notePath,
-                    ) { rawImgSrc ->
-                        resolveChapterImage(noteDir, rawImgSrc)
-                    }
+                        imageResolver = noteImageResolver,
+                    )
                     for ((asideId, aside) in parsedNote.asideFootnotes) {
                         val target = OutOfFlowNoteTarget(
                             blocks = aside.blocks,

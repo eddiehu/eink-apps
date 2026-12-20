@@ -109,6 +109,23 @@ internal class BookEpubAndSeriesDownloader(
         }
     }
 
+    fun peekCachedParsedBook(
+        accountId: String,
+        docId: String,
+        contentFile: File,
+    ): ParsedDocument? {
+        val fileLength = contentFile.length()
+        val lastModifiedMs = contentFile.lastModified()
+        return synchronized(parsedBookCache) {
+            parsedBookCache.entries.firstOrNull { (key, _) ->
+                key.accountId == accountId &&
+                    key.docId == docId &&
+                    key.fileLength == fileLength &&
+                    key.lastModifiedMs == lastModifiedMs
+            }?.value?.document
+        }
+    }
+
     suspend fun downloadBookEpub(
         doc: ReaderDocumentEntity,
         preloadedRawSourceUrl: String? = null,
