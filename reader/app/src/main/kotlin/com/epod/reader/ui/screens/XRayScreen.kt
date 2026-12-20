@@ -1,5 +1,6 @@
 package com.epod.reader.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.font.FontWeight
@@ -32,14 +35,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.EInkActivePicker
 import com.epod.eink.ui.components.EInkBackButton
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
+import com.epod.eink.ui.components.EInkIconButton
+import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.VerticalChevronGlyph
+import com.epod.eink.ui.components.eInkPickerAnchor
+import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -56,7 +65,6 @@ import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayRecapSnapshot
 import com.epod.reader.engine.XRaySessionRecapRange
 import com.epod.reader.ui.XRayEntityFilter
-import com.epod.reader.ui.XRayRecapMode
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
 
@@ -125,7 +133,6 @@ fun XRayScreen(
     onBack: () -> Unit,
     onOpenConfig: () -> Unit,
     onSelectTab: (XRayTab) -> Unit,
-    onSelectRecapMode: (XRayRecapMode) -> Unit,
     onStepRecentBlock: (Int) -> Unit,
     onRecapPageChange: (Int) -> Unit,
     onRecapTotalPagesChange: (Int) -> Unit,
@@ -141,7 +148,6 @@ fun XRayScreen(
     onConfirmCellular: (Boolean) -> Unit,
     onDismissCellularConfirm: () -> Unit,
     onRefineCurrentChapter: () -> Unit,
-    onRefineExactSession: () -> Unit,
     modifier: Modifier = Modifier,
     onIndexFullBook: ((String) -> Unit)? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
@@ -150,6 +156,7 @@ fun XRayScreen(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val pickerState = rememberEInkPickerState()
     val bookState = xrayState.bookStatesByDocId[bookId]
     val snapshot = xrayState.recapSnapshot?.takeIf { it.docId == bookId }
     val status = when {
@@ -159,8 +166,26 @@ fun XRayScreen(
     }
     var confirmClearBook by remember(bookId) { mutableStateOf(false) }
 
+    LaunchedEffect(status) {
+        if (status != XRayBookIndexStatus.READY && !status.isActiveOrPending) {
+            if (pickerState.activePicker?.id == "xray_index_actions") {
+                pickerState.dismiss()
+            }
+        }
+        if (status != XRayBookIndexStatus.READY && status != XRayBookIndexStatus.PAUSED) {
+            confirmClearBook = false
+        }
+    }
+
     val rootModifier = if (hostedInSheet) {
         modifier
+            .then(
+                if (appliedHorizontalCutoutDp > 0.dp) {
+                    Modifier.padding(horizontal = appliedHorizontalCutoutDp)
+                } else {
+                    Modifier
+                },
+            )
             .widthIn(max = 680.dp)
             .fillMaxWidth()
             .fillMaxHeight(0.90f)
@@ -170,10 +195,14 @@ fun XRayScreen(
             .background(colors.background)
     }
 
-    BoxWithConstraints(modifier = rootModifier) {
+    EInkPickerHost(
+        pickerState = pickerState,
+        modifier = rootModifier,
+    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenPadding = rememberResponsiveScreenPadding(
             viewportWidthDp = maxWidth,
-            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+            appliedHorizontalCutoutDp = if (hostedInSheet) 0.dp else appliedHorizontalCutoutDp,
             baseRowPaddingDp = 14.dp,
         )
         val topBarHorizPadDp = screenPadding.topBarHorizontalDp
@@ -219,15 +248,59 @@ fun XRayScreen(
 
             val isTonalSheet = hostedInSheet && style.isTonal
             val showSheetCloseChevron = hostedInSheet || nonEInkMode
-            val activePagerPage = if (xrayState.activeTab == XRayTab.RECAP) {
+            val isIndexTab = xrayState.activeTab == XRayTab.INDEX
+            val activePagerPage = if (!isIndexTab) {
                 xrayState.recapPage
             } else {
                 xrayState.indexPage
             }
-            val activeTotalPages = if (xrayState.activeTab == XRayTab.RECAP) {
+            val activeTotalPages = if (!isIndexTab) {
                 xrayState.recapTotalPages
             } else {
                 xrayState.indexTotalPages
+            }
+            val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
+            val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
+            val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
+            val badgeText = formatXRayHeaderBadge(snapshot, bookState)
+            val canIndexFullBook = onIndexFullBook != null &&
+                totalBlocks > 0 &&
+                (
+                    (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
+                        (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
+                    )
+            val menuItems = remember(canIndexFullBook, status) {
+                buildList {
+                    if (canIndexFullBook) {
+                        add(EInkPickerItem(key = "index_full_book", label = "Index Full Book"))
+                    }
+                    if (status.isActiveOrPending) {
+                        add(EInkPickerItem(key = "pause_indexing", label = "Pause Indexing"))
+                    }
+                    if (status == XRayBookIndexStatus.READY) {
+                        add(EInkPickerItem(key = "clear_xray", label = "Clear X-Ray"))
+                    }
+                }
+            }
+            val toggleIndexActionsMenu: () -> Unit = {
+                if (menuItems.isNotEmpty()) {
+                    pickerState.toggle(
+                        EInkActivePicker(
+                            id = "xray_index_actions",
+                            title = badgeText,
+                            items = menuItems,
+                            selectedIndex = -1,
+                            minWidthDp = 176f,
+                            onSelectIndex = { idx ->
+                                when (menuItems.getOrNull(idx)?.key) {
+                                    "index_full_book" -> onIndexFullBook?.invoke(bookId)
+                                    "pause_indexing" -> onPauseIndexing(bookId)
+                                    "clear_xray" -> confirmClearBook = true
+                                }
+                            },
+                        ),
+                    )
+                }
             }
 
             EInkTopBar(
@@ -259,113 +332,165 @@ fun XRayScreen(
                     }
                 },
                 rightContent = {
-                    if (!nonEInkMode && activeTotalPages > 1) {
-                        val safePage = activePagerPage.coerceIn(0, activeTotalPages - 1)
-                        EInkButton(
-                            text = "${safePage + 1} / $activeTotalPages",
-                            onClick = {
-                                if (safePage > 0) {
-                                    if (xrayState.activeTab == XRayTab.RECAP) {
-                                        onRecapPageChange(0)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!nonEInkMode && activeTotalPages > 1) {
+                            val safePage = activePagerPage.coerceIn(0, activeTotalPages - 1)
+                            EInkButton(
+                                text = "${safePage + 1} / $activeTotalPages",
+                                onClick = {
+                                    if (safePage > 0) {
+                                        if (!isIndexTab) {
+                                            onRecapPageChange(0)
+                                        } else {
+                                            onIndexPageChange(0)
+                                        }
+                                    }
+                                },
+                                minHeight = 32.dp,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                textStyle = EInkTypography.caption.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            )
+                        }
+                        if (status == XRayBookIndexStatus.READY || status.isActiveOrPending) {
+                            when {
+                                status.isActiveOrPending -> {
+                                    val statusLabel = if (totalBlocks == 0) {
+                                        "Indexing"
                                     } else {
-                                        onIndexPageChange(0)
+                                        "$completedBlocks/${targetBlocks ?: totalBlocks}"
+                                    }
+                                    EInkButton(
+                                        text = statusLabel,
+                                        onClick = toggleIndexActionsMenu,
+                                        filled = false,
+                                        minHeight = 32.dp,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        contentDescription = "X-Ray indexing status",
+                                        textStyle = EInkTypography.caption.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        trailingIcon = { fg ->
+                                            VerticalChevronGlyph(
+                                                color = fg,
+                                                directionDown = true,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        },
+                                        modifier = Modifier.eInkPickerAnchor("xray_index_actions"),
+                                    )
+                                }
+                                totalBlocks > 0 && completedBlocks < totalBlocks -> {
+                                    EInkButton(
+                                        text = "$completedBlocks/$totalBlocks",
+                                        onClick = toggleIndexActionsMenu,
+                                        filled = false,
+                                        minHeight = 32.dp,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        contentDescription = "X-Ray indexing options",
+                                        textStyle = EInkTypography.caption.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        trailingIcon = { fg ->
+                                            VerticalChevronGlyph(
+                                                color = fg,
+                                                directionDown = true,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        },
+                                        modifier = Modifier.eInkPickerAnchor("xray_index_actions"),
+                                    )
+                                }
+                                else -> {
+                                    EInkIconButton(
+                                        contentDescription = "X-Ray indexing options",
+                                        onClick = toggleIndexActionsMenu,
+                                        buttonSize = 32.dp,
+                                        modifier = Modifier.eInkPickerAnchor("xray_index_actions"),
+                                    ) { fg ->
+                                        Canvas(modifier = Modifier.size(16.dp)) {
+                                            val radius = 1.5.dp.toPx()
+                                            val cy = size.height / 2f
+                                            drawCircle(color = fg, radius = radius, center = Offset(size.width * 0.22f, cy))
+                                            drawCircle(color = fg, radius = radius, center = Offset(size.width * 0.50f, cy))
+                                            drawCircle(color = fg, radius = radius, center = Offset(size.width * 0.78f, cy))
+                                        }
                                     }
                                 }
-                            },
-                            minHeight = 32.dp,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            textStyle = EInkTypography.caption.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
+                            }
+                        }
                     }
                 },
             )
 
-            // Status & Action Header
+            val showActionRequiredHeader = status == XRayBookIndexStatus.NOT_INDEXED ||
+                status == XRayBookIndexStatus.PAUSED ||
+                status == XRayBookIndexStatus.FAILED ||
+                status == XRayBookIndexStatus.STALE
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = contentHorizPadDp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val badgeText = formatXRayHeaderBadge(snapshot, bookState)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                if (showActionRequiredHeader) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        BasicText(
-                            text = badgeText,
-                            style = EInkTypography.caption.copy(
-                                color = colors.ink,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (status == XRayBookIndexStatus.NOT_INDEXED) {
-                            xrayState.indexingEstimate?.let { est ->
-                                val tokLabel = if (est.estimatedTotalTokens >= 1000) {
-                                    "~${est.estimatedTotalTokens / 1000}k tokens"
-                                } else {
-                                    "~${est.estimatedTotalTokens} tokens"
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            BasicText(
+                                text = badgeText,
+                                style = EInkTypography.caption.copy(
+                                    color = colors.ink,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (status == XRayBookIndexStatus.NOT_INDEXED) {
+                                xrayState.indexingEstimate?.let { est ->
+                                    val tokLabel = if (est.estimatedTotalTokens >= 1000) {
+                                        "~${est.estimatedTotalTokens / 1000}k tokens"
+                                    } else {
+                                        "~${est.estimatedTotalTokens} tokens"
+                                    }
+                                    BasicText(
+                                        text = "${est.blockCount} sections \u00B7 $tokLabel",
+                                        style = EInkTypography.caption.copy(
+                                            color = colors.inkSecondary,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                BasicText(
-                                    text = "${est.blockCount} sections \u00B7 $tokLabel",
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.inkSecondary,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
-                    }
 
-                    when (status) {
-                        XRayBookIndexStatus.QUEUED,
-                        XRayBookIndexStatus.INDEXING,
-                        -> {
-                            EInkButton(
-                                text = "Pause",
-                                onClick = { onPauseIndexing(bookId) },
-                                filled = false,
-                                minHeight = 36.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                textStyle = EInkTypography.caption.copy(
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                            )
-                        }
-                        XRayBookIndexStatus.PAUSED -> {
-                            EInkButton(
-                                text = "Resume",
-                                onClick = { onPrepareOrResume(bookId) },
-                                filled = true,
-                                minHeight = 36.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                            )
-                            EInkButton(
-                                text = "Clear",
-                                onClick = { confirmClearBook = true },
-                                filled = false,
-                                tone = EInkButtonTone.DESTRUCTIVE,
-                                minHeight = 36.dp,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                            )
-                        }
-                        XRayBookIndexStatus.READY -> {
-                            if (!confirmClearBook) {
+                        when (status) {
+                            XRayBookIndexStatus.PAUSED -> {
+                                EInkButton(
+                                    text = "Resume",
+                                    onClick = { onPrepareOrResume(bookId) },
+                                    filled = true,
+                                    minHeight = 36.dp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                )
                                 EInkButton(
                                     text = "Clear",
                                     onClick = { confirmClearBook = true },
@@ -375,84 +500,56 @@ fun XRayScreen(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
                                 )
-                            } else {
-                                EInkButton(
-                                    text = "Yes",
-                                    onClick = {
-                                        confirmClearBook = false
-                                        onClearBookXRay(bookId)
-                                    },
-                                    filled = true,
-                                    tone = EInkButtonTone.DESTRUCTIVE,
-                                    minHeight = 36.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                )
-                                EInkButton(
-                                    text = "No",
-                                    onClick = { confirmClearBook = false },
-                                    filled = false,
-                                    minHeight = 36.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                )
                             }
-                        }
-                        XRayBookIndexStatus.NOT_INDEXED,
-                        XRayBookIndexStatus.FAILED,
-                        XRayBookIndexStatus.STALE,
-                        -> {
-                            if (!xrayState.hasApiKey) {
-                                EInkButton(
-                                    text = "Set API Key",
-                                    onClick = onOpenConfig,
-                                    filled = true,
-                                    minHeight = 36.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                )
-                            } else {
-                                val cta = when (status) {
-                                    XRayBookIndexStatus.STALE -> "Re-index"
-                                    XRayBookIndexStatus.FAILED -> "Retry"
-                                    else -> "Prepare X-Ray"
+                            XRayBookIndexStatus.NOT_INDEXED,
+                            XRayBookIndexStatus.FAILED,
+                            XRayBookIndexStatus.STALE,
+                            -> {
+                                if (!xrayState.hasApiKey) {
+                                    EInkButton(
+                                        text = "Set API Key",
+                                        onClick = onOpenConfig,
+                                        filled = true,
+                                        minHeight = 36.dp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    )
+                                } else {
+                                    val cta = when (status) {
+                                        XRayBookIndexStatus.STALE -> "Re-index"
+                                        XRayBookIndexStatus.FAILED -> "Retry"
+                                        else -> "Prepare X-Ray"
+                                    }
+                                    EInkButton(
+                                        text = cta,
+                                        onClick = { onPrepareOrResume(bookId) },
+                                        filled = true,
+                                        minHeight = 36.dp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    )
                                 }
-                                EInkButton(
-                                    text = cta,
-                                    onClick = { onPrepareOrResume(bookId) },
-                                    filled = true,
-                                    minHeight = 36.dp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                )
                             }
+                            else -> Unit
                         }
+                    }
+
+                    val errMsg = snapshot?.lastError ?: bookState?.lastError
+                    if (!errMsg.isNullOrBlank() &&
+                        (status == XRayBookIndexStatus.FAILED || status == XRayBookIndexStatus.PAUSED)
+                    ) {
+                        BasicText(
+                            text = errMsg,
+                            style = EInkTypography.caption.copy(color = colors.danger),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
-                val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
-                val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
-                val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
-                val canIndexFullBook = onIndexFullBook != null &&
-                    !confirmClearBook &&
-                    totalBlocks > 0 &&
-                    (
-                        (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
-                            (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
-                        )
-                if (canIndexFullBook) {
-                    EInkButton(
-                        text = "Index Full Book",
-                        onClick = { onIndexFullBook?.invoke(bookId) },
-                        filled = false,
-                        minHeight = 36.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                if (confirmClearBook && status == XRayBookIndexStatus.PAUSED) {
+                if (confirmClearBook &&
+                    (status == XRayBookIndexStatus.READY || status == XRayBookIndexStatus.PAUSED)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -489,24 +586,11 @@ fun XRayScreen(
                     }
                 }
 
-                val errMsg = snapshot?.lastError ?: bookState?.lastError
-                if (!errMsg.isNullOrBlank() &&
-                    (status == XRayBookIndexStatus.FAILED || status == XRayBookIndexStatus.PAUSED)
-                ) {
-                    BasicText(
-                        text = errMsg,
-                        style = EInkTypography.caption.copy(color = colors.danger),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // 2-token Recap | Index tabs
                 EInkSegmentedToggle(
-                    options = listOf("Recap", "Index"),
-                    selectedIndex = if (xrayState.activeTab == XRayTab.RECAP) 0 else 1,
+                    options = XRayTab.entries.map { it.label },
+                    selectedIndex = XRayTab.entries.indexOf(xrayState.activeTab).coerceAtLeast(0),
                     onSelect = { idx ->
-                        onSelectTab(if (idx == 0) XRayTab.RECAP else XRayTab.INDEX)
+                        XRayTab.entries.getOrNull(idx)?.let(onSelectTab)
                     },
                     minHeight = 38.dp,
                     textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
@@ -522,7 +606,10 @@ fun XRayScreen(
                     .fillMaxWidth(),
             ) {
                 when (xrayState.activeTab) {
-                    XRayTab.RECAP -> XRayRecapTabContent(
+                    XRayTab.CHAPTERS,
+                    XRayTab.RECAP,
+                    -> XRayRecapTabContent(
+                        activeTab = xrayState.activeTab,
                         xrayState = xrayState,
                         snapshot = snapshot,
                         status = status,
@@ -530,12 +617,10 @@ fun XRayScreen(
                         canRefineOnline = canRefineOnline,
                         horizontalPadding = contentHorizPadDp,
                         nonEInkMode = nonEInkMode,
-                        onSelectRecapMode = onSelectRecapMode,
                         onStepRecentBlock = onStepRecentBlock,
                         onRecapPageChange = onRecapPageChange,
                         onRecapTotalPagesChange = onRecapTotalPagesChange,
                         onRefineCurrentChapter = onRefineCurrentChapter,
-                        onRefineExactSession = onRefineExactSession,
                     )
                     XRayTab.INDEX -> XRayIndexTabContent(
                         xrayState = xrayState,
@@ -571,6 +656,7 @@ fun XRayScreen(
             }
         }
     }
+    }
 }
 
 @Preview(name = "XRay Recap · Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
@@ -586,7 +672,6 @@ internal fun XRayScreenRecapKompaktPreview() {
             onBack = {},
             onOpenConfig = {},
             onSelectTab = {},
-            onSelectRecapMode = {},
             onStepRecentBlock = {},
             onRecapPageChange = {},
             onRecapTotalPagesChange = {},
@@ -602,7 +687,6 @@ internal fun XRayScreenRecapKompaktPreview() {
             onConfirmCellular = {},
             onDismissCellularConfirm = {},
             onRefineCurrentChapter = {},
-            onRefineExactSession = {},
         )
     }
 }
@@ -624,7 +708,6 @@ internal fun XRayScreenIndexTonalKompaktPreview() {
             onBack = {},
             onOpenConfig = {},
             onSelectTab = {},
-            onSelectRecapMode = {},
             onStepRecentBlock = {},
             onRecapPageChange = {},
             onRecapTotalPagesChange = {},
@@ -640,13 +723,12 @@ internal fun XRayScreenIndexTonalKompaktPreview() {
             onConfirmCellular = {},
             onDismissCellularConfirm = {},
             onRefineCurrentChapter = {},
-            onRefineExactSession = {},
             nonEInkMode = true,
         )
     }
 }
 
-internal fun previewSampleXRayState(tab: XRayTab): XRayUiState {
+internal fun previewSampleXRayState(tab: XRayTab = XRayTab.CHAPTERS): XRayUiState {
     val entities = listOf(
         XRayEntityCard(
             entityId = "kaladin",
@@ -707,7 +789,6 @@ internal fun previewSampleXRayState(tab: XRayTab): XRayUiState {
     return XRayUiState(
         hasApiKey = true,
         activeTab = tab,
-        recapMode = XRayRecapMode.LAST_SESSION,
         selectedRecentBlockIndex = 1,
         bookStatesByDocId = mapOf(
             "book_1" to XRayBookStateEntity(

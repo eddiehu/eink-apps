@@ -56,7 +56,6 @@ internal class XRayController(
 ) {
     private var refreshJob: Job? = null
     private var refineChapterJob: Job? = null
-    private var refineSessionJob: Job? = null
     private var wordLookupJob: Job? = null
     private var explainWordJob: Job? = null
     private var saveKeyJob: Job? = null
@@ -308,7 +307,6 @@ internal class XRayController(
         saveKeyJob?.cancel()
         loadModelsJob?.cancel()
         refineChapterJob?.cancel()
-        refineSessionJob?.cancel()
         explainWordJob?.cancel()
         autoIndexJob?.cancel()
         rollingTopUpJob?.cancel()
@@ -340,7 +338,6 @@ internal class XRayController(
                             isLoadingModels = false,
                             modelsLoadError = null,
                             isRefiningCurrentChapter = false,
-                            isRefiningExactSession = false,
                             configTestStatus = XRayConfigTestStatus.Success("API key cleared"),
                         ),
                         wordLookupSheet = cur.wordLookupSheet?.copy(
@@ -696,7 +693,6 @@ internal class XRayController(
         refreshJob?.cancel()
         rollingTopUpJob?.cancel()
         refineChapterJob?.cancel()
-        refineSessionJob?.cancel()
         wordLookupJob?.cancel()
         explainWordJob?.cancel()
     }
@@ -709,6 +705,7 @@ internal class XRayController(
             cur.clearReaderOverlays(showOverlay = false, showFormattingSheet = false).copy(
                 route = AppRoute.XRay(docId),
                 xrayState = cur.xrayState.copy(
+                    activeTab = XRayTab.CHAPTERS,
                     isOnline = isNetworkOnline(),
                     recapPage = 0,
                     indexPage = 0,
@@ -718,7 +715,6 @@ internal class XRayController(
                     cellularConfirmDocId = null,
                     cellularConfirmIsFullBook = false,
                     currentChapterRefineError = null,
-                    exactSessionRefineError = null,
                 ),
             )
         }
@@ -815,20 +811,12 @@ internal class XRayController(
 
     fun selectXRayTab(tab: XRayTab) {
         updateState { cur ->
+            val switched = tab != cur.xrayState.activeTab
             cur.copy(
                 xrayState = cur.xrayState.copy(
                     activeTab = tab,
-                ),
-            )
-        }
-    }
-
-    fun selectRecapMode(mode: XRayRecapMode) {
-        updateState { cur ->
-            cur.copy(
-                xrayState = cur.xrayState.copy(
-                    recapMode = mode,
-                    recapPage = 0,
+                    recapPage = if (switched && tab != XRayTab.INDEX) 0 else cur.xrayState.recapPage,
+                    indexPage = if (switched && tab == XRayTab.INDEX) 0 else cur.xrayState.indexPage,
                 ),
             )
         }
@@ -1141,51 +1129,6 @@ internal class XRayController(
                 priorStorySoFar = recap.storySoFar,
                 chapterStartCharOffset = chapterStartOffset,
                 chapterTitle = chapterTitle,
-            )
-        }
-    }
-
-    fun refineExactSessionRecap() {
-        val state = currentState()
-        val doc = state.activeDoc ?: return
-        val parsed = state.parsedDocument ?: return
-        val recap = state.xrayState.recapSnapshot ?: return
-        val session = recap.lastSession ?: return
-        val anchorOffset = resolveLeftStartCharOffset(state)
-
-        refineSessionJob?.cancel()
-        refineSessionJob = launchOnlineAction(
-            docId = doc.id,
-            offlineError = "Offline — connect to refine online.",
-            fallbackError = "Failed to refine session",
-            setError = { xray, msg ->
-                xray.copy(
-                    isRefiningExactSession = false,
-                    exactSessionRefineError = msg,
-                )
-            },
-            setLoading = { xray ->
-                xray.copy(
-                    isRefiningExactSession = true,
-                    exactSessionRefineError = null,
-                )
-            },
-            onSuccess = { xray, text ->
-                xray.copy(
-                    isRefiningExactSession = false,
-                    exactSessionRefinedText = text,
-                    exactSessionRefinedDocId = doc.id,
-                    exactSessionRefinedSessionId = session.sessionId,
-                    exactSessionRefineError = null,
-                )
-            },
-        ) { repo ->
-            repo.refineExactSessionRecap(
-                doc = doc,
-                parsedDoc = parsed,
-                session = session,
-                currentCharOffset = anchorOffset,
-                priorStorySoFar = recap.storySoFar,
             )
         }
     }

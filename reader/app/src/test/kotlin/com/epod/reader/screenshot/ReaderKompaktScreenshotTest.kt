@@ -1038,7 +1038,11 @@ class ReaderKompaktScreenshotTest {
             )
         }
         composeRule.waitForIdle()
-        val expectedText = if (tab == XRayTab.RECAP) "Honor Is Dead" else "Slave assigned"
+        val expectedText = when (tab) {
+            XRayTab.CHAPTERS -> "Honor Is Dead"
+            XRayTab.RECAP -> "Up through Chapter 2: Honor Is Dead"
+            XRayTab.INDEX -> "Slave assigned"
+        }
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText(expectedText, substring = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -1082,7 +1086,7 @@ class ReaderKompaktScreenshotTest {
         uiFontScalePercent: Int,
     ) {
         composeRule.setContent {
-            val base = previewSampleXRayState(XRayTab.RECAP)
+            val base = previewSampleXRayState(XRayTab.CHAPTERS)
             val partialState = base.copy(
                 bookStatesByDocId = mapOf(
                     "book_1" to XRayBookStateEntity(
@@ -1121,7 +1125,6 @@ class ReaderKompaktScreenshotTest {
                     onBack = {},
                     onOpenConfig = {},
                     onSelectTab = {},
-                    onSelectRecapMode = {},
                     onStepRecentBlock = {},
                     onRecapPageChange = {},
                     onRecapTotalPagesChange = {},
@@ -1138,14 +1141,13 @@ class ReaderKompaktScreenshotTest {
                     onConfirmCellular = {},
                     onDismissCellularConfirm = {},
                     onRefineCurrentChapter = {},
-                    onRefineExactSession = {},
                     nonEInkMode = nonEInkMode,
                 )
             }
         }
         composeRule.waitForIdle()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isNotEmpty() &&
+            composeRule.onAllNodesWithText("8/34").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText("Honor Is Dead", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
@@ -1328,7 +1330,6 @@ class ReaderKompaktScreenshotTest {
                 onBack = {},
                 onOpenConfig = {},
                 onSelectTab = {},
-                onSelectRecapMode = {},
                 onStepRecentBlock = {},
                 onRecapPageChange = {},
                 onRecapTotalPagesChange = {},
@@ -1344,7 +1345,6 @@ class ReaderKompaktScreenshotTest {
                 onConfirmCellular = {},
                 onDismissCellularConfirm = {},
                 onRefineCurrentChapter = {},
-                onRefineExactSession = {},
                 nonEInkMode = nonEInkMode,
             )
         }

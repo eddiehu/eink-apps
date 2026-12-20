@@ -50,6 +50,9 @@ import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayEntityTimelineEntry
 import com.epod.reader.engine.charLength
 import com.epod.reader.ui.screens.FormattingSheet
 import com.epod.reader.ui.screens.PaginatedPagerSyncAction
@@ -57,7 +60,10 @@ import com.epod.reader.ui.screens.ReaderFootnoteBox
 import com.epod.reader.ui.screens.ReaderFootnoteReturnPill
 import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.TocScreen
+import com.epod.reader.ui.screens.XRayEntityCardSheet
+import com.epod.reader.ui.screens.XRayScreen
 import com.epod.reader.ui.screens.computePaginatedSpreadCount
+import com.epod.reader.ui.screens.previewSampleXRayState
 import com.epod.reader.ui.screens.resolvePageIndexForSpread
 import com.epod.reader.ui.screens.resolvePaginatedPagerSyncAction
 import com.epod.reader.ui.screens.resolvePaginatedSpreadIndex
@@ -1128,6 +1134,94 @@ class ReaderMotionNavigationTest {
             goToCalls.isEmpty(),
         )
         assertEquals(11, currentPage)
+    }
+
+    @Test
+    fun `XRayEntityCardSheet hosted in EInkAnimatedBottomSheet dismisses on swipeDown without dismissing outer XRayScreen`() {
+        val card = XRayEntityCard(
+            entityId = "kaladin",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Kaladin Stormblessed",
+            aliases = listOf("Bridgeboy"),
+            firstBlockIndex = 0,
+            latestBio = "Former army surgeon turned spearman assigned to Bridge Four.",
+            timeline = listOf(
+                XRayEntityTimelineEntry(
+                    blockIndex = 1,
+                    blockTitle = "Chapter 2: Honor Is Dead",
+                    bioSnapshot = "",
+                    eventInBlock = "Survived the chasm run.",
+                ),
+            ),
+            lastSeenBlockIndex = 1,
+        )
+        var outerXRayOpen by mutableStateOf(true)
+        var xrayState by mutableStateOf(
+            previewSampleXRayState(XRayTab.INDEX).copy(selectedEntityCard = card),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkAnimatedBottomSheet(
+                        visible = outerXRayOpen,
+                        onDismiss = { outerXRayOpen = false },
+                        swipeDismissEnabled = xrayState.selectedEntityCard == null &&
+                            xrayState.cellularConfirmDocId == null,
+                    ) {
+                        XRayScreen(
+                            bookId = "book_1",
+                            bookTitle = "The Way of Kings",
+                            xrayState = xrayState,
+                            isOnline = true,
+                            canRefineOnline = true,
+                            onBack = { outerXRayOpen = false },
+                            onOpenConfig = {},
+                            onSelectTab = { xrayState = xrayState.copy(activeTab = it) },
+                            onStepRecentBlock = {},
+                            onRecapPageChange = {},
+                            onRecapTotalPagesChange = {},
+                            onSelectEntityFilter = {},
+                            onSearchQueryChanged = {},
+                            onIndexPageChange = {},
+                            onIndexTotalPagesChange = {},
+                            onOpenEntityCard = { xrayState = xrayState.copy(selectedEntityCard = it) },
+                            onDismissEntityCard = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                            onPrepareOrResume = {},
+                            onPauseIndexing = {},
+                            onClearBookXRay = {},
+                            onConfirmCellular = {},
+                            onDismissCellularConfirm = {},
+                            onRefineCurrentChapter = {},
+                            nonEInkMode = true,
+                            hostedInSheet = true,
+                        )
+                    }
+                    EInkAnimatedBottomSheet(
+                        value = xrayState.selectedEntityCard,
+                        onDismiss = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                    ) { activeCard ->
+                        XRayEntityCardSheet(
+                            card = activeCard,
+                            onDismiss = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                            hostedInSheet = true,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Kaladin Stormblessed").assertIsDisplayed()
+
+        // Swipe down on inner entity card -> dismisses only the card, keeping outer XRayScreen open
+        composeRule.onNodeWithText("Kaladin Stormblessed").performTouchInput {
+            swipeDown(startY = centerY, endY = bottom + 400f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        assertNull(xrayState.selectedEntityCard)
+        assertTrue("Outer XRayScreen must remain open after inner card swipe-down", outerXRayOpen)
+        composeRule.onNodeWithText("Kaladin Stormblessed").assertDoesNotExist()
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed()
     }
 
     private fun sampleArticleEntity(): ReaderDocumentEntity = ReaderDocumentEntity(

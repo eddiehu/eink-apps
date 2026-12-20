@@ -1275,4 +1275,58 @@ class GeminiXRayLlmClientTest {
         assertTrue(userPrompt2.contains("Rolling Story So Far (earlier sections):"))
         assertFalse(userPrompt2.contains("Rolling Story So Far (through section 5):"))
     }
+
+    @Test
+    fun indexBlock_v4NaturalPromptIncludesPlainEnglishGlossAndCausalStyleMandate() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyV4NaturalPromptKey12345678"
+        val validJson = """{"blockSummary":"Summary.","storySoFar":"Story.","entityDeltas":[]}"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope(validJson)))
+
+        client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "Chronicles",
+            bookAuthor = "Author",
+            blockIndex = 2,
+            totalBlocks = 10,
+            blockTitle = "Chapter 3",
+            blockText = "Vance searches the vault.",
+            priorBlockSummaries = emptyList(),
+            priorStorySoFar = null,
+            activeEntities = emptyList(),
+            includeStorySoFar = true,
+        )
+
+        val indexReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val sysText = indexReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysText.contains("STYLE MANDATE: Write smooth, plain-English prose in consistent present tense."))
+        assertTrue(sysText.contains("Vance escapes the guards and searches the vault."))
+        assertTrue(sysText.contains("aether-salt (alchemical fuel)"))
+        assertTrue(sysText.contains("the Iron Choir (an underground guild)"))
+        assertTrue(sysText.contains("never guess a meaning not established in the text"))
+        assertTrue(sysText.contains("eventInBlock as 1 smooth present-tense sentence (<=130 chars)"))
+        assertTrue(sysText.contains("bioSnapshot is REQUIRED: 1 clear sentence (<=160 chars)"))
+
+        val schemaProps = indexReq["generationConfig"]!!.jsonObject["responseSchema"]!!
+            .jsonObject["properties"]!!.jsonObject
+        val blockSummaryDesc = schemaProps["blockSummary"]!!.jsonObject["description"]!!.jsonPrimitive.content
+        val storySoFarDesc = schemaProps["storySoFar"]!!.jsonObject["description"]!!.jsonPrimitive.content
+        assertTrue(blockSummaryDesc.contains("glossing established unfamiliar terms once on first mention"))
+        assertTrue(storySoFarDesc.contains("gloss established unfamiliar terms once on first mention"))
+
+        // Refine & Explain also use smooth plain-English present tense
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope("""{"summary":"Refined."}""")))
+        client.refineRecap(key, "gemini-4-helium", "Chronicles", "Author", "Prior.", "Ch 3", "Vance searches.")
+        val refineReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val refineSys = refineReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(refineSys.contains("smooth, plain-English present tense"))
+        assertTrue(refineSys.contains("aether-salt (alchemical fuel)"))
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope("""{"explanation":"Defined."}""")))
+        client.explainFromExcerpts(key, "gemini-4-helium", "Chronicles", "Author", "aether-salt", listOf("Aether-salt burns."), null)
+        val explainReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val explainSys = explainReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(explainSys.contains("smooth, plain-English present-tense sentences"))
+    }
 }

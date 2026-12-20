@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,11 +17,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -39,6 +43,8 @@ import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkState
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import androidx.compose.ui.platform.testTag
+import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.backends.model.TabSlot
@@ -381,8 +387,8 @@ class XRayUiInteractionTest {
     }
 
     @Test
-    fun `XRayScreen and BookDetailsSheet show Index Full Book only when partially indexed or active rolling window`() {
-        val base = previewSampleXRayState(XRayTab.RECAP)
+    fun `XRayScreen and BookDetailsSheet expose top-bar status menu and Index Full Book when partial or active rolling window`() {
+        val base = previewSampleXRayState(XRayTab.CHAPTERS)
         var state by mutableStateOf(
             base.copy(
                 bookStatesByDocId = mapOf(
@@ -408,6 +414,8 @@ class XRayUiInteractionTest {
             ),
         )
         var fullBookCalls = 0
+        var pauseCalls = 0
+        var clearCalls = 0
         var detailsBookState by mutableStateOf(state.bookStatesByDocId["book_1"]!!)
         var detailsFullBookCalls = 0
         var showDetails by mutableStateOf(false)
@@ -424,7 +432,6 @@ class XRayUiInteractionTest {
                         onBack = { showDetails = true },
                         onOpenConfig = {},
                         onSelectTab = {},
-                        onSelectRecapMode = {},
                         onStepRecentBlock = {},
                         onRecapPageChange = {},
                         onRecapTotalPagesChange = {},
@@ -436,12 +443,11 @@ class XRayUiInteractionTest {
                         onDismissEntityCard = {},
                         onPrepareOrResume = {},
                         onIndexFullBook = { fullBookCalls++ },
-                        onPauseIndexing = {},
-                        onClearBookXRay = {},
+                        onPauseIndexing = { pauseCalls++ },
+                        onClearBookXRay = { clearCalls++ },
                         onConfirmCellular = {},
                         onDismissCellularConfirm = {},
                         onRefineCurrentChapter = {},
-                        onRefineExactSession = {},
                     )
                 } else {
                     BookDetailsSheet(
@@ -469,12 +475,18 @@ class XRayUiInteractionTest {
             }
         }
 
-        // Partial READY (8/34) shows progress badge & Index Full Book button
-        composeRule.onNodeWithText("Indexed 8/34 · Ch. 2").assertIsDisplayed()
-        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed().performClick()
+        // Partial READY (8/34): zero inline status row or inline Index Full Book button; opens via top-bar "8/34" button
+        assertTrue(composeRule.onAllNodesWithText("Indexed 8/34 · Ch. 2").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("8/34").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear X-Ray").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Full Book").performClick()
+        composeRule.waitForIdle()
         assertEquals(1, fullBookCalls)
 
-        // Active rolling window (3/8 of 34) also shows window progress & Index Full Book
+        // Active rolling window (3/8 of 34): shows "3/8" top-bar button with Index Full Book + Pause Indexing in menu
         state = state.copy(
             recapSnapshot = state.recapSnapshot!!.copy(
                 status = XRayBookIndexStatus.INDEXING,
@@ -483,11 +495,15 @@ class XRayUiInteractionTest {
             ),
         )
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Indexing 3/8 (of 34)").assertIsDisplayed()
+        composeRule.onNodeWithText("3/8").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Index Full Book").assertIsDisplayed()
+        composeRule.onNodeWithText("Pause Indexing").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, pauseCalls)
 
         // Full-book INDEXING snapshot (targetBlocks == null) with stale bookState.targetBlocks == 8
-        // must NOT fall back via Elvis to 8, must hide "Index Full Book", and must NOT show "3/8"
+        // must NOT fall back via Elvis to 8, must show "3/34", and must omit "Index Full Book" from menu
         val fullBookIndexingSnapshot = state.recapSnapshot!!.copy(
             status = XRayBookIndexStatus.INDEXING,
             completedBlocks = 3,
@@ -501,11 +517,17 @@ class XRayUiInteractionTest {
         )
         state = state.copy(recapSnapshot = fullBookIndexingSnapshot)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Indexing 3/34").assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithText("Indexing 3/8 (of 34)").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("3/34").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pause Indexing").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("3/8").fetchSemanticsNodes().isEmpty())
 
-        // Full book READY (34/34) hides Index Full Book
+        // Dismiss menu before transitioning
+        composeRule.onNodeWithContentDescription("X-Ray indexing status").performClick()
+        composeRule.waitForIdle()
+
+        // Full book READY (34/34): shows 3-dot icon button, menu has Clear X-Ray (no Index Full Book), and Clear prompts inline
         state = state.copy(
             recapSnapshot = state.recapSnapshot!!.copy(
                 status = XRayBookIndexStatus.READY,
@@ -515,7 +537,16 @@ class XRayUiInteractionTest {
             ),
         )
         composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("34/34").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithContentDescription("X-Ray indexing options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Clear X-Ray").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear book X-Ray cache?").assertIsDisplayed()
+        composeRule.onNodeWithText("Yes").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, clearCalls)
 
         // Switch to BookDetailsSheet and verify partial vs full READY
         composeRule.onNodeWithContentDescription("Back").performClick()
@@ -634,10 +665,10 @@ class XRayUiInteractionTest {
     }
 
     @Test
-    fun `XRayScreen renders Recap modes, Recent stepper, disabled online buttons when behind cutoff, and Index filters`() {
+    fun `XRayScreen renders single Chapters-Recap-Index bar, Chapters stepper, selectable prose, and Index filters`() {
         var state by mutableStateOf(
-            previewSampleXRayState(XRayTab.RECAP).copy(
-                recapSnapshot = previewSampleXRayState(XRayTab.RECAP).recapSnapshot!!.copy(
+            previewSampleXRayState(XRayTab.CHAPTERS).copy(
+                recapSnapshot = previewSampleXRayState(XRayTab.CHAPTERS).recapSnapshot!!.copy(
                     completedBlocks = 1,
                     cutoffBlockExclusive = 3,
                     effectiveCutoff = 1,
@@ -645,7 +676,6 @@ class XRayUiInteractionTest {
             ),
         )
         var openedCard: XRayEntityCard? = null
-        var refinedSessionCalls = 0
         var preparedDocId: String? = null
 
         composeRule.setContent {
@@ -658,8 +688,14 @@ class XRayUiInteractionTest {
                     canRefineOnline = true,
                     onBack = {},
                     onOpenConfig = {},
-                    onSelectTab = { state = state.copy(activeTab = it) },
-                    onSelectRecapMode = { state = state.copy(recapMode = it, recapPage = 0) },
+                    onSelectTab = { tab ->
+                        val switched = tab != state.activeTab
+                        state = state.copy(
+                            activeTab = tab,
+                            recapPage = if (switched && tab != XRayTab.INDEX) 0 else state.recapPage,
+                            indexPage = if (switched && tab == XRayTab.INDEX) 0 else state.indexPage,
+                        )
+                    },
                     onStepRecentBlock = { delta ->
                         val blocks = state.recapSnapshot?.recentBlocks.orEmpty()
                         val idx = blocks.indexOfFirst { it.blockIndex == state.selectedRecentBlockIndex }
@@ -684,42 +720,40 @@ class XRayUiInteractionTest {
                     onConfirmCellular = {},
                     onDismissCellularConfirm = {},
                     onRefineCurrentChapter = {},
-                    onRefineExactSession = {
-                        refinedSessionCalls++
-                        state = state.copy(
-                            exactSessionRefinedText = "Kaladin rallied Bridge Four during the chasm run.",
-                            exactSessionRefinedDocId = "book_1",
-                            exactSessionRefinedSessionId = 1L,
-                        )
-                    },
                 )
             }
         }
 
-        // Last Session + Refine exact session single-frame render
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Refine exact session").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Refine exact session").assertIsEnabled().performClick()
-        assertEquals(1, refinedSessionCalls)
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Kaladin rallied Bridge Four during the chasm run.").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Kaladin rallied Bridge Four during the chasm run.").assertIsDisplayed()
+        val inSelectionContainer = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.Focused))
 
-        // Switch to Recent -> "Include current chapter" disabled because completedBlocks (1) < cutoffBlockExclusive (3)
-        composeRule.onNodeWithText("Recent").performClick()
+        // Single segmented bar (Chapters | Recap | Index), zero Last Session / Recent / Story So Far bar
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed()
+        composeRule.onNodeWithText("Recap").assertIsDisplayed()
+        composeRule.onNodeWithText("Index").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Last Session").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Story So Far").fetchSemanticsNodes().isEmpty())
+
+        // Chapters defaults to most recent completed chapter; Include current chapter disabled behind cutoff
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Include current chapter").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithText("Chapter 2: Honor Is Dead").assertIsDisplayed().assert(inSelectionContainer)
         composeRule.onNodeWithText("Include current chapter").assertIsNotEnabled()
         composeRule.onNodeWithText("Prev").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Chapter 1: Stormblessed").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Chapter 1: Stormblessed").assertIsDisplayed()
+        composeRule.onNodeWithText("Chapter 1: Stormblessed").assertIsDisplayed().assert(inSelectionContainer)
 
-        // Switch to Index -> On This Page chips, category filters, search, and EntityCard opening
+        // Switch to Recap -> shows Up through + Story So Far with selectable text and zero secondary pill bar
+        composeRule.onNodeWithText("Recap").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Up through Chapter 2: Honor Is Dead").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Up through Chapter 2: Honor Is Dead").assertIsDisplayed().assert(inSelectionContainer)
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+
+        // Switch to Index -> On This Page chips, category filters, search, and EntityCard opening with selectable text
         composeRule.onNodeWithText("Index").performClick()
         composeRule.onNodeWithText("ON THIS PAGE").assertIsDisplayed()
         composeRule.onNodeWithText("Places").performClick()
@@ -743,14 +777,15 @@ class XRayUiInteractionTest {
         }
         composeRule.onNodeWithContentDescription("X-Ray entry: Kaladin").performClick()
         assertEquals("kaladin", openedCard?.entityId)
-        composeRule.onNodeWithText("SO FAR").assertIsDisplayed()
-        composeRule.onNodeWithText("TIMELINE").assertIsDisplayed()
+        composeRule.onNodeWithText("SO FAR").assertIsDisplayed().assert(inSelectionContainer)
+        composeRule.onNodeWithText("TIMELINE").assertIsDisplayed().assert(inSelectionContainer)
+        composeRule.onNodeWithText("Also: Bridgeboy").assertIsDisplayed().assert(inSelectionContainer)
         assertNull(preparedDocId)
     }
 
     @Test
     fun `XRayScreen shows Book updated re-index badge when stale and cellular dialog when triggered`() {
-        val base = previewSampleXRayState(XRayTab.RECAP)
+        val base = previewSampleXRayState(XRayTab.CHAPTERS)
         var state by mutableStateOf(
             base.copy(
                 recapSnapshot = base.recapSnapshot!!.copy(
@@ -773,7 +808,6 @@ class XRayUiInteractionTest {
                     onBack = {},
                     onOpenConfig = {},
                     onSelectTab = {},
-                    onSelectRecapMode = {},
                     onStepRecentBlock = {},
                     onRecapPageChange = {},
                     onRecapTotalPagesChange = {},
@@ -794,7 +828,6 @@ class XRayUiInteractionTest {
                     },
                     onDismissCellularConfirm = { state = state.copy(cellularConfirmDocId = null) },
                     onRefineCurrentChapter = {},
-                    onRefineExactSession = {},
                 )
             }
         }
@@ -1415,7 +1448,6 @@ class XRayUiInteractionTest {
                     onBack = {},
                     onOpenConfig = {},
                     onSelectTab = { state = state.copy(activeTab = it) },
-                    onSelectRecapMode = { state = state.copy(recapMode = it, recapPage = 0) },
                     onStepRecentBlock = {},
                     onRecapPageChange = { state = state.copy(recapPage = it) },
                     onRecapTotalPagesChange = { state = state.copy(recapTotalPages = it) },
@@ -1431,7 +1463,6 @@ class XRayUiInteractionTest {
                     onConfirmCellular = {},
                     onDismissCellularConfirm = {},
                     onRefineCurrentChapter = {},
-                    onRefineExactSession = {},
                     nonEInkMode = false,
                 )
             }
@@ -1440,13 +1471,13 @@ class XRayUiInteractionTest {
         // #15: NOT_INDEXED displays setup prompt and does not enable Include current chapter
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText(
-                "Prepare X-Ray above to generate spoiler-free chapter and session recaps.",
+                "Prepare X-Ray above to generate spoiler-free chapter summaries and story recaps.",
             ).fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(0, composeRule.onAllNodesWithText("Include current chapter").fetchSemanticsNodes().size)
 
         // #12: Offline disables online refinement buttons and shows offline hint
-        state = base.copy(recapMode = XRayRecapMode.STORY_SO_FAR)
+        state = base.copy(activeTab = XRayTab.RECAP)
         isOnline = false
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Offline — connect to include current chapter.")
@@ -1454,17 +1485,10 @@ class XRayUiInteractionTest {
         }
         composeRule.onNodeWithText("Include current chapter").assertIsNotEnabled()
 
-        state = base.copy(recapMode = XRayRecapMode.LAST_SESSION)
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Offline — online refinement unavailable.")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Refine exact session").assertIsNotEnabled()
-
         // #10: Long multi-paragraph Story So Far recap splits across >= 2 E-Ink pages and displays trailing text on page 2+
         isOnline = true
         state = base.copy(
-            recapMode = XRayRecapMode.STORY_SO_FAR,
+            activeTab = XRayTab.RECAP,
             recapPage = 0,
             recapSnapshot = base.recapSnapshot!!.copy(
                 storySoFar = "$longParagraph1\n\n$longParagraph2",
@@ -1476,12 +1500,17 @@ class XRayUiInteractionTest {
             state.recapTotalPages >= 2
         }
         assertTrue("Expected >= 2 recap pages, got ${state.recapTotalPages}", state.recapTotalPages >= 2)
-        state = state.copy(recapPage = state.recapTotalPages - 1)
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("TrailingBridgeFour", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
+        var foundTrailing = false
+        for (p in 1 until state.recapTotalPages) {
+            state = state.copy(recapPage = p)
+            composeRule.waitForIdle()
+            if (composeRule.onAllNodesWithText("TrailingBridgeFour", substring = true).fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithText("TrailingBridgeFour", substring = true).assertIsDisplayed()
+                foundTrailing = true
+                break
+            }
         }
-        composeRule.onNodeWithText("TrailingBridgeFour", substring = true).assertIsDisplayed()
+        assertTrue("Expected TrailingBridgeFour on page 2+ (totalPages=${state.recapTotalPages})", foundTrailing)
 
         // #21: Searching hides ON THIS PAGE chips immediately
         state = base.copy(activeTab = XRayTab.INDEX)
@@ -2092,7 +2121,6 @@ class XRayUiInteractionTest {
                     onBack = { backClicks++ },
                     onOpenConfig = {},
                     onSelectTab = {},
-                    onSelectRecapMode = {},
                     onStepRecentBlock = {},
                     onRecapPageChange = {},
                     onRecapTotalPagesChange = {},
@@ -2108,7 +2136,6 @@ class XRayUiInteractionTest {
                     onConfirmCellular = {},
                     onDismissCellularConfirm = {},
                     onRefineCurrentChapter = {},
-                    onRefineExactSession = {},
                     nonEInkMode = nonEInkMode,
                     hostedInSheet = hostedInSheet,
                 )
@@ -3111,5 +3138,93 @@ class XRayUiInteractionTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Config(qualifiers = "w704dp-h533dp-hdpi")
+    @Test
+    fun `hosted XRayScreen and XRayEntityCardSheet center horizontally and clear symmetric cutouts on wide 704dp screen`() {
+        var showEntityCard by mutableStateOf(false)
+        val sampleState = previewSampleXRayState(XRayTab.CHAPTERS)
+        val card = sampleState.visibleEntities.first()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.size(width = 704.dp, height = 533.dp)) {
+                    EInkAnimatedBottomSheet(
+                        visible = true,
+                        onDismiss = {},
+                    ) {
+                        XRayScreen(
+                            bookId = "book_1",
+                            bookTitle = "The Way of Kings",
+                            xrayState = sampleState,
+                            isOnline = true,
+                            canRefineOnline = true,
+                            onBack = {},
+                            onOpenConfig = {},
+                            onSelectTab = {},
+                            onStepRecentBlock = {},
+                            onRecapPageChange = {},
+                            onRecapTotalPagesChange = {},
+                            onSelectEntityFilter = {},
+                            onSearchQueryChanged = {},
+                            onIndexPageChange = {},
+                            onIndexTotalPagesChange = {},
+                            onOpenEntityCard = {},
+                            onDismissEntityCard = {},
+                            onPrepareOrResume = {},
+                            onPauseIndexing = {},
+                            onClearBookXRay = {},
+                            onConfirmCellular = {},
+                            onDismissCellularConfirm = {},
+                            onRefineCurrentChapter = {},
+                            appliedHorizontalCutoutDp = 40.dp,
+                            nonEInkMode = true,
+                            hostedInSheet = true,
+                            modifier = Modifier.testTag("hosted_xray_sheet"),
+                        )
+                    }
+                    EInkAnimatedBottomSheet(
+                        value = if (showEntityCard) card else null,
+                        onDismiss = {},
+                    ) { activeCard ->
+                        XRayEntityCardSheet(
+                            card = activeCard,
+                            onDismiss = {},
+                            horizontalCutoutInset = 40.dp,
+                            hostedInSheet = true,
+                            modifier = Modifier.testTag("hosted_entity_sheet"),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 704dp viewport with 40dp horizontal cutout -> XRayScreen Chapters toggle clears 40dp on left and right and centers
+        val chaptersBounds = composeRule.onNodeWithText("Chapters").getUnclippedBoundsInRoot()
+        assertTrue("Expected Chapters left >= 40.dp, was ${chaptersBounds.left}", chaptersBounds.left >= 40.dp)
+        val xrayTabLeft = chaptersBounds.left
+        val indexBounds = composeRule.onNodeWithText("Index").getUnclippedBoundsInRoot()
+        val xrayTabRightGap = 704.dp - indexBounds.right
+        assertTrue(
+            "Expected symmetric centering on 704dp (left=$xrayTabLeft, right=$xrayTabRightGap)",
+            kotlin.math.abs(xrayTabLeft.value - xrayTabRightGap.value) <= 2f,
+        )
+
+        // Show entity card -> verify entity card header clears 40dp on both left and right and is horizontally centered
+        showEntityCard = true
+        composeRule.waitForIdle()
+        val closeBounds = composeRule.onNodeWithContentDescription("Close X-Ray card").getUnclippedBoundsInRoot()
+        val badgeBounds = composeRule.onNodeWithText("PEOPLE").getUnclippedBoundsInRoot()
+        val headerLeftEdge = badgeBounds.left - 6.dp // XRayCategoryBadge has 6.dp inner horizontal padding
+        assertTrue("Expected sheet left >= 40.dp, was $headerLeftEdge", headerLeftEdge >= 40.dp)
+        assertTrue("Expected close right <= 664.dp, was ${closeBounds.right}", closeBounds.right <= 664.dp)
+        val leftGap = headerLeftEdge
+        val rightGap = 704.dp - closeBounds.right
+        assertTrue(
+            "Expected symmetric centering for XRayEntityCardSheet (left=$leftGap, right=$rightGap)",
+            kotlin.math.abs(leftGap.value - rightGap.value) <= 2f,
+        )
     }
 }

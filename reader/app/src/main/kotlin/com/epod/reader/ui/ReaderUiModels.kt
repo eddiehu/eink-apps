@@ -123,15 +123,10 @@ data class ReadwiseTokenMismatchPrompt(
     val verifiedAccount: AccountRecord,
 )
 
-enum class XRayTab {
-    RECAP,
-    INDEX,
-}
-
-enum class XRayRecapMode(val label: String) {
-    LAST_SESSION("Last Session"),
-    RECENT("Recent"),
-    STORY_SO_FAR("Story So Far"),
+enum class XRayTab(val label: String) {
+    CHAPTERS("Chapters"),
+    RECAP("Recap"),
+    INDEX("Index"),
 }
 
 enum class XRayEntityFilter(
@@ -179,8 +174,7 @@ data class XRayUiState(
     val availableModels: List<XRayAvailableModel> = emptyList(),
     val isLoadingModels: Boolean = false,
     val modelsLoadError: String? = null,
-    val activeTab: XRayTab = XRayTab.RECAP,
-    val recapMode: XRayRecapMode = XRayRecapMode.LAST_SESSION,
+    val activeTab: XRayTab = XRayTab.CHAPTERS,
     val recapPage: Int = 0,
     val recapTotalPages: Int = 1,
     val selectedRecentBlockIndex: Int? = null,
@@ -198,11 +192,6 @@ data class XRayUiState(
     val currentChapterRefinedCharOffset: Int? = null,
     val isRefiningCurrentChapter: Boolean = false,
     val currentChapterRefineError: String? = null,
-    val exactSessionRefinedText: String? = null,
-    val exactSessionRefinedDocId: String? = null,
-    val exactSessionRefinedSessionId: Long? = null,
-    val isRefiningExactSession: Boolean = false,
-    val exactSessionRefineError: String? = null,
     val cellularConfirmDocId: String? = null,
     val cellularConfirmIsFullBook: Boolean = false,
     val indexingEstimate: XRayIndexingEstimate? = null,
@@ -227,11 +216,6 @@ data class XRayUiState(
         currentChapterRefinedCharOffset = null,
         isRefiningCurrentChapter = false,
         currentChapterRefineError = null,
-        exactSessionRefinedText = null,
-        exactSessionRefinedDocId = null,
-        exactSessionRefinedSessionId = null,
-        isRefiningExactSession = false,
-        exactSessionRefineError = null,
         cellularConfirmDocId = null,
         cellularConfirmIsFullBook = false,
         indexingEstimate = null,

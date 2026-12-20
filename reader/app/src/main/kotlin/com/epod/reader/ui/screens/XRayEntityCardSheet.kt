@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,17 +89,30 @@ private fun XRayModalSheetContainer(
         } else {
             Modifier
         }
-        val hPadDp = 14.dp + horizontalCutoutInset
+        val hPadDp = if (hostedInSheet) 14.dp else 14.dp + horizontalCutoutInset
         Column(
             modifier = Modifier
+                .then(
+                    if (hostedInSheet && horizontalCutoutInset > 0.dp) {
+                        Modifier.padding(horizontal = horizontalCutoutInset)
+                    } else {
+                        Modifier
+                    },
+                )
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .heightIn(max = maxCardHeight)
                 .then(shadowModifier)
                 .background(sheetBg, shape)
-                .pointerInput(Unit) {
-                    detectTapGestures { /* Consume taps inside sheet */ }
-                },
+                .then(
+                    if (!hostedInSheet) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures { /* Consume taps inside sheet */ }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (style.isTonal) {
                 EInkSheetHandle()
@@ -110,7 +124,10 @@ private fun XRayModalSheetContainer(
     }
 
     if (hostedInSheet) {
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
             val maxCardHeight = (maxHeight * 0.82f).coerceAtLeast(240.dp)
             renderSheet(maxCardHeight)
         }
@@ -178,19 +195,23 @@ internal fun XRayEntityCardSheet(
                         )
                     }
                 }
-                BasicText(
-                    text = card.canonicalName,
-                    style = EInkTypography.heading.copy(color = colors.ink),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (card.aliases.isNotEmpty()) {
-                    BasicText(
-                        text = "Also: ${card.aliases.joinToString(", ")}",
-                        style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BasicText(
+                            text = card.canonicalName,
+                            style = EInkTypography.heading.copy(color = colors.ink),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (card.aliases.isNotEmpty()) {
+                            BasicText(
+                                text = "Also: ${card.aliases.joinToString(", ")}",
+                                style = EInkTypography.caption.copy(color = colors.inkSecondary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             EInkIconButton(
@@ -218,44 +239,48 @@ internal fun XRayEntityCardSheet(
                 .padding(horizontal = hPadDp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (card.latestBio.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    BasicText(
-                        text = "SO FAR",
-                        style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                    )
-                    BasicText(
-                        text = card.latestBio,
-                        style = EInkTypography.body.copy(color = colors.ink),
-                    )
-                }
-            }
-            if (card.timeline.isNotEmpty()) {
-                if (card.latestBio.isNotBlank()) {
-                    EInkDivider(thickness = 1.dp)
-                }
-                BasicText(
-                    text = "TIMELINE",
-                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                )
+            SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    card.timeline.forEach { entry ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (card.latestBio.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             BasicText(
-                                text = entry.blockTitle,
-                                style = EInkTypography.caption.copy(
-                                    color = colors.ink,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "SO FAR",
+                                style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
                             )
-                            val detailText = entry.eventInBlock.ifBlank { entry.bioSnapshot }
-                            if (detailText.isNotBlank()) {
-                                BasicText(
-                                    text = detailText,
-                                    style = EInkTypography.body.copy(color = colors.inkSecondary),
-                                )
+                            BasicText(
+                                text = card.latestBio,
+                                style = EInkTypography.body.copy(color = colors.ink),
+                            )
+                        }
+                    }
+                    if (card.timeline.isNotEmpty()) {
+                        if (card.latestBio.isNotBlank()) {
+                            EInkDivider(thickness = 1.dp)
+                        }
+                        BasicText(
+                            text = "TIMELINE",
+                            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            card.timeline.forEach { entry ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    BasicText(
+                                        text = entry.blockTitle,
+                                        style = EInkTypography.caption.copy(
+                                            color = colors.ink,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detailText = entry.eventInBlock.ifBlank { entry.bioSnapshot }
+                                    if (detailText.isNotBlank()) {
+                                        BasicText(
+                                            text = detailText,
+                                            style = EInkTypography.body.copy(color = colors.inkSecondary),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -311,12 +336,14 @@ internal fun WordLookupSheet(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                BasicText(
-                    text = state.expandedPhrase.ifBlank { state.tappedWord },
-                    style = EInkTypography.heading.copy(color = colors.ink),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                SelectionContainer {
+                    BasicText(
+                        text = state.expandedPhrase.ifBlank { state.tappedWord },
+                        style = EInkTypography.heading.copy(color = colors.ink),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 BasicText(
                     text = "Prior mentions in book",
                     style = EInkTypography.caption.copy(color = colors.inkSecondary),
@@ -358,41 +385,43 @@ internal fun WordLookupSheet(
                     style = EInkTypography.body.copy(color = colors.inkSecondary),
                 )
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    state.priorExcerpts.forEach { excerpt ->
-                        val highlighted = remember(excerpt) {
-                            buildAnnotatedString {
-                                append(excerpt.snippet)
-                                val s = excerpt.matchStartInSnippet.coerceIn(0, excerpt.snippet.length)
-                                val e = excerpt.matchEndInSnippet.coerceIn(s, excerpt.snippet.length)
-                                if (e > s) {
-                                    addStyle(
-                                        SpanStyle(
-                                            fontWeight = FontWeight.Bold,
-                                            textDecoration = TextDecoration.Underline,
-                                        ),
-                                        s,
-                                        e,
-                                    )
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        state.priorExcerpts.forEach { excerpt ->
+                            val highlighted = remember(excerpt) {
+                                buildAnnotatedString {
+                                    append(excerpt.snippet)
+                                    val s = excerpt.matchStartInSnippet.coerceIn(0, excerpt.snippet.length)
+                                    val e = excerpt.matchEndInSnippet.coerceIn(s, excerpt.snippet.length)
+                                    if (e > s) {
+                                        addStyle(
+                                            SpanStyle(
+                                                fontWeight = FontWeight.Bold,
+                                                textDecoration = TextDecoration.Underline,
+                                            ),
+                                            s,
+                                            e,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            excerpt.chapterTitle?.takeIf { it.isNotBlank() }?.let { chTitle ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                excerpt.chapterTitle?.takeIf { it.isNotBlank() }?.let { chTitle ->
+                                    BasicText(
+                                        text = chTitle,
+                                        style = EInkTypography.caption.copy(
+                                            color = colors.ink,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 BasicText(
-                                    text = chTitle,
-                                    style = EInkTypography.caption.copy(
-                                        color = colors.ink,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = highlighted,
+                                    style = EInkTypography.body.copy(color = colors.ink),
                                 )
                             }
-                            BasicText(
-                                text = highlighted,
-                                style = EInkTypography.body.copy(color = colors.ink),
-                            )
                         }
                     }
                 }
@@ -433,21 +462,23 @@ internal fun WordLookupSheet(
             }
 
             state.onlineExplanation?.takeIf { it.isNotBlank() }?.let { explanation ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(style.controlBorderWidth, colors.border, EInkButtonShape)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    BasicText(
-                        text = "AI EXPLANATION",
-                        style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
-                    )
-                    BasicText(
-                        text = explanation,
-                        style = EInkTypography.body.copy(color = colors.ink),
-                    )
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(style.controlBorderWidth, colors.border, EInkButtonShape)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicText(
+                            text = "AI EXPLANATION",
+                            style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                        )
+                        BasicText(
+                            text = explanation,
+                            style = EInkTypography.body.copy(color = colors.ink),
+                        )
+                    }
                 }
             }
         }

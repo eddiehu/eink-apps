@@ -2033,9 +2033,6 @@ class ReaderViewModel(
     fun selectXRayTab(tab: XRayTab) =
         xrayController.selectXRayTab(tab)
 
-    fun selectXRayRecapMode(mode: XRayRecapMode) =
-        xrayController.selectRecapMode(mode)
-
     fun stepXRayRecentBlock(delta: Int) =
         xrayController.stepRecentBlock(delta)
 
@@ -2083,9 +2080,6 @@ class ReaderViewModel(
 
     fun refineXRayCurrentChapterRecap() =
         xrayController.refineCurrentChapterRecap()
-
-    fun refineXRayExactSessionRecap() =
-        xrayController.refineExactSessionRecap()
 
     fun onBookWordLongPressed(hit: PageWordHit) =
         xrayController.onBookWordLongPressed(hit)
@@ -2213,7 +2207,9 @@ class ReaderViewModel(
                     true
                 } else {
                     when (state.xrayState.activeTab) {
-                        XRayTab.RECAP -> setXRayRecapPage(state.xrayState.recapPage - 1)
+                        XRayTab.CHAPTERS,
+                        XRayTab.RECAP,
+                        -> setXRayRecapPage(state.xrayState.recapPage - 1)
                         XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage - 1)
                     }
                     true
@@ -2277,7 +2273,9 @@ class ReaderViewModel(
                     true
                 } else {
                     when (state.xrayState.activeTab) {
-                        XRayTab.RECAP -> setXRayRecapPage(state.xrayState.recapPage + 1)
+                        XRayTab.CHAPTERS,
+                        XRayTab.RECAP,
+                        -> setXRayRecapPage(state.xrayState.recapPage + 1)
                         XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage + 1)
                     }
                     true

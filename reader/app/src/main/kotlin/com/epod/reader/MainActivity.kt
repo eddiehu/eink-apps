@@ -460,7 +460,6 @@ private fun ReaderAppShell(
                             onBack = viewModel::navigateBack,
                             onOpenConfig = viewModel::openXRayConfig,
                             onSelectTab = viewModel::selectXRayTab,
-                            onSelectRecapMode = viewModel::selectXRayRecapMode,
                             onStepRecentBlock = viewModel::stepXRayRecentBlock,
                             onRecapPageChange = viewModel::setXRayRecapPage,
                             onRecapTotalPagesChange = viewModel::setXRayRecapTotalPages,
@@ -479,7 +478,6 @@ private fun ReaderAppShell(
                             },
                             onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
                             onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
-                            onRefineExactSession = viewModel::refineXRayExactSessionRecap,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                             nonEInkMode = nonEInkMode,
                             hostedInSheet = hostedInSheet,
@@ -1018,6 +1016,8 @@ private fun ReaderAppShell(
                     EInkAnimatedBottomSheet(
                         visible = state.nonEInkMode && state.route is AppRoute.XRay,
                         onDismiss = viewModel::navigateBack,
+                        swipeDismissEnabled = state.xrayState.selectedEntityCard == null &&
+                            state.xrayState.cellularConfirmDocId == null,
                         modifier = if (isKompaktPreviewActive) {
                             Modifier
                         } else {
@@ -1047,13 +1047,22 @@ private fun ReaderAppShell(
                                 isFullBook = state.xrayState.cellularConfirmIsFullBook,
                             )
                         }
-                        state.xrayState.selectedEntityCard?.let { card ->
-                            XRayEntityCardSheet(
-                                card = card,
-                                onDismiss = viewModel::dismissXRayEntityCard,
-                                horizontalCutoutInset = appliedHorizontalCutoutDp,
-                            )
-                        }
+                    }
+                    EInkAnimatedBottomSheet(
+                        value = if (state.nonEInkMode && activeXRayRoute != null) state.xrayState.selectedEntityCard else null,
+                        onDismiss = viewModel::dismissXRayEntityCard,
+                        modifier = if (isKompaktPreviewActive) {
+                            Modifier
+                        } else {
+                            Modifier.navigationBarsPadding()
+                        },
+                    ) { card ->
+                        XRayEntityCardSheet(
+                            card = card,
+                            onDismiss = viewModel::dismissXRayEntityCard,
+                            horizontalCutoutInset = appliedHorizontalCutoutDp,
+                            hostedInSheet = true,
+                        )
                     }
                 }
             }
