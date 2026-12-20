@@ -53,6 +53,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
+import com.epod.reader.data.XRayDao
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayLlmBlockResult
 import com.epod.reader.data.XRayLlmEntityDelta
@@ -115,16 +116,22 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -1905,5 +1912,334 @@ class XRayUiInteractionTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
         assertEquals(2, backClicks)
+    }
+
+    @Test
+    fun `XRayController switching model while testApiKey is in-flight prevents stale ping from overwriting Idle status`() {
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
+                store.setGeminiApiKey("AIzaSyRaceTestKey123456")
+                val prefs = InMemoryAppPreferences()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                val firstPingStarted = CompletableDeferred<Unit>()
+                val firstPingGate = CompletableDeferred<String>()
+                val secondPingStarted = CompletableDeferred<Unit>()
+                val secondPingGate = CompletableDeferred<String>()
+                var secondPingReturned = false
+                var pingCall = 0
+                val llm = FakeXRayLlmClient(
+                    onTestConnection = { _, _ ->
+                        pingCall++
+                        if (pingCall == 1) {
+                            firstPingStarted.complete(Unit)
+                            firstPingGate.await()
+                        } else {
+                            secondPingStarted.complete(Unit)
+                            // NonCancellable verifies modelId/generation guard even if result lands after switch
+                            val result = withContext(NonCancellable) {
+                                secondPingGate.await()
+                            }
+                            secondPingReturned = true
+                            result
+                        }
+                    },
+                )
+                val repo = XRayIndexRepository(
+                    documentDao = InMemoryReaderDocumentDao(),
+                    xrayDao = InMemoryXRayDao(),
+                    sessionHistoryDao = InMemoryReadingSessionHistoryDao(),
+                    credentialStore = store,
+                    preferences = prefs,
+                    llmClient = llm,
+                    networkMonitor = net,
+                    scheduler = RecordingXRaySchedulerPort(),
+                    parseBookTextOnly = { null },
+                    ioDispatcher = testDispatcher,
+                )
+                var state = ReaderUiState(
+                    xrayState = XRayUiState(
+                        hasApiKey = true,
+                        modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                        isOnline = true,
+                    ),
+                )
+                val controller = XRayController(
+                    scope = controllerScope,
+                    preferences = prefs,
+                    networkMonitor = net,
+                    credentialStoreProvider = { store },
+                    repositoryProvider = { repo },
+                    currentState = { state },
+                    updateState = { transform -> state = transform(state) },
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                )
+
+                // 1. Switch preset while cancellable testApiKey() is in-flight
+                controller.testApiKey()
+                runCurrent()
+                assertTrue(firstPingStarted.isCompleted)
+                assertEquals(XRayConfigTestStatus.Testing, state.xrayState.configTestStatus)
+
+                controller.selectModelPreset(XRayModelPresetKind.PRO)
+                assertEquals(XRayModelCatalog.PRO_MODEL_ID, state.xrayState.modelId)
+                assertEquals(XRayConfigTestStatus.Idle, state.xrayState.configTestStatus)
+
+                firstPingGate.complete("gemini-3-flash-preview")
+                advanceUntilIdle()
+                assertEquals(XRayConfigTestStatus.Idle, state.xrayState.configTestStatus)
+
+                // 2. Switch model via selectModelId while a non-cancellable ping finishes late
+                controller.testApiKey()
+                runCurrent()
+                assertTrue(secondPingStarted.isCompleted)
+                assertEquals(XRayConfigTestStatus.Testing, state.xrayState.configTestStatus)
+
+                assertTrue(controller.selectModelId("gemini-3.1-pro-preview"))
+                assertEquals("gemini-3.1-pro-preview", state.xrayState.modelId)
+                assertEquals(XRayConfigTestStatus.Idle, state.xrayState.configTestStatus)
+
+                secondPingGate.complete("gemini-3-pro-preview")
+                advanceUntilIdle()
+                assertTrue(secondPingReturned)
+                assertEquals(XRayConfigTestStatus.Idle, state.xrayState.configTestStatus)
+            } finally {
+                controllerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `XRayController saving a new key while clearApiKey is suspended prevents stale clear from overwriting saved key`() {
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
+                store.setGeminiApiKey("AIzaSyInitialKey123456")
+                val prefs = InMemoryAppPreferences()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                val clearSuspended = CompletableDeferred<Unit>()
+                val releaseClear = CompletableDeferred<Unit>()
+                var clearDaoReturned = false
+                val baseDao = InMemoryXRayDao()
+                val blockingDao = object : XRayDao by baseDao {
+                    override suspend fun getPendingBookStates(): List<XRayBookStateEntity> {
+                        clearSuspended.complete(Unit)
+                        withContext(NonCancellable) {
+                            releaseClear.await()
+                        }
+                        clearDaoReturned = true
+                        return baseDao.getPendingBookStates()
+                    }
+                }
+                val repo = XRayIndexRepository(
+                    documentDao = InMemoryReaderDocumentDao(),
+                    xrayDao = blockingDao,
+                    sessionHistoryDao = InMemoryReadingSessionHistoryDao(),
+                    credentialStore = store,
+                    preferences = prefs,
+                    llmClient = FakeXRayLlmClient(),
+                    networkMonitor = net,
+                    scheduler = RecordingXRaySchedulerPort(),
+                    parseBookTextOnly = { null },
+                    ioDispatcher = testDispatcher,
+                )
+                var state = ReaderUiState(
+                    xrayState = XRayUiState(
+                        hasApiKey = true,
+                        isOnline = true,
+                    ),
+                )
+                val controller = XRayController(
+                    scope = controllerScope,
+                    preferences = prefs,
+                    networkMonitor = net,
+                    credentialStoreProvider = { store },
+                    repositoryProvider = { repo },
+                    currentState = { state },
+                    updateState = { transform -> state = transform(state) },
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                )
+                controller.startObservingAfterCoreReady(MutableStateFlow(true))
+                runCurrent()
+
+                controller.clearApiKey()
+                runCurrent()
+                assertTrue(clearSuspended.isCompleted)
+
+                // User saves a replacement key while clearApiKey() is still suspended in cancelForApiKeyCleared()
+                controller.updateConfigDraftKey("AIzaSyReplacementKey9999")
+                controller.saveApiKey()
+                runCurrent()
+                assertTrue(state.xrayState.hasApiKey)
+                assertEquals(XRayConfigTestStatus.Success("API key saved"), state.xrayState.configTestStatus)
+                assertEquals("AIzaSyReplacementKey9999", store.getGeminiApiKey())
+
+                // Old clear resumes and completes — must NOT overwrite hasApiKey or saved status
+                releaseClear.complete(Unit)
+                advanceUntilIdle()
+                assertTrue(clearDaoReturned)
+                assertTrue(state.xrayState.hasApiKey)
+                assertEquals(XRayConfigTestStatus.Success("API key saved"), state.xrayState.configTestStatus)
+                assertEquals("AIzaSyReplacementKey9999", store.getGeminiApiKey())
+            } finally {
+                controllerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `XRayController clearing or changing key while loadAvailableModels is in-flight ignores stale models and never wedges loading`() {
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
+                store.setGeminiApiKey("AIzaSyFirstKey12345678")
+                val prefs = InMemoryAppPreferences()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                var currentStarted = CompletableDeferred<Unit>()
+                var currentGate = CompletableDeferred<List<XRayAvailableModel>>()
+                var listModelsReturnedCount = 0
+                val llm = FakeXRayLlmClient(
+                    onListModels = {
+                        val started = currentStarted
+                        val gate = currentGate
+                        started.complete(Unit)
+                        val result = withContext(NonCancellable) {
+                            gate.await()
+                        }
+                        listModelsReturnedCount++
+                        result
+                    },
+                )
+                val repo = XRayIndexRepository(
+                    documentDao = InMemoryReaderDocumentDao(),
+                    xrayDao = InMemoryXRayDao(),
+                    sessionHistoryDao = InMemoryReadingSessionHistoryDao(),
+                    credentialStore = store,
+                    preferences = prefs,
+                    llmClient = llm,
+                    networkMonitor = net,
+                    scheduler = RecordingXRaySchedulerPort(),
+                    parseBookTextOnly = { null },
+                    ioDispatcher = testDispatcher,
+                )
+                var state = ReaderUiState(
+                    xrayState = XRayUiState(
+                        hasApiKey = true,
+                        isOnline = true,
+                    ),
+                )
+                var storeAvailable = true
+                val controller = XRayController(
+                    scope = controllerScope,
+                    preferences = prefs,
+                    networkMonitor = net,
+                    credentialStoreProvider = { if (storeAvailable) store else null },
+                    repositoryProvider = { repo },
+                    currentState = { state },
+                    updateState = { transform -> state = transform(state) },
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                )
+                controller.startObservingAfterCoreReady(MutableStateFlow(true))
+                runCurrent()
+
+                // 1. Replace key while loadAvailableModels() is in-flight
+                controller.loadAvailableModels()
+                runCurrent()
+                assertTrue(currentStarted.isCompleted)
+                assertTrue(state.xrayState.isLoadingModels)
+
+                val firstGate = currentGate
+                controller.updateConfigDraftKey("AIzaSySecondKey87654321")
+                controller.saveApiKey()
+                assertFalse(state.xrayState.isLoadingModels)
+                runCurrent()
+                assertTrue(state.xrayState.hasApiKey)
+
+                firstGate.complete(listOf(XRayAvailableModel("gemini-stale-key-1", "Stale Key 1")))
+                advanceUntilIdle()
+                assertEquals(1, listModelsReturnedCount)
+                assertTrue(state.xrayState.availableModels.isEmpty())
+                assertFalse(state.xrayState.isLoadingModels)
+
+                // 2. Clear key while loadAvailableModels() is in-flight
+                currentStarted = CompletableDeferred()
+                currentGate = CompletableDeferred()
+                controller.loadAvailableModels(forceRefresh = true)
+                runCurrent()
+                assertTrue(currentStarted.isCompleted)
+                assertTrue(state.xrayState.isLoadingModels)
+
+                val secondGate = currentGate
+                controller.clearApiKey()
+                assertFalse(state.xrayState.isLoadingModels)
+                runCurrent()
+                assertFalse(state.xrayState.hasApiKey)
+
+                secondGate.complete(listOf(XRayAvailableModel("gemini-stale-cleared", "Stale Cleared")))
+                advanceUntilIdle()
+                assertEquals(2, listModelsReturnedCount)
+                assertTrue(state.xrayState.availableModels.isEmpty())
+                assertFalse(state.xrayState.isLoadingModels)
+                assertFalse(state.xrayState.hasApiKey)
+
+                // 3. External hasKeyFlow=false while loadAvailableModels() is in-flight
+                controller.updateConfigDraftKey("AIzaSyThirdKey11223344")
+                controller.saveApiKey()
+                advanceUntilIdle()
+                assertTrue(state.xrayState.hasApiKey)
+
+                currentStarted = CompletableDeferred()
+                currentGate = CompletableDeferred()
+                controller.loadAvailableModels(forceRefresh = true)
+                runCurrent()
+                assertTrue(currentStarted.isCompleted)
+                assertTrue(state.xrayState.isLoadingModels)
+
+                val thirdGate = currentGate
+                store.clearGeminiApiKey()
+                runCurrent()
+                assertFalse(state.xrayState.hasApiKey)
+                assertFalse(state.xrayState.isLoadingModels)
+
+                thirdGate.complete(listOf(XRayAvailableModel("gemini-stale-flow", "Stale Flow")))
+                advanceUntilIdle()
+                assertEquals(3, listModelsReturnedCount)
+                assertTrue(state.xrayState.availableModels.isEmpty())
+                assertFalse(state.xrayState.isLoadingModels)
+
+                // 4. Null credentialStoreProvider during saveApiKey() never leaves isLoadingModels wedged true
+                store.setGeminiApiKey("AIzaSyFourthKey55667788")
+                runCurrent()
+                currentStarted = CompletableDeferred()
+                currentGate = CompletableDeferred()
+                controller.loadAvailableModels(forceRefresh = true)
+                runCurrent()
+                assertTrue(state.xrayState.isLoadingModels)
+
+                storeAvailable = false
+                controller.updateConfigDraftKey("AIzaSyFifthKey99001122")
+                controller.saveApiKey()
+                assertFalse(state.xrayState.isLoadingModels)
+                currentGate.complete(emptyList())
+                advanceUntilIdle()
+                assertEquals(4, listModelsReturnedCount)
+                assertFalse(state.xrayState.isLoadingModels)
+                assertEquals(
+                    XRayConfigTestStatus.Error("Credential store unavailable."),
+                    state.xrayState.configTestStatus,
+                )
+            } finally {
+                controllerScope.cancel()
+            }
+        }
     }
 }

@@ -540,6 +540,17 @@ class CameraViewModelTest {
             testDispatcher.scheduler.runCurrent()
             assertEquals(CameraRoute.Settings(CameraRoute.Gallery), vm.uiState.value.route)
 
+            vm.openAppearanceSettings()
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.AppearanceSettings(CameraRoute.Gallery), vm.uiState.value.route)
+            assertEquals(
+                CameraRoute.Settings(CameraRoute.Gallery),
+                resolveCameraRouteParent(CameraRoute.AppearanceSettings(CameraRoute.Gallery)),
+            )
+            assertTrue(vm.navigateBack())
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(CameraRoute.Settings(CameraRoute.Gallery), vm.uiState.value.route)
+
             vm.openUiFontPicker()
             testDispatcher.scheduler.runCurrent()
             assertEquals(CameraRoute.UiFontPicker(CameraRoute.Gallery), vm.uiState.value.route)
