@@ -46,6 +46,8 @@ import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.LocalEInkPickerState
+import com.epod.eink.ui.components.LocalEInkRouteActive
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkPickerAnchor
 import com.epod.eink.ui.components.rememberEInkPickerState
@@ -156,7 +158,9 @@ fun XRayScreen(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
-    val pickerState = rememberEInkPickerState()
+    val ambientPickerState = LocalEInkPickerState.current
+    val pickerState = ambientPickerState ?: rememberEInkPickerState()
+    val isRouteActive = LocalEInkRouteActive.current
     val bookState = xrayState.bookStatesByDocId[bookId]
     val snapshot = xrayState.recapSnapshot?.takeIf { it.docId == bookId }
     val status = when {
@@ -164,16 +168,28 @@ fun XRayScreen(
         snapshot != null -> snapshot.status
         else -> bookState?.resolvedStatus ?: XRayBookIndexStatus.NOT_INDEXED
     }
+    val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
+    val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
+    val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
+    val canIndexFullBook = onIndexFullBook != null &&
+        totalBlocks > 0 &&
+        (
+            (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
+                (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
+            )
     var confirmClearBook by remember(bookId) { mutableStateOf(false) }
 
-    LaunchedEffect(status) {
-        if (status != XRayBookIndexStatus.READY && !status.isActiveOrPending) {
-            if (pickerState.activePicker?.id == "xray_index_actions") {
-                pickerState.dismiss()
-            }
+    LaunchedEffect(status, canIndexFullBook) {
+        if (pickerState.activePicker?.id == "xray_index_actions") {
+            pickerState.dismiss()
         }
         if (status != XRayBookIndexStatus.READY && status != XRayBookIndexStatus.PAUSED) {
             confirmClearBook = false
+        }
+    }
+    LaunchedEffect(isRouteActive) {
+        if (!isRouteActive && pickerState.activePicker?.id == "xray_index_actions") {
+            pickerState.dismiss()
         }
     }
 
@@ -195,93 +211,81 @@ fun XRayScreen(
             .background(colors.background)
     }
 
-    EInkPickerHost(
-        pickerState = pickerState,
-        modifier = rootModifier,
-    ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val screenPadding = rememberResponsiveScreenPadding(
-            viewportWidthDp = maxWidth,
-            appliedHorizontalCutoutDp = if (hostedInSheet) 0.dp else appliedHorizontalCutoutDp,
-            baseRowPaddingDp = 14.dp,
-        )
-        val topBarHorizPadDp = screenPadding.topBarHorizontalDp
-        val contentHorizPadDp = screenPadding.rowHorizontalDp
+    val renderScreenBody: @Composable (Modifier) -> Unit = { boxModifier ->
+        BoxWithConstraints(modifier = boxModifier) {
+            val screenPadding = rememberResponsiveScreenPadding(
+                viewportWidthDp = maxWidth,
+                appliedHorizontalCutoutDp = if (hostedInSheet) 0.dp else appliedHorizontalCutoutDp,
+                baseRowPaddingDp = 14.dp,
+            )
+            val topBarHorizPadDp = screenPadding.topBarHorizontalDp
+            val contentHorizPadDp = screenPadding.rowHorizontalDp
 
-        val columnModifier = if (hostedInSheet) {
-            val sheetShape = if (style.isTonal) {
-                RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-            } else {
-                RectangleShape
-            }
-            val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.background
-            val shadowTint = colors.shadowTint()
-            val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
-                Modifier.shadow(
-                    elevation = style.overlayShadowElevation,
-                    shape = sheetShape,
-                    clip = false,
-                    ambientColor = shadowTint,
-                    spotColor = shadowTint,
-                )
-            } else {
-                Modifier
-            }
-            Modifier
-                .fillMaxSize()
-                .then(sheetShadowModifier)
-                .background(sheetBg, sheetShape)
-        } else {
-            Modifier.fillMaxSize()
-        }
-
-        Column(
-            modifier = columnModifier.imePadding(),
-        ) {
-            if (hostedInSheet) {
-                if (style.isTonal) {
-                    EInkSheetHandle()
+            val columnModifier = if (hostedInSheet) {
+                val sheetShape = if (style.isTonal) {
+                    RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
                 } else {
-                    EInkDivider(thickness = style.barDividerWidth)
+                    RectangleShape
                 }
+                val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.background
+                val shadowTint = colors.shadowTint()
+                val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = style.overlayShadowElevation,
+                        shape = sheetShape,
+                        clip = false,
+                        ambientColor = shadowTint,
+                        spotColor = shadowTint,
+                    )
+                } else {
+                    Modifier
+                }
+                Modifier
+                    .fillMaxSize()
+                    .then(sheetShadowModifier)
+                    .background(sheetBg, sheetShape)
+            } else {
+                Modifier.fillMaxSize()
             }
 
-            val isTonalSheet = hostedInSheet && style.isTonal
-            val showSheetCloseChevron = hostedInSheet || nonEInkMode
-            val isIndexTab = xrayState.activeTab == XRayTab.INDEX
-            val activePagerPage = if (!isIndexTab) {
-                xrayState.recapPage
-            } else {
-                xrayState.indexPage
-            }
-            val activeTotalPages = if (!isIndexTab) {
-                xrayState.recapTotalPages
-            } else {
-                xrayState.indexTotalPages
-            }
-            val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
-            val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
-            val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
-            val badgeText = formatXRayHeaderBadge(snapshot, bookState)
-            val canIndexFullBook = onIndexFullBook != null &&
-                totalBlocks > 0 &&
-                (
-                    (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
-                        (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
-                    )
-            val menuItems = remember(canIndexFullBook, status) {
-                buildList {
-                    if (canIndexFullBook) {
-                        add(EInkPickerItem(key = "index_full_book", label = "Index Full Book"))
-                    }
-                    if (status.isActiveOrPending) {
-                        add(EInkPickerItem(key = "pause_indexing", label = "Pause Indexing"))
-                    }
-                    if (status == XRayBookIndexStatus.READY) {
-                        add(EInkPickerItem(key = "clear_xray", label = "Clear X-Ray"))
+            Column(
+                modifier = columnModifier.imePadding(),
+            ) {
+                if (hostedInSheet) {
+                    if (style.isTonal) {
+                        EInkSheetHandle()
+                    } else {
+                        EInkDivider(thickness = style.barDividerWidth)
                     }
                 }
-            }
+
+                val isTonalSheet = hostedInSheet && style.isTonal
+                val showSheetCloseChevron = hostedInSheet || nonEInkMode
+                val isIndexTab = xrayState.activeTab == XRayTab.INDEX
+                val activePagerPage = if (!isIndexTab) {
+                    xrayState.recapPage
+                } else {
+                    xrayState.indexPage
+                }
+                val activeTotalPages = if (!isIndexTab) {
+                    xrayState.recapTotalPages
+                } else {
+                    xrayState.indexTotalPages
+                }
+                val badgeText = formatXRayHeaderBadge(snapshot, bookState)
+                val menuItems = remember(canIndexFullBook, status) {
+                    buildList {
+                        if (canIndexFullBook) {
+                            add(EInkPickerItem(key = "index_full_book", label = "Index Full Book"))
+                        }
+                        if (status.isActiveOrPending) {
+                            add(EInkPickerItem(key = "pause_indexing", label = "Pause Indexing"))
+                        }
+                        if (status == XRayBookIndexStatus.READY) {
+                            add(EInkPickerItem(key = "clear_xray", label = "Clear X-Ray"))
+                        }
+                    }
+                }
             val toggleIndexActionsMenu: () -> Unit = {
                 if (menuItems.isNotEmpty()) {
                     pickerState.toggle(
@@ -655,7 +659,18 @@ fun XRayScreen(
                 )
             }
         }
+        }
     }
+
+    if (ambientPickerState != null) {
+        renderScreenBody(rootModifier)
+    } else {
+        EInkPickerHost(
+            pickerState = pickerState,
+            modifier = rootModifier,
+        ) {
+            renderScreenBody(Modifier.fillMaxSize())
+        }
     }
 }
 

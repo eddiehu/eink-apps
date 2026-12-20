@@ -56,6 +56,7 @@ import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkCameraCutoutOverlay
 import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.components.EInkUiFontPickerScreen
 import com.epod.eink.ui.components.KompaktPreviewContainer
@@ -64,6 +65,7 @@ import com.epod.eink.ui.components.enableEInkEdgeToEdge
 import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
 import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberDisplayCutoutState
+import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -983,86 +985,101 @@ private fun ReaderAppShell(
                 }
                     }
 
-                    EInkAnimatedBottomSheet(
-                        visible = state.nonEInkMode && state.route is AppRoute.Toc,
-                        onDismiss = viewModel::navigateBack,
-                        modifier = if (isKompaktPreviewActive) {
-                            Modifier
-                        } else {
-                            Modifier.navigationBarsPadding()
-                        },
-                    ) {
-                        val currentCharOffset = resolveActiveReaderCharOffset(
-                            paginatedDocument = state.paginatedDocument,
-                            currentPage = state.currentReaderPage,
-                            dualPane = state.isEffectiveDualPane,
-                        )
-                        TocScreen(
-                            toc = state.parsedDocument?.toc.orEmpty(),
-                            parsedDocument = state.parsedDocument,
-                            currentCharOffset = currentCharOffset,
-                            tocPage = state.tocPage,
-                            tocTotalPages = state.tocTotalPages,
-                            onBack = viewModel::navigateBack,
-                            onTocPageChange = viewModel::setTocPage,
-                            onTocTotalPagesChange = viewModel::setTocTotalPages,
-                            onSelectEntry = viewModel::jumpToTocEntry,
-                            appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                            nonEInkMode = true,
-                            hostedInSheet = true,
-                        )
-                    }
-
-                    EInkAnimatedBottomSheet(
-                        visible = state.nonEInkMode && state.route is AppRoute.XRay,
-                        onDismiss = viewModel::navigateBack,
-                        swipeDismissEnabled = state.xrayState.selectedEntityCard == null &&
-                            state.xrayState.cellularConfirmDocId == null,
-                        modifier = if (isKompaktPreviewActive) {
-                            Modifier
-                        } else {
-                            Modifier.navigationBarsPadding()
-                        },
-                    ) {
-                        val xrayDocId = (state.route as? AppRoute.XRay)?.docId
-                            ?: state.activeDoc?.id.orEmpty()
-                        XRayScreenHost(
-                            docId = xrayDocId,
-                            nonEInkMode = true,
-                            hostedInSheet = true,
-                        )
-                    }
-
-                    val activeXRayRoute = state.route as? AppRoute.XRay
-                    if (state.nonEInkMode && activeXRayRoute != null) {
-                        if (state.xrayState.cellularConfirmDocId == activeXRayRoute.docId) {
-                            XRayCellularConfirmDialog(
-                                onUseCellular = {
-                                    viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = true)
-                                },
-                                onQueueWifiOnly = {
-                                    viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = false)
-                                },
-                                onCancel = viewModel::dismissXRayCellularConfirm,
-                                isFullBook = state.xrayState.cellularConfirmIsFullBook,
-                            )
+                    val sheetPickerState = rememberEInkPickerState()
+                    LaunchedEffect(state.route) {
+                        if (state.route !is AppRoute.XRay && sheetPickerState.activePicker != null) {
+                            sheetPickerState.dismiss()
                         }
                     }
-                    EInkAnimatedBottomSheet(
-                        value = if (state.nonEInkMode && activeXRayRoute != null) state.xrayState.selectedEntityCard else null,
-                        onDismiss = viewModel::dismissXRayEntityCard,
-                        modifier = if (isKompaktPreviewActive) {
-                            Modifier
-                        } else {
-                            Modifier.navigationBarsPadding()
-                        },
-                    ) { card ->
-                        XRayEntityCardSheet(
-                            card = card,
-                            onDismiss = viewModel::dismissXRayEntityCard,
-                            horizontalCutoutInset = appliedHorizontalCutoutDp,
-                            hostedInSheet = true,
-                        )
+
+                    EInkPickerHost(
+                        pickerState = sheetPickerState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            EInkAnimatedBottomSheet(
+                                visible = state.nonEInkMode && state.route is AppRoute.Toc,
+                                onDismiss = viewModel::navigateBack,
+                                modifier = if (isKompaktPreviewActive) {
+                                    Modifier
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                },
+                            ) {
+                                val currentCharOffset = resolveActiveReaderCharOffset(
+                                    paginatedDocument = state.paginatedDocument,
+                                    currentPage = state.currentReaderPage,
+                                    dualPane = state.isEffectiveDualPane,
+                                )
+                                TocScreen(
+                                    toc = state.parsedDocument?.toc.orEmpty(),
+                                    parsedDocument = state.parsedDocument,
+                                    currentCharOffset = currentCharOffset,
+                                    tocPage = state.tocPage,
+                                    tocTotalPages = state.tocTotalPages,
+                                    onBack = viewModel::navigateBack,
+                                    onTocPageChange = viewModel::setTocPage,
+                                    onTocTotalPagesChange = viewModel::setTocTotalPages,
+                                    onSelectEntry = viewModel::jumpToTocEntry,
+                                    appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
+                                    nonEInkMode = true,
+                                    hostedInSheet = true,
+                                )
+                            }
+
+                            EInkAnimatedBottomSheet(
+                                visible = state.nonEInkMode && state.route is AppRoute.XRay,
+                                onDismiss = viewModel::navigateBack,
+                                swipeDismissEnabled = state.xrayState.selectedEntityCard == null &&
+                                    state.xrayState.cellularConfirmDocId == null &&
+                                    sheetPickerState.activePicker == null,
+                                modifier = if (isKompaktPreviewActive) {
+                                    Modifier
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                },
+                            ) {
+                                val xrayDocId = (state.route as? AppRoute.XRay)?.docId
+                                    ?: state.activeDoc?.id.orEmpty()
+                                XRayScreenHost(
+                                    docId = xrayDocId,
+                                    nonEInkMode = true,
+                                    hostedInSheet = true,
+                                )
+                            }
+
+                            val activeXRayRoute = state.route as? AppRoute.XRay
+                            if (state.nonEInkMode && activeXRayRoute != null) {
+                                if (state.xrayState.cellularConfirmDocId == activeXRayRoute.docId) {
+                                    XRayCellularConfirmDialog(
+                                        onUseCellular = {
+                                            viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = true)
+                                        },
+                                        onQueueWifiOnly = {
+                                            viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = false)
+                                        },
+                                        onCancel = viewModel::dismissXRayCellularConfirm,
+                                        isFullBook = state.xrayState.cellularConfirmIsFullBook,
+                                    )
+                                }
+                            }
+                            EInkAnimatedBottomSheet(
+                                value = if (state.nonEInkMode && activeXRayRoute != null) state.xrayState.selectedEntityCard else null,
+                                onDismiss = viewModel::dismissXRayEntityCard,
+                                modifier = if (isKompaktPreviewActive) {
+                                    Modifier
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                },
+                            ) { card ->
+                                XRayEntityCardSheet(
+                                    card = card,
+                                    onDismiss = viewModel::dismissXRayEntityCard,
+                                    horizontalCutoutInset = appliedHorizontalCutoutDp,
+                                    hostedInSheet = true,
+                                )
+                            }
+                        }
                     }
                 }
             }

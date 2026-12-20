@@ -13,20 +13,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.testutil.ComponentActivityTestWatcher
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.isReaderSwipeBackEnabled
@@ -34,6 +38,8 @@ import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
+import com.epod.reader.data.XRayBookStateEntity
+import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
@@ -50,6 +56,7 @@ import com.epod.reader.engine.TableCell
 import com.epod.reader.engine.TableColumnAlign
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayEntityCard
 import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayEntityTimelineEntry
@@ -1220,6 +1227,220 @@ class ReaderMotionNavigationTest {
         composeRule.waitForIdle()
         assertNull(xrayState.selectedEntityCard)
         assertTrue("Outer XRayScreen must remain open after inner card swipe-down", outerXRayOpen)
+        composeRule.onNodeWithText("Kaladin Stormblessed").assertDoesNotExist()
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed()
+    }
+
+    @Test
+    fun `XRayScreen top-bar dropdown inside outer EInkPickerHost blocks XRayScreen swipe-down and dismisses only picker on scrim tap`() {
+        val base = previewSampleXRayState(XRayTab.CHAPTERS)
+        var xrayOpen by mutableStateOf(true)
+        var xrayState by mutableStateOf(
+            base.copy(
+                bookStatesByDocId = mapOf(
+                    "book_1" to XRayBookStateEntity(
+                        docId = "book_1",
+                        contentHash = "abc",
+                        modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                        status = XRayBookIndexStatus.READY.name,
+                        totalBlocks = 34,
+                        completedBlocks = 8,
+                        estimatedTokens = 90_000,
+                        updatedAtMs = 1_000L,
+                        targetBlocks = 8,
+                    ),
+                ),
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.READY,
+                    totalBlocks = 34,
+                    completedBlocks = 8,
+                    targetBlocks = 8,
+                    effectiveCutoff = 2,
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                val sheetPickerState = rememberEInkPickerState()
+                EInkPickerHost(
+                    pickerState = sheetPickerState,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        EInkAnimatedBottomSheet(
+                            visible = xrayOpen,
+                            onDismiss = { xrayOpen = false },
+                            swipeDismissEnabled = xrayState.selectedEntityCard == null &&
+                                xrayState.cellularConfirmDocId == null &&
+                                sheetPickerState.activePicker == null,
+                        ) {
+                            XRayScreen(
+                                bookId = "book_1",
+                                bookTitle = "The Way of Kings",
+                                xrayState = xrayState,
+                                isOnline = true,
+                                canRefineOnline = true,
+                                onBack = { xrayOpen = false },
+                                onOpenConfig = {},
+                                onSelectTab = { xrayState = xrayState.copy(activeTab = it) },
+                                onStepRecentBlock = {},
+                                onRecapPageChange = {},
+                                onRecapTotalPagesChange = {},
+                                onSelectEntityFilter = {},
+                                onSearchQueryChanged = {},
+                                onIndexPageChange = {},
+                                onIndexTotalPagesChange = {},
+                                onOpenEntityCard = {},
+                                onDismissEntityCard = {},
+                                onPrepareOrResume = {},
+                                onIndexFullBook = {},
+                                onPauseIndexing = {},
+                                onClearBookXRay = {},
+                                onConfirmCellular = {},
+                                onDismissCellularConfirm = {},
+                                onRefineCurrentChapter = {},
+                                nonEInkMode = true,
+                                hostedInSheet = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open top-bar status dropdown
+        composeRule.onNodeWithText("8/34").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed()
+
+        // 2. Tap outer top scrim (top 10% above 90% sheet) -> dismisses ONLY picker dropdown, keeping XRayScreen open
+        composeRule.onRoot().performTouchInput {
+            click(Offset(x = 12f, y = 12f))
+        }
+        composeRule.waitForIdle()
+        assertTrue("Top scrim tap must dismiss only dropdown, not XRayScreen", xrayOpen)
+        assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Chapters").assertIsDisplayed()
+
+        // 3. Re-open dropdown and swipe down on the open menu -> must NOT dismiss XRayScreen
+        composeRule.onNodeWithText("8/34").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed().performTouchInput {
+            swipeDown(startY = top + 4f, endY = bottom + 300f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        assertTrue("XRayScreen must stay open when swiping down while picker dropdown is open", xrayOpen)
+
+        // Dismiss picker if still open, verify XRayScreen stays open, then swipe down on XRayScreen header to dismiss
+        if (composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onRoot().performTouchInput {
+                click(Offset(x = 12f, y = 12f))
+            }
+            composeRule.waitForIdle()
+        }
+        assertTrue(xrayOpen)
+        composeRule.onNodeWithText("The Way of Kings").performTouchInput {
+            swipeDown(startY = centerY, endY = bottom + 400f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        assertFalse("XRayScreen should dismiss on swipe-down once picker is closed", xrayOpen)
+    }
+
+    @Test
+    fun `long-timeline XRayEntityCardSheet in EInkAnimatedBottomSheet scrolls down and back up before swipe-down dismisses only card`() {
+        val timeline = (15 downTo 1).map { ch ->
+            com.epod.reader.engine.XRayEntityTimelineEntry(
+                blockIndex = ch,
+                blockTitle = "Chapter $ch: Battle Event $ch",
+                bioSnapshot = "",
+                eventInBlock = "Kaladin led Bridge Four through engagement $ch on the Shattered Plains.",
+            )
+        }
+        val longCard = XRayEntityCard(
+            entityId = "kaladin",
+            category = com.epod.reader.engine.XRayEntityCategory.CHARACTER,
+            canonicalName = "Kaladin Stormblessed",
+            aliases = listOf("Bridgeboy"),
+            firstBlockIndex = 1,
+            latestBio = "Former army surgeon turned spearman assigned to Bridge Four.",
+            timeline = timeline,
+            lastSeenBlockIndex = 15,
+        )
+        var outerXRayOpen by mutableStateOf(true)
+        var xrayState by mutableStateOf(
+            previewSampleXRayState(XRayTab.INDEX).copy(selectedEntityCard = longCard),
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    EInkAnimatedBottomSheet(
+                        visible = outerXRayOpen,
+                        onDismiss = { outerXRayOpen = false },
+                        swipeDismissEnabled = xrayState.selectedEntityCard == null &&
+                            xrayState.cellularConfirmDocId == null,
+                    ) {
+                        XRayScreen(
+                            bookId = "book_1",
+                            bookTitle = "The Way of Kings",
+                            xrayState = xrayState,
+                            isOnline = true,
+                            canRefineOnline = true,
+                            onBack = { outerXRayOpen = false },
+                            onOpenConfig = {},
+                            onSelectTab = { xrayState = xrayState.copy(activeTab = it) },
+                            onStepRecentBlock = {},
+                            onRecapPageChange = {},
+                            onRecapTotalPagesChange = {},
+                            onSelectEntityFilter = {},
+                            onSearchQueryChanged = {},
+                            onIndexPageChange = {},
+                            onIndexTotalPagesChange = {},
+                            onOpenEntityCard = { xrayState = xrayState.copy(selectedEntityCard = it) },
+                            onDismissEntityCard = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                            onPrepareOrResume = {},
+                            onPauseIndexing = {},
+                            onClearBookXRay = {},
+                            onConfirmCellular = {},
+                            onDismissCellularConfirm = {},
+                            onRefineCurrentChapter = {},
+                            nonEInkMode = true,
+                            hostedInSheet = true,
+                        )
+                    }
+                    EInkAnimatedBottomSheet(
+                        value = xrayState.selectedEntityCard,
+                        onDismiss = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                    ) { activeCard ->
+                        XRayEntityCardSheet(
+                            card = activeCard,
+                            onDismiss = { xrayState = xrayState.copy(selectedEntityCard = null) },
+                            hostedInSheet = true,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("SO FAR").assertIsDisplayed()
+
+        // 1. Scroll down to bottom timeline entries without dismissing card
+        composeRule.onNodeWithText("Chapter 1: Battle Event 1").performScrollTo().assertIsDisplayed()
+        assertTrue(xrayState.selectedEntityCard != null)
+        assertTrue(outerXRayOpen)
+
+        // 2. Scroll back up to top of card
+        composeRule.onNodeWithText("SO FAR").performScrollTo().assertIsDisplayed()
+
+        // 3. Swipe down on header / top -> dismisses ONLY the card, keeping outer XRayScreen open
+        composeRule.onNodeWithText("Kaladin Stormblessed").performTouchInput {
+            swipeDown(startY = centerY, endY = bottom + 400f, durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+        assertNull(xrayState.selectedEntityCard)
+        assertTrue("Outer XRayScreen must remain open", outerXRayOpen)
         composeRule.onNodeWithText("Kaladin Stormblessed").assertDoesNotExist()
         composeRule.onNodeWithText("Chapters").assertIsDisplayed()
     }
