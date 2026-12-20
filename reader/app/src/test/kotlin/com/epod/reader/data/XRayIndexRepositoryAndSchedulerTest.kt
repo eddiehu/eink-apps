@@ -11,6 +11,9 @@ import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRaySessionRecapRange
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
@@ -207,6 +210,27 @@ class XRayIndexRepositoryAndSchedulerTest {
         assertEquals(2, afterReindex.totalBlocks)
         assertEquals(2, afterReindex.completedBlocks)
         assertEquals(listOf(0, 1), llm.indexedBlockIndices)
+        assertEquals("Stale block 2 must be wiped on contentHash change", 2, xrayDao.getBlocks("book_1").size)
+        assertTrue(
+            "Stale block-2 alias 'Heir' must be wiped on contentHash change",
+            xrayDao.getAliases("book_1").none { it.alias == "Heir" },
+        )
+        assertTrue(
+            "Stale block-2 deltas must be wiped on contentHash change",
+            xrayDao.getDeltas("book_1").none { it.blockIndex >= 2 },
+        )
+
+        // enqueueBookIndex with mismatched currentContentHash resets READY book cleanly from block 0
+        val reenqueue = repo.enqueueBookIndex(
+            docId = "book_1",
+            allowCellular = false,
+            currentContentHash = "different_epub_hash",
+        )
+        assertTrue(reenqueue is XRayEnqueueResult.Queued)
+        val resetState = xrayDao.getBookState("book_1")!!
+        assertEquals(XRayBookIndexStatus.QUEUED, resetState.resolvedStatus)
+        assertEquals(0, resetState.completedBlocks)
+        assertTrue(xrayDao.getBlocks("book_1").isEmpty())
     }
 
     @Test
@@ -392,7 +416,6 @@ class XRayIndexRepositoryAndSchedulerTest {
             prefs.resetSyncState()
             assertEquals("gemini-2.5-pro", prefs.xrayModelIdFlow.value)
             assertTrue(prefs.xrayAutoIndexOnWifiFlow.value)
-            assertTrue(prefs.xrayEnabledFlow.value)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -571,5 +594,411 @@ class XRayIndexRepositoryAndSchedulerTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun batchIndexing_isolatesPerBookCancellationAndJobServiceReconcilesUnderNonCancellableOnStop() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_a"), sampleBookEntity("book_b")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyIsoTestKey1234567890ABCDEFG")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+
+        val bookAInHttp = CompletableDeferred<Unit>()
+        val bookAHold = CompletableDeferred<Unit>()
+        var clock = 1_000L
+        val llm = FakeXRayLlmClient(
+            onIndexBlock = { idx, title, _, _, _, _ ->
+                if (title.contains("Chapter 1") && !bookAInHttp.isCompleted) {
+                    bookAInHttp.complete(Unit)
+                    bookAHold.await()
+                }
+                XRayLlmBlockResult("Summary $idx", "Story $idx", emptyList())
+            },
+        )
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { doc -> sampleParsedBook(doc.id, chapterCount = 1) },
+            ioDispatcher = dispatcher,
+            nowMs = { clock++ },
+        )
+
+        repo.enqueueBookIndex("book_a", allowCellular = false)
+        repo.enqueueBookIndex("book_b", allowCellular = false)
+
+        val batchJob = launch(dispatcher) { repo.processPendingBooks() }
+        runCurrent()
+        bookAInHttp.await()
+
+        // Pause book_a while its HTTP call is in flight -> cancels ONLY book_a's child Job; book_b MUST still complete!
+        repo.pauseIndexing("book_a")
+        batchJob.join()
+
+        assertEquals(XRayBookIndexStatus.PAUSED, xrayDao.getBookState("book_a")?.resolvedStatus)
+        assertEquals(0, xrayDao.getBookState("book_a")?.completedBlocks)
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_b")?.resolvedStatus)
+        assertEquals(1, xrayDao.getBookState("book_b")?.completedBlocks)
+
+        // JobService.launchIndexJob cancelled mid-run still runs inspectPendingTargetFn under NonCancellable
+        val service = XRayIndexJobService()
+        val batchStarted = CompletableDeferred<Unit>()
+        val explicitSchedules = ArrayList<Pair<Boolean, Boolean>>()
+        val finishedFlags = ArrayList<Boolean>()
+        val svcJob = service.launchIndexJob(
+            scope = this,
+            dispatcher = dispatcher,
+            ranRequiresUnmetered = false,
+            runBatchFn = {
+                batchStarted.complete(Unit)
+                CompletableDeferred<Unit>().await()
+                XRayBatchRunOutcome()
+            },
+            inspectPendingTargetFn = {
+                // Suspending call inside withContext(dispatcher) would fail without NonCancellable!
+                kotlinx.coroutines.withContext(dispatcher) {
+                    XRayPendingScheduleTarget(
+                        hasPendingWork = true,
+                        requiresUnmetered = true,
+                        requiresBatteryNotLow = true,
+                    )
+                }
+            },
+            explicitScheduleFn = { unmetered, batteryNotLow ->
+                explicitSchedules.add(unmetered to batteryNotLow)
+            },
+            cancelJobFn = {},
+            onFinished = { finishedFlags.add(it) },
+        )
+        runCurrent()
+        batchStarted.await()
+        svcJob.cancel()
+        runCurrent()
+
+        assertEquals(listOf(true to true), explicitSchedules)
+        assertEquals(listOf(false), finishedFlags)
+    }
+
+    @Test
+    fun clearAndBooksDisconnect_waitForInFlightParseAndCommitWithoutReinsertingRows() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_race")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyRaceTestKey1234567890ABCDEF")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+
+        // 1. Race during prepareChunksForIndexing (parseBookTextOnly suspended) vs clearAllXRayData()
+        val parseStarted = CompletableDeferred<Unit>()
+        val releaseParse = CompletableDeferred<Unit>()
+        val repo1 = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = FakeXRayLlmClient(),
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { doc ->
+                parseStarted.complete(Unit)
+                // Ignore cancellation briefly as a blocking parser might, then return ParsedDocument
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    releaseParse.await()
+                }
+                sampleParsedBook(doc.id, chapterCount = 2)
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        repo1.enqueueBookIndex("book_race", allowCellular = false)
+        val indexJob1 = launch(dispatcher) { repo1.processPendingBooks() }
+        runCurrent()
+        parseStarted.await()
+
+        val clearJob = launch(dispatcher) { repo1.clearAllXRayData() }
+        runCurrent()
+        releaseParse.complete(Unit)
+        clearJob.join()
+        indexJob1.join()
+
+        assertNull("clearAllXRayData must leave zero book state rows", xrayDao.getBookState("book_race"))
+        assertTrue("clearAllXRayData must leave zero block rows", xrayDao.getBlocks("book_race").isEmpty())
+
+        // 2. Race during HTTP / before commitBlockResult vs cancelAndClearForBooksDisconnect()
+        val httpStarted = CompletableDeferred<Unit>()
+        val releaseHttp = CompletableDeferred<Unit>()
+        val repo2 = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = FakeXRayLlmClient(
+                onIndexBlock = { idx, _, _, _, _, _ ->
+                    httpStarted.complete(Unit)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        releaseHttp.await()
+                    }
+                    XRayLlmBlockResult("Summary $idx", "Story $idx", emptyList())
+                },
+            ),
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { doc -> sampleParsedBook(doc.id, chapterCount = 2) },
+            ioDispatcher = dispatcher,
+        )
+
+        repo2.enqueueBookIndex("book_race", allowCellular = false)
+        val indexJob2 = launch(dispatcher) { repo2.processPendingBooks() }
+        runCurrent()
+        httpStarted.await()
+
+        // Simulate Books disconnect purging reader_documents and calling cancelAndClearForBooksDisconnect
+        docDao.deleteByIds(listOf("book_race"))
+        val disconnectJob = launch(dispatcher) { repo2.cancelAndClearForBooksDisconnect() }
+        runCurrent()
+        releaseHttp.complete(Unit)
+        disconnectJob.join()
+        indexJob2.join()
+
+        assertNull(xrayDao.getBookState("book_race"))
+        assertTrue(xrayDao.getBlocks("book_race").isEmpty())
+        assertFalse(sessionHistoryDao.hasAnySessions())
+
+        // Detached onSessionCompleted after Books disconnect must NOT re-insert session history
+        val insertedId = repo2.persistCompletedBookSessionIfPresent(
+            CompletedBookSession(
+                docId = "book_race",
+                startTimeIso = "2026-12-20T00:00:00Z",
+                endTimeIso = "2026-12-20T00:05:00Z",
+                durationSeconds = 300,
+                startProgress = 0.1f,
+                endProgress = 0.2f,
+            ),
+        )
+        assertNull(insertedId)
+        assertFalse(sessionHistoryDao.hasAnySessions())
+    }
+
+    @Test
+    fun apiKeyRevocation_stopsSubsequentBlocksMidIndexAndCancelForApiKeyClearedPausesPending() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_key"), sampleBookEntity("book_queued")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyRevokeMidRunKey1234567890ABC")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+
+        val llm = FakeXRayLlmClient(
+            onIndexBlock = { idx, _, _, _, _, _ ->
+                if (idx == 0) {
+                    // Clear key while block 0 finishes -> block 1 must NEVER call llmClient!
+                    keyStore.clearGeminiApiKey()
+                }
+                XRayLlmBlockResult("Summary $idx", "Story $idx", emptyList())
+            },
+        )
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { doc -> sampleParsedBook(doc.id, chapterCount = 3) },
+            ioDispatcher = dispatcher,
+        )
+
+        repo.enqueueBookIndex("book_key", allowCellular = false)
+        val outcome = repo.processPendingBooks()
+        assertTrue(outcome.hitPermanentFailure)
+        assertEquals("Only block 0 should have called llmClient", listOf(0), llm.indexedBlockIndices)
+        val state = xrayDao.getBookState("book_key")!!
+        assertEquals(XRayBookIndexStatus.PAUSED, state.resolvedStatus)
+        assertEquals(1, state.completedBlocks)
+        assertEquals(XRayError.MissingApiKey().message, state.lastError)
+
+        // Restore key, queue book_queued, then call cancelForApiKeyCleared -> force-cancels scheduler & pauses pending
+        keyStore.setGeminiApiKey("AIzaSySecondKeyForCancelCheck12345")
+        repo.enqueueBookIndex("book_queued", allowCellular = false)
+        keyStore.clearGeminiApiKey()
+        repo.cancelForApiKeyCleared()
+        assertEquals(XRayBookIndexStatus.PAUSED, xrayDao.getBookState("book_queued")?.resolvedStatus)
+        assertTrue(scheduler.cancelCalls.contains(true))
+    }
+
+    @Test
+    fun repositoryApis_coverAutoIndexRefinementsExplainCacheStatsBundleAndOrphanPrune() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val book1 = sampleBookEntity("book_1")
+        val book2 = sampleBookEntity("book_2")
+        val docDao = InMemoryReaderDocumentDao(listOf(book1, book2))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyRepoApiTestKey1234567890ABCD")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+        val scheduler = RecordingXRaySchedulerPort()
+        var capturedRefineLabel = ""
+        var capturedRefineExcerpt = ""
+        var capturedExplainTerm = ""
+        var capturedExplainExcerpts: List<String> = emptyList()
+
+        val llm = FakeXRayLlmClient(
+            onRefineRecap = { label, excerpt ->
+                capturedRefineLabel = label
+                capturedRefineExcerpt = excerpt
+                "Refined summary for $label"
+            },
+            onExplain = { term, excerpts ->
+                capturedExplainTerm = term
+                capturedExplainExcerpts = excerpts
+                "Spoiler-free explanation for $term"
+            },
+        )
+        val parsed = sampleParsedBook("book_1", chapterCount = 2)
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        // 1. maybeTriggerAutoIndex gating: pref off -> false; cellular -> false; below threshold -> false; Wi-Fi + threshold -> true
+        assertFalse(repo.maybeTriggerAutoIndex("book_1", activeSessionElapsedMs = 150_000L, sessionProgressDelta = 0.05f))
+        prefs.setXRayAutoIndexOnWifi(true)
+        assertFalse(repo.maybeTriggerAutoIndex("book_1", activeSessionElapsedMs = 150_000L, sessionProgressDelta = 0.05f))
+        net.setState(isConnected = true, isUnmeteredWifi = true)
+        assertFalse(repo.maybeTriggerAutoIndex("book_1", activeSessionElapsedMs = 30_000L, sessionProgressDelta = 0.005f))
+        assertTrue(repo.maybeTriggerAutoIndex("book_1", activeSessionElapsedMs = 120_000L, sessionProgressDelta = 0f))
+        assertEquals(XRayBookIndexStatus.QUEUED, xrayDao.getBookState("book_1")?.resolvedStatus)
+        // Second trigger returns false because already QUEUED
+        assertFalse(repo.maybeTriggerAutoIndex("book_1", activeSessionElapsedMs = 200_000L, sessionProgressDelta = 0.05f))
+
+        // 2. getCacheStats exposes totalTrackedBookCount even for 0-block queued/failed rows (#24)
+        val statsBeforeIndex = repo.getCacheStats()
+        assertEquals(0, statsBeforeIndex.indexedBookCount)
+        assertEquals(1, statsBeforeIndex.totalTrackedBookCount)
+
+        // Index book_1 and verify getBookXRayBundle + getCacheStats
+        repo.processPendingBooks()
+        val statsAfterIndex = repo.getCacheStats()
+        assertEquals(1, statsAfterIndex.indexedBookCount)
+        assertEquals(1, statsAfterIndex.readyBookCount)
+        assertEquals(1, statsAfterIndex.totalTrackedBookCount)
+        assertEquals(2, statsAfterIndex.totalBlockCount)
+
+        val bundle = repo.getBookXRayBundle(
+            docId = "book_1",
+            leftPageStartCharOffset = parsed.totalChars,
+            totalDocChars = parsed.totalChars,
+            isFinishedBook = true,
+        )
+        assertEquals(XRayBookIndexStatus.READY, bundle.recapSnapshot.status)
+        assertEquals(2, bundle.recapSnapshot.effectiveCutoff)
+
+        // 3. refineCurrentChapterRecap
+        val ch1End = parsed.blockStartOffsets[2]
+        val chRefineRes = repo.refineCurrentChapterRecap(
+            doc = book1,
+            parsedDoc = parsed,
+            currentCharOffset = ch1End,
+            priorStorySoFar = "Prior story",
+            chapterStartCharOffset = 0,
+            chapterTitle = "Chapter 1",
+        )
+        assertTrue(chRefineRes.isSuccess)
+        assertEquals("Refined summary for Chapter 1", chRefineRes.getOrNull())
+        assertEquals("Chapter 1", capturedRefineLabel)
+        assertTrue(capturedRefineExcerpt.contains("Kaladin"))
+
+        val blankRefine = repo.refineCurrentChapterRecap(
+            doc = book1,
+            parsedDoc = parsed,
+            currentCharOffset = 0,
+            priorStorySoFar = null,
+            chapterStartCharOffset = 0,
+            chapterTitle = "Chapter 1",
+        )
+        assertTrue(blankRefine.exceptionOrNull() is XRayError.MalformedResponse)
+
+        // 4. refineExactSessionRecap clamps end offset to currentCharOffset
+        val sessionRange = XRaySessionRecapRange(
+            sessionId = 7L,
+            startTimeMs = 1_000L,
+            endTimeMs = 2_000L,
+            durationSeconds = 180,
+            startProgress = 0f,
+            endProgress = 1f,
+            startCharOffset = 0,
+            endCharOffset = parsed.totalChars,
+            startBlockIndex = 0,
+            endBlockIndexExclusive = 1,
+        )
+        val sessRefineRes = repo.refineExactSessionRecap(
+            doc = book1,
+            parsedDoc = parsed,
+            session = sessionRange,
+            currentCharOffset = ch1End,
+            priorStorySoFar = null,
+        )
+        assertTrue(sessRefineRes.isSuccess)
+        assertEquals("Last reading session", capturedRefineLabel)
+        assertFalse("Must clamp to currentCharOffset and exclude Ch 2", capturedRefineExcerpt.contains("Chapter 2"))
+
+        // 5. explainTermOnline extracts prior mentions and redacts leaked key on errors
+        val explainRes = repo.explainTermOnline(
+            doc = book1,
+            parsedDoc = parsed,
+            term = "Kaladin",
+            anchorGlobalCharOffset = parsed.totalChars,
+        )
+        assertTrue(explainRes.isSuccess)
+        assertEquals("Spoiler-free explanation for Kaladin", explainRes.getOrNull())
+        assertEquals("Kaladin", capturedExplainTerm)
+        assertTrue(capturedExplainExcerpts.isNotEmpty())
+
+        llm.onExplain = { _, _ ->
+            throw XRayError.Network("Upstream error with key ${keyStore.getGeminiApiKey()}")
+        }
+        val leakedErr = repo.explainTermOnline(book1, parsed, "Kaladin", parsed.totalChars).exceptionOrNull()
+        assertNotNull(leakedErr)
+        assertFalse("API key must be redacted in Result.failure", leakedErr!!.message.orEmpty().contains("AIzaSy"))
+
+        // 6. pruneOrphanedBooks removes orphaned book_2 state & sessions while preserving book_1
+        repo.enqueueBookIndex("book_2", allowCellular = false)
+        sessionHistoryDao.insert(
+            ReadingSessionHistoryEntity(docId = "book_1", startTimeMs = 1L, endTimeMs = 2L, durationSeconds = 60, startProgress = 0f, endProgress = 0.1f),
+        )
+        sessionHistoryDao.insert(
+            ReadingSessionHistoryEntity(docId = "book_2", startTimeMs = 1L, endTimeMs = 2L, durationSeconds = 60, startProgress = 0f, endProgress = 0.1f),
+        )
+        repo.pruneOrphanedBooks(validBookIds = setOf("book_1"))
+        assertNotNull(xrayDao.getBookState("book_1"))
+        assertNull(xrayDao.getBookState("book_2"))
+        assertNotNull(sessionHistoryDao.getLatestForDoc("book_1"))
+        assertNull(sessionHistoryDao.getLatestForDoc("book_2"))
     }
 }

@@ -23,8 +23,6 @@ internal class ReaderSessionController(
     private val syncCoordinator: SyncCoordinator,
     private val sessionTracker: ReadingSessionTracker,
     private val readingPaceTracker: ReadingPaceTracker,
-    @Suppress("unused")
-    private val supportsReadingSessions: () -> Boolean = { true },
     private val progressPersistDebounceMs: Long = DEFAULT_PROGRESS_PERSIST_DEBOUNCE_MS,
     private val onAutoIndexThresholdMet: ((docId: String, activeSessionElapsedMs: Long, sessionProgressDelta: Float) -> Unit)? = null,
 ) {

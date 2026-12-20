@@ -2,6 +2,7 @@ package com.epod.eink.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.util.concurrent.ConcurrentHashMap
@@ -29,7 +30,8 @@ object EncryptedSharedPreferencesFactory {
         )
     }
 
-    internal fun openOrFallbackWithOps(
+    @VisibleForTesting
+    fun openOrFallbackWithOps(
         prefsFileName: String,
         legacyPlaintextPrefsFileName: String? = null,
         createEncrypted: (String) -> SharedPreferences,

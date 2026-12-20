@@ -50,7 +50,6 @@ import com.epod.reader.data.XRayDao
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayIndexScheduler
 import com.epod.reader.data.XRayLlmClient
-import com.epod.reader.data.persistCompletedBookSessionHistory
 import com.epod.reader.data.readDeviceScreenMetricsPx
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.PageLayoutEngine
@@ -212,7 +211,7 @@ class AppContainer(context: Context) {
             onSessionCompleted = { completed ->
                 appScope.launch(Dispatchers.IO) {
                     runCatching {
-                        persistCompletedBookSessionHistory(readingSessionHistoryDao, completed)
+                        xrayIndexRepository.persistCompletedBookSessionIfPresent(completed)
                     }
                 }
             },

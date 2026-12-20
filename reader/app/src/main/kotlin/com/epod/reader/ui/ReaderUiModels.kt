@@ -33,12 +33,7 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
-import com.epod.reader.data.XRayEntityCard
-import com.epod.reader.data.XRayEntityCategory
-import com.epod.reader.data.XRayIndexingEstimate
-import com.epod.reader.data.XRayMentionExcerpt
 import com.epod.reader.data.XRayModelCatalog
-import com.epod.reader.data.XRayRecapSnapshot
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
@@ -47,6 +42,11 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayIndexingEstimate
+import com.epod.reader.engine.XRayMentionExcerpt
+import com.epod.reader.engine.XRayRecapSnapshot
 
 sealed interface AppRoute {
     data object Home : AppRoute
@@ -165,7 +165,6 @@ data class XRayUiState(
     val hasApiKey: Boolean = false,
     val modelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
     val autoIndexOnWifi: Boolean = false,
-    val xrayEnabled: Boolean = true,
     val bookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
     val configDraftKey: String = "",
     val configTestStatus: XRayConfigTestStatus = XRayConfigTestStatus.Idle,

@@ -3,9 +3,7 @@ package com.epod.reader.ui
 import com.epod.eink.system.NetworkMonitor
 import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.data.AppPreferences
-import com.epod.reader.data.XRayBookIndexStatus
 import com.epod.reader.data.XRayEnqueueResult
-import com.epod.reader.data.XRayEntityCard
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
@@ -14,6 +12,8 @@ import com.epod.reader.data.validateGeminiModelId
 import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayEntityCard
 import com.epod.reader.engine.XRayLocalSearch
 import com.epod.reader.ui.screens.resolveActiveReaderCharOffset
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
@@ -76,13 +76,6 @@ internal class XRayController(
                     }
                     updateState { cur ->
                         cur.copy(xrayState = cur.xrayState.copy(autoIndexOnWifi = autoWifi))
-                    }
-                }
-            }
-            launch {
-                preferences.xrayEnabledFlow.collect { enabled ->
-                    updateState { cur ->
-                        cur.copy(xrayState = cur.xrayState.copy(xrayEnabled = enabled))
                     }
                 }
             }
@@ -980,7 +973,7 @@ internal class XRayController(
         activeSessionElapsedMs: Long,
         sessionProgressDelta: Float,
     ) {
-        if (!preferences.xrayEnabledFlow.value || !preferences.xrayAutoIndexOnWifiFlow.value) return
+        if (!preferences.xrayAutoIndexOnWifiFlow.value) return
         if (networkMonitor?.networkStateFlow?.value?.isUnmeteredWifi != true) return
         if (activeSessionElapsedMs < XRayIndexRepository.AUTO_INDEX_MIN_SESSION_MS &&
             sessionProgressDelta < XRayIndexRepository.AUTO_INDEX_MIN_PROGRESS_DELTA

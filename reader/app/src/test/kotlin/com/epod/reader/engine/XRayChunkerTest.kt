@@ -190,5 +190,76 @@ class XRayChunkerTest {
 
         assertTrue("Expected micro-chapters to coalesce, got ${result.chunks.size}", result.chunks.size in 4..8)
         assertTrue(result.chunks.first().title.contains("Vignette 1"))
+        // Verify lightweight estimate() matches full chunk().estimate on coalesced books
+        assertEquals(result.estimate, XRayChunker.estimate(
+            parsedDoc = doc,
+            targetMinWords = 600,
+            targetMaxWords = 1_000,
+            targetMaxChars = 20_000,
+            mergeShortChapterWords = 300,
+            minSectionsBeforeMerging = 10,
+        ))
+    }
+
+    @Test
+    fun chunk_subSplitsSingleOversizedParagraphWithContiguousOffsetsAndEstimateParity() {
+        // Single 100k-char paragraph made of natural sentences
+        val sentence = "Kaladin carried the heavy wooden bridge across the rocky chasm under stormlight. "
+        val hugeParagraph = buildString(102_000) {
+            while (length < 100_000) append(sentence)
+        }
+        val doc = ParsedDocument.create(
+            docId = "giant_single_p",
+            title = "Giant Paragraph Book",
+            author = "Author",
+            blocks = listOf(DocBlock.Paragraph(RichText.plain(hugeParagraph))),
+            toc = listOf(TocEntry("Chapter 1", blockIndex = 0, charOffset = 0)),
+        )
+
+        val result = XRayChunker.chunk(doc)
+        assertTrue("Expected >= 4 sub-split chunks, got ${result.chunks.size}", result.chunks.size >= 4)
+        assertEquals(0, result.chunks.first().startCharOffset)
+        assertEquals(doc.totalChars, result.chunks.last().endCharOffset)
+        for (i in result.chunks.indices) {
+            val chunk = result.chunks[i]
+            assertTrue(
+                "Chunk $i exceeded DEFAULT_TARGET_MAX_CHARS: ${chunk.text.length}",
+                chunk.text.length <= XRayChunker.DEFAULT_TARGET_MAX_CHARS,
+            )
+            assertTrue("Chunk $i must have positive offset span", chunk.startCharOffset < chunk.endCharOffset)
+            if (i + 1 < result.chunks.size) {
+                assertEquals(
+                    "Sub-split char offsets must be strictly contiguous between chunks $i and ${i + 1}",
+                    chunk.endCharOffset,
+                    result.chunks[i + 1].startCharOffset,
+                )
+            }
+        }
+        // Lightweight estimate() matches chunk().estimate exactly without hashing or joining
+        assertEquals(result.estimate, XRayChunker.estimate(doc))
+    }
+
+    @Test
+    fun chunk_sanitizesMultilineAndOverlongTocTitles() {
+        val nastyTitle = "Chapter 1:\r\n  The   Long\tTitle   " + "X".repeat(120)
+        val doc = ParsedDocument.create(
+            docId = "toc_sanitize",
+            title = "Book",
+            author = null,
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Opening scene text with enough words to stay narrative.")),
+            ),
+            toc = listOf(TocEntry(nastyTitle, blockIndex = 0, charOffset = 0)),
+        )
+
+        val result = XRayChunker.chunk(doc)
+        assertEquals(1, result.chunks.size)
+        val title = result.chunks[0].title
+        assertFalse("Title must not contain CR", title.contains('\r'))
+        assertFalse("Title must not contain LF", title.contains('\n'))
+        assertFalse("Title must collapse consecutive whitespace", title.contains("  "))
+        assertTrue("Title must be capped <= 80 chars, was ${title.length}", title.length <= 80)
+        assertTrue(title.startsWith("Chapter 1: The Long Title "))
+        assertEquals(result.estimate, XRayChunker.estimate(doc))
     }
 }

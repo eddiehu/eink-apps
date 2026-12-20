@@ -146,21 +146,66 @@ class AndroidEncryptedStoresRobolectricTest {
         assertEquals("AIzaSyRobolectricTestKey1234567890", xrayStore.getGeminiApiKey())
 
         // Corruption / keystore failure fallback stays strictly in-memory (no plaintext prefs written)
+        var createAttempts = 0
+        val deletedFiles = ArrayList<String>()
         val corruptedStore = AndroidXRayCredentialStore(
             prefsProvider = {
-                com.epod.eink.security.EncryptedSharedPreferencesFactory.openOrFallback(
-                    context = context,
+                com.epod.eink.security.EncryptedSharedPreferencesFactory.openOrFallbackWithOps(
                     prefsFileName = "epod_reader_xray_corrupt_test",
                     legacyPlaintextPrefsFileName = null,
+                    createEncrypted = {
+                        createAttempts++
+                        throw java.security.GeneralSecurityException("Simulated Keystore invalidation")
+                    },
+                    deletePrefs = { fileName ->
+                        deletedFiles.add(fileName)
+                        context.deleteSharedPreferences(fileName)
+                    },
                 )
             },
         )
         corruptedStore.setGeminiApiKey("AIzaSyEphemeralFallbackKey12345678")
+        assertEquals(2, createAttempts)
+        assertEquals(listOf("epod_reader_xray_corrupt_test"), deletedFiles)
         assertEquals("AIzaSyEphemeralFallbackKey12345678", corruptedStore.getGeminiApiKey())
+        assertFalse(
+            context.getSharedPreferences("epod_reader_xray_corrupt_test", Context.MODE_PRIVATE)
+                .all.values.any { it.toString().contains("AIzaSy") },
+        )
         assertFalse(
             context.getSharedPreferences(SharedPrefsAppPreferences.PREFS_NAME, Context.MODE_PRIVATE)
                 .all.values.any { it.toString().contains("AIzaSy") },
         )
+
+        // Invalid API key characters are rejected without echoing key or clobbering existing key
+        var rejectedInvalid = false
+        try {
+            xrayStore.setGeminiApiKey("AIzaSyBad\u200BKey123456")
+        } catch (err: IllegalArgumentException) {
+            rejectedInvalid = true
+            assertFalse(err.message.orEmpty().contains("AIzaSy"))
+        }
+        assertTrue(rejectedInvalid)
+        assertEquals("AIzaSyRobolectricTestKey1234567890", xrayStore.getGeminiApiKey())
+
+        // hasGeminiApiKey() reads cached StateFlow instead of re-reading prefs on every call
+        var getStringCalls = 0
+        val countingDelegate = com.epod.eink.security.EphemeralMemorySharedPreferences()
+        val countingPrefs = object : android.content.SharedPreferences by countingDelegate {
+            override fun getString(key: String?, defValue: String?): String? {
+                getStringCalls++
+                return countingDelegate.getString(key, defValue)
+            }
+        }
+        val cachedStore = AndroidXRayCredentialStore(prefsProvider = { countingPrefs })
+        assertFalse(cachedStore.hasGeminiApiKey())
+        val callsAfterInit = getStringCalls
+        assertFalse(cachedStore.hasGeminiApiKey())
+        assertFalse(cachedStore.hasGeminiApiKey())
+        assertEquals("hasGeminiApiKey() should not re-read prefs after init", callsAfterInit, getStringCalls)
+        cachedStore.setGeminiApiKey("AIzaSyCachedCheckKey1234567890ABCD")
+        assertTrue(cachedStore.hasGeminiApiKey())
+        assertEquals(callsAfterInit, getStringCalls)
 
         // Explicit clear removes Gemini API key
         xrayStore.clearGeminiApiKey()

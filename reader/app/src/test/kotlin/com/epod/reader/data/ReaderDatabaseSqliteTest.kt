@@ -4,6 +4,7 @@ import androidx.room.Room
 import com.epod.eink.testsqlite.JdbcSupportSQLiteOpenHelperFactory
 import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.engine.XRayBookIndexStatus
 import java.io.File
 import java.nio.file.Files
 import java.sql.DriverManager
@@ -1446,6 +1447,26 @@ class ReaderDatabaseSqliteTest {
             assertEquals(1, xrayDao.getAliasMerges("book_v11").size)
             assertEquals(1, historyDao.getRecentForDoc("book_v11").size)
             assertTrue(xrayDao.getEstimatedTextBytes() > 0L)
+
+            // Verify index_xray_entities_docId_firstBlockIndex_entityId exists after MIGRATION_11_12 and is used by query plan
+            db.openHelper.readableDatabase.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'index_xray_entities_docId_firstBlockIndex_entityId'",
+            ).use { cursor ->
+                assertTrue("Expected index_xray_entities_docId_firstBlockIndex_entityId to exist", cursor.moveToFirst())
+            }
+            val planDetails = ArrayList<String>()
+            db.openHelper.readableDatabase.query(
+                "EXPLAIN QUERY PLAN SELECT * FROM xray_entities WHERE docId = 'book_v11' AND firstBlockIndex < 2 ORDER BY firstBlockIndex ASC, entityId ASC",
+            ).use { cursor ->
+                val detailIdx = cursor.getColumnIndex("detail").takeIf { it >= 0 } ?: (cursor.columnCount - 1)
+                while (cursor.moveToNext()) {
+                    planDetails.add(cursor.getString(detailIdx).orEmpty())
+                }
+            }
+            assertTrue(
+                "Expected query plan to use index_xray_entities_docId_firstBlockIndex_entityId, got: $planDetails",
+                planDetails.any { it.contains("index_xray_entities_docId_firstBlockIndex_entityId") },
+            )
 
             // Explicit transactional deleteBookXRay clears all 6 xray tables cleanly
             xrayDao.deleteBookXRay("book_v11")

@@ -92,8 +92,6 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
         get() = MutableStateFlow(XRayModelCatalog.DEFAULT_MODEL_ID)
     val xrayAutoIndexOnWifiFlow: StateFlow<Boolean>
         get() = MutableStateFlow(false)
-    val xrayEnabledFlow: StateFlow<Boolean>
-        get() = MutableStateFlow(true)
 
     var persistedBookSessionJson: String?
 
@@ -175,7 +173,6 @@ interface AppPreferences : EInkAppearancePreferences, TabSyncStateStore {
     fun setGoogleDefaultFaviconCache(sha256: String?, checkedAtMs: Long) {}
     fun setXRayModelId(modelId: String) {}
     fun setXRayAutoIndexOnWifi(enabled: Boolean) {}
-    fun setXRayEnabled(enabled: Boolean) {}
     fun resetSyncState()
     fun warmForStartup() {}
 
@@ -298,9 +295,6 @@ class SharedPrefsAppPreferences private constructor(
     private val _xrayAutoIndexOnWifiFlow by lazy {
         MutableStateFlow(prefs.getBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, false))
     }
-    private val _xrayEnabledFlow by lazy {
-        MutableStateFlow(prefs.getBoolean(KEY_XRAY_ENABLED, true))
-    }
 
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
@@ -355,9 +349,6 @@ class SharedPrefsAppPreferences private constructor(
     }
     override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> by lazy {
         _xrayAutoIndexOnWifiFlow.asStateFlow()
-    }
-    override val xrayEnabledFlow: StateFlow<Boolean> by lazy {
-        _xrayEnabledFlow.asStateFlow()
     }
 
     override var persistedBookSessionJson: String?
@@ -713,11 +704,6 @@ class SharedPrefsAppPreferences private constructor(
     override fun setXRayAutoIndexOnWifi(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_XRAY_AUTO_INDEX_ON_WIFI, enabled).apply()
         _xrayAutoIndexOnWifiFlow.value = enabled
-    }
-
-    override fun setXRayEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_XRAY_ENABLED, enabled).apply()
-        _xrayEnabledFlow.value = enabled
     }
 
     override fun resetSyncState() {
@@ -1204,7 +1190,6 @@ class SharedPrefsAppPreferences private constructor(
         private const val KEY_GOOGLE_DEFAULT_FAVICON_CHECKED_AT_MS = "google_default_favicon_checked_at_ms"
         private const val KEY_XRAY_MODEL_ID = "xray_model_id"
         private const val KEY_XRAY_AUTO_INDEX_ON_WIFI = "xray_auto_index_on_wifi"
-        private const val KEY_XRAY_ENABLED = "xray_enabled"
 
         val ALL_LEGACY_READWISE_PREF_KEYS: List<String> = listOf(
             KEY_SESSION_OWNER_TOKEN_HASH,

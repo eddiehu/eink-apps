@@ -38,16 +38,22 @@ class AndroidXRayCredentialStore internal constructor(
     }
 
     private val _hasApiKeyFlow by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        MutableStateFlow(!prefs.getString(KEY_GEMINI_API_KEY, null).isNullOrBlank())
+        MutableStateFlow(getGeminiApiKey() != null)
     }
     val hasApiKeyFlow: StateFlow<Boolean>
         get() = _hasApiKeyFlow.asStateFlow()
 
     override fun getGeminiApiKey(): String? =
-        prefs.getString(KEY_GEMINI_API_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.getString(KEY_GEMINI_API_KEY, null)?.trim(' ')?.takeIf { it.isNotEmpty() }
 
     override fun setGeminiApiKey(apiKey: String?) {
-        val cleaned = apiKey?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmed = apiKey?.trim(' ')
+        val cleaned = if (trimmed.isNullOrEmpty()) {
+            null
+        } else {
+            validateGeminiApiKey(trimmed)
+                ?: throw IllegalArgumentException("Gemini API key contains invalid characters")
+        }
         val editor = prefs.edit()
         if (cleaned == null) {
             editor.remove(KEY_GEMINI_API_KEY)
@@ -58,7 +64,7 @@ class AndroidXRayCredentialStore internal constructor(
         _hasApiKeyFlow.value = cleaned != null
     }
 
-    override fun hasGeminiApiKey(): Boolean = getGeminiApiKey() != null
+    override fun hasGeminiApiKey(): Boolean = _hasApiKeyFlow.value
 
     companion object {
         const val XRAY_ENCRYPTED_PREFS_FILE = "epod_reader_xray_encrypted"

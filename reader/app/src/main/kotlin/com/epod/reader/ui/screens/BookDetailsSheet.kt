@@ -42,8 +42,8 @@ import com.epod.reader.data.BookStatus
 import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
-import com.epod.reader.data.XRayBookIndexStatus
 import com.epod.reader.data.XRayBookStateEntity
+import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.ui.components.EInkFormatters
 import com.epod.reader.ui.components.HeartGlyph
 

@@ -1,16 +1,28 @@
 package com.epod.reader.data
 
+import com.epod.reader.engine.XRayEntityCategory
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.Locale
 
 const val XRAY_MAX_ERROR_MESSAGE_CHARS = 256
 
+private val GEMINI_API_KEY_REGEX = Regex("^[!-~]{1,256}$")
 private val GEMINI_MODEL_ID_REGEX = Regex("^[a-zA-Z0-9._-]{1,64}$")
 private val GEMINI_API_KEY_PATTERN = Regex("AIza[0-9A-Za-z_-]{20,}")
 private val QUERY_KEY_PATTERN = Regex("(?i)([?&](?:key|api_key)=)[^&\\s]+")
-private val HEADER_KEY_PATTERN = Regex("(?i)(x-goog-api-key\\s*[:=]\\s*)\\S+")
+private val HEADER_KEY_PATTERN = Regex("(?i)(x-goog-api-key(?:\\s+value)?\\s*[:=]\\s*)\\S+")
 private val CONTROL_AND_NEWLINE_REGEX = Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+")
+
+/**
+ * Validates a Gemini API key for safe HTTP header transmission.
+ * Accepts 1..256 printable non-whitespace US-ASCII characters (`0x21..0x7E`, `^[!-~]{1,256}$`)
+ * and rejects whitespace, newlines, control chars, BOM, zero-width spaces, or non-ASCII chars.
+ */
+fun validateGeminiApiKey(raw: String): String? {
+    if (raw.isEmpty() || raw.length > 256) return null
+    if (!GEMINI_API_KEY_REGEX.matches(raw)) return null
+    return raw
+}
 
 /**
  * Validates a Gemini model identifier for safe path segment insertion.
@@ -35,9 +47,14 @@ fun redactApiKey(
     maxLength: Int = XRAY_MAX_ERROR_MESSAGE_CHARS,
 ): String {
     var out = message.orEmpty()
+    if (!apiKey.isNullOrEmpty() && apiKey.length >= 4) {
+        out = out.replace(apiKey, "[REDACTED]", ignoreCase = false)
+    }
     val cleanKey = apiKey?.trim().orEmpty()
     if (cleanKey.length >= 4) {
-        out = out.replace(cleanKey, "[REDACTED]", ignoreCase = false)
+        if (cleanKey != apiKey) {
+            out = out.replace(cleanKey, "[REDACTED]", ignoreCase = false)
+        }
         val encodedKey = runCatching {
             URLEncoder.encode(cleanKey, StandardCharsets.UTF_8.name())
         }.getOrNull()
@@ -94,143 +111,13 @@ object XRayModelCatalog {
         modelId?.trim()?.let(::validateGeminiModelId) ?: DEFAULT_MODEL_ID
 }
 
-enum class XRayEntityCategory(val displayLabel: String) {
-    CHARACTER("People"),
-    CONCEPT("Lore"),
-    PLACE("Places");
-
-    companion object {
-        fun fromWireOrNull(raw: String?): XRayEntityCategory? = when (raw?.trim()?.uppercase(Locale.US)) {
-            "CHARACTER", "PERSON", "PEOPLE" -> CHARACTER
-            "CONCEPT", "LORE", "FACTION", "ARTIFACT", "TERM" -> CONCEPT
-            "PLACE", "LOCATION", "PLACES" -> PLACE
-            else -> null
-        }
-
-        fun fromStorageOrDefault(raw: String?): XRayEntityCategory =
-            fromWireOrNull(raw) ?: CONCEPT
-    }
-}
-
-enum class XRayBookIndexStatus {
-    NOT_INDEXED,
-    QUEUED,
-    INDEXING,
-    PAUSED,
-    READY,
-    FAILED,
-    STALE;
-
-    val isActiveOrPending: Boolean
-        get() = this == QUEUED || this == INDEXING
-
-    companion object {
-        fun fromStorage(raw: String?): XRayBookIndexStatus =
-            entries.firstOrNull { it.name == raw } ?: NOT_INDEXED
-    }
-}
-
-data class XRayBlockChunk(
-    val blockIndex: Int,
-    val title: String,
-    val startDocBlockIndex: Int,
-    val endDocBlockIndexExclusive: Int,
-    val startCharOffset: Int,
-    val endCharOffset: Int,
-    val wordCount: Int,
-    val text: String,
-    val actIndex: Int = 0,
-)
-
-data class XRayIndexingEstimate(
-    val blockCount: Int,
-    val totalWords: Int,
-    val estimatedInputTokens: Int,
-    val estimatedOutputTokens: Int,
-    val estimatedTotalTokens: Int,
-    val estimatedApiCalls: Int,
-)
-
-data class XRayChunkedBook(
-    val docId: String,
-    val contentHash: String,
-    val chunks: List<XRayBlockChunk>,
-    val estimate: XRayIndexingEstimate,
-)
-
-data class XRayBlockSummary(
-    val blockIndex: Int,
-    val title: String,
-    val startCharOffset: Int,
-    val endCharOffset: Int,
-    val blockSummary: String?,
-    val storySoFar: String?,
-    val actIndex: Int = 0,
-)
-
-data class XRayEntityTimelineEntry(
-    val blockIndex: Int,
-    val blockTitle: String,
-    val bioSnapshot: String,
-    val eventInBlock: String,
-)
-
-data class XRayEntityCard(
-    val entityId: String,
-    val category: XRayEntityCategory,
-    val canonicalName: String,
-    val aliases: List<String>,
-    val firstBlockIndex: Int,
-    val latestBio: String,
-    val timeline: List<XRayEntityTimelineEntry>,
-    val lastSeenBlockIndex: Int,
-)
-
-data class XRayMentionExcerpt(
-    val blockIndex: Int,
-    val globalCharOffset: Int,
-    val chapterTitle: String?,
-    val snippet: String,
-    val matchStartInSnippet: Int,
-    val matchEndInSnippet: Int,
-)
-
-data class XRaySessionRecapRange(
-    val sessionId: Long,
-    val startTimeMs: Long,
-    val endTimeMs: Long,
-    val durationSeconds: Int,
-    val startProgress: Float,
-    val endProgress: Float,
-    val startCharOffset: Int?,
-    val endCharOffset: Int?,
-    val startBlockIndex: Int,
-    val endBlockIndexExclusive: Int,
-)
-
-data class XRayRecapSnapshot(
-    val docId: String,
-    val status: XRayBookIndexStatus,
-    val totalBlocks: Int,
-    val completedBlocks: Int,
-    val cutoffBlockExclusive: Int,
-    val effectiveCutoff: Int,
-    val currentChapterTitle: String?,
-    val lastCompletedBlockTitle: String?,
-    val isStale: Boolean,
-    val lastSession: XRaySessionRecapRange?,
-    val lastSessionSummaries: List<XRayBlockSummary>,
-    val recentBlocks: List<XRayBlockSummary>,
-    val storySoFar: String?,
-    val lastError: String? = null,
-)
-
 data class XRayCacheStats(
     val indexedBookCount: Int,
     val readyBookCount: Int,
     val totalBlockCount: Int,
     val totalEntityCount: Int,
     val estimatedBytes: Long,
+    val totalTrackedBookCount: Int = indexedBookCount,
 )
 
 data class XRayLlmActiveEntitySeed(

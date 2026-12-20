@@ -4119,4 +4119,126 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         gate.releaseAll()
         testScheduler.runCurrent()
     }
+
+    @Test
+    fun `out-of-window TOC jump passes targetOffset to ReadingSessionTracker and overlay switches clear wordLookupSheet`() = runTest(testDispatcher) {
+        var now = 1_750_000_000_000L
+        val ch1Body = (1..20).joinToString("") { "<p>Chapter 1 paragraph $it with text for pagination window.</p>" }
+        val ch2Body = (1..20).joinToString("") { "<p>Chapter 2 paragraph $it with text for pagination window.</p>" }
+        val ch3Body = (1..20).joinToString("") { "<p>Chapter 3 paragraph $it with text for pagination window.</p>" }
+        val epubFile = File(tempDir, "out_of_window_offset.epub").apply {
+            writeBytes(
+                ReaderTestFixtures.minimalEpubBytes(
+                    title = "Out Of Window Offsets",
+                    chapters = listOf(
+                        "Chapter 1" to "<html><body><h1>Chapter 1</h1>$ch1Body</body></html>",
+                        "Chapter 2" to "<html><body><h1>Chapter 2</h1>$ch2Body</body></html>",
+                        "Chapter 3" to "<html><body><h1>Chapter 3</h1>$ch3Body</body></html>",
+                    ),
+                ),
+            )
+        }
+        val book = ReaderDocumentEntity(
+            id = "oow_offset_book",
+            tabSlot = TabSlot.BOOKS.name,
+            remoteBookId = "rw_oow_offset_book",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Out Of Window Offsets",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+        val completedSessions = ArrayList<CompletedBookSession>()
+        val sessionTracker = ReadingSessionTracker(
+            nowMs = { now },
+            onSessionCompleted = { completedSessions.add(it) },
+        )
+        val gate = ProgressiveGateDispatcher(testDispatcher)
+        val (vm, _, _) = createProgressiveVm(
+            initialDocs = listOf(book),
+            nowMs = { now },
+            gateDispatcher = gate,
+            sessionTracker = sessionTracker,
+        )
+        testScheduler.runCurrent()
+
+        vm.openDocument(book)
+        testScheduler.runCurrent()
+        gate.armForNextPartial(null) { vm.uiState.value.paginatedDocument }
+        vm.paginateReaderViewport(480, 680, 1.5f, 1.5f, 84)
+        testScheduler.runCurrent()
+
+        val partialCh1 = vm.uiState.value.paginatedDocument!!
+        assertFalse(partialCh1.isComplete)
+        val parsed = vm.uiState.value.parsedDocument!!
+        val ch3Toc = parsed.toc.first { it.title == "Chapter 3" }
+        val expectedCh3Offset = parsed.globalCharOffset(ch3Toc.blockIndex, ch3Toc.charOffset)
+        assertTrue("Expected Chapter 3 offset > 0", expectedCh3Offset > 0)
+
+        // Jump out-of-window from Chapter 1 directly to Chapter 3
+        vm.jumpToTocEntry(ch3Toc)
+        gate.armForNextPartial(partialCh1) { vm.uiState.value.paginatedDocument }
+        testScheduler.runCurrent()
+
+        // Read 2 forward pages in Chapter 3 (>= 120s active) and close reader to flush the post-jump session
+        now += 70_000L
+        vm.nextReaderPage()
+        testScheduler.runCurrent()
+        now += 70_000L
+        vm.nextReaderPage()
+        testScheduler.runCurrent()
+
+        gate.releaseAll()
+        testScheduler.runCurrent()
+
+        // Verify sibling overlay openers and openDocument clear any open wordLookupSheet (#24)
+        val hit = com.epod.reader.engine.PageWordHit(
+            tappedWord = "Chapter",
+            expandedPhrase = "Chapter",
+            blockIndex = ch3Toc.blockIndex,
+            localWordStart = 0,
+            localWordEnd = 7,
+            globalCharOffset = expectedCh3Offset + 10,
+        )
+        vm.onBookWordLongPressed(hit)
+        testScheduler.runCurrent()
+        assertNotNull(vm.uiState.value.wordLookupSheet)
+        vm.openLinkActionSheet("https://example.com/ref")
+        assertNull(vm.uiState.value.wordLookupSheet)
+        vm.dismissLinkActionSheet()
+
+        vm.onBookWordLongPressed(hit)
+        testScheduler.runCurrent()
+        assertNotNull(vm.uiState.value.wordLookupSheet)
+        vm.openImageAlt(com.epod.reader.engine.ImageAltText(primary = "Alt text"))
+        assertNull(vm.uiState.value.wordLookupSheet)
+        vm.dismissImageAlt()
+
+        vm.onBookWordLongPressed(hit)
+        testScheduler.runCurrent()
+        assertNotNull(vm.uiState.value.wordLookupSheet)
+        vm.requestConfirmAction(ConfirmAction.FINISH_BOOK)
+        assertNull(vm.uiState.value.wordLookupSheet)
+        vm.cancelConfirmAction()
+
+        vm.navigateBack()
+        testScheduler.runCurrent()
+
+        assertEquals(1, completedSessions.size)
+        assertEquals(
+            "Post-jump session startCharOffset must equal Chapter 3 targetOffset, not pre-jump page 0 offset",
+            expectedCh3Offset,
+            completedSessions[0].startCharOffset,
+        )
+
+        // Reopen with active wordLookupSheet then verify openDocument clears it too
+        vm.openDocument(book)
+        testScheduler.runCurrent()
+        vm.onBookWordLongPressed(hit)
+        testScheduler.runCurrent()
+        assertNotNull(vm.uiState.value.wordLookupSheet)
+        vm.openDocument(book)
+        assertNull(vm.uiState.value.wordLookupSheet)
+    }
 }

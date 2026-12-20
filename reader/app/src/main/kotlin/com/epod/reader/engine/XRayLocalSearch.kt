@@ -1,19 +1,5 @@
 package com.epod.reader.engine
 
-import com.epod.reader.data.ReadingSessionHistoryEntity
-import com.epod.reader.data.XRayAliasMergeRow
-import com.epod.reader.data.XRayBlockSummary
-import com.epod.reader.data.XRayBookIndexStatus
-import com.epod.reader.data.XRayBookStateEntity
-import com.epod.reader.data.XRayEntityAliasRow
-import com.epod.reader.data.XRayEntityCard
-import com.epod.reader.data.XRayEntityCategory
-import com.epod.reader.data.XRayEntityDeltaRow
-import com.epod.reader.data.XRayEntityRow
-import com.epod.reader.data.XRayEntityTimelineEntry
-import com.epod.reader.data.XRayMentionExcerpt
-import com.epod.reader.data.XRayRecapSnapshot
-import com.epod.reader.data.XRaySessionRecapRange
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -29,6 +15,7 @@ object XRayLocalSearch {
     private const val DEFAULT_MAX_EXCERPTS = 8
     private const val DEFAULT_SNIPPET_RADIUS_CHARS = 110
     private const val DEFAULT_MAX_SLICE_CHARS = 24_000
+    private const val SLICE_SNAP_WINDOW_CHARS = 80
 
     fun computeCutoffBlockExclusive(
         blocks: List<XRayBlockSummary>,
@@ -56,16 +43,16 @@ object XRayLocalSearch {
      * - Root entity's `canonicalName` remains immutable from `xray_entities` at `firstBlockIndex`.
      */
     fun resolveVisibleEntities(
-        entities: List<XRayEntityRow>,
-        aliases: List<XRayEntityAliasRow>,
-        deltas: List<XRayEntityDeltaRow>,
-        aliasMerges: List<XRayAliasMergeRow>,
+        entities: List<XRayEntityRecord>,
+        aliases: List<XRayEntityAliasRecord>,
+        deltas: List<XRayEntityDeltaRecord>,
+        aliasMerges: List<XRayAliasMergeRecord>,
         blocksByIndex: Map<Int, XRayBlockSummary>,
         effectiveCutoff: Int,
     ): List<XRayEntityCard> {
         if (effectiveCutoff <= 0 || entities.isEmpty()) return emptyList()
 
-        val visibleById = LinkedHashMap<String, XRayEntityRow>()
+        val visibleById = LinkedHashMap<String, XRayEntityRecord>()
         for (entity in entities) {
             if (entity.firstBlockIndex < effectiveCutoff) {
                 visibleById[entity.entityId] = entity
@@ -82,7 +69,7 @@ object XRayLocalSearch {
                     it.sourceEntityId in visibleById &&
                     it.targetEntityId in visibleById
             }
-            .sortedWith(compareBy<XRayAliasMergeRow> { it.revealedAtBlock }.thenBy { it.targetEntityId })
+            .sortedWith(compareBy<XRayAliasMergeRecord> { it.revealedAtBlock }.thenBy { it.targetEntityId })
         for (merge in sortedMerges) {
             parentMap.putIfAbsent(merge.sourceEntityId, merge.targetEntityId)
         }
@@ -126,7 +113,7 @@ object XRayLocalSearch {
         }
 
         // Group visible entities by resolved canonical root
-        val membersByRoot = LinkedHashMap<String, MutableList<XRayEntityRow>>()
+        val membersByRoot = LinkedHashMap<String, MutableList<XRayEntityRecord>>()
         for (entity in visibleById.values) {
             val rootId = resolveRoot(entity.entityId)
             membersByRoot.getOrPut(rootId) { ArrayList() }.add(entity)
@@ -145,7 +132,7 @@ object XRayLocalSearch {
         }
 
         // Group visible deltas by resolved root
-        val deltasByRoot = HashMap<String, MutableList<XRayEntityDeltaRow>>()
+        val deltasByRoot = HashMap<String, MutableList<XRayEntityDeltaRecord>>()
         for (delta in deltas) {
             if (delta.blockIndex >= effectiveCutoff) continue
             if (delta.entityId !in visibleById) continue
@@ -172,7 +159,7 @@ object XRayLocalSearch {
             aliasMap.remove(canonicalLower)
 
             val rawDeltas = deltasByRoot[rootId].orEmpty()
-            val byBlock = LinkedHashMap<Int, MutableList<XRayEntityDeltaRow>>()
+            val byBlock = LinkedHashMap<Int, MutableList<XRayEntityDeltaRecord>>()
             for (d in rawDeltas.sortedBy { it.blockIndex }) {
                 byBlock.getOrPut(d.blockIndex) { ArrayList() }.add(d)
             }
@@ -204,7 +191,7 @@ object XRayLocalSearch {
             cards.add(
                 XRayEntityCard(
                     entityId = rootId,
-                    category = XRayEntityCategory.fromStorageOrDefault(rootEntity.category),
+                    category = rootEntity.category,
                     canonicalName = canonicalName,
                     aliases = aliasMap.values.toList(),
                     firstBlockIndex = firstBlock,
@@ -313,7 +300,8 @@ object XRayLocalSearch {
     /**
      * Extracts offline prior-mention excerpts strictly before [anchorGlobalCharOffset] using
      * [ParsedDocument.findBlockAndLocalOffset] and [ParsedDocument.blockStartOffsets].
-     * Never includes any occurrence at or after [anchorGlobalCharOffset].
+     * Scans `rawText` zero-allocation via `indexOf(..., ignoreCase = true)` and defers list/TOC
+     * work strictly to matching blocks.
      */
     fun extractPriorMentions(
         parsedDoc: ParsedDocument,
@@ -330,16 +318,17 @@ object XRayLocalSearch {
         if (safeAnchor <= 0) return emptyList()
 
         val anchorPos = parsedDoc.findBlockAndLocalOffset(safeAnchor)
-        val sortedToc = parsedDoc.toc.sortedBy { it.blockIndex }
+        val sortedToc = ensureSortedToc(parsedDoc.toc)
+        var tocCursor = sortedToc.lastIndex
         val results = ArrayList<XRayMentionExcerpt>(minOf(maxExcerpts, 16))
 
         for (blockIdx in anchorPos.blockIndex downTo 0) {
             if (results.size >= maxExcerpts) break
-            val rawText = blockSourceTextForOffsets(parsedDoc.blocks[blockIdx])
-            if (rawText.isEmpty()) continue
-
             val blockStart = parsedDoc.blockStartOffsets[blockIdx]
             if (blockStart >= safeAnchor) continue
+
+            val rawText = blockSourceTextForOffsets(parsedDoc.blocks[blockIdx])
+            if (rawText.isEmpty()) continue
 
             val maxLocalEnd = if (blockIdx == anchorPos.blockIndex) {
                 minOf(anchorPos.charOffset, safeAnchor - blockStart, rawText.length).coerceAtLeast(0)
@@ -348,18 +337,36 @@ object XRayLocalSearch {
             }
             if (maxLocalEnd < needle.length) continue
 
-            val searchable = rawText.substring(0, maxLocalEnd)
-            val lowerSearchable = searchable.lowercase(Locale.US)
+            val firstPos = indexOfWordBoundaryIgnoreCase(
+                haystack = rawText,
+                needle = needle,
+                startIndex = 0,
+                maxEndExclusive = maxLocalEnd,
+            )
+            if (firstPos < 0) continue
 
-            // Collect matches within this block (most recent match first)
-            val blockMatches = ArrayList<Int>()
-            var pos = indexOfWordBoundary(lowerSearchable, needle, startIndex = 0)
+            // Matching block: collect match starts, advance descending TOC cursor, and build snippets
+            val blockMatches = ArrayList<Int>(4)
+            var pos = firstPos
             while (pos >= 0 && pos + needle.length <= maxLocalEnd) {
                 blockMatches.add(pos)
-                pos = indexOfWordBoundary(lowerSearchable, needle, startIndex = pos + needle.length)
+                pos = indexOfWordBoundaryIgnoreCase(
+                    haystack = rawText,
+                    needle = needle,
+                    startIndex = pos + needle.length,
+                    maxEndExclusive = maxLocalEnd,
+                )
             }
 
-            val chapterTitle = resolveChapterTitle(sortedToc, blockIdx)
+            while (tocCursor >= 0 && sortedToc[tocCursor].blockIndex > blockIdx) {
+                tocCursor--
+            }
+            val chapterTitle = if (tocCursor >= 0) {
+                sortedToc[tocCursor].title.trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            val searchable = if (maxLocalEnd == rawText.length) rawText else rawText.substring(0, maxLocalEnd)
             for (matchIdx in blockMatches.indices.reversed()) {
                 if (results.size >= maxExcerpts) break
                 val matchStart = blockMatches[matchIdx]
@@ -391,8 +398,8 @@ object XRayLocalSearch {
     /**
      * Extracts exact narrative text strictly within `[startGlobalCharOffset, endGlobalCharOffsetExclusive)`
      * using [ParsedDocument.findBlockAndLocalOffset] and [ParsedDocument.blockStartOffsets].
-     * Never slices a joined full-book string and never leaks a single char at or past
-     * [endGlobalCharOffsetExclusive].
+     * Iterates backward from `endPos` up to `maxChars + 80` so long ranges stay bounded in O(maxChars)
+     * memory and never leak a single char at or past [endGlobalCharOffsetExclusive].
      */
     fun extractTextRange(
         parsedDoc: ParsedDocument,
@@ -407,32 +414,58 @@ object XRayLocalSearch {
 
         val startPos = parsedDoc.findBlockAndLocalOffset(safeStart)
         val endPos = parsedDoc.findBlockAndLocalOffset(safeEnd)
-        val segments = ArrayList<String>()
+        val collectBudget = maxChars + SLICE_SNAP_WINDOW_CHARS
+        val reversedSegments = ArrayList<String>()
+        var collectedChars = 0
 
-        for (blockIdx in startPos.blockIndex..endPos.blockIndex) {
+        for (blockIdx in endPos.blockIndex downTo startPos.blockIndex) {
             val blockStart = parsedDoc.blockStartOffsets[blockIdx]
-            if (blockStart >= safeEnd) break
+            if (blockStart >= safeEnd) continue
             val rawText = blockSourceTextForOffsets(parsedDoc.blocks[blockIdx])
             if (rawText.isEmpty()) continue
 
             val localStart = (safeStart - blockStart).coerceIn(0, rawText.length)
             val localEnd = (safeEnd - blockStart).coerceIn(localStart, rawText.length)
-            if (localEnd > localStart) {
-                val slice = rawText.substring(localStart, localEnd).trim()
-                if (slice.isNotEmpty()) {
-                    segments.add(slice)
+            if (localEnd <= localStart) continue
+
+            // Trim trailing whitespace to match full-segment trim(), avoiding slicing huge blocks unnecessarily
+            var trimEnd = localEnd
+            while (trimEnd > localStart && rawText[trimEnd - 1].isWhitespace()) {
+                trimEnd--
+            }
+            if (trimEnd <= localStart) continue
+
+            val sepLen = if (reversedSegments.isNotEmpty()) 2 else 0
+            val remaining = (collectBudget - collectedChars - sepLen).coerceAtLeast(1)
+            val slice = if (trimEnd - localStart > remaining) {
+                val cutFrom = (trimEnd - remaining).coerceAtLeast(localStart)
+                if (cutFrom == localStart) {
+                    rawText.substring(localStart, trimEnd).trimStart()
+                } else {
+                    rawText.substring(cutFrom, trimEnd)
+                }
+            } else {
+                rawText.substring(localStart, trimEnd).trimStart()
+            }
+
+            if (slice.isNotEmpty()) {
+                reversedSegments.add(slice)
+                collectedChars += sepLen + slice.length
+                if (collectedChars >= collectBudget) {
+                    break
                 }
             }
         }
-        if (segments.isEmpty()) return ""
-        val joined = segments.joinToString("\n\n")
+        if (reversedSegments.isEmpty()) return ""
+        reversedSegments.reverse()
+        val joined = reversedSegments.joinToString("\n\n")
         return if (joined.length <= maxChars) {
             joined
         } else {
             // Keep the most recent portion up to safeEnd, snapping cleanly after whitespace
             val cutStart = (joined.length - maxChars).coerceAtLeast(0)
             val nextSpace = joined.indexOf(' ', startIndex = cutStart)
-            if (nextSpace in cutStart until (cutStart + 80).coerceAtMost(joined.length)) {
+            if (nextSpace in cutStart until (cutStart + SLICE_SNAP_WINDOW_CHARS).coerceAtMost(joined.length)) {
                 joined.substring(nextSpace + 1)
             } else {
                 joined.substring(cutStart)
@@ -446,15 +479,15 @@ object XRayLocalSearch {
      */
     fun buildRecapSnapshot(
         docId: String,
-        bookState: XRayBookStateEntity?,
+        bookState: XRayBookStateRecord?,
         blocks: List<XRayBlockSummary>,
-        latestSession: ReadingSessionHistoryEntity?,
+        latestSession: XRayReadingSessionRecord?,
         leftPageStartCharOffset: Int,
         totalDocChars: Int,
         isFinishedBook: Boolean,
         currentContentHash: String? = null,
     ): XRayRecapSnapshot {
-        val rawStatus = bookState?.resolvedStatus ?: XRayBookIndexStatus.NOT_INDEXED
+        val rawStatus = bookState?.status ?: XRayBookIndexStatus.NOT_INDEXED
         val hashMismatch = bookState != null &&
             currentContentHash != null &&
             bookState.contentHash.isNotEmpty() &&
@@ -528,7 +561,7 @@ object XRayLocalSearch {
     }
 
     private fun mapSessionToBlockRange(
-        session: ReadingSessionHistoryEntity,
+        session: XRayReadingSessionRecord,
         blocks: List<XRayBlockSummary>,
         effectiveCutoff: Int,
         totalDocChars: Int,
@@ -558,7 +591,7 @@ object XRayLocalSearch {
             endBlockExcl = (fallbackIdx + 1).coerceAtMost(effectiveCutoff)
         }
         return XRaySessionRecapRange(
-            sessionId = session.id,
+            sessionId = session.sessionId,
             startTimeMs = session.startTimeMs,
             endTimeMs = session.endTimeMs,
             durationSeconds = session.durationSeconds,
@@ -619,19 +652,36 @@ object XRayLocalSearch {
         return -1
     }
 
-    private fun isWordTokenChar(ch: Char): Boolean = ch.isLetterOrDigit()
+    private fun indexOfWordBoundaryIgnoreCase(
+        haystack: String,
+        needle: String,
+        startIndex: Int,
+        maxEndExclusive: Int,
+    ): Int {
+        val needleLen = needle.length
+        if (needleLen == 0 || startIndex + needleLen > maxEndExclusive) return -1
+        var idx = haystack.indexOf(needle, startIndex = startIndex, ignoreCase = true)
+        while (idx >= 0 && idx + needleLen <= maxEndExclusive) {
+            val end = idx + needleLen
+            val leftOk = idx == 0 || !isWordTokenChar(haystack[idx - 1])
+            val rightOk = end >= maxEndExclusive || !isWordTokenChar(haystack[end])
+            if (leftOk && rightOk) return idx
+            idx = haystack.indexOf(needle, startIndex = idx + 1, ignoreCase = true)
+        }
+        return -1
+    }
 
-    private fun resolveChapterTitle(sortedToc: List<TocEntry>, blockIndex: Int): String? {
-        var matched: String? = null
-        for (entry in sortedToc) {
-            if (entry.blockIndex <= blockIndex) {
-                matched = entry.title.trim().takeIf { it.isNotEmpty() }
-            } else {
-                break
+    private fun ensureSortedToc(toc: List<TocEntry>): List<TocEntry> {
+        if (toc.size <= 1) return toc
+        for (i in 1 until toc.size) {
+            if (toc[i].blockIndex < toc[i - 1].blockIndex) {
+                return toc.sortedBy { it.blockIndex }
             }
         }
-        return matched
+        return toc
     }
+
+    private fun isWordTokenChar(ch: Char): Boolean = ch.isLetterOrDigit()
 
     private fun buildBoundedSnippet(
         text: String,

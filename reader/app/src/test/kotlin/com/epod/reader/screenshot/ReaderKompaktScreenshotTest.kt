@@ -38,11 +38,11 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.XRayCacheStats
-import com.epod.reader.data.XRayEntityCard
-import com.epod.reader.data.XRayEntityCategory
-import com.epod.reader.data.XRayEntityTimelineEntry
-import com.epod.reader.data.XRayMentionExcerpt
 import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayEntityTimelineEntry
+import com.epod.reader.engine.XRayMentionExcerpt
 import com.epod.reader.ui.WordLookupSheetState
 import com.epod.reader.ui.XRayConfigTestStatus
 import com.epod.reader.ui.XRayTab

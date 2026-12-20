@@ -16,8 +16,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class PendingXRayJobSpec(
     val jobId: Int,
@@ -290,7 +292,9 @@ class XRayIndexJobService : JobService() {
                 outcome = runBatchFn(deadlineEpochMs)
             } finally {
                 val requestedDuringRun = XRayIndexScheduler.endServiceRun()
-                val target = runCatching { inspectPendingTargetFn() }.getOrNull()
+                val target = withContext(NonCancellable) {
+                    runCatching { inspectPendingTargetFn() }.getOrNull()
+                }
                 val wantsReschedule = reconcileScheduleAfterRun(
                     ranRequiresUnmetered = ranRequiresUnmetered,
                     outcome = outcome,

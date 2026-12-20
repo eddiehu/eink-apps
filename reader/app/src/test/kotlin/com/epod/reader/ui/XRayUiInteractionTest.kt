@@ -44,18 +44,10 @@ import com.epod.reader.data.HomeTabKey
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
-import com.epod.reader.data.XRayBlockSummary
-import com.epod.reader.data.XRayBookIndexStatus
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
-import com.epod.reader.data.XRayEntityCard
-import com.epod.reader.data.XRayEntityCategory
-import com.epod.reader.data.XRayEntityTimelineEntry
-import com.epod.reader.data.XRayMentionExcerpt
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
-import com.epod.reader.data.XRayRecapSnapshot
-import com.epod.reader.data.XRaySessionRecapRange
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
@@ -68,6 +60,14 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.XRayBlockSummary
+import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayEntityTimelineEntry
+import com.epod.reader.engine.XRayMentionExcerpt
+import com.epod.reader.engine.XRayRecapSnapshot
+import com.epod.reader.engine.XRaySessionRecapRange
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.hasActiveReaderOverlay
@@ -678,7 +678,6 @@ class XRayUiInteractionTest {
             runTest(testDispatcher) {
                 var now = 1_000L
                 val prefs = InMemoryAppPreferences().apply {
-                    setXRayEnabled(true)
                     setXRayAutoIndexOnWifi(true)
                 }
                 val docDao = InMemoryReaderDocumentDao()
@@ -709,7 +708,6 @@ class XRayUiInteractionTest {
                     syncCoordinator = harness.syncCoordinator,
                     sessionTracker = tracker,
                     readingPaceTracker = paceTracker,
-                    supportsReadingSessions = { false },
                     onAutoIndexThresholdMet = { docId, elapsedMs, delta ->
                         autoIndexArgs = Triple(docId, elapsedMs, delta)
                     },

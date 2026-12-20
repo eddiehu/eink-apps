@@ -22,6 +22,7 @@ interface XRayLlmClient {
         priorBlockSummaries: List<String>,
         priorStorySoFar: String?,
         activeEntities: List<XRayLlmActiveEntitySeed>,
+        deadlineEpochMs: Long? = null,
     ): XRayLlmBlockResult
 
     suspend fun refineRecap(

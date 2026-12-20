@@ -53,7 +53,6 @@ import com.epod.reader.data.StorageStats
 import com.epod.reader.data.SyncCoordinator
 import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
-import com.epod.reader.data.XRayEntityCard
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.engine.DisplayConfigBucket
@@ -68,6 +67,7 @@ import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.XRayEntityCard
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -134,10 +134,6 @@ class ReaderViewModel(
         syncCoordinator = syncCoordinator,
         sessionTracker = sessionTracker,
         readingPaceTracker = readingPaceTracker,
-        supportsReadingSessions = {
-            val booksAccount = accountStore.bindingFor(TabSlot.BOOKS)?.let(accountStore::accountFor)
-            backendRegistry.capabilitiesFor(booksAccount, TabSlot.BOOKS).supportsReadingSessions
-        },
         progressPersistDebounceMs = progressPersistDebounceMs,
         onAutoIndexThresholdMet = { docId, elapsedMs, progressDelta ->
             xrayController.maybeCheckAutoIndex(docId, elapsedMs, progressDelta)

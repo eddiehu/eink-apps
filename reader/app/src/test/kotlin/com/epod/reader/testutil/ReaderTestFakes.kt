@@ -171,7 +171,6 @@ class InMemoryAppPreferences(
     bookPublisherStyleOverrides: Map<String, PublisherStyleOptions> = emptyMap(),
     xrayModelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
     xrayAutoIndexOnWifi: Boolean = false,
-    xrayEnabled: Boolean = true,
 ) : AppPreferences {
 
     private val _tabSyncStates = LinkedHashMap<TabSlot, TabSyncState>(tabSyncStates)
@@ -269,7 +268,6 @@ class InMemoryAppPreferences(
     private val _bookPublisherStyleOverridesFlow = MutableStateFlow(_bookPublisherStyleOverridesMap.toMap())
     private val _xrayModelIdFlow = MutableStateFlow(XRayModelCatalog.resolveOrDefault(xrayModelId))
     private val _xrayAutoIndexOnWifiFlow = MutableStateFlow(xrayAutoIndexOnWifi)
-    private val _xrayEnabledFlow = MutableStateFlow(xrayEnabled)
     private var _googleDefaultFaviconSha256: String? = null
     private var _googleDefaultFaviconCheckedAtMs: Long = 0L
 
@@ -318,7 +316,6 @@ class InMemoryAppPreferences(
         _bookPublisherStyleOverridesFlow.asStateFlow()
     override val xrayModelIdFlow: StateFlow<String> = _xrayModelIdFlow.asStateFlow()
     override val xrayAutoIndexOnWifiFlow: StateFlow<Boolean> = _xrayAutoIndexOnWifiFlow.asStateFlow()
-    override val xrayEnabledFlow: StateFlow<Boolean> = _xrayEnabledFlow.asStateFlow()
 
     @Synchronized
     override fun get(tab: TabSlot): TabSyncState? = _tabSyncStates[tab]
@@ -554,10 +551,6 @@ class InMemoryAppPreferences(
 
     override fun setXRayAutoIndexOnWifi(enabled: Boolean) {
         _xrayAutoIndexOnWifiFlow.value = enabled
-    }
-
-    override fun setXRayEnabled(enabled: Boolean) {
-        _xrayEnabledFlow.value = enabled
     }
 
     @Synchronized
@@ -2179,6 +2172,7 @@ class FakeXRayLlmClient(
 ) : XRayLlmClient {
     val indexedBlockIndices = ArrayList<Int>()
     val observedPriorSummariesByBlock = LinkedHashMap<Int, List<String>>()
+    val observedApiKeys = ArrayList<String>()
 
     override suspend fun testConnection(apiKey: String, modelId: String) {
         onTestConnection(apiKey, modelId)
@@ -2196,8 +2190,10 @@ class FakeXRayLlmClient(
         priorBlockSummaries: List<String>,
         priorStorySoFar: String?,
         activeEntities: List<XRayLlmActiveEntitySeed>,
+        deadlineEpochMs: Long?,
     ): XRayLlmBlockResult {
         indexedBlockIndices.add(blockIndex)
+        observedApiKeys.add(apiKey)
         observedPriorSummariesByBlock[blockIndex] = priorBlockSummaries
         return onIndexBlock(blockIndex, blockTitle, blockText, priorBlockSummaries, priorStorySoFar, activeEntities)
     }

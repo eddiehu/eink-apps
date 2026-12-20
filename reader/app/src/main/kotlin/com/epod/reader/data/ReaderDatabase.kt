@@ -18,6 +18,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.model.TabSlot
+import com.epod.reader.engine.XRayAliasMergeRecord
+import com.epod.reader.engine.XRayBlockSummary
+import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayBookStateRecord
+import com.epod.reader.engine.XRayEntityAliasRecord
+import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayEntityDeltaRecord
+import com.epod.reader.engine.XRayEntityRecord
+import com.epod.reader.engine.XRayReadingSessionRecord
 import kotlinx.coroutines.flow.Flow
 
 private const val SQLITE_BIND_CHUNK_SIZE = 500
@@ -810,6 +819,15 @@ data class XRayBookStateEntity(
 ) {
     val resolvedStatus: XRayBookIndexStatus
         get() = XRayBookIndexStatus.fromStorage(status)
+
+    fun toRecord(): XRayBookStateRecord = XRayBookStateRecord(
+        docId = docId,
+        contentHash = contentHash,
+        status = resolvedStatus,
+        totalBlocks = totalBlocks,
+        completedBlocks = completedBlocks,
+        lastError = lastError,
+    )
 }
 
 @Entity(
@@ -840,6 +858,9 @@ data class XRayBlockEntity(
 @Entity(
     tableName = "xray_entities",
     primaryKeys = ["docId", "entityId"],
+    indices = [
+        Index(value = ["docId", "firstBlockIndex", "entityId"]),
+    ],
 )
 data class XRayEntityRow(
     val docId: String,
@@ -847,7 +868,14 @@ data class XRayEntityRow(
     val category: String,
     val canonicalName: String,
     val firstBlockIndex: Int,
-)
+) {
+    fun toRecord(): XRayEntityRecord = XRayEntityRecord(
+        entityId = entityId,
+        category = XRayEntityCategory.fromStorageOrDefault(category),
+        canonicalName = canonicalName,
+        firstBlockIndex = firstBlockIndex,
+    )
+}
 
 @Entity(
     tableName = "xray_entity_aliases",
@@ -862,7 +890,13 @@ data class XRayEntityAliasRow(
     val aliasLower: String,
     val alias: String,
     val firstBlockIndex: Int,
-)
+) {
+    fun toRecord(): XRayEntityAliasRecord = XRayEntityAliasRecord(
+        entityId = entityId,
+        alias = alias,
+        firstBlockIndex = firstBlockIndex,
+    )
+}
 
 @Entity(
     tableName = "xray_entity_deltas",
@@ -877,7 +911,14 @@ data class XRayEntityDeltaRow(
     val blockIndex: Int,
     val bioSnapshot: String,
     val eventInBlock: String,
-)
+) {
+    fun toRecord(): XRayEntityDeltaRecord = XRayEntityDeltaRecord(
+        entityId = entityId,
+        blockIndex = blockIndex,
+        bioSnapshot = bioSnapshot,
+        eventInBlock = eventInBlock,
+    )
+}
 
 @Entity(
     tableName = "xray_alias_merges",
@@ -891,7 +932,13 @@ data class XRayAliasMergeRow(
     val sourceEntityId: String,
     val targetEntityId: String,
     val revealedAtBlock: Int,
-)
+) {
+    fun toRecord(): XRayAliasMergeRecord = XRayAliasMergeRecord(
+        sourceEntityId = sourceEntityId,
+        targetEntityId = targetEntityId,
+        revealedAtBlock = revealedAtBlock,
+    )
+}
 
 @Entity(
     tableName = "reading_session_history",
@@ -909,7 +956,18 @@ data class ReadingSessionHistoryEntity(
     val endProgress: Float,
     val startCharOffset: Int? = null,
     val endCharOffset: Int? = null,
-)
+) {
+    fun toXRayRecord(): XRayReadingSessionRecord = XRayReadingSessionRecord(
+        sessionId = id,
+        startTimeMs = startTimeMs,
+        endTimeMs = endTimeMs,
+        durationSeconds = durationSeconds,
+        startProgress = startProgress,
+        endProgress = endProgress,
+        startCharOffset = startCharOffset,
+        endCharOffset = endCharOffset,
+    )
+}
 
 @Dao
 interface XRayDao {
@@ -1123,13 +1181,6 @@ interface XRayDao {
         deleteEntitiesForDoc(docId)
         deleteBlocksForDoc(docId)
         deleteBookStateForDoc(docId)
-    }
-
-    @Transaction
-    suspend fun deleteBooksXRay(docIds: List<String>) {
-        for (docId in docIds.distinct()) {
-            deleteBookXRay(docId)
-        }
     }
 
     @Transaction
@@ -1521,6 +1572,10 @@ abstract class ReaderDatabase : RoomDatabase() {
                         PRIMARY KEY(`docId`, `entityId`)
                     )
                     """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_xray_entities_docId_firstBlockIndex_entityId` " +
+                        "ON `xray_entities` (`docId`, `firstBlockIndex`, `entityId`)",
                 )
                 db.execSQL(
                     """

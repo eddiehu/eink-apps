@@ -1,14 +1,5 @@
 package com.epod.reader.engine
 
-import com.epod.reader.data.ReadingSessionHistoryEntity
-import com.epod.reader.data.XRayAliasMergeRow
-import com.epod.reader.data.XRayBlockSummary
-import com.epod.reader.data.XRayBookIndexStatus
-import com.epod.reader.data.XRayBookStateEntity
-import com.epod.reader.data.XRayEntityAliasRow
-import com.epod.reader.data.XRayEntityCategory
-import com.epod.reader.data.XRayEntityDeltaRow
-import com.epod.reader.data.XRayEntityRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -45,23 +36,19 @@ class XRayLocalSearchTest {
         assertEquals(3, XRayLocalSearch.computeEffectiveCutoff(kFin, completedBlocks = 3))
 
         // Stale contentHash blocks reads completely
-        val state = XRayBookStateEntity(
+        val state = XRayBookStateRecord(
             docId = "b1",
             contentHash = "hash_old",
-            modelId = "gemini-2.5-flash",
-            status = XRayBookIndexStatus.READY.name,
+            status = XRayBookIndexStatus.READY,
             totalBlocks = 4,
             completedBlocks = 4,
-            estimatedTokens = 10_000,
-            updatedAtMs = 1_000L,
         )
         val staleSnapshot = XRayLocalSearch.buildRecapSnapshot(
             docId = "b1",
             bookState = state,
             blocks = sampleBlocks,
-            latestSession = ReadingSessionHistoryEntity(
-                id = 1L,
-                docId = "b1",
+            latestSession = XRayReadingSessionRecord(
+                sessionId = 1L,
                 startTimeMs = 100L,
                 endTimeMs = 400L,
                 durationSeconds = 300,
@@ -87,9 +74,8 @@ class XRayLocalSearchTest {
             docId = "b1",
             bookState = state,
             blocks = sampleBlocks,
-            latestSession = ReadingSessionHistoryEntity(
-                id = 1L,
-                docId = "b1",
+            latestSession = XRayReadingSessionRecord(
+                sessionId = 1L,
                 startTimeMs = 100L,
                 endTimeMs = 400L,
                 durationSeconds = 300,
@@ -115,25 +101,25 @@ class XRayLocalSearchTest {
     fun resolveVisibleEntities_isolatesBlockScopedAliasesAndAppliesTransitiveMergesOnlyAfterReveal() {
         val blocksMap = sampleBlocks.associateBy { it.blockIndex }
         val entities = listOf(
-            XRayEntityRow("b1", "strider", "CHARACTER", "Strider", firstBlockIndex = 0),
-            XRayEntityRow("b1", "aragorn", "CHARACTER", "Aragorn", firstBlockIndex = 1),
-            XRayEntityRow("b1", "king_elessar", "CHARACTER", "King Elessar", firstBlockIndex = 2),
+            XRayEntityRecord("strider", XRayEntityCategory.CHARACTER, "Strider", firstBlockIndex = 0),
+            XRayEntityRecord("aragorn", XRayEntityCategory.CHARACTER, "Aragorn", firstBlockIndex = 1),
+            XRayEntityRecord("king_elessar", XRayEntityCategory.CHARACTER, "King Elessar", firstBlockIndex = 2),
         )
         val aliases = listOf(
-            XRayEntityAliasRow("b1", "strider", "the ranger", "The Ranger", firstBlockIndex = 0),
+            XRayEntityAliasRecord("strider", "The Ranger", firstBlockIndex = 0),
             // Secret royal title only learned in block 3 — must NOT leak before block 4!
-            XRayEntityAliasRow("b1", "aragorn", "heir of isildur", "Heir of Isildur", firstBlockIndex = 3),
+            XRayEntityAliasRecord("aragorn", "Heir of Isildur", firstBlockIndex = 3),
         )
         val deltas = listOf(
-            XRayEntityDeltaRow("b1", "strider", 0, "A mysterious ranger in Bree.", "Watches Frodo at the Prancing Pony."),
-            XRayEntityDeltaRow("b1", "aragorn", 1, "Strider reveals his true name is Aragorn.", "Leads the hobbits toward Rivendell."),
-            XRayEntityDeltaRow("b1", "king_elessar", 2, "Prophesied returning king.", "Mentioned in Gondor's annals."),
-            XRayEntityDeltaRow("b1", "king_elessar", 3, "Aragorn claims his royal title.", "Crowned King Elessar."),
+            XRayEntityDeltaRecord("strider", 0, "A mysterious ranger in Bree.", "Watches Frodo at the Prancing Pony."),
+            XRayEntityDeltaRecord("aragorn", 1, "Strider reveals his true name is Aragorn.", "Leads the hobbits toward Rivendell."),
+            XRayEntityDeltaRecord("king_elessar", 2, "Prophesied returning king.", "Mentioned in Gondor's annals."),
+            XRayEntityDeltaRecord("king_elessar", 3, "Aragorn claims his royal title.", "Crowned King Elessar."),
         )
         // Transitive chain: strider -> aragorn (revealed at block 1), aragorn -> king_elessar (revealed at block 3)
         val merges = listOf(
-            XRayAliasMergeRow("b1", "strider", "aragorn", revealedAtBlock = 1),
-            XRayAliasMergeRow("b1", "aragorn", "king_elessar", revealedAtBlock = 3),
+            XRayAliasMergeRecord("strider", "aragorn", revealedAtBlock = 1),
+            XRayAliasMergeRecord("aragorn", "king_elessar", revealedAtBlock = 3),
         )
 
         // At cutoff = 1 (read block 0 only): only Strider exists, no Aragorn or secret alias!
@@ -171,18 +157,18 @@ class XRayLocalSearchTest {
     fun resolveVisibleEntities_handlesCyclicAliasMergesWithoutLooping() {
         val blocksMap = sampleBlocks.associateBy { it.blockIndex }
         val entities = listOf(
-            XRayEntityRow("b1", "a", "CHARACTER", "Alpha", firstBlockIndex = 0),
-            XRayEntityRow("b1", "b", "CHARACTER", "Beta", firstBlockIndex = 1),
-            XRayEntityRow("b1", "c", "CHARACTER", "Gamma", firstBlockIndex = 2),
+            XRayEntityRecord("a", XRayEntityCategory.CHARACTER, "Alpha", firstBlockIndex = 0),
+            XRayEntityRecord("b", XRayEntityCategory.CHARACTER, "Beta", firstBlockIndex = 1),
+            XRayEntityRecord("c", XRayEntityCategory.CHARACTER, "Gamma", firstBlockIndex = 2),
         )
         val deltas = listOf(
-            XRayEntityDeltaRow("b1", "a", 0, "Alpha bio", "Alpha appears"),
-            XRayEntityDeltaRow("b1", "b", 1, "Beta bio", "Beta appears"),
+            XRayEntityDeltaRecord("a", 0, "Alpha bio", "Alpha appears"),
+            XRayEntityDeltaRecord("b", 1, "Beta bio", "Beta appears"),
         )
         val cyclicMerges = listOf(
-            XRayAliasMergeRow("b1", "a", "b", revealedAtBlock = 1),
-            XRayAliasMergeRow("b1", "b", "c", revealedAtBlock = 2),
-            XRayAliasMergeRow("b1", "c", "a", revealedAtBlock = 2),
+            XRayAliasMergeRecord("a", "b", revealedAtBlock = 1),
+            XRayAliasMergeRecord("b", "c", revealedAtBlock = 2),
+            XRayAliasMergeRecord("c", "a", revealedAtBlock = 2),
         )
 
         val resolved = XRayLocalSearch.resolveVisibleEntities(entities, emptyList(), deltas, cyclicMerges, blocksMap, effectiveCutoff = 3)
@@ -198,13 +184,13 @@ class XRayLocalSearchTest {
     fun matchEntitiesOnPage_andFindBestPhraseMatch_respectWordBoundariesAndPossessives() {
         val kaladin = XRayLocalSearch.resolveVisibleEntities(
             entities = listOf(
-                XRayEntityRow("b1", "kaladin", "CHARACTER", "Kaladin Stormblessed", 0),
-                XRayEntityRow("b1", "ash", "CHARACTER", "Ash", 0),
+                XRayEntityRecord("kaladin", XRayEntityCategory.CHARACTER, "Kaladin Stormblessed", 0),
+                XRayEntityRecord("ash", XRayEntityCategory.CHARACTER, "Ash", 0),
             ),
-            aliases = listOf(XRayEntityAliasRow("b1", "kaladin", "bridgeboy", "Bridgeboy", 0)),
+            aliases = listOf(XRayEntityAliasRecord("kaladin", "Bridgeboy", 0)),
             deltas = listOf(
-                XRayEntityDeltaRow("b1", "kaladin", 0, "Bridge Four leader.", "Leads squad."),
-                XRayEntityDeltaRow("b1", "ash", 0, "Herald.", "Destroys statues."),
+                XRayEntityDeltaRecord("kaladin", 0, "Bridge Four leader.", "Leads squad."),
+                XRayEntityDeltaRecord("ash", 0, "Herald.", "Destroys statues."),
             ),
             aliasMerges = emptyList(),
             blocksByIndex = sampleBlocks.associateBy { it.blockIndex },
@@ -271,5 +257,95 @@ class XRayLocalSearchTest {
         assertTrue(sliced.contains("Later, the"))
         assertFalse("Must not leak text at or past anchorOffset: $sliced", sliced.contains("Shardblade"))
         assertFalse(sliced.contains("struck again"))
+    }
+
+    @Test
+    fun extractPriorMentions_zeroAllocScanResolvesDescendingTocAndWordBoundariesAcrossManyBlocks() {
+        val blocks = ArrayList<DocBlock>()
+        val toc = ArrayList<TocEntry>()
+        // Create 40 chapters with filler paragraphs; place "Ash" (and false positive "crash") across specific chapters
+        for (ch in 0 until 40) {
+            toc.add(TocEntry("Chapter ${ch + 1}", blockIndex = blocks.size, charOffset = 0))
+            blocks.add(DocBlock.Heading(1, RichText.plain("Chapter ${ch + 1}")))
+            val body = when (ch) {
+                2 -> "A loud crash rang out, yet ASH stepped calmly into the hall, and later Ash spoke."
+                15 -> "No match here, just crashing waves and ashes everywhere."
+                28 -> "The herald Ash lingered near the marble pillar."
+                39 -> "Final anchor mention: Ash drew her blade."
+                else -> "Routine filler paragraph for chapter ${ch + 1} with unrelated dialogue."
+            }
+            blocks.add(DocBlock.Paragraph(RichText.plain(body)))
+        }
+        // Pass intentionally unsorted TOC to verify sorting fallback too
+        val doc = ParsedDocument.create("big_toc", "Big Book", "Author", blocks, toc.reversed())
+        val anchorBlockIdx = blocks.lastIndex
+        val anchorOffset = doc.globalCharOffset(anchorBlockIdx, (blocks[anchorBlockIdx] as DocBlock.Paragraph).text.plainText.indexOf("Ash"))
+
+        val excerpts = XRayLocalSearch.extractPriorMentions(
+            parsedDoc = doc,
+            query = "Ash's",
+            anchorGlobalCharOffset = anchorOffset,
+            maxExcerpts = 5,
+        )
+
+        // Expect 3 matches in reverse chronological order: Ch 29 ("Ash"), Ch 3 second ("Ash"), Ch 3 first ("ASH")
+        // Must NOT match "crash", "crashing", "ashes", or Ch 40 anchor!
+        assertEquals(3, excerpts.size)
+        assertEquals("Chapter 29", excerpts[0].chapterTitle)
+        assertEquals("Ash", excerpts[0].snippet.substring(excerpts[0].matchStartInSnippet, excerpts[0].matchEndInSnippet))
+        assertEquals("Chapter 3", excerpts[1].chapterTitle)
+        assertEquals("Ash", excerpts[1].snippet.substring(excerpts[1].matchStartInSnippet, excerpts[1].matchEndInSnippet))
+        assertEquals("Chapter 3", excerpts[2].chapterTitle)
+        assertEquals("ASH", excerpts[2].snippet.substring(excerpts[2].matchStartInSnippet, excerpts[2].matchEndInSnippet))
+        assertTrue(excerpts[1].globalCharOffset > excerpts[2].globalCharOffset)
+    }
+
+    @Test
+    fun extractTextRange_backwardScanMatchesForwardTruncationParityAndCapsSingleHugeBlock() {
+        val blocks = (0 until 30).map { i ->
+            DocBlock.Paragraph(RichText.plain("Paragraph $i contains distinct marker_${i}_text and several trailing words."))
+        }
+        val doc = ParsedDocument.create("range_parity", "Book", "Author", blocks)
+        val endOffset = doc.totalChars - 5
+
+        // Compute reference forward result for comparison
+        val fullForward = blocks.indices.mapNotNull { idx ->
+            val bs = doc.blockStartOffsets[idx]
+            val raw = (blocks[idx] as DocBlock.Paragraph).text.plainText
+            val ls = (0 - bs).coerceIn(0, raw.length)
+            val le = (endOffset - bs).coerceIn(ls, raw.length)
+            if (le > ls) raw.substring(ls, le).trim().takeIf { it.isNotEmpty() } else null
+        }.joinToString("\n\n")
+
+        // 1. Range <= maxChars matches byte-for-byte
+        assertEquals(
+            fullForward,
+            XRayLocalSearch.extractTextRange(doc, 0, endOffset, maxChars = fullForward.length + 100),
+        )
+
+        // 2. Range > maxChars matches trailing forward truncation byte-for-byte
+        val maxChars = 400
+        val cutStart = fullForward.length - maxChars
+        val nextSpace = fullForward.indexOf(' ', startIndex = cutStart)
+        val expectedTruncated = if (nextSpace in cutStart until (cutStart + 80).coerceAtMost(fullForward.length)) {
+            fullForward.substring(nextSpace + 1)
+        } else {
+            fullForward.substring(cutStart)
+        }
+        val actualTruncated = XRayLocalSearch.extractTextRange(doc, 0, endOffset, maxChars = maxChars)
+        assertEquals(expectedTruncated, actualTruncated)
+        assertTrue(actualTruncated.length <= maxChars)
+        assertTrue(actualTruncated.contains("marker_29_text"))
+        assertFalse(actualTruncated.contains("marker_0_text"))
+
+        // 3. Single huge block > maxChars extracts strictly trailing <= maxChars before endOffset
+        val huge = "START_MARKER " + "word ".repeat(2_000) + "BEFORE_END AFTER_END"
+        val hugeDoc = ParsedDocument.create("huge_blk", "Huge", null, listOf(DocBlock.Paragraph(RichText.plain(huge))))
+        val stopAt = huge.indexOf("AFTER_END")
+        val hugeSlice = XRayLocalSearch.extractTextRange(hugeDoc, 0, stopAt, maxChars = 120)
+        assertTrue(hugeSlice.length <= 120)
+        assertTrue(hugeSlice.endsWith("BEFORE_END"))
+        assertFalse(hugeSlice.contains("AFTER_END"))
+        assertFalse(hugeSlice.contains("START_MARKER"))
     }
 }

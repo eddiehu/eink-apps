@@ -1,17 +1,14 @@
 package com.epod.reader.engine
 
-import com.epod.reader.data.XRayBlockChunk
-import com.epod.reader.data.XRayChunkedBook
-import com.epod.reader.data.XRayIndexingEstimate
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 
 /**
  * Normalizes a [ParsedDocument] into causal narrative chunks (~3k–6k words / ~15k–28k chars)
- * aligned to TOC chapter boundaries and `PageBreak`/`HorizontalRule` scene breaks, while skipping
- * obvious front/back non-narrative boilerplate and recording exact [ParsedDocument.blockStartOffsets]
- * ranges `[startCharOffset, endCharOffset)`.
+ * aligned to TOC chapter boundaries and `PageBreak`/`HorizontalRule` scene breaks, sub-splitting
+ * oversized single blocks with exact char offsets while skipping obvious front/back non-narrative
+ * boilerplate and recording exact [ParsedDocument.blockStartOffsets] ranges `[startCharOffset, endCharOffset)`.
  */
 object XRayChunker {
 
@@ -26,6 +23,7 @@ object XRayChunker {
     private const val ESTIMATED_OUTPUT_TOKENS_PER_BLOCK = 900
     private const val MAX_BOILERPLATE_WORDS_SOFT = 1_500
     private const val SHORT_COPYRIGHT_MAX_WORDS = 120
+    private const val MAX_SECTION_TITLE_CHARS = 80
     private const val CONTENT_HASH_SCHEMA_TAG = "xray_content_v1\n"
 
     private val WHITESPACE_REGEX = Regex("\\s+")
@@ -108,12 +106,32 @@ object XRayChunker {
         "first edition",
     )
 
-    private data class RawSection(
+    private data class PlannedSection(
         val title: String,
         val startDocBlockIndex: Int,
         val endDocBlockIndexExclusive: Int,
         val wordCount: Int,
-        val text: String,
+        val charLength: Int,
+        val firstBlockLocalStart: Int = 0,
+        /** Exclusive end index inside `blocks[endDocBlockIndexExclusive - 1]`, or `-1` for full block end. */
+        val lastBlockLocalEnd: Int = -1,
+    ) {
+        val isSubBlockSliced: Boolean
+            get() = firstBlockLocalStart > 0 || lastBlockLocalEnd >= 0
+    }
+
+    private data class AtomicPiece(
+        val startDocBlockIndex: Int,
+        val endDocBlockIndexExclusive: Int,
+        val wordCount: Int,
+        val charLength: Int,
+        val firstBlockLocalStart: Int = 0,
+        val lastBlockLocalEnd: Int = -1,
+    )
+
+    private data class PlannedLayout(
+        val blockTexts: Array<String>,
+        val sections: List<PlannedSection>,
     )
 
     fun computeContentHash(parsedDoc: ParsedDocument): String {
@@ -131,6 +149,36 @@ object XRayChunker {
             md.update('\n'.code.toByte())
         }
         return md.digest().joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    /**
+     * Lightweight indexing estimate computing exact block, word, and token counts directly from
+     * block lengths and word counts without SHA-256 hashing or joined chunk string materialization.
+     */
+    fun estimate(
+        parsedDoc: ParsedDocument,
+        targetMinWords: Int = DEFAULT_TARGET_MIN_WORDS,
+        targetMaxWords: Int = DEFAULT_TARGET_MAX_WORDS,
+        targetMaxChars: Int = DEFAULT_TARGET_MAX_CHARS,
+        mergeShortChapterWords: Int = DEFAULT_MERGE_SHORT_CHAPTER_WORDS,
+        minSectionsBeforeMerging: Int = DEFAULT_MIN_SECTIONS_BEFORE_MERGING,
+    ): XRayIndexingEstimate {
+        if (parsedDoc.blocks.isEmpty()) {
+            return XRayIndexingEstimate(0, 0, 0, 0, 0, 0)
+        }
+        val planned = planSections(
+            parsedDoc = parsedDoc,
+            targetMinWords = targetMinWords,
+            targetMaxWords = targetMaxWords,
+            targetMaxChars = targetMaxChars,
+            mergeShortChapterWords = mergeShortChapterWords,
+            minSectionsBeforeMerging = minSectionsBeforeMerging,
+        )
+        return buildEstimate(
+            blockCount = planned.sections.size,
+            totalWords = planned.sections.sumOf { it.wordCount },
+            totalTextChars = planned.sections.sumOf { it.charLength },
+        )
     }
 
     fun chunk(
@@ -152,6 +200,99 @@ object XRayChunker {
             )
         }
 
+        val planned = planSections(
+            parsedDoc = parsedDoc,
+            targetMinWords = targetMinWords,
+            targetMaxWords = targetMaxWords,
+            targetMaxChars = targetMaxChars,
+            mergeShortChapterWords = mergeShortChapterWords,
+            minSectionsBeforeMerging = minSectionsBeforeMerging,
+        )
+
+        // Materialize chunks with exact ParsedDocument.blockStartOffsets mapping
+        val chunks = ArrayList<XRayBlockChunk>(planned.sections.size)
+        for ((idx, sec) in planned.sections.withIndex()) {
+            val startBlock = sec.startDocBlockIndex.coerceIn(0, blocks.lastIndex)
+            val endBlockExcl = sec.endDocBlockIndexExclusive.coerceIn(startBlock + 1, blocks.size)
+            val startOffset = mapLocalToGlobalOffset(
+                parsedDoc = parsedDoc,
+                blockTexts = planned.blockTexts,
+                blockIndex = startBlock,
+                localOffset = sec.firstBlockLocalStart,
+                isEndOffset = false,
+            )
+            val endOffset = if (sec.lastBlockLocalEnd < 0) {
+                if (endBlockExcl < blocks.size) {
+                    parsedDoc.blockStartOffsets[endBlockExcl]
+                } else {
+                    parsedDoc.totalChars
+                }
+            } else {
+                mapLocalToGlobalOffset(
+                    parsedDoc = parsedDoc,
+                    blockTexts = planned.blockTexts,
+                    blockIndex = endBlockExcl - 1,
+                    localOffset = sec.lastBlockLocalEnd,
+                    isEndOffset = true,
+                )
+            }.coerceAtLeast(startOffset)
+
+            val text = materializeSectionText(planned.blockTexts, sec)
+            chunks.add(
+                XRayBlockChunk(
+                    blockIndex = idx,
+                    title = sec.title.ifBlank { "Section ${idx + 1}" },
+                    startDocBlockIndex = startBlock,
+                    endDocBlockIndexExclusive = endBlockExcl,
+                    startCharOffset = startOffset,
+                    endCharOffset = endOffset,
+                    wordCount = sec.wordCount,
+                    text = text,
+                    actIndex = idx / ACT_SIZE_BLOCKS,
+                ),
+            )
+        }
+
+        val estimate = buildEstimate(
+            blockCount = chunks.size,
+            totalWords = chunks.sumOf { it.wordCount },
+            totalTextChars = chunks.sumOf { it.text.length },
+        )
+        return XRayChunkedBook(
+            docId = parsedDoc.docId,
+            contentHash = contentHash,
+            chunks = chunks,
+            estimate = estimate,
+        )
+    }
+
+    private fun buildEstimate(
+        blockCount: Int,
+        totalWords: Int,
+        totalTextChars: Int,
+    ): XRayIndexingEstimate {
+        val estimatedInputTokens = (totalTextChars / 4) +
+            blockCount * ESTIMATED_OVERHEAD_INPUT_TOKENS_PER_BLOCK
+        val estimatedOutputTokens = blockCount * ESTIMATED_OUTPUT_TOKENS_PER_BLOCK
+        return XRayIndexingEstimate(
+            blockCount = blockCount,
+            totalWords = totalWords,
+            estimatedInputTokens = estimatedInputTokens,
+            estimatedOutputTokens = estimatedOutputTokens,
+            estimatedTotalTokens = estimatedInputTokens + estimatedOutputTokens,
+            estimatedApiCalls = blockCount,
+        )
+    }
+
+    private fun planSections(
+        parsedDoc: ParsedDocument,
+        targetMinWords: Int,
+        targetMaxWords: Int,
+        targetMaxChars: Int,
+        mergeShortChapterWords: Int,
+        minSectionsBeforeMerging: Int,
+    ): PlannedLayout {
+        val blocks = parsedDoc.blocks
         val safeMinWords = targetMinWords.coerceAtLeast(50)
         val safeMaxWords = targetMaxWords.coerceAtLeast(safeMinWords)
         val safeMaxChars = targetMaxChars.coerceAtLeast(1_000)
@@ -163,12 +304,12 @@ object XRayChunker {
         val rawSections = buildInitialSections(parsedDoc, blockTexts, blockWords)
 
         // 2. Skip obvious front/back non-narrative boilerplate (keeping safety fallback)
-        val narrativeSections = filterBoilerplateSections(rawSections)
+        val narrativeSections = filterBoilerplateSections(rawSections, blockTexts)
 
-        // 3. Split any oversized section along scene breaks (PageBreak / HorizontalRule) or paragraph boundaries
-        val splitSections = ArrayList<RawSection>(narrativeSections.size)
+        // 3. Split any oversized section along scene breaks, paragraph boundaries, or intra-block boundaries
+        val splitSections = ArrayList<PlannedSection>(narrativeSections.size)
         for (section in narrativeSections) {
-            if (section.wordCount <= safeMaxWords && section.text.length <= safeMaxChars) {
+            if (section.wordCount <= safeMaxWords && section.charLength <= safeMaxChars) {
                 splitSections.add(section)
             } else {
                 splitSections.addAll(
@@ -201,58 +342,14 @@ object XRayChunker {
             splitSections
         }
 
-        // 5. Materialize chunks with exact ParsedDocument.blockStartOffsets mapping
-        val chunks = ArrayList<XRayBlockChunk>(coalescedSections.size)
-        for ((idx, sec) in coalescedSections.withIndex()) {
-            val startBlock = sec.startDocBlockIndex.coerceIn(0, blocks.lastIndex)
-            val endBlockExcl = sec.endDocBlockIndexExclusive.coerceIn(startBlock + 1, blocks.size)
-            val startOffset = parsedDoc.blockStartOffsets[startBlock]
-            val endOffset = if (endBlockExcl < blocks.size) {
-                parsedDoc.blockStartOffsets[endBlockExcl]
-            } else {
-                parsedDoc.totalChars
-            }.coerceAtLeast(startOffset)
-            chunks.add(
-                XRayBlockChunk(
-                    blockIndex = idx,
-                    title = sec.title.ifBlank { "Section ${idx + 1}" },
-                    startDocBlockIndex = startBlock,
-                    endDocBlockIndexExclusive = endBlockExcl,
-                    startCharOffset = startOffset,
-                    endCharOffset = endOffset,
-                    wordCount = sec.wordCount,
-                    text = sec.text,
-                    actIndex = idx / ACT_SIZE_BLOCKS,
-                ),
-            )
-        }
-
-        val totalWords = chunks.sumOf { it.wordCount }
-        val totalTextChars = chunks.sumOf { it.text.length }
-        val estimatedInputTokens = (totalTextChars / 4) +
-            chunks.size * ESTIMATED_OVERHEAD_INPUT_TOKENS_PER_BLOCK
-        val estimatedOutputTokens = chunks.size * ESTIMATED_OUTPUT_TOKENS_PER_BLOCK
-        val estimate = XRayIndexingEstimate(
-            blockCount = chunks.size,
-            totalWords = totalWords,
-            estimatedInputTokens = estimatedInputTokens,
-            estimatedOutputTokens = estimatedOutputTokens,
-            estimatedTotalTokens = estimatedInputTokens + estimatedOutputTokens,
-            estimatedApiCalls = chunks.size,
-        )
-        return XRayChunkedBook(
-            docId = parsedDoc.docId,
-            contentHash = contentHash,
-            chunks = chunks,
-            estimate = estimate,
-        )
+        return PlannedLayout(blockTexts = blockTexts, sections = coalescedSections)
     }
 
     private fun buildInitialSections(
         parsedDoc: ParsedDocument,
         blockTexts: Array<String>,
         blockWords: IntArray,
-    ): List<RawSection> {
+    ): List<PlannedSection> {
         val blocks = parsedDoc.blocks
         // Deduplicate TOC entries by blockIndex (keeping shallowest depth, then first occurrence)
         val tocByStart = LinkedHashMap<Int, TocEntry>()
@@ -274,7 +371,7 @@ object XRayChunker {
                 boundaries.add(0 to leadingTitle)
             }
             for (entry in sortedToc) {
-                boundaries.add(entry.blockIndex to entry.title.trim())
+                boundaries.add(entry.blockIndex to sanitizeTitle(entry.title))
             }
         } else {
             // Fall back to PageBreak boundaries (spine chapters)
@@ -291,29 +388,33 @@ object XRayChunker {
             }
         }
 
-        val sections = ArrayList<RawSection>(boundaries.size)
+        val sections = ArrayList<PlannedSection>(boundaries.size)
         for (i in boundaries.indices) {
             val start = boundaries[i].first
             val endExcl = if (i + 1 < boundaries.size) boundaries[i + 1].first else blocks.size
             if (endExcl <= start) continue
-            val (text, words) = joinBlockRange(blockTexts, blockWords, start, endExcl)
+            val words = rangeWords(blockWords, start, endExcl)
+            val charLen = rangeEstimatedChars(blockTexts, start, endExcl)
             val title = boundaries[i].second.ifBlank {
                 firstHeadingTitle(blocks, start, endExcl) ?: "Section ${sections.size + 1}"
             }
             sections.add(
-                RawSection(
+                PlannedSection(
                     title = title,
                     startDocBlockIndex = start,
                     endDocBlockIndexExclusive = endExcl,
                     wordCount = words,
-                    text = text,
+                    charLength = charLen,
                 ),
             )
         }
         return sections
     }
 
-    private fun filterBoilerplateSections(sections: List<RawSection>): List<RawSection> {
+    private fun filterBoilerplateSections(
+        sections: List<PlannedSection>,
+        blockTexts: Array<String>,
+    ): List<PlannedSection> {
         if (sections.isEmpty()) return emptyList()
         val keep = BooleanArray(sections.size) { true }
 
@@ -321,7 +422,7 @@ object XRayChunker {
         var frontIdx = 0
         while (frontIdx < sections.size) {
             val sec = sections[frontIdx]
-            if (isBoilerplateSection(sec, isFront = true)) {
+            if (isBoilerplateSection(sec, blockTexts, isFront = true)) {
                 keep[frontIdx] = false
                 frontIdx++
             } else {
@@ -333,7 +434,7 @@ object XRayChunker {
         var backIdx = sections.lastIndex
         while (backIdx >= frontIdx) {
             val sec = sections[backIdx]
-            if (isBoilerplateSection(sec, isFront = false)) {
+            if (isBoilerplateSection(sec, blockTexts, isFront = false)) {
                 keep[backIdx] = false
                 backIdx--
             } else {
@@ -342,7 +443,7 @@ object XRayChunker {
         }
 
         // Also drop purely empty (0-word) interior placeholder sections (e.g., lone cover/illustration breaks)
-        val kept = ArrayList<RawSection>(sections.size)
+        val kept = ArrayList<PlannedSection>(sections.size)
         for (i in sections.indices) {
             if (keep[i] && sections[i].wordCount > 0) {
                 kept.add(sections[i])
@@ -356,7 +457,11 @@ object XRayChunker {
         return kept
     }
 
-    private fun isBoilerplateSection(section: RawSection, isFront: Boolean): Boolean {
+    private fun isBoilerplateSection(
+        section: PlannedSection,
+        blockTexts: Array<String>,
+        isFront: Boolean,
+    ): Boolean {
         if (section.wordCount == 0) return true
         val normTitle = normalizeTitle(section.title)
         val exactTitles = if (isFront) FRONT_BOILERPLATE_TITLES else BACK_BOILERPLATE_TITLES
@@ -368,23 +473,25 @@ object XRayChunker {
         if (matchesExactTitle && section.wordCount <= MAX_BOILERPLATE_WORDS_SOFT) return true
 
         if (section.wordCount <= SHORT_COPYRIGHT_MAX_WORDS) {
-            val lowerBody = section.text.lowercase(Locale.US)
-            if (COPYRIGHT_BODY_MARKERS.any { marker -> marker in lowerBody }) {
-                return true
+            for (idx in section.startDocBlockIndex until section.endDocBlockIndexExclusive) {
+                val lowerBlock = blockTexts[idx].lowercase(Locale.US)
+                if (COPYRIGHT_BODY_MARKERS.any { marker -> marker in lowerBlock }) {
+                    return true
+                }
             }
         }
         return false
     }
 
     private fun splitOversizedSection(
-        section: RawSection,
+        section: PlannedSection,
         blocks: List<DocBlock>,
         blockTexts: Array<String>,
         blockWords: IntArray,
         targetMinWords: Int,
         targetMaxWords: Int,
         targetMaxChars: Int,
-    ): List<RawSection> {
+    ): List<PlannedSection> {
         // 1. Collect scene runs separated by PageBreak / HorizontalRule inside [start, endExcl)
         val sceneRanges = ArrayList<IntRange>()
         var runStart = section.startDocBlockIndex
@@ -402,92 +509,294 @@ object XRayChunker {
         }
         if (sceneRanges.isEmpty()) return listOf(section)
 
-        // 2. Sub-split any individual scene run that itself exceeds targetMaxWords or targetMaxChars
-        val atomicRuns = ArrayList<IntRange>(sceneRanges.size)
+        // 2. Sub-split any individual scene run (or single oversized DocBlock) exceeding caps
+        val atomicPieces = ArrayList<AtomicPiece>(sceneRanges.size)
         val preferredSplitWords = ((targetMinWords + targetMaxWords) / 2)
             .coerceIn(targetMinWords, targetMaxWords)
         for (range in sceneRanges) {
             val runWords = rangeWords(blockWords, range.first, range.last + 1)
             val runChars = rangeEstimatedChars(blockTexts, range.first, range.last + 1)
             if (runWords <= targetMaxWords && runChars <= targetMaxChars) {
-                atomicRuns.add(range)
+                atomicPieces.add(
+                    AtomicPiece(
+                        startDocBlockIndex = range.first,
+                        endDocBlockIndexExclusive = range.last + 1,
+                        wordCount = runWords,
+                        charLength = runChars,
+                    ),
+                )
             } else {
                 var subStart = range.first
                 var accWords = 0
                 var accChars = 0
                 for (bIdx in range.first..range.last) {
+                    val text = blockTexts[bIdx]
                     val bw = blockWords[bIdx]
-                    val bc = blockTexts[bIdx].length + if (accChars > 0) 2 else 0
+                    val rawLen = text.length
+
+                    // Single DocBlock itself exceeds max chars or max words: sub-split cleanly at text boundaries
+                    if (rawLen > targetMaxChars || bw > targetMaxWords) {
+                        if (subStart < bIdx && (accWords > 0 || accChars > 0)) {
+                            atomicPieces.add(
+                                AtomicPiece(
+                                    startDocBlockIndex = subStart,
+                                    endDocBlockIndexExclusive = bIdx,
+                                    wordCount = accWords,
+                                    charLength = accChars,
+                                ),
+                            )
+                        }
+                        atomicPieces.addAll(
+                            splitSingleOversizedBlock(
+                                blockIndex = bIdx,
+                                text = text,
+                                targetMaxWords = targetMaxWords,
+                                targetMaxChars = targetMaxChars,
+                            ),
+                        )
+                        subStart = bIdx + 1
+                        accWords = 0
+                        accChars = 0
+                        continue
+                    }
+
+                    val bc = if (rawLen > 0) rawLen + if (accChars > 0) 2 else 0 else 0
                     val wouldOverflowHard = accWords > 0 &&
                         (accWords + bw > targetMaxWords || accChars + bc > targetMaxChars)
                     val hitPreferredSplit = accWords >= preferredSplitWords && bw > 0
                     if (wouldOverflowHard || hitPreferredSplit) {
-                        atomicRuns.add(subStart until bIdx)
+                        atomicPieces.add(
+                            AtomicPiece(
+                                startDocBlockIndex = subStart,
+                                endDocBlockIndexExclusive = bIdx,
+                                wordCount = accWords,
+                                charLength = accChars,
+                            ),
+                        )
                         subStart = bIdx
                         accWords = bw
-                        accChars = blockTexts[bIdx].length
+                        accChars = rawLen
                     } else {
                         accWords += bw
                         accChars += bc
                     }
                 }
                 if (subStart <= range.last) {
-                    atomicRuns.add(subStart..range.last)
+                    atomicPieces.add(
+                        AtomicPiece(
+                            startDocBlockIndex = subStart,
+                            endDocBlockIndexExclusive = range.last + 1,
+                            wordCount = accWords,
+                            charLength = accChars,
+                        ),
+                    )
                 }
             }
         }
+        if (atomicPieces.isEmpty()) return listOf(section)
 
-        // 3. Pack atomic scene runs greedily into balanced chunks <= targetMaxWords & <= targetMaxChars
-        val packedRanges = ArrayList<Pair<Int, Int>>()
-        var curStart = atomicRuns.first().first
-        var curEndExcl = atomicRuns.first().last + 1
-        var curWords = rangeWords(blockWords, curStart, curEndExcl)
-        var curChars = rangeEstimatedChars(blockTexts, curStart, curEndExcl)
-
-        for (i in 1 until atomicRuns.size) {
-            val next = atomicRuns[i]
-            val nextEndExcl = next.last + 1
-            val nextWords = rangeWords(blockWords, next.first, nextEndExcl)
-            val nextChars = rangeEstimatedChars(blockTexts, next.first, nextEndExcl)
-            val combinedWords = curWords + nextWords
-            val combinedChars = curChars + nextChars + 2
-            if (curWords > 0 && (combinedWords > targetMaxWords || combinedChars > targetMaxChars)) {
-                packedRanges.add(curStart to curEndExcl)
-                curStart = next.first
-                curEndExcl = nextEndExcl
-                curWords = nextWords
-                curChars = nextChars
+        // 3. Pack atomic pieces greedily into balanced chunks <= targetMaxWords & <= targetMaxChars
+        val packed = ArrayList<AtomicPiece>(atomicPieces.size)
+        var cur = atomicPieces.first()
+        for (i in 1 until atomicPieces.size) {
+            val next = atomicPieces[i]
+            val canJoinRange = cur.endDocBlockIndexExclusive == next.startDocBlockIndex &&
+                cur.lastBlockLocalEnd < 0 &&
+                next.firstBlockLocalStart == 0
+            val sep = if (cur.charLength > 0 && next.charLength > 0) 2 else 0
+            val combinedWords = cur.wordCount + next.wordCount
+            val combinedChars = cur.charLength + next.charLength + sep
+            if (canJoinRange &&
+                (cur.wordCount == 0 || (combinedWords <= targetMaxWords && combinedChars <= targetMaxChars))
+            ) {
+                cur = AtomicPiece(
+                    startDocBlockIndex = cur.startDocBlockIndex,
+                    endDocBlockIndexExclusive = next.endDocBlockIndexExclusive,
+                    wordCount = combinedWords,
+                    charLength = combinedChars,
+                    firstBlockLocalStart = cur.firstBlockLocalStart,
+                    lastBlockLocalEnd = next.lastBlockLocalEnd,
+                )
             } else {
-                curEndExcl = nextEndExcl
-                curWords = combinedWords
-                curChars = combinedChars
+                packed.add(cur)
+                cur = next
             }
         }
-        packedRanges.add(curStart to curEndExcl)
+        packed.add(cur)
 
-        if (packedRanges.size == 1) {
+        if (packed.size == 1 && !packed[0].let { it.firstBlockLocalStart > 0 || it.lastBlockLocalEnd >= 0 }) {
             return listOf(section)
         }
-        val out = ArrayList<RawSection>(packedRanges.size)
-        for ((partIdx, pair) in packedRanges.withIndex()) {
-            val (s, e) = pair
-            val (text, words) = joinBlockRange(blockTexts, blockWords, s, e)
-            if (words <= 0) continue
+        val out = ArrayList<PlannedSection>(packed.size)
+        for ((partIdx, piece) in packed.withIndex()) {
+            if (piece.wordCount <= 0) continue
+            val partTitle = if (packed.size == 1) {
+                section.title
+            } else {
+                "${section.title} (Part ${partIdx + 1})"
+            }
+            val exactCharLen = computeSectionCharLength(
+                blockTexts = blockTexts,
+                startBlock = piece.startDocBlockIndex,
+                endBlockExcl = piece.endDocBlockIndexExclusive,
+                firstBlockLocalStart = piece.firstBlockLocalStart,
+                lastBlockLocalEnd = piece.lastBlockLocalEnd,
+            )
             out.add(
-                RawSection(
-                    title = "${section.title} (Part ${partIdx + 1})",
-                    startDocBlockIndex = s,
-                    endDocBlockIndexExclusive = e,
-                    wordCount = words,
-                    text = text,
+                PlannedSection(
+                    title = partTitle,
+                    startDocBlockIndex = piece.startDocBlockIndex,
+                    endDocBlockIndexExclusive = piece.endDocBlockIndexExclusive,
+                    wordCount = piece.wordCount,
+                    charLength = exactCharLen,
+                    firstBlockLocalStart = piece.firstBlockLocalStart,
+                    lastBlockLocalEnd = piece.lastBlockLocalEnd,
                 ),
             )
         }
         return if (out.isEmpty()) listOf(section) else out
     }
 
+    private fun splitSingleOversizedBlock(
+        blockIndex: Int,
+        text: String,
+        targetMaxWords: Int,
+        targetMaxChars: Int,
+    ): List<AtomicPiece> {
+        val len = text.length
+        if (len == 0) return emptyList()
+        val pieces = ArrayList<AtomicPiece>((len / targetMaxChars).coerceAtLeast(2) + 1)
+        var cursor = 0
+        while (cursor < len) {
+            val wordScan = scanWordBudgetEnd(text, cursor, targetMaxWords, maxEnd = minOf(cursor + targetMaxChars, len))
+            val remainingFitsChars = (len - cursor) <= targetMaxChars
+            if (remainingFitsChars && !wordScan.exceededWordCap) {
+                val (trimLen, words) = measureTrimmedSlice(text, cursor, len)
+                if (words > 0) {
+                    pieces.add(
+                        AtomicPiece(
+                            startDocBlockIndex = blockIndex,
+                            endDocBlockIndexExclusive = blockIndex + 1,
+                            wordCount = words,
+                            charLength = trimLen,
+                            firstBlockLocalStart = cursor,
+                            lastBlockLocalEnd = -1,
+                        ),
+                    )
+                }
+                break
+            }
+
+            val hardEnd = minOf(cursor + targetMaxChars, wordScan.cappedEnd, len).coerceAtLeast(cursor + 1)
+            val cut = findNaturalSplitBoundary(text, cursor, hardEnd)
+            val effectiveCut = cut.coerceIn(cursor + 1, len)
+            val (trimLen, words) = measureTrimmedSlice(text, cursor, effectiveCut)
+            if (words > 0) {
+                pieces.add(
+                    AtomicPiece(
+                        startDocBlockIndex = blockIndex,
+                        endDocBlockIndexExclusive = blockIndex + 1,
+                        wordCount = words,
+                        charLength = trimLen,
+                        firstBlockLocalStart = cursor,
+                        lastBlockLocalEnd = if (effectiveCut >= len) -1 else effectiveCut,
+                    ),
+                )
+            }
+            cursor = effectiveCut
+        }
+        return pieces
+    }
+
+    private data class WordBudgetScan(
+        val cappedEnd: Int,
+        val exceededWordCap: Boolean,
+    )
+
+    private fun scanWordBudgetEnd(
+        text: String,
+        start: Int,
+        maxWords: Int,
+        maxEnd: Int,
+    ): WordBudgetScan {
+        var words = 0
+        var inWord = false
+        var endAfterMaxWord = maxEnd
+        var idx = start
+        while (idx < maxEnd) {
+            val ch = text[idx]
+            if (ch.isWhitespace()) {
+                if (inWord && words == maxWords) {
+                    endAfterMaxWord = idx
+                }
+                inWord = false
+            } else if (!inWord) {
+                if (words >= maxWords) {
+                    return WordBudgetScan(
+                        cappedEnd = endAfterMaxWord.coerceAtLeast(start + 1),
+                        exceededWordCap = true,
+                    )
+                }
+                inWord = true
+                words++
+            }
+            idx++
+        }
+        return WordBudgetScan(cappedEnd = maxEnd, exceededWordCap = false)
+    }
+
+    private fun findNaturalSplitBoundary(
+        text: String,
+        start: Int,
+        hardEnd: Int,
+    ): Int {
+        if (hardEnd >= text.length) return text.length
+        val minSplit = start + ((hardEnd - start) / 2).coerceAtLeast(1)
+
+        // 1. Prefer newline boundary within [minSplit, hardEnd)
+        for (i in (hardEnd - 1) downTo minSplit) {
+            if (text[i] == '\n') {
+                return i + 1
+            }
+        }
+
+        // 2. Prefer sentence boundary ('.', '!', '?') followed by whitespace
+        if (hardEnd < text.length && isSentencePunct(text[hardEnd - 1]) && text[hardEnd].isWhitespace()) {
+            return hardEnd
+        }
+        for (i in (hardEnd - 2) downTo minSplit) {
+            if (isSentencePunct(text[i]) && text[i + 1].isWhitespace()) {
+                return i + 2
+            }
+        }
+
+        // 3. Prefer whitespace boundary
+        if (text[hardEnd].isWhitespace()) {
+            return hardEnd
+        }
+        for (i in (hardEnd - 1) downTo minSplit) {
+            if (text[i].isWhitespace()) {
+                return i + 1
+            }
+        }
+
+        // 4. Hard fallback when no whitespace/punctuation exists in the window
+        return hardEnd
+    }
+
+    private fun isSentencePunct(ch: Char): Boolean = ch == '.' || ch == '!' || ch == '?'
+
+    private fun measureTrimmedSlice(text: String, start: Int, end: Int): Pair<Int, Int> {
+        var s = start
+        var e = end
+        while (s < e && text[s].isWhitespace()) s++
+        while (e > s && text[e - 1].isWhitespace()) e--
+        if (s >= e) return 0 to 0
+        return (e - s) to countWordsRange(text, s, e)
+    }
+
     private fun coalesceMicroSections(
-        sections: List<RawSection>,
+        sections: List<PlannedSection>,
         blocks: List<DocBlock>,
         blockTexts: Array<String>,
         blockWords: IntArray,
@@ -495,29 +804,29 @@ object XRayChunker {
         targetMinWords: Int,
         targetMaxWords: Int,
         targetMaxChars: Int,
-    ): List<RawSection> {
+    ): List<PlannedSection> {
         if (sections.size <= 1) return sections
-        val merged = ArrayList<RawSection>(sections.size)
+        val merged = ArrayList<PlannedSection>(sections.size)
         var i = 0
         while (i < sections.size) {
             val first = sections[i]
-            if (first.wordCount >= mergeShortChapterWords) {
+            if (first.wordCount >= mergeShortChapterWords || first.isSubBlockSliced) {
                 merged.add(first)
                 i++
                 continue
             }
-            var accStart = first.startDocBlockIndex
+            val accStart = first.startDocBlockIndex
             var accEndExcl = first.endDocBlockIndexExclusive
             var accWords = first.wordCount
-            var accChars = first.text.length
+            var accChars = first.charLength
             var lastTitle = first.title
             var j = i + 1
             while (j < sections.size) {
                 val next = sections[j]
-                if (next.wordCount >= mergeShortChapterWords) break
+                if (next.wordCount >= mergeShortChapterWords || next.isSubBlockSliced) break
                 if (!onlyNonNarrativeBetween(blocks, accEndExcl, next.startDocBlockIndex)) break
                 val combinedWords = accWords + next.wordCount
-                val combinedChars = accChars + next.text.length + 2
+                val combinedChars = accChars + next.charLength + 2
                 if (combinedWords > targetMinWords && accWords >= mergeShortChapterWords) break
                 if (combinedWords > targetMaxWords || combinedChars > targetMaxChars) break
                 accEndExcl = next.endDocBlockIndexExclusive
@@ -529,25 +838,126 @@ object XRayChunker {
             if (j == i + 1) {
                 merged.add(first)
             } else {
-                val (text, words) = joinBlockRange(blockTexts, blockWords, accStart, accEndExcl)
+                val words = rangeWords(blockWords, accStart, accEndExcl)
+                val charLen = rangeEstimatedChars(blockTexts, accStart, accEndExcl)
                 val title = if (first.title == lastTitle) {
                     first.title
                 } else {
                     "${first.title} – $lastTitle"
                 }
                 merged.add(
-                    RawSection(
+                    PlannedSection(
                         title = title,
                         startDocBlockIndex = accStart,
                         endDocBlockIndexExclusive = accEndExcl,
                         wordCount = words,
-                        text = text,
+                        charLength = charLen,
                     ),
                 )
             }
             i = j
         }
         return merged
+    }
+
+    private fun mapLocalToGlobalOffset(
+        parsedDoc: ParsedDocument,
+        blockTexts: Array<String>,
+        blockIndex: Int,
+        localOffset: Int,
+        isEndOffset: Boolean,
+    ): Int {
+        val blocks = parsedDoc.blocks
+        val clampedIdx = blockIndex.coerceIn(0, blocks.lastIndex)
+        val blockStart = parsedDoc.blockStartOffsets[clampedIdx]
+        val blockEnd = if (clampedIdx + 1 < blocks.size) {
+            parsedDoc.blockStartOffsets[clampedIdx + 1]
+        } else {
+            parsedDoc.totalChars
+        }.coerceAtLeast(blockStart)
+        val textLen = blockTexts[clampedIdx].length
+        if (localOffset <= 0) {
+            return if (isEndOffset && localOffset < 0) blockEnd else blockStart
+        }
+        if (textLen <= 0 || localOffset >= textLen) {
+            return blockEnd
+        }
+        val blockSpan = blockEnd - blockStart
+        if (blockSpan == textLen) {
+            return blockStart + localOffset
+        }
+        val scaled = ((localOffset.toLong() * blockSpan.toLong()) / textLen.toLong()).toInt()
+        return (blockStart + scaled.coerceIn(0, blockSpan)).coerceIn(blockStart, blockEnd)
+    }
+
+    private fun computeSectionCharLength(
+        blockTexts: Array<String>,
+        startBlock: Int,
+        endBlockExcl: Int,
+        firstBlockLocalStart: Int,
+        lastBlockLocalEnd: Int,
+    ): Int {
+        if (startBlock >= endBlockExcl) return 0
+        if (startBlock == endBlockExcl - 1) {
+            val raw = blockTexts[startBlock]
+            val end = if (lastBlockLocalEnd < 0) raw.length else lastBlockLocalEnd.coerceIn(firstBlockLocalStart, raw.length)
+            return if (firstBlockLocalStart == 0 && lastBlockLocalEnd < 0) {
+                raw.length
+            } else {
+                measureTrimmedSlice(raw, firstBlockLocalStart, end).first
+            }
+        }
+        var total = 0
+        for (idx in startBlock until endBlockExcl) {
+            val raw = blockTexts[idx]
+            val segLen = when {
+                idx == startBlock && firstBlockLocalStart > 0 ->
+                    measureTrimmedSlice(raw, firstBlockLocalStart, raw.length).first
+                idx == endBlockExcl - 1 && lastBlockLocalEnd >= 0 ->
+                    measureTrimmedSlice(raw, 0, lastBlockLocalEnd.coerceIn(0, raw.length)).first
+                else -> raw.length
+            }
+            if (segLen > 0) {
+                if (total > 0) total += 2
+                total += segLen
+            }
+        }
+        return total
+    }
+
+    private fun materializeSectionText(
+        blockTexts: Array<String>,
+        section: PlannedSection,
+    ): String {
+        val start = section.startDocBlockIndex
+        val endExcl = section.endDocBlockIndexExclusive
+        if (start >= endExcl) return ""
+        if (start == endExcl - 1) {
+            val raw = blockTexts[start]
+            if (!section.isSubBlockSliced) return raw
+            val end = if (section.lastBlockLocalEnd < 0) {
+                raw.length
+            } else {
+                section.lastBlockLocalEnd.coerceIn(section.firstBlockLocalStart, raw.length)
+            }
+            return raw.substring(section.firstBlockLocalStart, end).trim()
+        }
+        val sb = StringBuilder(section.charLength.coerceAtLeast(64))
+        for (idx in start until endExcl) {
+            val raw = blockTexts[idx]
+            val seg = when {
+                idx == start && section.firstBlockLocalStart > 0 ->
+                    raw.substring(section.firstBlockLocalStart).trim()
+                idx == endExcl - 1 && section.lastBlockLocalEnd >= 0 ->
+                    raw.substring(0, section.lastBlockLocalEnd.coerceIn(0, raw.length)).trim()
+                else -> raw
+            }
+            if (seg.isNotEmpty()) {
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(seg)
+            }
+        }
+        return sb.toString()
     }
 
     private fun onlyNonNarrativeBetween(
@@ -576,31 +986,19 @@ object XRayChunker {
         for (idx in start until limit) {
             val blk = blocks.getOrNull(idx)
             if (blk is DocBlock.Heading) {
-                val cleaned = blk.text.plainText.trim().replace(WHITESPACE_REGEX, " ")
-                if (cleaned.isNotEmpty()) return cleaned.take(80)
+                val cleaned = sanitizeTitle(blk.text.plainText)
+                if (cleaned.isNotEmpty()) return cleaned
             }
         }
         return null
     }
 
-    private fun joinBlockRange(
-        blockTexts: Array<String>,
-        blockWords: IntArray,
-        start: Int,
-        endExcl: Int,
-    ): Pair<String, Int> {
-        val sb = StringBuilder()
-        var words = 0
-        for (idx in start until endExcl) {
-            val t = blockTexts[idx]
-            if (t.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\n\n")
-                sb.append(t)
-                words += blockWords[idx]
-            }
-        }
-        return sb.toString() to words
-    }
+    internal fun sanitizeTitle(raw: String): String =
+        raw.replace('\r', ' ')
+            .replace('\n', ' ')
+            .trim()
+            .replace(WHITESPACE_REGEX, " ")
+            .take(MAX_SECTION_TITLE_CHARS)
 
     private fun rangeWords(blockWords: IntArray, start: Int, endExcl: Int): Int {
         var total = 0
@@ -672,11 +1070,13 @@ object XRayChunker {
         -> ""
     }
 
-    internal fun countWords(text: String): Int {
+    internal fun countWords(text: String): Int = countWordsRange(text, 0, text.length)
+
+    private fun countWordsRange(text: String, start: Int, end: Int): Int {
         var count = 0
         var inWord = false
-        for (ch in text) {
-            if (ch.isWhitespace()) {
+        for (i in start until end) {
+            if (text[i].isWhitespace()) {
                 inWord = false
             } else if (!inWord) {
                 inWord = true

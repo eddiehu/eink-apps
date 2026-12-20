@@ -193,6 +193,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
                 activeImageAlt = null,
+                wordLookupSheet = null,
                 footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
@@ -609,6 +610,7 @@ internal class ReaderDocumentOpenHelper(
             keepReturnProgress = keepReturnProgress,
             shouldAutoPromoteWtr = shouldAutoPromoteWtr,
             dismissOverlay = dismissOverlay,
+            explicitCharOffset = explicitCharOffset,
         )
     }
 
@@ -626,6 +628,7 @@ internal class ReaderDocumentOpenHelper(
         shouldAutoPromoteWtr: Boolean,
         dismissOverlay: Boolean,
         alwaysNotifyVisibility: Boolean = false,
+        explicitCharOffset: Int? = null,
     ) {
         var dismissedOverlay = false
         uiState.update { cur ->
@@ -692,7 +695,8 @@ internal class ReaderDocumentOpenHelper(
                 recordPaceSample = recordPaceSample,
                 isActivelyVisible = sessionController.isReaderPageActivelyVisible(uiState.value),
                 forceJump = forceJump,
-                currentCharOffset = uiState.value.paginatedDocument?.pages?.getOrNull(sessionPage)?.startCharOffset
+                currentCharOffset = explicitCharOffset
+                    ?: uiState.value.paginatedDocument?.pages?.getOrNull(sessionPage)?.startCharOffset
                     ?: anchoredCharOffset,
             )
             if (paceUpdated) {
@@ -853,6 +857,7 @@ internal class ReaderDocumentOpenHelper(
             keepReturnProgress = keepReturnProgress,
             shouldAutoPromoteWtr = shouldAutoPromoteWtr,
             dismissOverlay = true,
+            explicitCharOffset = targetOffset,
         )
 
         lastPaginationRequestKey = null
@@ -916,6 +921,7 @@ internal class ReaderDocumentOpenHelper(
             shouldAutoPromoteWtr = shouldAutoPromoteWtr,
             dismissOverlay = true,
             alwaysNotifyVisibility = true,
+            explicitCharOffset = targetOffset,
         )
         lastPaginationRequestKey = null
         repaginateLastViewportIfOpen()
@@ -974,6 +980,7 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
                 activeImageAlt = null,
+                wordLookupSheet = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -1002,6 +1009,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
                 activeImageAlt = null,
+                wordLookupSheet = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -1050,6 +1058,7 @@ internal class ReaderDocumentOpenHelper(
                 activeFootnotePage = 0,
                 activeFootnoteTotalPages = 1,
                 activeImageAlt = null,
+                wordLookupSheet = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1083,6 +1092,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                wordLookupSheet = null,
                 showOverlay = false,
                 showFormattingSheet = false,
                 confirmAction = ConfirmAction.NONE,
@@ -1239,6 +1249,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
                 activeImageAlt = null,
+                wordLookupSheet = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
             )
@@ -1299,6 +1310,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
                 activeImageAlt = null,
+                wordLookupSheet = null,
                 footnoteReturnAnchor = null,
                 readerJumpSeq = it.readerJumpSeq + 1L,
                 anchoredProgress = newProgress ?: it.anchoredProgress,
@@ -1373,6 +1385,7 @@ internal class ReaderDocumentOpenHelper(
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
                 activeImageAlt = null,
+                wordLookupSheet = null,
             )
         }
     }
