@@ -6,7 +6,6 @@ import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SyncCoordinator
-import com.epod.reader.data.XRayIndexRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -450,11 +449,7 @@ internal class ReaderSessionController(
         val callback = onAutoIndexThresholdMet ?: return
         val elapsedMs = sessionTracker.activeSessionElapsedMs()
         val progressDelta = sessionTracker.activeSessionProgressDelta()
-        if (elapsedMs >= XRayIndexRepository.AUTO_INDEX_MIN_SESSION_MS ||
-            progressDelta >= XRayIndexRepository.AUTO_INDEX_MIN_PROGRESS_DELTA
-        ) {
-            callback(docId, elapsedMs, progressDelta)
-        }
+        callback(docId, elapsedMs, progressDelta)
     }
 
     private fun resolveLeftPageStartCharOffset(state: ReaderUiState): Int? {

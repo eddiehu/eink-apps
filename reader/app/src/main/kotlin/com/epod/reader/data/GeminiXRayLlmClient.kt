@@ -146,6 +146,7 @@ class GeminiXRayLlmClient internal constructor(
         includeStorySoFar: Boolean,
         knownEntityIds: Set<String>,
         thinkingLevel: XRayThinkingLevel,
+        priorStorySoFarThroughBlockIndex: Int?,
     ): XRayLlmBlockResult = withContext(ioDispatcher) {
         val userPrompt = buildIndexBlockUserPrompt(
             bookTitle = bookTitle,
@@ -158,6 +159,7 @@ class GeminiXRayLlmClient internal constructor(
             priorStorySoFar = priorStorySoFar,
             activeEntities = activeEntities,
             compactEntityRoster = compactEntityRoster,
+            priorStorySoFarThroughBlockIndex = priorStorySoFarThroughBlockIndex,
         )
         val systemInstruction = buildIndexSystemInstruction(includeStorySoFar = includeStorySoFar)
         val indexResponseSchema = buildIndexResponseSchema(includeStorySoFar = includeStorySoFar)
@@ -186,7 +188,6 @@ class GeminiXRayLlmClient internal constructor(
             val candidateText = extractVerifiedCandidateText(bodyText)
             parseBoundedBlockResult(
                 rawJsonText = candidateText,
-                priorStorySoFar = priorStorySoFar,
                 expectStorySoFar = includeStorySoFar,
                 knownEntityIds = knownEntityIds,
             )
@@ -629,7 +630,6 @@ class GeminiXRayLlmClient internal constructor(
 
     internal fun parseBoundedBlockResult(
         rawJsonText: String,
-        priorStorySoFar: String?,
         expectStorySoFar: Boolean = true,
         knownEntityIds: Set<String> = emptySet(),
     ): XRayLlmBlockResult {
@@ -649,17 +649,10 @@ class GeminiXRayLlmClient internal constructor(
         val storySoFar: String? = if (!expectStorySoFar) {
             null
         } else {
-            val rawStorySoFar = capString(
+            capString(
                 obj["storySoFar"].requireOptionalStringOrNull("storySoFar"),
                 MAX_STORY_SO_FAR_CHARS,
-            )
-            rawStorySoFar.ifEmpty {
-                if (priorStorySoFar.isNullOrBlank()) {
-                    blockSummary
-                } else {
-                    capString("${priorStorySoFar.trim()}\n\n$blockSummary", MAX_STORY_SO_FAR_CHARS)
-                }
-            }
+            ).ifEmpty { null }
         }
 
         val deltas = ArrayList<XRayLlmEntityDelta>()
@@ -1045,6 +1038,7 @@ class GeminiXRayLlmClient internal constructor(
         priorStorySoFar: String?,
         activeEntities: List<XRayLlmActiveEntitySeed>,
         compactEntityRoster: List<XRayLlmCompactEntitySeed> = emptyList(),
+        priorStorySoFarThroughBlockIndex: Int? = null,
     ): String = buildString {
         append("Book: ").append(sanitizePromptLine(bookTitle, 160))
         if (!bookAuthor.isNullOrBlank()) {
@@ -1061,7 +1055,13 @@ class GeminiXRayLlmClient internal constructor(
         if (hasPrior) {
             val priorBody = buildString {
                 if (!priorStorySoFar.isNullOrBlank()) {
-                    append("Rolling Story So Far (through section ").append(blockIndex).append("):\n")
+                    if (priorStorySoFarThroughBlockIndex != null && priorStorySoFarThroughBlockIndex >= 0) {
+                        append("Rolling Story So Far (through section ")
+                            .append(priorStorySoFarThroughBlockIndex + 1)
+                            .append("):\n")
+                    } else {
+                        append("Rolling Story So Far (earlier sections):\n")
+                    }
                     append(sanitizePromptLine(priorStorySoFar, MAX_STORY_SO_FAR_CHARS)).append("\n\n")
                 }
                 if (priorBlockSummaries.isNotEmpty()) {

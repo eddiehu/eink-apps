@@ -2205,6 +2205,7 @@ class FakeXRayLlmClient(
     val observedActiveSeedsByBlock = LinkedHashMap<Int, List<XRayLlmActiveEntitySeed>>()
     val observedCompactRosterByBlock = LinkedHashMap<Int, List<XRayLlmCompactEntitySeed>>()
     val observedIncludeStorySoFarByBlock = LinkedHashMap<Int, Boolean>()
+    val observedPriorStoryThroughBlockByBlock = LinkedHashMap<Int, Int?>()
     val observedKnownEntityIdsByBlock = LinkedHashMap<Int, Set<String>>()
     val observedThinkingLevels = ArrayList<XRayThinkingLevel>()
     val observedApiKeys = ArrayList<String>()
@@ -2238,6 +2239,7 @@ class FakeXRayLlmClient(
         includeStorySoFar: Boolean,
         knownEntityIds: Set<String>,
         thinkingLevel: XRayThinkingLevel,
+        priorStorySoFarThroughBlockIndex: Int?,
     ): XRayLlmBlockResult {
         indexedBlockIndices.add(blockIndex)
         observedApiKeys.add(apiKey)
@@ -2246,6 +2248,7 @@ class FakeXRayLlmClient(
         observedActiveSeedsByBlock[blockIndex] = activeEntities
         observedCompactRosterByBlock[blockIndex] = compactEntityRoster
         observedIncludeStorySoFarByBlock[blockIndex] = includeStorySoFar
+        observedPriorStoryThroughBlockByBlock[blockIndex] = priorStorySoFarThroughBlockIndex
         observedKnownEntityIdsByBlock[blockIndex] = knownEntityIds
         observedThinkingLevels.add(thinkingLevel)
         return onIndexBlock(blockIndex, blockTitle, blockText, priorBlockSummaries, priorStorySoFar, activeEntities)

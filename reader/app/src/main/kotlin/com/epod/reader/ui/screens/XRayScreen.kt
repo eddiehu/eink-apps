@@ -71,7 +71,7 @@ internal fun formatXRayHeaderBadge(
     }
     val completed = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
     val total = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
-    val targetBlocks = snapshot?.targetBlocks ?: bookState?.targetBlocks
+    val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
     val effectiveCutoff = snapshot?.effectiveCutoff ?: 0
     return when (status) {
         XRayBookIndexStatus.STALE -> "Book updated \u2014 re-index"
@@ -432,7 +432,7 @@ fun XRayScreen(
 
                 val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
                 val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
-                val targetBlocks = snapshot?.targetBlocks ?: bookState?.targetBlocks
+                val targetBlocks = if (snapshot != null) snapshot.targetBlocks else bookState?.targetBlocks
                 val canIndexFullBook = onIndexFullBook != null &&
                     !confirmClearBook &&
                     totalBlocks > 0 &&

@@ -66,6 +66,7 @@ internal class XRayBookIndexer(
         data class Ready(
             val priorSummaries: List<String>,
             val priorStorySoFar: String?,
+            val priorStorySoFarThroughBlockIndex: Int?,
             val activeSeeds: List<XRayLlmActiveEntitySeed>,
             val compactRoster: List<XRayLlmCompactEntitySeed>,
             val knownEntityIds: Set<String>,
@@ -288,13 +289,14 @@ internal class XRayBookIndexer(
                         visibleCards = visibleCards,
                         blockText = chunk.text,
                     )
-                    val priorStorySoFar = priorBlocks
+                    val lastRolledUpBlock = priorBlocks
                         .lastOrNull { !it.storySoFar.isNullOrBlank() }
-                        ?.storySoFar
+                    val priorStorySoFar = lastRolledUpBlock?.storySoFar
                     val knownEntityIds = priorEntities.mapTo(HashSet(priorEntities.size)) { it.entityId }
                     BlockContextOrDefer.Ready(
                         priorSummaries = buildPriorBlockSummaryContext(priorBlocks),
                         priorStorySoFar = priorStorySoFar,
+                        priorStorySoFarThroughBlockIndex = lastRolledUpBlock?.blockIndex,
                         activeSeeds = activeSeeds,
                         compactRoster = compactRoster,
                         knownEntityIds = knownEntityIds,
@@ -332,6 +334,7 @@ internal class XRayBookIndexer(
                         includeStorySoFar = readyCtx.includeStorySoFar,
                         knownEntityIds = readyCtx.knownEntityIds,
                         thinkingLevel = effectiveThinkingLevel,
+                        priorStorySoFarThroughBlockIndex = readyCtx.priorStorySoFarThroughBlockIndex,
                     )
                 } catch (err: CancellationException) {
                     throw err

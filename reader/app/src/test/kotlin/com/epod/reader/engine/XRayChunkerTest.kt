@@ -433,4 +433,74 @@ class XRayChunkerTest {
         assertEquals(v2Hash, actual)
         assertNotEquals(v1Hash, actual)
     }
+
+    @Test
+    fun chunk_oversizedChapterWithLeadingOrTrailingSub200WordDividerAcrossPageBreakDoesNotEmitTinyChunk() {
+        // Use 3-char words so 7,000 words (~28,000 chars) triggers the >6,000w cap cleanly into 2 balanced chunks
+        val short100Words = (1..100).joinToString(" ") { "cat" }
+
+        // 1. Leading <200w structural divider ("Part I") + PageBreak + >6,000w oversized chapter
+        val leadingBlocks = ArrayList<DocBlock>()
+        leadingBlocks.add(DocBlock.Heading(1, RichText.plain("Part I")))
+        leadingBlocks.add(DocBlock.Paragraph(RichText.plain("The Opening Gambit")))
+        leadingBlocks.add(DocBlock.PageBreak)
+        leadingBlocks.add(DocBlock.Heading(1, RichText.plain("Chapter 1")))
+        leadingBlocks.add(DocBlock.Paragraph(RichText.plain("lead_start $short100Words")))
+        for (p in 2..70) {
+            leadingBlocks.add(DocBlock.Paragraph(RichText.plain(short100Words)))
+        }
+        val leadingDoc = ParsedDocument.create(
+            docId = "book_oversized_lead_div",
+            title = "Epic",
+            author = "Author",
+            blocks = leadingBlocks,
+            toc = listOf(
+                TocEntry("Part I", blockIndex = 0, charOffset = 0),
+                TocEntry("Chapter 1", blockIndex = 3, charOffset = 0),
+            ),
+        )
+        val leadingResult = XRayChunker.chunk(leadingDoc)
+        assertEquals(2, leadingResult.chunks.size)
+        assertTrue(
+            "Leading divider must fold into Part 1 instead of producing a tiny chunk (was ${leadingResult.chunks[0].wordCount}w)",
+            leadingResult.chunks[0].wordCount >= 3_000,
+        )
+        assertTrue(leadingResult.chunks[0].text.contains("The Opening Gambit"))
+        assertTrue(leadingResult.chunks[0].text.contains("lead_start"))
+        assertTrue(leadingResult.chunks.all { it.wordCount in 1_000..XRayChunker.DEFAULT_TARGET_MAX_WORDS })
+        assertEquals(leadingDoc.blockStartOffsets[0], leadingResult.chunks[0].startCharOffset)
+        assertEquals(leadingDoc.totalChars, leadingResult.chunks.last().endCharOffset)
+        assertEquals(leadingResult.estimate, XRayChunker.estimate(leadingDoc))
+
+        // 2. Oversized >6,000w chapter + PageBreak + trailing <200w structural divider ("Epilogue")
+        val trailingBlocks = ArrayList<DocBlock>()
+        trailingBlocks.add(DocBlock.Heading(1, RichText.plain("Chapter 1")))
+        for (p in 1..70) {
+            trailingBlocks.add(DocBlock.Paragraph(RichText.plain(short100Words)))
+        }
+        trailingBlocks.add(DocBlock.PageBreak)
+        val epilogueBlockIdx = trailingBlocks.size
+        trailingBlocks.add(DocBlock.Heading(1, RichText.plain("Epilogue")))
+        trailingBlocks.add(DocBlock.Paragraph(RichText.plain("A brief closing note looking out over the harbor at dawn.")))
+        val trailingDoc = ParsedDocument.create(
+            docId = "book_oversized_trail_div",
+            title = "Epic",
+            author = "Author",
+            blocks = trailingBlocks,
+            toc = listOf(
+                TocEntry("Chapter 1", blockIndex = 0, charOffset = 0),
+                TocEntry("Epilogue", blockIndex = epilogueBlockIdx, charOffset = 0),
+            ),
+        )
+        val trailingResult = XRayChunker.chunk(trailingDoc)
+        assertEquals(2, trailingResult.chunks.size)
+        assertTrue(
+            "Trailing divider must fold into final split part instead of producing a tiny chunk (was ${trailingResult.chunks.last().wordCount}w)",
+            trailingResult.chunks.last().wordCount >= 1_000,
+        )
+        assertTrue(trailingResult.chunks.last().text.contains("brief closing note"))
+        assertTrue(trailingResult.chunks.all { it.wordCount in 1_000..XRayChunker.DEFAULT_TARGET_MAX_WORDS })
+        assertEquals(trailingDoc.totalChars, trailingResult.chunks.last().endCharOffset)
+        assertEquals(trailingResult.estimate, XRayChunker.estimate(trailingDoc))
+    }
 }

@@ -32,8 +32,10 @@ import com.epod.reader.testutil.RecordingXRaySchedulerPort
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.FileNotFoundException
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -43,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1111,6 +1114,19 @@ class XRayIndexRepositoryAndSchedulerTest {
             ),
             llm.observedIncludeStorySoFarByBlock,
         )
+        assertEquals(
+            mapOf(
+                0 to null,
+                1 to null,
+                2 to null,
+                3 to 2,
+                4 to 2,
+                5 to 2,
+                6 to 5,
+                7 to 5,
+            ),
+            llm.observedPriorStoryThroughBlockByBlock,
+        )
         assertNull(xrayDao.getBlocks("book_long")[0].storySoFar)
         assertEquals("Rollup through 2.", xrayDao.getBlocks("book_long")[2].storySoFar)
         assertNull(xrayDao.getBlocks("book_long")[7].storySoFar)
@@ -1375,5 +1391,228 @@ class XRayIndexRepositoryAndSchedulerTest {
 
         // Now book is full READY -> subsequent enqueueBookIndex returns AlreadyReady
         assertTrue(repo.enqueueBookIndex("book_partial", allowCellular = false) is XRayEnqueueResult.AlreadyReady)
+    }
+
+    @Test
+    fun maybeTopUpRollingWindow_blocksCellularBypassAndNeverResurrectsClearedOrPausedBooks() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_guard")))
+        val baseXRayDao = InMemoryXRayDao()
+        val deleteStarted = CompletableDeferred<Unit>()
+        val releaseDelete = CompletableDeferred<Unit>()
+        var gateDelete = false
+        val clearAllStarted = CompletableDeferred<Unit>()
+        val releaseClearAll = CompletableDeferred<Unit>()
+        var gateClearAll = false
+        val xrayDao = object : XRayDao by baseXRayDao {
+            override suspend fun deleteBookXRay(docId: String) {
+                if (gateDelete) {
+                    deleteStarted.complete(Unit)
+                    releaseDelete.await()
+                }
+                baseXRayDao.deleteBookXRay(docId)
+            }
+
+            override suspend fun clearAllXRay() {
+                if (gateClearAll) {
+                    clearAllStarted.complete(Unit)
+                    releaseClearAll.await()
+                }
+                baseXRayDao.clearAllXRay()
+            }
+        }
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyGuardRollingKey1234567890AB")
+        val prefs = InMemoryAppPreferences(xrayAutoIndexOnWifi = true)
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+        val scheduler = RecordingXRaySchedulerPort()
+        val parsed = sampleParsedBook("book_guard", chapterCount = 14)
+        val llm = FakeXRayLlmClient()
+
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { parsed },
+            ioDispatcher = dispatcher,
+        )
+
+        // 1. User manually indexes initial 8-block window on cellular (requestedOnCellular = true)
+        assertTrue(
+            repo.enqueueBookIndex(
+                docId = "book_guard",
+                allowCellular = true,
+                rollingFromCharOffset = 0,
+            ) is XRayEnqueueResult.Queued,
+        )
+        repo.processPendingBooks()
+        val initialReady = baseXRayDao.getBookState("book_guard")!!
+        assertEquals(XRayBookIndexStatus.READY, initialReady.resolvedStatus)
+        assertEquals(8, initialReady.completedBlocks)
+        assertEquals(8, initialReady.targetBlocks)
+        assertTrue(initialReady.requestedOnCellular)
+        val blocks = baseXRayDao.getBlocks("book_guard")
+
+        // 2. Wi-Fi auto-index (allowCellular = false) MUST NOT top up on metered cellular even though
+        //    the book's initial window had requestedOnCellular = true!
+        scheduler.scheduleCalls.clear()
+        assertFalse(
+            repo.maybeTriggerAutoIndex(
+                docId = "book_guard",
+                activeSessionElapsedMs = 150_000L,
+                sessionProgressDelta = 0.05f,
+                currentCharOffset = blocks[6].startCharOffset,
+            ),
+        )
+        assertFalse(
+            repo.maybeTopUpRollingWindow(
+                docId = "book_guard",
+                currentCharOffset = blocks[6].startCharOffset,
+                allowCellular = false,
+                requireAutoIndexPref = false,
+            ),
+        )
+        assertEquals(XRayBookIndexStatus.READY, baseXRayDao.getBookState("book_guard")!!.resolvedStatus)
+        assertEquals(8, baseXRayDao.getBookState("book_guard")!!.targetBlocks)
+        assertTrue(scheduler.scheduleCalls.isEmpty())
+
+        // 3. Switch to Wi-Fi and mark PAUSED: maybeTopUpRollingWindow must NEVER un-pause a PAUSED book
+        net.setState(isConnected = true, isUnmeteredWifi = true)
+        baseXRayDao.updateBookStatus("book_guard", XRayBookIndexStatus.PAUSED.name, null, 2_000L)
+        assertFalse(
+            repo.maybeTopUpRollingWindow(
+                docId = "book_guard",
+                currentCharOffset = blocks[6].startCharOffset,
+                allowCellular = true,
+                requireAutoIndexPref = false,
+            ),
+        )
+        assertEquals(XRayBookIndexStatus.PAUSED, baseXRayDao.getBookState("book_guard")!!.resolvedStatus)
+        assertTrue(scheduler.scheduleCalls.isEmpty())
+
+        // 4. Concurrent clearBookXRay race: maybeTopUpRollingWindow blocked behind clearBookXRay MUST NOT resurrect
+        baseXRayDao.updateBookStatus("book_guard", XRayBookIndexStatus.READY.name, null, 3_000L)
+        gateDelete = true
+        val clearBookJob = launch(dispatcher) { repo.clearBookXRay("book_guard") }
+        runCurrent()
+        assertTrue(deleteStarted.isCompleted)
+
+        val racingTopUp1 = async(dispatcher) {
+            repo.maybeTopUpRollingWindow(
+                docId = "book_guard",
+                currentCharOffset = blocks[6].startCharOffset,
+                allowCellular = true,
+                requireAutoIndexPref = false,
+            )
+        }
+        runCurrent()
+        assertFalse(racingTopUp1.isCompleted)
+
+        releaseDelete.complete(Unit)
+        clearBookJob.join()
+        assertFalse(racingTopUp1.await())
+        assertNull("Cleared book must never be resurrected by maybeTopUpRollingWindow", baseXRayDao.getBookState("book_guard"))
+        assertTrue(scheduler.scheduleCalls.isEmpty())
+        gateDelete = false
+
+        // 5. Post-clear call returns false and never resurrects
+        assertFalse(
+            repo.maybeTopUpRollingWindow(
+                docId = "book_guard",
+                currentCharOffset = blocks[6].startCharOffset,
+                allowCellular = true,
+                requireAutoIndexPref = false,
+            ),
+        )
+        assertNull(baseXRayDao.getBookState("book_guard"))
+
+        // 6. Concurrent clearAllXRayData epoch race: restore partial READY, hold bulkClearMutex inside clearAllXRay,
+        //    launch maybeTopUpRollingWindow, then release clearAllXRayData -> must return false & leave DB empty
+        assertTrue(
+            repo.enqueueBookIndex("book_guard", allowCellular = false, rollingFromCharOffset = 0) is XRayEnqueueResult.Queued,
+        )
+        repo.processPendingBooks()
+        assertEquals(XRayBookIndexStatus.READY, baseXRayDao.getBookState("book_guard")!!.resolvedStatus)
+        scheduler.scheduleCalls.clear()
+
+        gateClearAll = true
+        val clearAllJob = launch(dispatcher) { repo.clearAllXRayData() }
+        runCurrent()
+        assertTrue(clearAllStarted.isCompleted)
+
+        val racingTopUp2 = async(dispatcher) {
+            repo.maybeTopUpRollingWindow(
+                docId = "book_guard",
+                currentCharOffset = blocks[6].startCharOffset,
+                allowCellular = false,
+                requireAutoIndexPref = true,
+            )
+        }
+        runCurrent()
+        assertFalse(racingTopUp2.isCompleted)
+
+        releaseClearAll.complete(Unit)
+        clearAllJob.join()
+        assertFalse(racingTopUp2.await())
+        assertNull("clearAllXRayData race must never resurrect cleared book", baseXRayDao.getBookState("book_guard"))
+        assertTrue(scheduler.scheduleCalls.isEmpty())
+    }
+
+    @Test
+    fun enqueueBookIndex_propagatesCancellationExceptionFromParseBookTextOnlyInsteadOfFallingBackTo8() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val docDao = InMemoryReaderDocumentDao(listOf(sampleBookEntity("book_cancel")))
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyCancelParseKey1234567890AB")
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val scheduler = RecordingXRaySchedulerPort()
+        val parseStarted = CompletableDeferred<Unit>()
+        val neverCompletes = CompletableDeferred<ParsedDocument?>()
+
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = FakeXRayLlmClient(),
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = {
+                parseStarted.complete(Unit)
+                neverCompletes.await()
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        var caughtCancellation = false
+        val enqueueJob = launch(dispatcher) {
+            try {
+                repo.enqueueBookIndex(
+                    docId = "book_cancel",
+                    allowCellular = false,
+                    rollingFromCharOffset = 500,
+                )
+                fail("Expected CancellationException to propagate out of enqueueBookIndex")
+            } catch (ce: CancellationException) {
+                caughtCancellation = true
+                throw ce
+            }
+        }
+        runCurrent()
+        assertTrue(parseStarted.isCompleted)
+        enqueueJob.cancel()
+        enqueueJob.join()
+
+        assertTrue("CancellationException during parseBookTextOnly must propagate", caughtCancellation)
+        assertNull("Cancelled enqueue must NOT fall back to targetBlocks=8 and write DB state", xrayDao.getBookState("book_cancel"))
+        assertTrue("Cancelled enqueue must NOT schedule background work", scheduler.scheduleCalls.isEmpty())
     }
 }

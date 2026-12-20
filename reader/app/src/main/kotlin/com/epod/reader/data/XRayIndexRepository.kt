@@ -307,7 +307,13 @@ class XRayIndexRepository internal constructor(
         if (doc == null || !doc.isBook) {
             return ROLLING_WINDOW_AHEAD_BLOCKS
         }
-        val parsed = runCatching { parseBookTextOnly(doc) }.getOrNull() ?: return ROLLING_WINDOW_AHEAD_BLOCKS
+        val parsed = try {
+            parseBookTextOnly(doc)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return ROLLING_WINDOW_AHEAD_BLOCKS
         val chunked = XRayChunker.chunk(parsed)
         if (chunked.chunks.isEmpty()) return ROLLING_WINDOW_AHEAD_BLOCKS
         val curBlockIdx = resolveCurrentChunkIndex(chunked.chunks, safeOffset)
@@ -325,6 +331,7 @@ class XRayIndexRepository internal constructor(
         allowCellular: Boolean = false,
         requireAutoIndexPref: Boolean = true,
     ): Boolean = withContext(ioDispatcher) {
+        val startEpoch = clearEpoch.get()
         val cleanId = docId.trim()
         if (cleanId.isEmpty()) return@withContext false
         if (requireAutoIndexPref && !preferences.xrayAutoIndexOnWifiFlow.value) {
@@ -332,38 +339,58 @@ class XRayIndexRepository internal constructor(
         }
         if (!credentialStore.hasGeminiApiKey()) return@withContext false
 
-        val doc = documentDao.getById(cleanId) ?: return@withContext false
-        if (!doc.isBook || !doc.isDownloaded) return@withContext false
-
-        val existing = xrayDao.getBookState(cleanId) ?: return@withContext false
-        if (existing.resolvedStatus != XRayBookIndexStatus.READY) return@withContext false
-        if (existing.targetBlocks == null) return@withContext false
-        if (existing.totalBlocks <= 0 || existing.completedBlocks >= existing.totalBlocks) {
-            return@withContext false
-        }
-
-        val blocks = xrayDao.getBlocks(cleanId)
-        if (blocks.isEmpty()) return@withContext false
-        val currentBlockIndex = resolveCurrentBlockIndex(blocks, currentCharOffset)
-        if (currentBlockIndex + ROLLING_WINDOW_TOPUP_THRESHOLD < existing.completedBlocks) {
-            return@withContext false
-        }
-
         val net = networkMonitor.networkStateFlow.value
         if (!net.isConnected) return@withContext false
-        val cellularAllowed = allowCellular || existing.requestedOnCellular
-        if (!cellularAllowed && !net.isUnmeteredWifi) return@withContext false
+        if (!allowCellular && !net.isUnmeteredWifi) return@withContext false
 
-        val desiredTarget = minOf(existing.totalBlocks, currentBlockIndex + ROLLING_WINDOW_AHEAD_BLOCKS)
-        if (desiredTarget <= existing.completedBlocks) return@withContext false
-        val finalTarget = if (desiredTarget >= existing.totalBlocks) null else desiredTarget
-        enqueueBookIndex(
-            docId = cleanId,
-            allowCellular = cellularAllowed,
-            forceReindex = false,
-            scheduleJob = true,
-            targetBlocks = finalTarget,
-        ) is XRayEnqueueResult.Queued
+        val queued = mutexFor(cleanId).withLock {
+            bulkClearMutex.withLock {
+                if (clearEpoch.get() != startEpoch) return@withLock false
+                val doc = documentDao.getById(cleanId) ?: return@withLock false
+                if (!doc.isBook || !doc.isDownloaded) return@withLock false
+
+                val existing = xrayDao.getBookState(cleanId) ?: return@withLock false
+                if (existing.resolvedStatus != XRayBookIndexStatus.READY) return@withLock false
+                if (existing.targetBlocks == null) return@withLock false
+                if (existing.totalBlocks <= 0 || existing.completedBlocks >= existing.totalBlocks) {
+                    return@withLock false
+                }
+
+                val blocks = xrayDao.getBlocks(cleanId)
+                if (blocks.isEmpty()) return@withLock false
+                val currentBlockIndex = resolveCurrentBlockIndex(blocks, currentCharOffset)
+                if (currentBlockIndex + ROLLING_WINDOW_TOPUP_THRESHOLD < existing.completedBlocks) {
+                    return@withLock false
+                }
+
+                val desiredTarget = minOf(existing.totalBlocks, currentBlockIndex + ROLLING_WINDOW_AHEAD_BLOCKS)
+                if (desiredTarget <= existing.completedBlocks) return@withLock false
+                val nextTarget = XRayBookIndexer.normalizeTargetBlocks(
+                    targetBlocks = maxOf(existing.targetBlocks, desiredTarget),
+                    totalBlocks = existing.totalBlocks,
+                )
+                if (nextTarget != null && nextTarget <= existing.completedBlocks) {
+                    return@withLock false
+                }
+
+                val modelId = XRayModelCatalog.resolveOrDefault(preferences.xrayModelIdFlow.value)
+                xrayDao.updateBookQueueState(
+                    docId = cleanId,
+                    status = XRayBookIndexStatus.QUEUED.name,
+                    modelId = modelId,
+                    requestedOnCellular = allowCellular,
+                    targetBlocks = nextTarget,
+                    lastError = null,
+                    updatedAtMs = nowMs(),
+                )
+                true
+            }
+        }
+
+        if (queued && clearEpoch.get() == startEpoch) {
+            reconcileSchedule()
+        }
+        queued
     }
 
     /**

@@ -825,7 +825,8 @@ object XRayChunker {
         var cur = atomicPieces.first()
         for (i in 1 until atomicPieces.size) {
             val next = atomicPieces[i]
-            val canJoinRange = cur.endDocBlockIndexExclusive == next.startDocBlockIndex &&
+            val canJoinRange = cur.endDocBlockIndexExclusive <= next.startDocBlockIndex &&
+                onlyNonNarrativeBetween(blocks, cur.endDocBlockIndexExclusive, next.startDocBlockIndex) &&
                 cur.lastBlockLocalEnd < 0 &&
                 next.firstBlockLocalStart == 0
             val sep = if (cur.charLength > 0 && next.charLength > 0) 2 else 0

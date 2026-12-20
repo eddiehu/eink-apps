@@ -3,7 +3,11 @@ package com.epod.reader.data
 import com.epod.reader.backends.api.SameOriginOnlyTag
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.engine.XRayBlockSummary
+import com.epod.reader.engine.XRayBookIndexStatus
+import com.epod.reader.engine.XRayBookStateRecord
 import com.epod.reader.engine.XRayEntityCategory
+import com.epod.reader.engine.XRayLocalSearch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -323,7 +327,7 @@ class GeminiXRayLlmClientTest {
               ]
             }
         """.trimIndent()
-        val parsed = client.parseBoundedBlockResult(bigPayload, priorStorySoFar = null)
+        val parsed = client.parseBoundedBlockResult(bigPayload)
         assertEquals(GeminiXRayLlmClient.MAX_ENTITIES_PER_BLOCK, parsed.entityDeltas.size)
         assertTrue(parsed.entityDeltas.none { it.entityId == "bad_cat" })
         assertEquals("entity_1", parsed.entityDeltas[0].entityId)
@@ -1157,5 +1161,118 @@ class GeminiXRayLlmClientTest {
             ),
             models.map { it.id },
         )
+    }
+
+    @Test
+    fun indexBlock_emptyRollupStorySoFarReturnsNullPreservingIntermediateSummariesAndUsesAccuratePriorHeader() = runTest {
+        val client = buildClient(maxRetries = 0)
+        val key = "AIzaSyRollupFallbackKey1234567890"
+
+        // 1. Direct parseBoundedBlockResult: empty or omitted storySoFar on a rollup block returns null (never synthesizes prior + blockSummary)
+        val emptyStoryParsed = client.parseBoundedBlockResult(
+            rawJsonText = """{"blockSummary":"Block 6 summary.","storySoFar":"","entityDeltas":[]}""",
+            expectStorySoFar = true,
+        )
+        assertEquals("Block 6 summary.", emptyStoryParsed.blockSummary)
+        assertNull("Empty rollup storySoFar must return null so intermediate blocks are preserved", emptyStoryParsed.storySoFar)
+
+        val omittedStoryParsed = client.parseBoundedBlockResult(
+            rawJsonText = """{"blockSummary":"Block 6 summary.","entityDeltas":[]}""",
+            expectStorySoFar = true,
+        )
+        assertNull("Omitted rollup storySoFar must return null", omittedStoryParsed.storySoFar)
+
+        // 2. End-to-end indexBlock on blockIndex=5 (Section 6) with last rollup at blockIndex=2 (Section 3)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                geminiCandidateEnvelope("""{"blockSummary":"Block 6 summary.","storySoFar":"   ","entityDeltas":[]}"""),
+            ),
+        )
+        val resWithThrough = client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "Chronicles",
+            bookAuthor = "Author",
+            blockIndex = 5,
+            totalBlocks = 10,
+            blockTitle = "Chapter 6",
+            blockText = "Section 6 events.",
+            priorBlockSummaries = listOf(
+                "Section 4 (Chapter 4): Block 4 summary.",
+                "Section 5 (Chapter 5): Block 5 summary.",
+            ),
+            priorStorySoFar = "Rollup through section 3.",
+            activeEntities = emptyList(),
+            includeStorySoFar = true,
+            priorStorySoFarThroughBlockIndex = 2,
+        )
+        assertEquals("Block 6 summary.", resWithThrough.blockSummary)
+        assertNull(resWithThrough.storySoFar)
+
+        val req1Json = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val userPrompt1 = req1Json["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(
+            "Expected accurate '(through section 3)' header, got:\n$userPrompt1",
+            userPrompt1.contains("Rolling Story So Far (through section 3):"),
+        )
+        assertFalse(
+            "Must NOT claim '(through section 5)' when rollup only covered section 3",
+            userPrompt1.contains("Rolling Story So Far (through section 5):"),
+        )
+
+        // Verify XRayLocalSearch.buildRecapSnapshot preserves intermediate blocks 3, 4, and 5 when block 5 stores null storySoFar
+        val snapshot = XRayLocalSearch.buildRecapSnapshot(
+            docId = "book_1",
+            bookState = XRayBookStateRecord(
+                docId = "book_1",
+                contentHash = "h",
+                status = XRayBookIndexStatus.INDEXING,
+                totalBlocks = 10,
+                completedBlocks = 6,
+                lastError = null,
+            ),
+            blocks = listOf(
+                XRayBlockSummary(0, "Ch 1", 0, 100, "Block 1 summary.", null, 0),
+                XRayBlockSummary(1, "Ch 2", 100, 200, "Block 2 summary.", null, 0),
+                XRayBlockSummary(2, "Ch 3", 200, 300, "Block 3 summary.", "Rollup through section 3.", 0),
+                XRayBlockSummary(3, "Ch 4", 300, 400, "Block 4 summary.", null, 0),
+                XRayBlockSummary(4, "Ch 5", 400, 500, "Block 5 summary.", null, 0),
+                XRayBlockSummary(5, "Ch 6", 500, 600, resWithThrough.blockSummary, resWithThrough.storySoFar, 0),
+            ),
+            latestSession = null,
+            leftPageStartCharOffset = 600,
+            totalDocChars = 1_000,
+            isFinishedBook = false,
+        )
+        assertEquals(
+            "Rollup through section 3.\n\nBlock 4 summary.\n\nBlock 5 summary.\n\nBlock 6 summary.",
+            snapshot.storySoFar,
+        )
+
+        // 3. When priorStorySoFarThroughBlockIndex is null, header uses '(earlier sections)'
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                geminiCandidateEnvelope("""{"blockSummary":"Block 6 summary.","storySoFar":"Updated rollup.","entityDeltas":[]}"""),
+            ),
+        )
+        client.indexBlock(
+            apiKey = key,
+            modelId = "gemini-4-helium",
+            bookTitle = "Chronicles",
+            bookAuthor = "Author",
+            blockIndex = 5,
+            totalBlocks = 10,
+            blockTitle = "Chapter 6",
+            blockText = "Section 6 events.",
+            priorBlockSummaries = emptyList(),
+            priorStorySoFar = "Earlier summary.",
+            activeEntities = emptyList(),
+            includeStorySoFar = true,
+            priorStorySoFarThroughBlockIndex = null,
+        )
+        val req2Json = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val userPrompt2 = req2Json["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(userPrompt2.contains("Rolling Story So Far (earlier sections):"))
+        assertFalse(userPrompt2.contains("Rolling Story So Far (through section 5):"))
     }
 }

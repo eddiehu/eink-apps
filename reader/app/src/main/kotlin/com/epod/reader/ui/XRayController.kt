@@ -65,6 +65,7 @@ internal class XRayController(
     private var loadModelsJob: Job? = null
     private var clearAllJob: Job? = null
     private var autoIndexJob: Job? = null
+    private var rollingTopUpJob: Job? = null
     private val apiKeyGeneration = AtomicLong(0L)
 
     private val contentHashLock = Any()
@@ -310,6 +311,7 @@ internal class XRayController(
         refineSessionJob?.cancel()
         explainWordJob?.cancel()
         autoIndexJob?.cancel()
+        rollingTopUpJob?.cancel()
         val requestGen = apiKeyGeneration.incrementAndGet()
         updateState { cur ->
             cur.copy(
@@ -648,6 +650,8 @@ internal class XRayController(
     fun clearAllXRayData() {
         if (currentState().xrayState.isClearingAllData) return
         clearAllJob?.cancel()
+        autoIndexJob?.cancel()
+        rollingTopUpJob?.cancel()
         updateState { cur ->
             cur.copy(xrayState = cur.xrayState.copy(isClearingAllData = true))
         }
@@ -690,6 +694,7 @@ internal class XRayController(
 
     fun cancelActiveBookJobs() {
         refreshJob?.cancel()
+        rollingTopUpJob?.cancel()
         refineChapterJob?.cancel()
         refineSessionJob?.cancel()
         wordLookupJob?.cancel()
@@ -723,13 +728,14 @@ internal class XRayController(
         val bookState = currentState().xrayState.bookStatesByDocId[docId]
         val net = networkMonitor?.networkStateFlow?.value
         val canTopUpNetwork = net == null || (net.isConnected && (net.isUnmeteredWifi || bookState?.requestedOnCellular == true))
+        rollingTopUpJob?.cancel()
         if (bookState != null &&
             bookState.resolvedStatus == XRayBookIndexStatus.READY &&
             bookState.targetBlocks != null &&
             bookState.completedBlocks < bookState.totalBlocks &&
             canTopUpNetwork
         ) {
-            scope.launch {
+            rollingTopUpJob = scope.launch {
                 val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
                 repo.maybeTopUpRollingWindow(
                     docId = docId,
@@ -1046,6 +1052,7 @@ internal class XRayController(
     }
 
     fun pauseXRayIndexing(docId: String) {
+        rollingTopUpJob?.cancel()
         scope.launch {
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
             repo.pauseIndexing(docId)
@@ -1056,6 +1063,7 @@ internal class XRayController(
     }
 
     fun clearBookXRay(docId: String) {
+        rollingTopUpJob?.cancel()
         scope.launch {
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
             repo.clearBookXRay(docId)

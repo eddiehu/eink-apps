@@ -32,6 +32,7 @@ interface XRayLlmClient {
         includeStorySoFar: Boolean = true,
         knownEntityIds: Set<String> = emptySet(),
         thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
+        priorStorySoFarThroughBlockIndex: Int? = null,
     ): XRayLlmBlockResult
 
     suspend fun refineRecap(
