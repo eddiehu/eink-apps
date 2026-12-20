@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -38,6 +39,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
@@ -48,6 +50,9 @@ import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.font.EInkUiFontScale
+import com.epod.eink.ui.font.clearComposeFontCacheForTest
+import com.epod.eink.ui.font.peekCachedComposeFontFamily
+import com.epod.eink.ui.font.rememberResolvedComposeFontFamily
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
@@ -1021,5 +1026,32 @@ class CoreEInkComposeUiTest {
         // Turning off refresh with animationsEnabled = false clears immediately without a fade-out frame loop
         isRefreshing = false
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `rememberResolvedComposeFontFamily drains before waitForIdle under Robolectric without IO ShadowFontBuilder race`() {
+        clearComposeFontCacheForTest()
+        val font = EInkFontCatalog.resolveOrFallback("newsreader")
+        var resolvedFamily: FontFamily? = null
+        var capturedContext: Context? = null
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                capturedContext = LocalContext.current.applicationContext ?: LocalContext.current
+                resolvedFamily = rememberResolvedComposeFontFamily(
+                    family = font,
+                    preferredWeight = EInkFontWeight.REGULAR,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val cached = peekCachedComposeFontFamily(
+            family = font,
+            preferredWeight = EInkFontWeight.REGULAR,
+            context = capturedContext,
+        )
+        assertTrue(cached != null)
+        assertEquals(cached, resolvedFamily)
     }
 }

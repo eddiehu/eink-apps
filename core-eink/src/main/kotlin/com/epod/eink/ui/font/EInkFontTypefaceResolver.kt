@@ -156,6 +156,9 @@ fun prewarmComposeFontFamily(
     context = context,
 )
 
+private fun isRobolectricRuntime(): Boolean =
+    "robolectric".equals(Build.FINGERPRINT, ignoreCase = true)
+
 @Composable
 fun rememberResolvedComposeFontFamily(
     family: EInkFontFamily,
@@ -181,11 +184,21 @@ fun rememberResolvedComposeFontFamily(
         customFontGeneration,
         appContext,
     ) {
-        value = withContext(Dispatchers.IO) {
+        // Under Robolectric, ShadowFontBuilder uses an unsynchronized HashMap whose reset() runs
+        // on the main thread during test teardown. Keep Robolectric resolution on the Compose
+        // coroutine dispatcher so waitForIdle() drains it cleanly without racing ShadowFontBuilder.
+        value = if (isRobolectricRuntime()) {
             family.toComposeFontFamily(
                 preferredWeight = preferredWeight,
                 context = appContext,
             )
+        } else {
+            withContext(Dispatchers.IO) {
+                family.toComposeFontFamily(
+                    preferredWeight = preferredWeight,
+                    context = appContext,
+                )
+            }
         }
     }
     return resolved
