@@ -29,7 +29,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -117,7 +119,141 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+@Immutable
+private data class ReaderDocumentInputs(
+    val doc: ReaderDocumentEntity?,
+    val parsedDocument: ParsedDocument?,
+    val paginatedDocument: PaginatedDocument?,
+    val currentPage: Int,
+    val readerJumpSeq: Long,
+    val isDownloading: Boolean,
+    val isLoading: Boolean,
+    val loadError: String?,
+    val showFetchFullArticle: Boolean,
+    val isFetchingFullArticle: Boolean,
+    val cutoutInsets: DisplayCutoutInsets,
+    val supportsDualPane: Boolean,
+    val isDualPane: Boolean,
+)
+
+@Immutable
+private data class ReaderFormattingInputs(
+    val formatting: ReaderFormatting,
+    val footerMetricMode: ReaderFooterMetricMode,
+    val compactBookFooterShowClock: Boolean,
+    val readingCharsPerMinute: Float,
+    val nightModeSetting: NightModeSetting,
+    val nonEInkMode: Boolean,
+    val paginationEnabled: Boolean,
+    val isScreenInteractive: Boolean,
+    val readingFontSelection: EInkFontSelection,
+    val userFonts: List<EInkFontFamily>,
+    val readingTabDisplayName: String,
+    val muditaDisplayMode: MuditaDisplayMode?,
+    val hasBookStyleOverride: Boolean,
+    val onSetReadingFontSelection: (EInkFontSelection) -> Unit,
+    val onSetFontSizeSp: (Int) -> Unit,
+    val onSetLineHeightMultiplier: (Float) -> Unit,
+    val onSetHorizontalMarginDp: (Int) -> Unit,
+    val onSetVerticalMarginDp: (Int) -> Unit,
+    val onSetJustified: (Boolean) -> Unit,
+    val onSetDualPane: (Boolean) -> Unit,
+    val onSetNightModeSetting: (NightModeSetting) -> Unit,
+    val onSetPaginationEnabled: (Boolean) -> Unit,
+    val onSetMuditaDisplayMode: ((MuditaDisplayMode) -> Unit)?,
+    val onSetPublisherStyles: (PublisherStyleOptions) -> Unit,
+    val onResetPublisherStyles: () -> Unit,
+)
+
+@Immutable
+private data class ReaderOverlayInputs(
+    val showOverlay: Boolean,
+    val showFormattingSheet: Boolean,
+    val confirmAction: ConfirmAction,
+    val selectedLinkUrl: String?,
+    val activeFootnote: FootnoteDefinition?,
+    val activeFootnotePage: Int,
+    val activeTableBlockIndex: Int?,
+    val activeTableTitle: String?,
+    val activeTableColPage: Int,
+    val activeTableRowPage: Int,
+    val activeTablePinFirstColumn: Boolean,
+    val activeImageAlt: ImageAltText?,
+    val wordLookupSheet: WordLookupSheetState?,
+    val footnoteReturnAnchor: ReaderReturnAnchor?,
+)
+
+@Immutable
+private data class ReaderMediaAndChromeInputs(
+    val peekInlineImageBitmap: (String) -> Bitmap?,
+    val loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    val loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
+    val toastMessage: String?,
+    val overlayTopInset: Dp,
+    val statusClockBatteryLabelOverride: String?,
+)
+
+@Immutable
+private data class ReaderActionCallbacks(
+    val onViewportMeasured: (
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        scaledDensity: Float,
+        footerReservePx: Int,
+        cutoutInsets: DisplayCutoutInsets,
+    ) -> Unit,
+    val onPrevPage: () -> Unit,
+    val onNextPage: () -> Unit,
+    val onPrevChapter: () -> Unit,
+    val onNextChapter: () -> Unit,
+    val onGoToPage: (Int) -> Unit,
+    val onScrollPageChanged: (Int) -> Unit,
+    val onToggleOverlay: () -> Unit,
+    val onSetOverlayVisible: (Boolean) -> Unit,
+    val onBack: () -> Unit,
+    val onOpenToc: () -> Unit,
+    val onOpenXRay: () -> Unit,
+    val onToggleFormattingSheet: () -> Unit,
+    val onOpenLinkActionSheet: (String) -> Unit,
+    val onDismissLinkActionSheet: () -> Unit,
+    val onOpenFootnote: (String) -> Unit,
+    val onDismissFootnote: () -> Unit,
+    val onSetFootnotePage: (Int) -> Unit,
+    val onSetFootnoteTotalPages: (Int) -> Unit,
+    val onJumpToActiveFootnote: () -> Unit,
+    val onOpenTableViewer: (Int) -> Unit,
+    val onDismissTableViewer: () -> Unit,
+    val onSetTableColPage: (Int) -> Unit,
+    val onSetTableRowPage: (Int) -> Unit,
+    val onToggleTablePinFirstColumn: () -> Unit,
+    val onSetTableViewerPageBounds: (Int, Int) -> Unit,
+    val onOpenImageAlt: ((ImageAltText) -> Unit)?,
+    val onDismissImageAlt: (() -> Unit)?,
+    val onBookWordLongPressed: (PageWordHit) -> Unit,
+    val onExplainWordOnline: () -> Unit,
+    val onDismissWordLookup: () -> Unit,
+    val onReturnFromFootnoteJump: () -> Unit,
+    val onDismissFootnoteReturnAnchor: () -> Unit,
+    val onJumpToBacklink: (Int, Int) -> Unit,
+    val onSaveLinkToLater: (String) -> Unit,
+    val onRequestConfirmAction: (ConfirmAction?) -> Unit,
+    val onConfirmPendingAction: () -> Unit,
+    val onCancelConfirmAction: () -> Unit,
+    val onSaveFeedToLater: () -> Unit,
+    val onMarkFeedUnseen: () -> Unit,
+    val onToggleFavorite: () -> Unit,
+    val onSetBookStatus: (BookStatus) -> Unit,
+    val onRetryLoad: () -> Unit,
+    val onCycleFooterMetricMode: () -> Unit,
+    val onToggleCompactBookFooterShowClock: () -> Unit,
+    val onFetchFullArticle: () -> Unit,
+    val onDismissToast: () -> Unit,
+    val onTopBarVisibleChanged: (Boolean) -> Unit,
+)
+
 @Composable
+@NonRestartableComposable
 fun ReaderScreen(
     doc: ReaderDocumentEntity?,
     parsedDocument: ParsedDocument?,
@@ -237,64 +373,179 @@ fun ReaderScreen(
     overlayTopInset: Dp = 0.dp,
     statusClockBatteryLabelOverride: String? = null,
 ) {
+    ReaderScreenContent(
+        docInputs = ReaderDocumentInputs(
+            doc = doc,
+            parsedDocument = parsedDocument,
+            paginatedDocument = paginatedDocument,
+            currentPage = currentPage,
+            readerJumpSeq = readerJumpSeq,
+            isDownloading = isDownloading,
+            isLoading = isLoading,
+            loadError = loadError,
+            showFetchFullArticle = showFetchFullArticle,
+            isFetchingFullArticle = isFetchingFullArticle,
+            cutoutInsets = cutoutInsets,
+            supportsDualPane = supportsDualPane,
+            isDualPane = isDualPane,
+        ),
+        formattingInputs = ReaderFormattingInputs(
+            formatting = formatting,
+            footerMetricMode = footerMetricMode,
+            compactBookFooterShowClock = compactBookFooterShowClock,
+            readingCharsPerMinute = readingCharsPerMinute,
+            nightModeSetting = nightModeSetting,
+            nonEInkMode = nonEInkMode,
+            paginationEnabled = paginationEnabled,
+            isScreenInteractive = isScreenInteractive,
+            readingFontSelection = readingFontSelection,
+            userFonts = userFonts,
+            readingTabDisplayName = readingTabDisplayName,
+            muditaDisplayMode = muditaDisplayMode,
+            hasBookStyleOverride = hasBookStyleOverride,
+            onSetReadingFontSelection = onSetReadingFontSelection,
+            onSetFontSizeSp = onSetFontSizeSp,
+            onSetLineHeightMultiplier = onSetLineHeightMultiplier,
+            onSetHorizontalMarginDp = onSetHorizontalMarginDp,
+            onSetVerticalMarginDp = onSetVerticalMarginDp,
+            onSetJustified = onSetJustified,
+            onSetDualPane = onSetDualPane,
+            onSetNightModeSetting = onSetNightModeSetting,
+            onSetPaginationEnabled = onSetPaginationEnabled,
+            onSetMuditaDisplayMode = onSetMuditaDisplayMode,
+            onSetPublisherStyles = onSetPublisherStyles,
+            onResetPublisherStyles = onResetPublisherStyles,
+        ),
+        overlayInputs = ReaderOverlayInputs(
+            showOverlay = showOverlay,
+            showFormattingSheet = showFormattingSheet,
+            confirmAction = confirmAction,
+            selectedLinkUrl = selectedLinkUrl,
+            activeFootnote = activeFootnote,
+            activeFootnotePage = activeFootnotePage,
+            activeTableBlockIndex = activeTableBlockIndex,
+            activeTableTitle = activeTableTitle,
+            activeTableColPage = activeTableColPage,
+            activeTableRowPage = activeTableRowPage,
+            activeTablePinFirstColumn = activeTablePinFirstColumn,
+            activeImageAlt = activeImageAlt,
+            wordLookupSheet = wordLookupSheet,
+            footnoteReturnAnchor = footnoteReturnAnchor,
+        ),
+        mediaInputs = ReaderMediaAndChromeInputs(
+            peekInlineImageBitmap = peekInlineImageBitmap,
+            loadInlineImageBitmap = loadInlineImageBitmap,
+            loadAnimatedMediaFile = loadAnimatedMediaFile,
+            toastMessage = toastMessage,
+            overlayTopInset = overlayTopInset,
+            statusClockBatteryLabelOverride = statusClockBatteryLabelOverride,
+        ),
+        callbacks = ReaderActionCallbacks(
+            onViewportMeasured = onViewportMeasured,
+            onPrevPage = onPrevPage,
+            onNextPage = onNextPage,
+            onPrevChapter = onPrevChapter,
+            onNextChapter = onNextChapter,
+            onGoToPage = onGoToPage,
+            onScrollPageChanged = onScrollPageChanged,
+            onToggleOverlay = onToggleOverlay,
+            onSetOverlayVisible = onSetOverlayVisible,
+            onBack = onBack,
+            onOpenToc = onOpenToc,
+            onOpenXRay = onOpenXRay,
+            onToggleFormattingSheet = onToggleFormattingSheet,
+            onOpenLinkActionSheet = onOpenLinkActionSheet,
+            onDismissLinkActionSheet = onDismissLinkActionSheet,
+            onOpenFootnote = onOpenFootnote,
+            onDismissFootnote = onDismissFootnote,
+            onSetFootnotePage = onSetFootnotePage,
+            onSetFootnoteTotalPages = onSetFootnoteTotalPages,
+            onJumpToActiveFootnote = onJumpToActiveFootnote,
+            onOpenTableViewer = onOpenTableViewer,
+            onDismissTableViewer = onDismissTableViewer,
+            onSetTableColPage = onSetTableColPage,
+            onSetTableRowPage = onSetTableRowPage,
+            onToggleTablePinFirstColumn = onToggleTablePinFirstColumn,
+            onSetTableViewerPageBounds = onSetTableViewerPageBounds,
+            onOpenImageAlt = onOpenImageAlt,
+            onDismissImageAlt = onDismissImageAlt,
+            onBookWordLongPressed = onBookWordLongPressed,
+            onExplainWordOnline = onExplainWordOnline,
+            onDismissWordLookup = onDismissWordLookup,
+            onReturnFromFootnoteJump = onReturnFromFootnoteJump,
+            onDismissFootnoteReturnAnchor = onDismissFootnoteReturnAnchor,
+            onJumpToBacklink = onJumpToBacklink,
+            onSaveLinkToLater = onSaveLinkToLater,
+            onRequestConfirmAction = onRequestConfirmAction,
+            onConfirmPendingAction = onConfirmPendingAction,
+            onCancelConfirmAction = onCancelConfirmAction,
+            onSaveFeedToLater = onSaveFeedToLater,
+            onMarkFeedUnseen = onMarkFeedUnseen,
+            onToggleFavorite = onToggleFavorite,
+            onSetBookStatus = onSetBookStatus,
+            onRetryLoad = onRetryLoad,
+            onCycleFooterMetricMode = onCycleFooterMetricMode,
+            onToggleCompactBookFooterShowClock = onToggleCompactBookFooterShowClock,
+            onFetchFullArticle = onFetchFullArticle,
+            onDismissToast = onDismissToast,
+            onTopBarVisibleChanged = onTopBarVisibleChanged,
+        ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ReaderScreenContent(
+    docInputs: ReaderDocumentInputs,
+    formattingInputs: ReaderFormattingInputs,
+    overlayInputs: ReaderOverlayInputs,
+    mediaInputs: ReaderMediaAndChromeInputs,
+    callbacks: ReaderActionCallbacks,
+    modifier: Modifier = Modifier,
+) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val context = LocalContext.current
     val density = LocalDensity.current
     val readingFontScale = EInkTheme.systemFontScale
     val isLifecycleResumed = rememberIsLifecycleResumed()
-    val shouldPlayAnimation = nonEInkMode && isLifecycleResumed && isScreenInteractive
-    val statusClockBatteryLabel = statusClockBatteryLabelOverride ?: rememberReaderStatusClockBatteryLabel(
-        isLifecycleResumed = isLifecycleResumed,
-        isScreenInteractive = isScreenInteractive,
-        docId = doc?.id,
-        pageIndex = currentPage,
-        jumpSeq = readerJumpSeq,
-        compactBookFooterShowClock = compactBookFooterShowClock,
-    )
-    val isPaginated = !nonEInkMode || paginationEnabled
+    val shouldPlayAnimation = formattingInputs.nonEInkMode &&
+        isLifecycleResumed &&
+        formattingInputs.isScreenInteractive
+    val statusClockBatteryLabel = mediaInputs.statusClockBatteryLabelOverride
+        ?: rememberReaderStatusClockBatteryLabel(
+            isLifecycleResumed = isLifecycleResumed,
+            isScreenInteractive = formattingInputs.isScreenInteractive,
+            docId = docInputs.doc?.id,
+            pageIndex = docInputs.currentPage,
+            jumpSeq = docInputs.readerJumpSeq,
+            compactBookFooterShowClock = formattingInputs.compactBookFooterShowClock,
+        )
+    val isPaginated = !formattingInputs.nonEInkMode || formattingInputs.paginationEnabled
     val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
-    val effectiveCutoutInsets = if (isKompaktPreview) DisplayCutoutInsets.ZERO else cutoutInsets
+    val effectiveCutoutInsets = if (isKompaktPreview) DisplayCutoutInsets.ZERO else docInputs.cutoutInsets
     val symHorizontalCutoutDp = with(density) {
         maxOf(effectiveCutoutInsets.leftPx, effectiveCutoutInsets.rightPx)
             .coerceAtLeast(0)
             .toDp()
     }
     val canOpenExternalUrls = remember(context, isLifecycleResumed) { canResolveHttpViewIntent(context) }
-    val shareableArticleUrl = remember(doc?.isBook, doc?.sourceUrl) {
-        resolveShareableArticleUrl(doc = doc)
-    }
-    val showFinalFetchFullArticle = showFetchFullArticle && doc != null && !doc.isBook
-    val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
-    val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
-    val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
-    val footnoteVerticalSlopPx = with(density) { 8.dp.toPx() }
-    val currentPageData = paginatedDocument?.pages?.getOrNull(
-        currentPage.coerceIn(0, (paginatedDocument.pageCount - 1).coerceAtLeast(0)),
+    val currentPageData = docInputs.paginatedDocument?.pages?.getOrNull(
+        docInputs.currentPage.coerceIn(0, (docInputs.paginatedDocument.pageCount - 1).coerceAtLeast(0)),
     )
-    val effectiveDualPane = isPaginated && (paginatedDocument?.layoutMetrics?.dualPane ?: isDualPane)
+    val effectiveDualPane = isPaginated && (docInputs.paginatedDocument?.layoutMetrics?.dualPane ?: docInputs.isDualPane)
     val statusStripPage = resolveStatusStripPageIndex(
-        currentPage = currentPage,
-        pageCount = paginatedDocument?.pageCount ?: 0,
+        currentPage = docInputs.currentPage,
+        pageCount = docInputs.paginatedDocument?.pageCount ?: 0,
         dualPane = effectiveDualPane,
     )
 
-    var isFormattingSheetMounted by remember { mutableStateOf(showFormattingSheet) }
-    var isFootnoteSheetMounted by remember { mutableStateOf(activeFootnote != null) }
-    var isTableModalMounted by remember { mutableStateOf(activeTableBlockIndex != null) }
-    var isWordLookupSheetMounted by remember { mutableStateOf(wordLookupSheet != null) }
-    var canSwipeDismissFormatting by remember { mutableStateOf(true) }
-    if (showFormattingSheet) isFormattingSheetMounted = true
-    if (activeFootnote != null) isFootnoteSheetMounted = true
-    if (activeTableBlockIndex != null) isTableModalMounted = true
-    if (wordLookupSheet != null) isWordLookupSheetMounted = true
-
     val pickerState = rememberEInkPickerState()
-    var localActiveImageAlt by remember(doc?.id) { mutableStateOf<ImageAltText?>(null) }
-    val effectiveActiveImageAlt = if (onOpenImageAlt != null) activeImageAlt else localActiveImageAlt
+    var localActiveImageAlt by remember(docInputs.doc?.id) { mutableStateOf<ImageAltText?>(null) }
+    val effectiveActiveImageAlt = if (callbacks.onOpenImageAlt != null) overlayInputs.activeImageAlt else localActiveImageAlt
     val latestActiveImageAlt by rememberUpdatedState(effectiveActiveImageAlt)
-    val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
-    val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
+    val latestOnOpenImageAlt by rememberUpdatedState(callbacks.onOpenImageAlt)
+    val latestOnDismissImageAlt by rememberUpdatedState(callbacks.onDismissImageAlt)
     val openImageAltHandler: (ImageAltText) -> Unit = { alt ->
         val callback = latestOnOpenImageAlt
         if (callback != null) {
@@ -311,25 +562,25 @@ fun ReaderScreen(
             localActiveImageAlt = null
         }
     }
-    LaunchedEffect(showOverlay) {
-        if (!showOverlay) {
+    LaunchedEffect(overlayInputs.showOverlay) {
+        if (!overlayInputs.showOverlay) {
             pickerState.dismiss()
         }
     }
-    LaunchedEffect(showFormattingSheet) {
+    LaunchedEffect(overlayInputs.showFormattingSheet) {
         pickerState.dismiss()
     }
-    LaunchedEffect(selectedLinkUrl) {
+    LaunchedEffect(overlayInputs.selectedLinkUrl) {
         pickerState.dismiss()
     }
-    LaunchedEffect(activeFootnote?.id) {
+    LaunchedEffect(overlayInputs.activeFootnote?.id) {
         pickerState.dismiss()
     }
-    LaunchedEffect(activeTableBlockIndex) {
+    LaunchedEffect(overlayInputs.activeTableBlockIndex) {
         pickerState.dismiss()
     }
-    LaunchedEffect(wordLookupSheet) {
-        if (wordLookupSheet != null) {
+    LaunchedEffect(overlayInputs.wordLookupSheet) {
+        if (overlayInputs.wordLookupSheet != null) {
             pickerState.dismiss()
         }
     }
@@ -339,13 +590,13 @@ fun ReaderScreen(
         }
     }
     LaunchedEffect(
-        currentPage,
-        readerJumpSeq,
-        showOverlay,
-        showFormattingSheet,
-        selectedLinkUrl,
-        activeFootnote?.id,
-        activeTableBlockIndex,
+        docInputs.currentPage,
+        docInputs.readerJumpSeq,
+        overlayInputs.showOverlay,
+        overlayInputs.showFormattingSheet,
+        overlayInputs.selectedLinkUrl,
+        overlayInputs.activeFootnote?.id,
+        overlayInputs.activeTableBlockIndex,
     ) {
         if (latestOnOpenImageAlt == null) {
             localActiveImageAlt = null
@@ -353,21 +604,21 @@ fun ReaderScreen(
     }
 
     val activeContinuousPaginated = if (
-        !isDownloading &&
-        loadError == null &&
-        !isLoading &&
-        paginatedDocument != null &&
+        !docInputs.isDownloading &&
+        docInputs.loadError == null &&
+        !docInputs.isLoading &&
+        docInputs.paginatedDocument != null &&
         currentPageData != null &&
         !isPaginated
     ) {
-        paginatedDocument
+        docInputs.paginatedDocument
     } else {
         null
     }
-    val bodyTextSizePx = (formatting.fontSizeSp * readingFontScale * density.density)
+    val bodyTextSizePx = (formattingInputs.formatting.fontSizeSp * readingFontScale * density.density)
         .coerceAtLeast(10f)
     val paragraphGapPx = (bodyTextSizePx * PARAGRAPH_GAP_EM).roundToInt().coerceAtLeast(8)
-    val userVerticalMarginPx = with(density) { formatting.verticalMarginDp.dp.roundToPx() }
+    val userVerticalMarginPx = with(density) { formattingInputs.formatting.verticalMarginDp.dp.roundToPx() }
         .coerceAtLeast(0)
     val page0FirstSliceYPx = remember(activeContinuousPaginated) {
         activeContinuousPaginated?.pages?.firstOrNull()?.items?.minOfOrNull { it.yPx }
@@ -406,7 +657,7 @@ fun ReaderScreen(
         }
     }
     val continuousListState: LazyListState? = if (activeContinuousPaginated != null) {
-        val initialContinuousPageIndex = currentPage.coerceIn(
+        val initialContinuousPageIndex = docInputs.currentPage.coerceIn(
             0,
             (activeContinuousPaginated.pageCount - 1).coerceAtLeast(0),
         )
@@ -422,8 +673,8 @@ fun ReaderScreen(
         null
     }
     val fallbackProgressFraction = resolveReaderBottomProgressFraction(
-        doc = doc,
-        paginatedDocument = paginatedDocument,
+        doc = docInputs.doc,
+        paginatedDocument = docInputs.paginatedDocument,
         statusStripPage = statusStripPage,
         dualPane = effectiveDualPane,
     )
@@ -433,11 +684,11 @@ fun ReaderScreen(
         continuousListState,
         continuousPageItemHeightsPx,
         continuousPageIndexOffset,
-        doc?.isBook,
+        docInputs.doc?.isBook,
     ) {
         if (activeContinuousPaginated == null ||
             continuousListState == null ||
-            (doc?.isBook == true && !activeContinuousPaginated.isComplete)
+            (docInputs.doc?.isBook == true && !activeContinuousPaginated.isComplete)
         ) {
             null
         } else {
@@ -464,8 +715,7 @@ fun ReaderScreen(
         }
     }
 
-    val isTonal = EInkTheme.style.isTonal
-    val isContinuousReader = !isPaginated && loadError == null
+    val isContinuousReader = !isPaginated && docInputs.loadError == null
     val isContinuousContentLoaded = activeContinuousPaginated != null
     val enableScrollOverlayChrome = !isPaginated && activeContinuousPaginated != null
     val continuousCanScroll = remember(continuousListState) {
@@ -476,7 +726,7 @@ fun ReaderScreen(
     }.value
     val page0TopMarginPx = ((page0FirstSliceYPx ?: userVerticalMarginPx) -
         (continuousPageMetrics.firstOrNull()?.trimTopPx ?: 0)).coerceAtLeast(0)
-    val latestCurrentPageForTopHeader by rememberUpdatedState(currentPage)
+    val latestCurrentPageForTopHeader by rememberUpdatedState(docInputs.currentPage)
     val isTopHeaderDocked = remember(
         isContinuousReader,
         continuousListState,
@@ -493,8 +743,8 @@ fun ReaderScreen(
             )
         }
     }.value
-    val lockOverlayExpanded = showFormattingSheet ||
-        confirmAction != ConfirmAction.NONE ||
+    val lockOverlayExpanded = overlayInputs.showFormattingSheet ||
+        overlayInputs.confirmAction != ConfirmAction.NONE ||
         pickerState.activePicker != null
     val forceElevatedTopBarSurface = lockOverlayExpanded
     val showTopBarDivider = remember(
@@ -516,22 +766,22 @@ fun ReaderScreen(
         }
     }.value
     val showTopBar = shouldShowReaderTopBar(
-        showOverlay = showOverlay,
+        showOverlay = overlayInputs.showOverlay,
         isTopHeaderDocked = isTopHeaderDocked,
         lockOverlayExpanded = lockOverlayExpanded,
     )
-    val latestOnSetOverlayVisible by rememberUpdatedState(onSetOverlayVisible)
-    val latestOnTopBarVisibleChanged by rememberUpdatedState(onTopBarVisibleChanged)
+    val latestOnSetOverlayVisible by rememberUpdatedState(callbacks.onSetOverlayVisible)
+    val latestOnTopBarVisibleChanged by rememberUpdatedState(callbacks.onTopBarVisibleChanged)
     val latestIsTopHeaderDockedForCollapse by rememberUpdatedState(isTopHeaderDocked)
-    val latestShowOverlayForCollapse by rememberUpdatedState(showOverlay)
+    val latestShowOverlayForCollapse by rememberUpdatedState(overlayInputs.showOverlay)
     val latestLockOverlayExpandedForCollapse by rememberUpdatedState(lockOverlayExpanded)
     val barCollapseState = rememberEInkScrollBarCollapseState(
         enabled = true,
         lockExpanded = lockOverlayExpanded,
         canScroll = if (enableScrollOverlayChrome) continuousCanScroll else false,
         isNearTop = { false },
-        resetKey = listOf(doc?.id, isPaginated),
-        initialCollapsed = !showOverlay,
+        resetKey = listOf(docInputs.doc?.id, isPaginated),
+        initialCollapsed = !overlayInputs.showOverlay,
         expandWhenCannotScroll = false,
         allowBoundaryOverscroll = enableScrollOverlayChrome && !isTopHeaderDocked,
         onScrollCollapseTargetChanged = { collapsed ->
@@ -551,7 +801,7 @@ fun ReaderScreen(
         lockExpanded = false,
         canScroll = false,
         isNearTop = { false },
-        resetKey = listOf(doc?.id, isPaginated),
+        resetKey = listOf(docInputs.doc?.id, isPaginated),
         initialCollapsed = !showTopBar,
         expandWhenCannotScroll = false,
         allowBoundaryOverscroll = false,
@@ -561,23 +811,23 @@ fun ReaderScreen(
             pickerState.dismiss()
         }
     }
-    LaunchedEffect(isTopHeaderDocked, lockOverlayExpanded, showOverlay) {
-        if (isTopHeaderDocked && showOverlay && !lockOverlayExpanded) {
+    LaunchedEffect(isTopHeaderDocked, lockOverlayExpanded, overlayInputs.showOverlay) {
+        if (isTopHeaderDocked && overlayInputs.showOverlay && !lockOverlayExpanded) {
             latestOnSetOverlayVisible(false)
         }
     }
-    LaunchedEffect(showOverlay, isTonal) {
-        if (showOverlay) {
-            if (isTonal) barCollapseState.expand() else barCollapseState.snapExpanded()
+    LaunchedEffect(overlayInputs.showOverlay, style.isTonal) {
+        if (overlayInputs.showOverlay) {
+            if (style.isTonal) barCollapseState.expand() else barCollapseState.snapExpanded()
         } else {
-            if (isTonal) barCollapseState.collapse() else barCollapseState.snapCollapsed()
+            if (style.isTonal) barCollapseState.collapse() else barCollapseState.snapCollapsed()
         }
     }
-    LaunchedEffect(showTopBar, isTonal) {
+    LaunchedEffect(showTopBar, style.isTonal) {
         if (showTopBar) {
-            if (isTonal) topBarCollapseState.expand() else topBarCollapseState.snapExpanded()
+            if (style.isTonal) topBarCollapseState.expand() else topBarCollapseState.snapExpanded()
         } else {
-            if (isTonal) topBarCollapseState.collapse() else topBarCollapseState.snapCollapsed()
+            if (style.isTonal) topBarCollapseState.collapse() else topBarCollapseState.snapCollapsed()
         }
     }
     LaunchedEffect(showTopBar) {
@@ -593,6 +843,16 @@ fun ReaderScreen(
         pickerState = pickerState,
         modifier = modifier,
     ) {
+        var isFormattingSheetMounted by remember { mutableStateOf(overlayInputs.showFormattingSheet) }
+        var isFootnoteSheetMounted by remember { mutableStateOf(overlayInputs.activeFootnote != null) }
+        var isTableModalMounted by remember { mutableStateOf(overlayInputs.activeTableBlockIndex != null) }
+        var isWordLookupSheetMounted by remember { mutableStateOf(overlayInputs.wordLookupSheet != null) }
+        var canSwipeDismissFormatting by remember { mutableStateOf(true) }
+        if (overlayInputs.showFormattingSheet) isFormattingSheetMounted = true
+        if (overlayInputs.activeFootnote != null) isFootnoteSheetMounted = true
+        if (overlayInputs.activeTableBlockIndex != null) isTableModalMounted = true
+        if (overlayInputs.wordLookupSheet != null) isWordLookupSheetMounted = true
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -602,13 +862,13 @@ fun ReaderScreen(
             EInkCollapsibleChromeLayout(
                 overlayBars = true,
                 collapseFraction = {
-                    if (isTonal) topBarCollapseState.collapseFraction else if (showTopBar) 0f else 1f
+                    if (style.isTonal) topBarCollapseState.collapseFraction else if (showTopBar) 0f else 1f
                 },
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.background)
                     .then(
-                        if (activeTableBlockIndex != null) {
+                        if (overlayInputs.activeTableBlockIndex != null) {
                             Modifier.semantics { invisibleToUser() }
                         } else {
                             Modifier
@@ -622,7 +882,10 @@ fun ReaderScreen(
                         },
                     ),
                 topBar = {
-                    val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else overlayTopInset
+                    val shareableArticleUrl = remember(docInputs.doc?.isBook, docInputs.doc?.sourceUrl) {
+                        resolveShareableArticleUrl(doc = docInputs.doc)
+                    }
+                    val effectiveOverlayTopInset = if (isKompaktPreview) 0.dp else mediaInputs.overlayTopInset
                     val topBarBg = if (showTopBarDivider) colors.surface else colors.background
                     val shadowTint = colors.shadowTint()
                     val topBarShadow = if (showTopBarDivider && style.barShadowElevation > 0.dp) {
@@ -650,38 +913,38 @@ fun ReaderScreen(
                             )
                         }
                         ReaderTopOverlayBar(
-                            doc = doc,
-                            hasToc = doc?.isBook == true && !parsedDocument?.toc.isNullOrEmpty(),
-                            showFormattingSheet = showFormattingSheet,
-                            confirmAction = confirmAction,
+                            doc = docInputs.doc,
+                            hasToc = docInputs.doc?.isBook == true && !docInputs.parsedDocument?.toc.isNullOrEmpty(),
+                            showFormattingSheet = overlayInputs.showFormattingSheet,
+                            confirmAction = overlayInputs.confirmAction,
                             horizontalCutoutInset = symHorizontalCutoutDp,
                             showBottomDivider = showTopBarDivider,
-                            onBack = onBack,
-                            onOpenToc = onOpenToc,
-                            onOpenXRay = onOpenXRay,
-                            onToggleFormatting = onToggleFormattingSheet,
+                            onBack = callbacks.onBack,
+                            onOpenToc = callbacks.onOpenToc,
+                            onOpenXRay = callbacks.onOpenXRay,
+                            onToggleFormatting = callbacks.onToggleFormattingSheet,
                             onRequestConfirm = {
-                                if (!showOverlay) {
-                                    onSetOverlayVisible(true)
+                                if (!overlayInputs.showOverlay) {
+                                    callbacks.onSetOverlayVisible(true)
                                 }
-                                onRequestConfirmAction(null)
+                                callbacks.onRequestConfirmAction(null)
                             },
-                            onConfirm = onConfirmPendingAction,
-                            onCancel = onCancelConfirmAction,
-                            onSaveFeedToLater = onSaveFeedToLater,
-                            onMarkFeedUnseen = onMarkFeedUnseen,
-                            onToggleFavorite = onToggleFavorite,
+                            onConfirm = callbacks.onConfirmPendingAction,
+                            onCancel = callbacks.onCancelConfirmAction,
+                            onSaveFeedToLater = callbacks.onSaveFeedToLater,
+                            onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                            onToggleFavorite = callbacks.onToggleFavorite,
                             onOpenBookStatusPicker = {
-                                if (!showOverlay) {
-                                    onSetOverlayVisible(true)
+                                if (!overlayInputs.showOverlay) {
+                                    callbacks.onSetOverlayVisible(true)
                                 }
                             },
-                            onSetBookStatus = onSetBookStatus,
+                            onSetBookStatus = callbacks.onSetBookStatus,
                             onShare = shareableArticleUrl?.let { url ->
                                 {
                                     tryShareArticleUrl(
                                         context = context,
-                                        title = doc?.title.orEmpty(),
+                                        title = docInputs.doc?.title.orEmpty(),
                                         rawUrl = url,
                                     )
                                 }
@@ -702,6 +965,13 @@ fun ReaderScreen(
                     .fillMaxWidth()
                     .background(colors.background),
             ) {
+                val showFinalFetchFullArticle = docInputs.showFetchFullArticle &&
+                    docInputs.doc != null &&
+                    !docInputs.doc.isBook
+                val linkHorizontalSlopPx = with(density) { 8.dp.toPx() }
+                val linkVerticalSlopPx = with(density) { 4.dp.toPx() }
+                val footnoteHorizontalSlopPx = with(density) { 14.dp.toPx() }
+                val footnoteVerticalSlopPx = with(density) { 8.dp.toPx() }
                 val viewportWidthPx = constraints.maxWidth
                 val viewportHeightPx = constraints.maxHeight
                 val footerReservePx = with(density) {
@@ -709,19 +979,19 @@ fun ReaderScreen(
                 }
 
                 LaunchedEffect(
-                    parsedDocument,
+                    docInputs.parsedDocument,
                     viewportWidthPx,
                     viewportHeightPx,
-                    formatting,
+                    formattingInputs.formatting,
                     effectiveCutoutInsets,
                     isPaginated,
-                    isDualPane,
+                    docInputs.isDualPane,
                     density.density,
                     readingFontScale,
                     footerReservePx,
                 ) {
-                    if (parsedDocument != null && viewportWidthPx > 0 && viewportHeightPx > 0) {
-                        onViewportMeasured(
+                    if (docInputs.parsedDocument != null && viewportWidthPx > 0 && viewportHeightPx > 0) {
+                        callbacks.onViewportMeasured(
                             viewportWidthPx,
                             viewportHeightPx,
                             density.density,
@@ -733,24 +1003,24 @@ fun ReaderScreen(
                 }
 
                 when {
-                    isDownloading -> {
+                    docInputs.isDownloading -> {
                         ReaderStatusBox(
-                            title = doc?.title.orEmpty(),
+                            title = docInputs.doc?.title.orEmpty(),
                             message = "Downloading…",
                         )
                     }
 
-                    loadError != null -> {
+                    docInputs.loadError != null -> {
                         ReaderErrorBox(
-                            message = loadError,
-                            onRetry = onRetryLoad,
-                            onBack = onBack,
+                            message = docInputs.loadError,
+                            onRetry = callbacks.onRetryLoad,
+                            onBack = callbacks.onBack,
                         )
                     }
 
-                    isLoading || paginatedDocument == null || currentPageData == null -> {
+                    docInputs.isLoading || docInputs.paginatedDocument == null || currentPageData == null -> {
                         ReaderStatusBox(
-                            title = doc?.title.orEmpty(),
+                            title = docInputs.doc?.title.orEmpty(),
                             message = "Formatting pages…",
                         )
                     }
@@ -759,51 +1029,51 @@ fun ReaderScreen(
                         ReaderPaginatedViewport(
                             context = context,
                             density = density,
-                            parsedDocument = parsedDocument,
-                            paginatedDocument = paginatedDocument,
-                            currentPage = currentPage,
-                            readerJumpSeq = readerJumpSeq,
-                            doc = doc,
-                            formatting = formatting,
-                            nonEInkMode = nonEInkMode,
+                            parsedDocument = docInputs.parsedDocument,
+                            paginatedDocument = docInputs.paginatedDocument,
+                            currentPage = docInputs.currentPage,
+                            readerJumpSeq = docInputs.readerJumpSeq,
+                            doc = docInputs.doc,
+                            formatting = formattingInputs.formatting,
+                            nonEInkMode = formattingInputs.nonEInkMode,
                             shouldPlayAnimation = shouldPlayAnimation,
                             canOpenExternalUrls = canOpenExternalUrls,
-                            showOverlay = showOverlay,
-                            showFormattingSheet = showFormattingSheet,
-                            selectedLinkUrl = selectedLinkUrl,
-                            activeFootnote = activeFootnote,
-                            activeTableBlockIndex = activeTableBlockIndex,
+                            showOverlay = overlayInputs.showOverlay,
+                            showFormattingSheet = overlayInputs.showFormattingSheet,
+                            selectedLinkUrl = overlayInputs.selectedLinkUrl,
+                            activeFootnote = overlayInputs.activeFootnote,
+                            activeTableBlockIndex = overlayInputs.activeTableBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
-                            wordLookupSheet = wordLookupSheet,
+                            wordLookupSheet = overlayInputs.wordLookupSheet,
                             linkHorizontalSlopPx = linkHorizontalSlopPx,
                             linkVerticalSlopPx = linkVerticalSlopPx,
                             footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
                             footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                             showFinalFetchFullArticle = showFinalFetchFullArticle,
-                            isFetchingFullArticle = isFetchingFullArticle,
+                            isFetchingFullArticle = docInputs.isFetchingFullArticle,
                             symHorizontalCutoutDp = symHorizontalCutoutDp,
-                            onGoToPage = onGoToPage,
-                            onPrevPage = onPrevPage,
-                            onNextPage = onNextPage,
-                            onToggleOverlay = onToggleOverlay,
-                            onOpenLinkActionSheet = onOpenLinkActionSheet,
-                            onDismissLinkActionSheet = onDismissLinkActionSheet,
-                            onOpenFootnote = onOpenFootnote,
-                            onDismissFootnote = onDismissFootnote,
-                            onJumpToBacklink = onJumpToBacklink,
-                            onOpenTableViewer = onOpenTableViewer,
-                            onDismissTableViewer = onDismissTableViewer,
+                            onGoToPage = callbacks.onGoToPage,
+                            onPrevPage = callbacks.onPrevPage,
+                            onNextPage = callbacks.onNextPage,
+                            onToggleOverlay = callbacks.onToggleOverlay,
+                            onOpenLinkActionSheet = callbacks.onOpenLinkActionSheet,
+                            onDismissLinkActionSheet = callbacks.onDismissLinkActionSheet,
+                            onOpenFootnote = callbacks.onOpenFootnote,
+                            onDismissFootnote = callbacks.onDismissFootnote,
+                            onJumpToBacklink = callbacks.onJumpToBacklink,
+                            onOpenTableViewer = callbacks.onOpenTableViewer,
+                            onDismissTableViewer = callbacks.onDismissTableViewer,
                             onOpenImageAlt = openImageAltHandler,
                             onDismissImageAlt = dismissImageAltHandler,
-                            onBookWordLongPressed = onBookWordLongPressed,
-                            onDismissWordLookup = onDismissWordLookup,
-                            peekInlineImageBitmap = peekInlineImageBitmap,
-                            loadInlineImageBitmap = loadInlineImageBitmap,
-                            loadAnimatedMediaFile = loadAnimatedMediaFile,
-                            onConfirmPendingAction = onConfirmPendingAction,
-                            onMarkFeedUnseen = onMarkFeedUnseen,
-                            onToggleFavorite = onToggleFavorite,
-                            onFetchFullArticle = onFetchFullArticle,
+                            onBookWordLongPressed = callbacks.onBookWordLongPressed,
+                            onDismissWordLookup = callbacks.onDismissWordLookup,
+                            peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+                            loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                            loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
+                            onConfirmPendingAction = callbacks.onConfirmPendingAction,
+                            onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                            onToggleFavorite = callbacks.onToggleFavorite,
+                            onFetchFullArticle = callbacks.onFetchFullArticle,
                         )
                     }
 
@@ -843,36 +1113,36 @@ fun ReaderScreen(
                             activePaginated.contentStamp,
                             isPaginated,
                         ) {
-                            mutableLongStateOf(readerJumpSeq)
+                            mutableLongStateOf(docInputs.readerJumpSeq)
                         }
-                        val latestCurrentPage by rememberUpdatedState(currentPage)
-                        val latestParsedDocument by rememberUpdatedState(parsedDocument)
+                        val latestCurrentPage by rememberUpdatedState(docInputs.currentPage)
+                        val latestParsedDocument by rememberUpdatedState(docInputs.parsedDocument)
                         val latestContinuousPageMetrics by rememberUpdatedState(continuousPageMetrics)
-                        val latestReaderJumpSeq by rememberUpdatedState(readerJumpSeq)
-                        val latestOnScrollPageChanged by rememberUpdatedState(onScrollPageChanged)
-                        val latestShowOverlay by rememberUpdatedState(showOverlay)
-                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
-                        val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
-                        val latestActiveFootnote by rememberUpdatedState(activeFootnote)
-                        val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
+                        val latestReaderJumpSeq by rememberUpdatedState(docInputs.readerJumpSeq)
+                        val latestOnScrollPageChanged by rememberUpdatedState(callbacks.onScrollPageChanged)
+                        val latestShowOverlay by rememberUpdatedState(overlayInputs.showOverlay)
+                        val latestShowFormattingSheet by rememberUpdatedState(overlayInputs.showFormattingSheet)
+                        val latestSelectedLinkUrl by rememberUpdatedState(overlayInputs.selectedLinkUrl)
+                        val latestActiveFootnote by rememberUpdatedState(overlayInputs.activeFootnote)
+                        val latestActiveTableBlockIndex by rememberUpdatedState(overlayInputs.activeTableBlockIndex)
                         val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
                         val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
-                        val latestNonEInkMode by rememberUpdatedState(nonEInkMode)
+                        val latestNonEInkMode by rememberUpdatedState(formattingInputs.nonEInkMode)
                         val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
-                        val latestOnToggleOverlay by rememberUpdatedState(onToggleOverlay)
+                        val latestOnToggleOverlay by rememberUpdatedState(callbacks.onToggleOverlay)
                         val toggleOverlayUnlessDockedCollapsed = {
                             if (!latestIsTopHeaderDocked || latestShowOverlay || latestLockOverlayExpanded) {
                                 latestOnToggleOverlay()
                             }
                         }
-                        val latestOnOpenLinkActionSheet by rememberUpdatedState(onOpenLinkActionSheet)
-                        val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
-                        val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
-                        val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
-                        val latestIsBook by rememberUpdatedState(doc?.isBook == true)
-                        val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
-                        val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
-                        val latestOnDismissWordLookup by rememberUpdatedState(onDismissWordLookup)
+                        val latestOnOpenLinkActionSheet by rememberUpdatedState(callbacks.onOpenLinkActionSheet)
+                        val latestOnOpenFootnote by rememberUpdatedState(callbacks.onOpenFootnote)
+                        val latestOnJumpToBacklink by rememberUpdatedState(callbacks.onJumpToBacklink)
+                        val latestOnOpenTableViewer by rememberUpdatedState(callbacks.onOpenTableViewer)
+                        val latestIsBook by rememberUpdatedState(docInputs.doc?.isBook == true)
+                        val latestWordLookupSheet by rememberUpdatedState(overlayInputs.wordLookupSheet)
+                        val latestOnBookWordLongPressed by rememberUpdatedState(callbacks.onBookWordLongPressed)
+                        val latestOnDismissWordLookup by rememberUpdatedState(callbacks.onDismissWordLookup)
                         val wideTableScrollOffsets = remember(
                             activePaginated.docId,
                             activePaginated.contentStamp,
@@ -883,7 +1153,7 @@ fun ReaderScreen(
                             inkArgb = colors.ink.toArgb(),
                             secondaryInkArgb = colors.inkSecondary.toArgb(),
                             accentArgb = colors.accent.toArgb(),
-                            formatting = formatting,
+                            formatting = formattingInputs.formatting,
                         )
                         val scrollBottomPadDp = maxOf(
                             16.dp,
@@ -992,18 +1262,18 @@ fun ReaderScreen(
                                 }
                         }
 
-                        LaunchedEffect(currentPage, readerJumpSeq, activePaginated, isPaginated) {
+                        LaunchedEffect(docInputs.currentPage, docInputs.readerJumpSeq, activePaginated, isPaginated) {
                             val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
-                            val target = currentPage.coerceIn(0, maxIdx)
+                            val target = docInputs.currentPage.coerceIn(0, maxIdx)
                             val targetItemIndex = if (target == 0) 0 else target + continuousPageIndexOffset
-                            val jumpTriggered = readerJumpSeq != lastHandledJumpSeq
+                            val jumpTriggered = docInputs.readerJumpSeq != lastHandledJumpSeq
                             if ((target != lastReportedScrollPage || jumpTriggered) &&
                                 (!listState.isScrollInProgress || jumpTriggered)
                             ) {
                                 activeScrollAnchor = null
                                 hasUserScrolledSinceRestore = false
                                 lastReportedScrollPage = target
-                                lastHandledJumpSeq = readerJumpSeq
+                                lastHandledJumpSeq = docInputs.readerJumpSeq
                                 suppressAnchorCapture = true
                                 try {
                                     listState.scrollToItem(targetItemIndex)
@@ -1050,7 +1320,7 @@ fun ReaderScreen(
                                             EInkButton(
                                                 text = "Previous chapter",
                                                 contentDescription = "Previous chapter",
-                                                onClick = onPrevChapter,
+                                                onClick = callbacks.onPrevChapter,
                                                 filled = false,
                                                 minHeight = 40.dp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1181,13 +1451,13 @@ fun ReaderScreen(
                                                 ReaderPageView(
                                                     page = page,
                                                     trimTopPx = trimTopPx,
-                                                    nonEInkMode = nonEInkMode,
+                                                    nonEInkMode = formattingInputs.nonEInkMode,
                                                     shouldPlayAnimation = shouldPlayAnimation,
                                                     canOpenExternalUrls = canOpenExternalUrls,
                                                     paints = paints,
-                                                    peekInlineImageBitmap = peekInlineImageBitmap,
-                                                    loadInlineImageBitmap = loadInlineImageBitmap,
-                                                    loadAnimatedMediaFile = loadAnimatedMediaFile,
+                                                    peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+                                                    loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                                                    loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
                                                     modifier = Modifier.fillMaxSize(),
                                                     isScrollableMode = true,
                                                     wideTableScrollOffsets = wideTableScrollOffsets,
@@ -1209,16 +1479,16 @@ fun ReaderScreen(
                                         }
                                     }
                                 }
-                                if (doc != null && activePaginated.pages.lastOrNull()?.isFinalPage == true) {
+                                if (docInputs.doc != null && activePaginated.pages.lastOrNull()?.isFinalPage == true) {
                                     item(key = "final_action_bar") {
                                         FinalPageInlineActionBar(
-                                            doc = doc,
-                                            onCompleteAction = onConfirmPendingAction,
-                                            onMarkFeedUnseen = onMarkFeedUnseen,
-                                            onToggleFavorite = onToggleFavorite,
+                                            doc = docInputs.doc,
+                                            onCompleteAction = callbacks.onConfirmPendingAction,
+                                            onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                                            onToggleFavorite = callbacks.onToggleFavorite,
                                             showFetchFullArticle = showFinalFetchFullArticle,
-                                            isFetchingFullArticle = isFetchingFullArticle,
-                                            onFetchFullArticle = onFetchFullArticle,
+                                            isFetchingFullArticle = docInputs.isFetchingFullArticle,
+                                            onFetchFullArticle = callbacks.onFetchFullArticle,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(
@@ -1245,7 +1515,7 @@ fun ReaderScreen(
                                             EInkButton(
                                                 text = "Next chapter",
                                                 contentDescription = "Next chapter",
-                                                onClick = onNextChapter,
+                                                onClick = callbacks.onNextChapter,
                                                 filled = false,
                                                 minHeight = 40.dp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1277,33 +1547,33 @@ fun ReaderScreen(
                 ReaderBottomProgressBar(progress = fallbackProgressFraction)
             }
             ReaderBottomStatusStrip(
-                doc = doc,
-                paginatedDocument = paginatedDocument,
+                doc = docInputs.doc,
+                paginatedDocument = docInputs.paginatedDocument,
                 currentPage = statusStripPage,
-                footerMetricMode = footerMetricMode,
-                readingCharsPerMinute = readingCharsPerMinute,
+                footerMetricMode = formattingInputs.footerMetricMode,
+                readingCharsPerMinute = formattingInputs.readingCharsPerMinute,
                 statusClockBatteryLabel = statusClockBatteryLabel,
                 horizontalCutoutInset = symHorizontalCutoutDp,
                 isPaginated = isPaginated,
                 dualPane = effectiveDualPane,
-                continuousProgressProvider = if (doc?.isBook != true) continuousProgressProvider else null,
-                compactBookFooterShowClock = compactBookFooterShowClock,
-                onToggleCompactBookFooterShowClock = onToggleCompactBookFooterShowClock,
-                onCycleMode = onCycleFooterMetricMode,
+                continuousProgressProvider = if (docInputs.doc?.isBook != true) continuousProgressProvider else null,
+                compactBookFooterShowClock = formattingInputs.compactBookFooterShowClock,
+                onToggleCompactBookFooterShowClock = callbacks.onToggleCompactBookFooterShowClock,
+                onCycleMode = callbacks.onCycleFooterMetricMode,
             )
                     }
 
                     val showMiddleDismissScrim = shouldShowReaderOverlayDismissScrim(
-                        showOverlay = showOverlay,
-                        showFormattingSheet = showFormattingSheet,
-                        confirmAction = confirmAction,
+                        showOverlay = overlayInputs.showOverlay,
+                        showFormattingSheet = overlayInputs.showFormattingSheet,
+                        confirmAction = overlayInputs.confirmAction,
                         isPaginated = isPaginated,
-                        showTableViewer = activeTableBlockIndex != null,
+                        showTableViewer = overlayInputs.activeTableBlockIndex != null,
                     )
                     run {
-                        val latestOverlayDismiss by rememberUpdatedState(onToggleOverlay)
-                        val latestShowFormattingSheet by rememberUpdatedState(showFormattingSheet)
-                        val latestOnToggleFormattingSheet by rememberUpdatedState(onToggleFormattingSheet)
+                        val latestOverlayDismiss by rememberUpdatedState(callbacks.onToggleOverlay)
+                        val latestShowFormattingSheet by rememberUpdatedState(overlayInputs.showFormattingSheet)
+                        val latestOnToggleFormattingSheet by rememberUpdatedState(callbacks.onToggleFormattingSheet)
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1311,9 +1581,9 @@ fun ReaderScreen(
                         ) {
                             val minExposedHeightDp = computeMinExposedReadingTextHeightDp(
                                 availableMiddleHeightDp = maxHeight.value,
-                                fontSizeSp = formatting.fontSizeSp,
-                                lineHeightMultiplier = formatting.lineHeightMultiplier,
-                                verticalMarginDp = formatting.verticalMarginDp,
+                                fontSizeSp = formattingInputs.formatting.fontSizeSp,
+                                lineHeightMultiplier = formattingInputs.formatting.lineHeightMultiplier,
+                                verticalMarginDp = formattingInputs.formatting.verticalMarginDp,
                                 fontScale = readingFontScale,
                             )
                             val maxSheetHeight = (maxHeight - minExposedHeightDp.dp).coerceAtLeast(140.dp)
@@ -1349,7 +1619,7 @@ fun ReaderScreen(
                             }
 
                             EInkAnimatedBottomSheet(
-                                visible = showFormattingSheet,
+                                visible = overlayInputs.showFormattingSheet,
                                 onDismiss = {
                                     if (latestShowFormattingSheet) {
                                         latestOnToggleFormattingSheet()
@@ -1396,30 +1666,30 @@ fun ReaderScreen(
                                         },
                                 ) {
                                     FormattingSheet(
-                                        formatting = formatting,
-                                        nightModeSetting = nightModeSetting,
-                                        nonEInkMode = nonEInkMode,
-                                        paginationEnabled = paginationEnabled,
-                                        supportsDualPane = supportsDualPane,
+                                        formatting = formattingInputs.formatting,
+                                        nightModeSetting = formattingInputs.nightModeSetting,
+                                        nonEInkMode = formattingInputs.nonEInkMode,
+                                        paginationEnabled = formattingInputs.paginationEnabled,
+                                        supportsDualPane = docInputs.supportsDualPane,
                                         horizontalCutoutInset = symHorizontalCutoutDp,
-                                        readingFontSelection = readingFontSelection,
-                                        userFonts = userFonts,
-                                        readingTabDisplayName = readingTabDisplayName,
-                                        onSetReadingFontSelection = onSetReadingFontSelection,
-                                        onSetFontSizeSp = onSetFontSizeSp,
-                                        onSetLineHeightMultiplier = onSetLineHeightMultiplier,
-                                        onSetHorizontalMarginDp = onSetHorizontalMarginDp,
-                                        onSetVerticalMarginDp = onSetVerticalMarginDp,
-                                        onSetJustified = onSetJustified,
-                                        onSetDualPane = onSetDualPane,
-                                        onSetNightModeSetting = onSetNightModeSetting,
-                                        onSetPaginationEnabled = onSetPaginationEnabled,
-                                        muditaDisplayMode = muditaDisplayMode,
-                                        onSetMuditaDisplayMode = onSetMuditaDisplayMode,
-                                        isBook = doc?.isBook == true,
-                                        hasBookStyleOverride = hasBookStyleOverride,
-                                        onSetPublisherStyles = onSetPublisherStyles,
-                                        onResetPublisherStyles = onResetPublisherStyles,
+                                        readingFontSelection = formattingInputs.readingFontSelection,
+                                        userFonts = formattingInputs.userFonts,
+                                        readingTabDisplayName = formattingInputs.readingTabDisplayName,
+                                        onSetReadingFontSelection = formattingInputs.onSetReadingFontSelection,
+                                        onSetFontSizeSp = formattingInputs.onSetFontSizeSp,
+                                        onSetLineHeightMultiplier = formattingInputs.onSetLineHeightMultiplier,
+                                        onSetHorizontalMarginDp = formattingInputs.onSetHorizontalMarginDp,
+                                        onSetVerticalMarginDp = formattingInputs.onSetVerticalMarginDp,
+                                        onSetJustified = formattingInputs.onSetJustified,
+                                        onSetDualPane = formattingInputs.onSetDualPane,
+                                        onSetNightModeSetting = formattingInputs.onSetNightModeSetting,
+                                        onSetPaginationEnabled = formattingInputs.onSetPaginationEnabled,
+                                        muditaDisplayMode = formattingInputs.muditaDisplayMode,
+                                        onSetMuditaDisplayMode = formattingInputs.onSetMuditaDisplayMode,
+                                        isBook = docInputs.doc?.isBook == true,
+                                        hasBookStyleOverride = formattingInputs.hasBookStyleOverride,
+                                        onSetPublisherStyles = formattingInputs.onSetPublisherStyles,
+                                        onResetPublisherStyles = formattingInputs.onResetPublisherStyles,
                                         fontPickerMaxSheetHeight = maxSheetHeight,
                                         hostedInSheet = true,
                                         onSwipeDismissAllowedChanged = { canSwipeDismissFormatting = it },
@@ -1432,39 +1702,41 @@ fun ReaderScreen(
                 }
             }
 
-        val isFinalPageActionBarVisible = isPaginated && doc != null && (
+        val isFinalPageActionBarVisible = isPaginated && docInputs.doc != null && (
             currentPageData?.isFinalPage == true ||
                 (
                     effectiveDualPane &&
-                        paginatedDocument?.pages?.getOrNull((currentPage - (currentPage % 2)) + 1)?.isFinalPage == true
+                        docInputs.paginatedDocument?.pages?.getOrNull(
+                            (docInputs.currentPage - (docInputs.currentPage % 2)) + 1,
+                        )?.isFinalPage == true
                     )
             )
 
         ReaderOverlaysHost(
             context = context,
             density = density,
-            parsedDocument = parsedDocument,
-            nonEInkMode = nonEInkMode,
-            formatting = formatting,
-            readingFontSelection = readingFontSelection,
-            userFonts = userFonts,
+            parsedDocument = docInputs.parsedDocument,
+            nonEInkMode = formattingInputs.nonEInkMode,
+            formatting = formattingInputs.formatting,
+            readingFontSelection = formattingInputs.readingFontSelection,
+            userFonts = formattingInputs.userFonts,
             canOpenExternalUrls = canOpenExternalUrls,
             symHorizontalCutoutDp = symHorizontalCutoutDp,
             effectiveCutoutInsets = effectiveCutoutInsets,
             isFinalPageActionBarVisible = isFinalPageActionBarVisible,
-            footnoteReturnAnchor = footnoteReturnAnchor,
-            activeFootnote = activeFootnote,
-            activeFootnotePage = activeFootnotePage,
+            footnoteReturnAnchor = overlayInputs.footnoteReturnAnchor,
+            activeFootnote = overlayInputs.activeFootnote,
+            activeFootnotePage = overlayInputs.activeFootnotePage,
             effectiveActiveImageAlt = effectiveActiveImageAlt,
-            activeTableBlockIndex = activeTableBlockIndex,
-            activeTableColPage = activeTableColPage,
-            activeTableRowPage = activeTableRowPage,
-            activeTablePinFirstColumn = activeTablePinFirstColumn,
-            activeTableTitle = activeTableTitle,
-            selectedLinkUrl = selectedLinkUrl,
-            wordLookupSheet = wordLookupSheet,
-            toastMessage = toastMessage,
-            showFormattingSheet = showFormattingSheet,
+            activeTableBlockIndex = overlayInputs.activeTableBlockIndex,
+            activeTableColPage = overlayInputs.activeTableColPage,
+            activeTableRowPage = overlayInputs.activeTableRowPage,
+            activeTablePinFirstColumn = overlayInputs.activeTablePinFirstColumn,
+            activeTableTitle = overlayInputs.activeTableTitle,
+            selectedLinkUrl = overlayInputs.selectedLinkUrl,
+            wordLookupSheet = overlayInputs.wordLookupSheet,
+            toastMessage = mediaInputs.toastMessage,
+            showFormattingSheet = overlayInputs.showFormattingSheet,
             isFormattingSheetMounted = isFormattingSheetMounted,
             isFootnoteSheetMounted = isFootnoteSheetMounted,
             isTableModalMounted = isTableModalMounted,
@@ -1472,26 +1744,26 @@ fun ReaderScreen(
             onFootnoteSheetMountedChanged = { isFootnoteSheetMounted = it },
             onTableModalMountedChanged = { isTableModalMounted = it },
             onWordLookupSheetMountedChanged = { isWordLookupSheetMounted = it },
-            onReturnFromFootnoteJump = onReturnFromFootnoteJump,
-            onDismissFootnoteReturnAnchor = onDismissFootnoteReturnAnchor,
-            onSetFootnotePage = onSetFootnotePage,
-            onSetFootnoteTotalPages = onSetFootnoteTotalPages,
-            onJumpToActiveFootnote = onJumpToActiveFootnote,
-            onOpenLinkActionSheet = onOpenLinkActionSheet,
-            onDismissLinkActionSheet = onDismissLinkActionSheet,
-            onSaveLinkToLater = onSaveLinkToLater,
-            onOpenFootnote = onOpenFootnote,
-            onDismissFootnote = onDismissFootnote,
-            onJumpToBacklink = onJumpToBacklink,
-            onSetTableColPage = onSetTableColPage,
-            onSetTableRowPage = onSetTableRowPage,
-            onToggleTablePinFirstColumn = onToggleTablePinFirstColumn,
-            onSetTableViewerPageBounds = onSetTableViewerPageBounds,
-            onDismissTableViewer = onDismissTableViewer,
+            onReturnFromFootnoteJump = callbacks.onReturnFromFootnoteJump,
+            onDismissFootnoteReturnAnchor = callbacks.onDismissFootnoteReturnAnchor,
+            onSetFootnotePage = callbacks.onSetFootnotePage,
+            onSetFootnoteTotalPages = callbacks.onSetFootnoteTotalPages,
+            onJumpToActiveFootnote = callbacks.onJumpToActiveFootnote,
+            onOpenLinkActionSheet = callbacks.onOpenLinkActionSheet,
+            onDismissLinkActionSheet = callbacks.onDismissLinkActionSheet,
+            onSaveLinkToLater = callbacks.onSaveLinkToLater,
+            onOpenFootnote = callbacks.onOpenFootnote,
+            onDismissFootnote = callbacks.onDismissFootnote,
+            onJumpToBacklink = callbacks.onJumpToBacklink,
+            onSetTableColPage = callbacks.onSetTableColPage,
+            onSetTableRowPage = callbacks.onSetTableRowPage,
+            onToggleTablePinFirstColumn = callbacks.onToggleTablePinFirstColumn,
+            onSetTableViewerPageBounds = callbacks.onSetTableViewerPageBounds,
+            onDismissTableViewer = callbacks.onDismissTableViewer,
             onDismissImageAlt = dismissImageAltHandler,
-            onExplainWordOnline = onExplainWordOnline,
-            onDismissWordLookup = onDismissWordLookup,
-            onDismissToast = onDismissToast,
+            onExplainWordOnline = callbacks.onExplainWordOnline,
+            onDismissWordLookup = callbacks.onDismissWordLookup,
+            onDismissToast = callbacks.onDismissToast,
         )
     }
     }
