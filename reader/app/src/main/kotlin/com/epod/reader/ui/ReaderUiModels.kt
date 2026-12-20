@@ -35,6 +35,7 @@ import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
 import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
@@ -168,6 +169,7 @@ data class XRayUiState(
     val hasApiKey: Boolean = false,
     val isOnline: Boolean = true,
     val modelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
+    val thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     val autoIndexOnWifi: Boolean = false,
     val bookStatesByDocId: Map<String, XRayBookStateEntity> = emptyMap(),
     val configDraftKey: String = "",
@@ -202,6 +204,7 @@ data class XRayUiState(
     val isRefiningExactSession: Boolean = false,
     val exactSessionRefineError: String? = null,
     val cellularConfirmDocId: String? = null,
+    val cellularConfirmIsFullBook: Boolean = false,
     val indexingEstimate: XRayIndexingEstimate? = null,
 ) {
     fun formatConfigSummary(): String {
@@ -230,6 +233,7 @@ data class XRayUiState(
         isRefiningExactSession = false,
         exactSessionRefineError = null,
         cellularConfirmDocId = null,
+        cellularConfirmIsFullBook = false,
         indexingEstimate = null,
     )
 }

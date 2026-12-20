@@ -471,10 +471,11 @@ private fun ReaderAppShell(
                             onOpenEntityCard = viewModel::openXRayEntityCard,
                             onDismissEntityCard = viewModel::dismissXRayEntityCard,
                             onPrepareOrResume = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onIndexFullBook = { id -> viewModel.indexFullBookXRay(id) },
                             onPauseIndexing = viewModel::pauseXRayIndexing,
                             onClearBookXRay = viewModel::clearBookXRay,
                             onConfirmCellular = { allow ->
-                                viewModel.prepareOrResumeXRay(docId, allowCellular = allow)
+                                viewModel.confirmXRayCellular(docId, allowCellular = allow)
                             },
                             onDismissCellularConfirm = viewModel::dismissXRayCellularConfirm,
                             onRefineCurrentChapter = viewModel::refineXRayCurrentChapterRecap,
@@ -683,10 +684,12 @@ private fun ReaderAppShell(
                             },
                             xrayHasApiKey = state.xrayState.hasApiKey,
                             xrayCellularConfirmDocId = state.xrayState.cellularConfirmDocId,
+                            xrayCellularConfirmIsFullBook = state.xrayState.cellularConfirmIsFullBook,
                             onPrepareOrResumeXRay = { id -> viewModel.prepareOrResumeXRay(id) },
+                            onIndexFullBookXRay = { id -> viewModel.indexFullBookXRay(id) },
                             onPauseXRay = viewModel::pauseXRayIndexing,
                             onConfirmXRayCellular = { id, allow ->
-                                viewModel.prepareOrResumeXRay(id, allowCellular = allow)
+                                viewModel.confirmXRayCellular(id, allowCellular = allow)
                             },
                             onDismissXRayCellularConfirm = viewModel::dismissXRayCellularConfirm,
                             onOpenXRayConfig = viewModel::openXRayConfig,
@@ -931,6 +934,8 @@ private fun ReaderAppShell(
                             onSelectModelPreset = viewModel::selectXRayModelPreset,
                             onSelectModelId = { viewModel.selectXRayModelId(it) },
                             onLoadAvailableModels = viewModel::loadXRayAvailableModels,
+                            thinkingLevel = state.xrayState.thinkingLevel,
+                            onSelectThinkingLevel = viewModel::selectXRayThinkingLevel,
                             onSetAutoIndexOnWifi = viewModel::setXRayAutoIndexOnWifi,
                             onClearAllData = viewModel::clearAllXRayData,
                             onBack = viewModel::navigateBack,
@@ -1033,12 +1038,13 @@ private fun ReaderAppShell(
                         if (state.xrayState.cellularConfirmDocId == activeXRayRoute.docId) {
                             XRayCellularConfirmDialog(
                                 onUseCellular = {
-                                    viewModel.prepareOrResumeXRay(activeXRayRoute.docId, allowCellular = true)
+                                    viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = true)
                                 },
                                 onQueueWifiOnly = {
-                                    viewModel.prepareOrResumeXRay(activeXRayRoute.docId, allowCellular = false)
+                                    viewModel.confirmXRayCellular(activeXRayRoute.docId, allowCellular = false)
                                 },
                                 onCancel = viewModel::dismissXRayCellularConfirm,
+                                isFullBook = state.xrayState.cellularConfirmIsFullBook,
                             )
                         }
                         state.xrayState.selectedEntityCard?.let { card ->

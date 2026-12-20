@@ -59,6 +59,7 @@ import com.epod.reader.data.XRayLlmBlockResult
 import com.epod.reader.data.XRayLlmEntityDelta
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.DocBlock
@@ -308,6 +309,205 @@ class XRayUiInteractionTest {
         // Clearing saved key returns to empty entry state with Show button visible
         composeRule.onNodeWithText("Show").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Replace").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `XRayConfigScreen shows THINKING selector only for custom Select model and updates level`() {
+        var modelId by mutableStateOf(XRayModelCatalog.FLASH_MODEL_ID)
+        var thinkingLevel by mutableStateOf(XRayThinkingLevel.AUTO)
+        val prefs = InMemoryAppPreferences()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                XRayConfigScreen(
+                    hasApiKey = true,
+                    apiKeyInput = "",
+                    modelId = modelId,
+                    autoIndexOnWifi = true,
+                    testStatus = XRayConfigTestStatus.Idle,
+                    cacheStats = XRayCacheStats(1, 1, 8, 20, 4_096L),
+                    isClearingAllData = false,
+                    thinkingLevel = thinkingLevel,
+                    onSelectThinkingLevel = { level ->
+                        thinkingLevel = level
+                        prefs.setXRayThinkingLevel(level)
+                    },
+                    onApiKeyInputChanged = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestApiKey = {},
+                    onSelectModelPreset = { preset ->
+                        modelId = when (preset) {
+                            XRayModelPresetKind.FLASH -> XRayModelCatalog.FLASH_MODEL_ID
+                            XRayModelPresetKind.PRO -> XRayModelCatalog.PRO_MODEL_ID
+                            XRayModelPresetKind.SELECTED -> modelId
+                        }
+                    },
+                    onSelectModelId = { modelId = it },
+                    onSetAutoIndexOnWifi = {},
+                    onClearAllData = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Hidden on Flash (gemini-4-helium)
+        assertTrue(composeRule.onAllNodesWithText("THINKING").fetchSemanticsNodes().isEmpty())
+
+        // Hidden on Pro (gemini-4-neon)
+        modelId = XRayModelCatalog.PRO_MODEL_ID
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("THINKING").fetchSemanticsNodes().isEmpty())
+
+        // Visible & interactive on custom Select model
+        modelId = "gemini-4-carbon"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("THINKING").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Auto").assertIsDisplayed()
+        composeRule.onNodeWithText("Low").assertIsDisplayed()
+        composeRule.onNodeWithText("Med").assertIsDisplayed()
+        composeRule.onNodeWithText("High").assertIsDisplayed()
+
+        composeRule.onNodeWithText("High").performClick()
+        composeRule.waitForIdle()
+        assertEquals(XRayThinkingLevel.HIGH, thinkingLevel)
+        assertEquals(XRayThinkingLevel.HIGH, prefs.xrayThinkingLevelFlow.value)
+
+        composeRule.onNodeWithText("Med").performClick()
+        composeRule.waitForIdle()
+        assertEquals(XRayThinkingLevel.MEDIUM, thinkingLevel)
+        assertEquals(XRayThinkingLevel.MEDIUM, prefs.xrayThinkingLevelFlow.value)
+    }
+
+    @Test
+    fun `XRayScreen and BookDetailsSheet show Index Full Book only when partially indexed or active rolling window`() {
+        val base = previewSampleXRayState(XRayTab.RECAP)
+        var state by mutableStateOf(
+            base.copy(
+                bookStatesByDocId = mapOf(
+                    "book_1" to XRayBookStateEntity(
+                        docId = "book_1",
+                        contentHash = "abc",
+                        modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                        status = XRayBookIndexStatus.READY.name,
+                        totalBlocks = 34,
+                        completedBlocks = 8,
+                        estimatedTokens = 90_000,
+                        updatedAtMs = 1_000L,
+                        targetBlocks = 8,
+                    ),
+                ),
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.READY,
+                    totalBlocks = 34,
+                    completedBlocks = 8,
+                    targetBlocks = 8,
+                    effectiveCutoff = 2,
+                ),
+            ),
+        )
+        var fullBookCalls = 0
+        var detailsBookState by mutableStateOf(state.bookStatesByDocId["book_1"]!!)
+        var detailsFullBookCalls = 0
+        var showDetails by mutableStateOf(false)
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false) {
+                if (!showDetails) {
+                    XRayScreen(
+                        bookId = "book_1",
+                        bookTitle = "The Way of Kings",
+                        xrayState = state,
+                        isOnline = true,
+                        canRefineOnline = true,
+                        onBack = { showDetails = true },
+                        onOpenConfig = {},
+                        onSelectTab = {},
+                        onSelectRecapMode = {},
+                        onStepRecentBlock = {},
+                        onRecapPageChange = {},
+                        onRecapTotalPagesChange = {},
+                        onSelectEntityFilter = {},
+                        onSearchQueryChanged = {},
+                        onIndexPageChange = {},
+                        onIndexTotalPagesChange = {},
+                        onOpenEntityCard = {},
+                        onDismissEntityCard = {},
+                        onPrepareOrResume = {},
+                        onIndexFullBook = { fullBookCalls++ },
+                        onPauseIndexing = {},
+                        onClearBookXRay = {},
+                        onConfirmCellular = {},
+                        onDismissCellularConfirm = {},
+                        onRefineCurrentChapter = {},
+                        onRefineExactSession = {},
+                    )
+                } else {
+                    BookDetailsSheet(
+                        book = ReaderDocumentEntity(
+                            id = "book_1",
+                            kind = DocumentKinds.BOOK,
+                            location = DocumentLocations.LATER,
+                            shelf = "currently_reading",
+                            title = "The Way of Kings",
+                            isDownloaded = true,
+                        ),
+                        isDownloading = false,
+                        onSetStatus = { _, _ -> },
+                        onToggleFavorite = {},
+                        onOpenBook = {},
+                        onDownloadBook = {},
+                        onRemoveDownload = {},
+                        onDismiss = {},
+                        xrayBookState = detailsBookState,
+                        xrayHasApiKey = true,
+                        onPrepareOrResumeXRay = {},
+                        onIndexFullBookXRay = { detailsFullBookCalls++ },
+                    )
+                }
+            }
+        }
+
+        // Partial READY (8/34) shows progress badge & Index Full Book button
+        composeRule.onNodeWithText("Indexed 8/34 · Ch. 2").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed().performClick()
+        assertEquals(1, fullBookCalls)
+
+        // Active rolling window (3/8 of 34) also shows window progress & Index Full Book
+        state = state.copy(
+            recapSnapshot = state.recapSnapshot!!.copy(
+                status = XRayBookIndexStatus.INDEXING,
+                completedBlocks = 3,
+                targetBlocks = 8,
+            ),
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Indexing 3/8 (of 34)").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed()
+
+        // Full book READY (34/34) hides Index Full Book
+        state = state.copy(
+            recapSnapshot = state.recapSnapshot!!.copy(
+                status = XRayBookIndexStatus.READY,
+                completedBlocks = 34,
+                totalBlocks = 34,
+                targetBlocks = null,
+            ),
+        )
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+
+        // Switch to BookDetailsSheet and verify partial vs full READY
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Indexed 8/34").assertIsDisplayed()
+        composeRule.onNodeWithText("Index Full Book").assertIsDisplayed().performClick()
+        assertEquals(1, detailsFullBookCalls)
+
+        detailsBookState = detailsBookState.copy(completedBlocks = 34, targetBlocks = null)
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Indexed").assertIsDisplayed()
     }
 
     @Test
@@ -2240,6 +2440,222 @@ class XRayUiInteractionTest {
             } finally {
                 controllerScope.cancel()
             }
+        }
+    }
+
+    @Test
+    fun `XRayController handles thinking level, cellular isFullBook, initial 8-block prepare, and rolling top-ups`() {
+        val tempDir = Files.createTempDirectory("xray_controller_rolling_test").toFile()
+        val testDispatcher = StandardTestDispatcher()
+        try {
+            runTest(testDispatcher) {
+                val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+                try {
+                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
+                    store.setGeminiApiKey("AIzaSyRollingTestKey12345")
+                    val prefs = InMemoryAppPreferences().apply {
+                        setXRayAutoIndexOnWifi(true)
+                    }
+                    val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
+                    val llm = FakeXRayLlmClient()
+                    val docDao = InMemoryReaderDocumentDao()
+                    val xrayDao = InMemoryXRayDao()
+                    val sessionDao = InMemoryReadingSessionHistoryDao()
+                    val scheduler = RecordingXRaySchedulerPort()
+
+                    val epubFile = File(tempDir, "rolling_book.epub")
+                    val chapters = (1..14).map { idx ->
+                        val prose = (1..90).joinToString(" ") { "Chapter${idx}Word$it." }
+                        "Chapter $idx" to "<html><body><h1>Chapter $idx</h1><p>$prose</p></body></html>"
+                    }
+                    ReaderTestFixtures.writeMinimalEpub(
+                        dest = epubFile,
+                        title = "Rolling Book",
+                        chapters = chapters,
+                    )
+                    val book = ReaderDocumentEntity(
+                        id = "book_rolling",
+                        tabSlot = TabSlot.BOOKS.name,
+                        kind = DocumentKinds.BOOK,
+                        location = DocumentLocations.LATER,
+                        shelf = "currently_reading",
+                        title = "Rolling Book",
+                        isDownloaded = true,
+                        localContentPath = epubFile.absolutePath,
+                    )
+                    docDao.upsert(book)
+
+                    val parsed = com.epod.reader.engine.EpubParser.parse(
+                        docId = book.id,
+                        epubFile = epubFile,
+                        assetCacheRootDir = File(tempDir, "assets"),
+                        fallbackTitle = book.title,
+                        fallbackAuthor = null,
+                        extractImages = false,
+                        parseCss = false,
+                    ).document
+                    val pages = parsed.blocks.indices.map { i ->
+                        val start = parsed.blockStartOffsets[i]
+                        val end = if (i + 1 < parsed.blocks.size) parsed.blockStartOffsets[i + 1] else parsed.totalChars
+                        RenderedPage(
+                            pageIndex = i,
+                            items = emptyList(),
+                            startCharOffset = start,
+                            endCharOffset = end,
+                            activeChapterTitle = null,
+                            isFinalPage = i == parsed.blocks.lastIndex,
+                            contentBottomPx = 100,
+                        )
+                    }
+                    val paginated = PaginatedDocument(
+                        docId = book.id,
+                        pages = pages,
+                        totalChars = parsed.totalChars,
+                        layoutMetrics = PageLayoutMetrics(
+                            dualPane = false,
+                            outerHorizontalMarginPx = 20,
+                            outerVerticalMarginPx = 20,
+                            centerGutterPx = 0,
+                            paneWidthPx = 440,
+                            outerBottomMarginPx = 20,
+                        ),
+                    )
+
+                    val repo = XRayIndexRepository(
+                        documentDao = docDao,
+                        xrayDao = xrayDao,
+                        sessionHistoryDao = sessionDao,
+                        credentialStore = store,
+                        preferences = prefs,
+                        llmClient = llm,
+                        networkMonitor = net,
+                        scheduler = scheduler,
+                        parseBookTextOnly = { parsed },
+                        ioDispatcher = testDispatcher,
+                    )
+
+                    var state = ReaderUiState(
+                        route = AppRoute.Reader(book.id),
+                        activeDoc = book,
+                        parsedDocument = parsed,
+                        paginatedDocument = paginated,
+                        currentReaderPage = 0,
+                        xrayState = XRayUiState(
+                            hasApiKey = true,
+                            modelId = "gemini-4-carbon",
+                            isOnline = true,
+                        ),
+                    )
+                    val controller = XRayController(
+                        scope = controllerScope,
+                        preferences = prefs,
+                        networkMonitor = net,
+                        credentialStoreProvider = { store },
+                        repositoryProvider = { repo },
+                        currentState = { state },
+                        updateState = { transform -> state = transform(state) },
+                        ioDispatcher = testDispatcher,
+                        defaultDispatcher = testDispatcher,
+                    )
+                    controller.startObservingAfterCoreReady(MutableStateFlow(true))
+                    runCurrent()
+
+                    // 1. selectThinkingLevel updates prefs + passes thinkingLevel to testConnection for custom Select model
+                    assertTrue(controller.selectModelId("gemini-4-carbon"))
+                    controller.selectThinkingLevel(XRayThinkingLevel.HIGH)
+                    assertEquals(XRayThinkingLevel.HIGH, prefs.xrayThinkingLevelFlow.value)
+                    assertEquals(XRayThinkingLevel.HIGH, state.xrayState.thinkingLevel)
+                    controller.testApiKey()
+                    advanceUntilIdle()
+                    assertEquals(listOf(XRayThinkingLevel.HIGH), llm.observedThinkingLevels)
+
+                    // 2. Cellular prompt preserves isFullBook = false vs true
+                    controller.prepareOrResumeXRay(book.id)
+                    assertEquals(book.id, state.xrayState.cellularConfirmDocId)
+                    assertFalse(state.xrayState.cellularConfirmIsFullBook)
+                    controller.confirmCellular(book.id, allowCellular = true)
+                    advanceUntilIdle()
+                    val firstState = xrayDao.getBookState(book.id)!!
+                    assertEquals(8, firstState.targetBlocks)
+                    assertTrue(firstState.requestedOnCellular)
+
+                    // Run initial 8-block window to READY
+                    repo.processPendingBooks()
+                    advanceUntilIdle()
+                    val readyWindow = xrayDao.getBookState(book.id)!!
+                    assertEquals(XRayBookIndexStatus.READY, readyWindow.resolvedStatus)
+                    assertEquals(8, readyWindow.completedBlocks)
+                    assertEquals(14, readyWindow.totalBlocks)
+                    assertEquals(8, readyWindow.targetBlocks)
+
+                    // 3. Auto-top-up triggers when reader advances within 3 blocks of completedBlocks (even after initial auto-index ran)
+                    net.setState(isConnected = true, isUnmeteredWifi = true)
+                    controller.clearBookXRay(book.id)
+                    advanceUntilIdle()
+                    controller.maybeCheckAutoIndex(book.id, 130_000L, 0.05f)
+                    advanceUntilIdle()
+                    repo.processPendingBooks()
+                    advanceUntilIdle()
+                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
+
+                    // Advance reader to block 6 (within 3 blocks of 8) -> triggers rolling top-up!
+                    val block6Start = xrayDao.getBlocks(book.id)[6].startCharOffset
+                    val pageNearBlock6 = pages.indexOfFirst { it.startCharOffset >= block6Start }.coerceAtLeast(0)
+                    state = state.copy(currentReaderPage = pageNearBlock6)
+                    controller.maybeCheckAutoIndex(book.id, 135_000L, 0.45f)
+                    advanceUntilIdle()
+                    val toppedUpState = xrayDao.getBookState(book.id)!!
+                    assertEquals(XRayBookIndexStatus.QUEUED, toppedUpState.resolvedStatus)
+                    assertNull(toppedUpState.targetBlocks) // 6 + 8 >= 14 -> expands to full book
+
+                    // 4. Reset to partial 8/14 and verify cellular confirm preserves isFullBook = true when Index Full Book tapped on metered network
+                    controller.clearBookXRay(book.id)
+                    advanceUntilIdle()
+                    state = state.copy(currentReaderPage = 0)
+                    net.setState(isConnected = true, isUnmeteredWifi = false)
+                    controller.prepareOrResumeXRay(book.id, allowCellular = false)
+                    advanceUntilIdle()
+                    net.setState(isConnected = true, isUnmeteredWifi = true)
+                    repo.processPendingBooks()
+                    advanceUntilIdle()
+                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
+
+                    // Switch to metered (requestedOnCellular == false) and tap Index Full Book
+                    net.setState(isConnected = true, isUnmeteredWifi = false)
+                    controller.indexFullBook(book.id)
+                    assertEquals(book.id, state.xrayState.cellularConfirmDocId)
+                    assertTrue(state.xrayState.cellularConfirmIsFullBook)
+                    controller.confirmCellular(book.id, allowCellular = true)
+                    advanceUntilIdle()
+                    val fullQueued = xrayDao.getBookState(book.id)!!
+                    assertEquals(XRayBookIndexStatus.QUEUED, fullQueued.resolvedStatus)
+                    assertNull(fullQueued.targetBlocks)
+                    assertTrue(fullQueued.requestedOnCellular)
+
+                    // 5. Manually prepared rolling-window book tops up on openXRay even when autoIndexOnWifi = false
+                    controller.clearBookXRay(book.id)
+                    advanceUntilIdle()
+                    prefs.setXRayAutoIndexOnWifi(false)
+                    state = state.copy(currentReaderPage = 0)
+                    net.setState(isConnected = true, isUnmeteredWifi = true)
+                    controller.prepareOrResumeXRay(book.id, allowCellular = false)
+                    advanceUntilIdle()
+                    repo.processPendingBooks()
+                    advanceUntilIdle()
+                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
+
+                    state = state.copy(currentReaderPage = pageNearBlock6)
+                    controller.openXRay(book.id)
+                    advanceUntilIdle()
+                    val openToppedUp = xrayDao.getBookState(book.id)!!
+                    assertEquals(XRayBookIndexStatus.QUEUED, openToppedUp.resolvedStatus)
+                    assertNull(openToppedUp.targetBlocks)
+                } finally {
+                    controllerScope.cancel()
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

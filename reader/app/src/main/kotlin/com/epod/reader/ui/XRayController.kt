@@ -7,6 +7,7 @@ import com.epod.reader.data.XRayEnqueueResult
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.data.redactApiKey
 import com.epod.reader.data.validateGeminiApiKey
 import com.epod.reader.data.validateGeminiModelId
@@ -21,6 +22,7 @@ import com.epod.reader.engine.XRayLocalSearch
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
 import java.lang.ref.WeakReference
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -73,8 +75,16 @@ internal class XRayController(
     private var cachedEstimateKey: Pair<String, Int>? = null
     private var cachedEstimate: XRayIndexingEstimate? = null
 
+    private data class RollingTopUpAttempt(
+        val completedBlocks: Int,
+        val charOffset: Int,
+        val triggered: Boolean,
+    )
+
     private val autoIndexAttemptedDocIds: MutableSet<String> =
         Collections.synchronizedSet(HashSet())
+    private val rollingTopUpAttempts: MutableMap<String, RollingTopUpAttempt> =
+        ConcurrentHashMap()
 
     fun startObservingAfterCoreReady(isCoreReadyFlow: StateFlow<Boolean>) {
         scope.launch {
@@ -87,9 +97,17 @@ internal class XRayController(
                 }
             }
             launch {
+                preferences.xrayThinkingLevelFlow.collect { level ->
+                    updateState { cur ->
+                        cur.copy(xrayState = cur.xrayState.copy(thinkingLevel = level))
+                    }
+                }
+            }
+            launch {
                 preferences.xrayAutoIndexOnWifiFlow.collect { autoWifi ->
                     if (autoWifi) {
                         autoIndexAttemptedDocIds.clear()
+                        rollingTopUpAttempts.clear()
                     }
                     updateState { cur ->
                         cur.copy(xrayState = cur.xrayState.copy(autoIndexOnWifi = autoWifi))
@@ -263,6 +281,7 @@ internal class XRayController(
             }
             if (requestGen != apiKeyGeneration.get()) return@launch
             autoIndexAttemptedDocIds.clear()
+            rollingTopUpAttempts.clear()
             updateState { cur ->
                 if (requestGen != apiKeyGeneration.get()) {
                     cur
@@ -346,6 +365,7 @@ internal class XRayController(
             return
         }
         val modelId = state.modelId
+        val thinkingLevel = state.thinkingLevel
         val requestGen = apiKeyGeneration.get()
         testKeyJob?.cancel()
         updateState { cur ->
@@ -363,7 +383,10 @@ internal class XRayController(
             }
             if (keyToTest.isEmpty()) {
                 updateState { cur ->
-                    if (requestGen != apiKeyGeneration.get() || cur.xrayState.modelId != modelId) {
+                    if (requestGen != apiKeyGeneration.get() ||
+                        cur.xrayState.modelId != modelId ||
+                        cur.xrayState.thinkingLevel != thinkingLevel
+                    ) {
                         cur
                     } else {
                         cur.copy(
@@ -377,7 +400,10 @@ internal class XRayController(
             }
             if (repo == null) {
                 updateState { cur ->
-                    if (requestGen != apiKeyGeneration.get() || cur.xrayState.modelId != modelId) {
+                    if (requestGen != apiKeyGeneration.get() ||
+                        cur.xrayState.modelId != modelId ||
+                        cur.xrayState.thinkingLevel != thinkingLevel
+                    ) {
                         cur
                     } else {
                         cur.copy(
@@ -389,9 +415,16 @@ internal class XRayController(
                 }
                 return@launch
             }
-            val result = repo.testConnection(apiKey = keyToTest, modelId = modelId)
+            val result = repo.testConnection(
+                apiKey = keyToTest,
+                modelId = modelId,
+                thinkingLevel = thinkingLevel,
+            )
             updateState { cur ->
-                if (requestGen != apiKeyGeneration.get() || cur.xrayState.modelId != modelId) {
+                if (requestGen != apiKeyGeneration.get() ||
+                    cur.xrayState.modelId != modelId ||
+                    cur.xrayState.thinkingLevel != thinkingLevel
+                ) {
                     return@updateState cur
                 }
                 val status = result.fold(
@@ -443,6 +476,19 @@ internal class XRayController(
             )
         }
         return true
+    }
+
+    fun selectThinkingLevel(level: XRayThinkingLevel) {
+        testKeyJob?.cancel()
+        preferences.setXRayThinkingLevel(level)
+        updateState { cur ->
+            cur.copy(
+                xrayState = cur.xrayState.copy(
+                    thinkingLevel = level,
+                    configTestStatus = XRayConfigTestStatus.Idle,
+                ),
+            )
+        }
     }
 
     fun loadAvailableModels(forceRefresh: Boolean = false) {
@@ -582,6 +628,7 @@ internal class XRayController(
         preferences.setXRayAutoIndexOnWifi(enabled)
         if (enabled) {
             autoIndexAttemptedDocIds.clear()
+            rollingTopUpAttempts.clear()
         }
         updateState { cur ->
             cur.copy(xrayState = cur.xrayState.copy(autoIndexOnWifi = enabled))
@@ -610,6 +657,7 @@ internal class XRayController(
                 repo?.clearAllXRayData()
                 val stats = repo?.getCacheStats()
                 autoIndexAttemptedDocIds.clear()
+                rollingTopUpAttempts.clear()
                 clearCachedHashesAndEstimates()
                 updateState { cur ->
                     cur.copy(
@@ -651,6 +699,7 @@ internal class XRayController(
     fun openXRay(docId: String) {
         val doc = currentState().activeDoc
         if (doc == null || doc.id != docId || !doc.isBook) return
+        val charOffset = resolveLeftStartCharOffset(currentState())
         updateState { cur ->
             cur.clearReaderOverlays(showOverlay = false, showFormattingSheet = false).copy(
                 route = AppRoute.XRay(docId),
@@ -662,6 +711,7 @@ internal class XRayController(
                     entitySearchQuery = "",
                     selectedEntityCard = null,
                     cellularConfirmDocId = null,
+                    cellularConfirmIsFullBook = false,
                     currentChapterRefineError = null,
                     exactSessionRefineError = null,
                 ),
@@ -669,6 +719,26 @@ internal class XRayController(
         }
         onBookVisibilityChanged()
         refreshActiveXRayData(docId)
+
+        val bookState = currentState().xrayState.bookStatesByDocId[docId]
+        val net = networkMonitor?.networkStateFlow?.value
+        val canTopUpNetwork = net == null || (net.isConnected && (net.isUnmeteredWifi || bookState?.requestedOnCellular == true))
+        if (bookState != null &&
+            bookState.resolvedStatus == XRayBookIndexStatus.READY &&
+            bookState.targetBlocks != null &&
+            bookState.completedBlocks < bookState.totalBlocks &&
+            canTopUpNetwork
+        ) {
+            scope.launch {
+                val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
+                repo.maybeTopUpRollingWindow(
+                    docId = docId,
+                    currentCharOffset = charOffset,
+                    allowCellular = bookState.requestedOnCellular,
+                    requireAutoIndexPref = false,
+                )
+            }
+        }
     }
 
     fun refreshActiveXRayData(docId: String) {
@@ -850,6 +920,38 @@ internal class XRayController(
     fun prepareOrResumeXRay(
         docId: String,
         allowCellular: Boolean? = null,
+    ) = enqueueXRayIndexing(
+        docId = docId,
+        allowCellular = allowCellular,
+        isFullBook = false,
+    )
+
+    fun indexFullBook(
+        docId: String,
+        allowCellular: Boolean? = null,
+    ) = enqueueXRayIndexing(
+        docId = docId,
+        allowCellular = allowCellular,
+        isFullBook = true,
+    )
+
+    fun confirmCellular(
+        docId: String,
+        allowCellular: Boolean,
+    ) {
+        val isFullBook = currentState().xrayState.cellularConfirmDocId == docId &&
+            currentState().xrayState.cellularConfirmIsFullBook
+        if (isFullBook) {
+            indexFullBook(docId, allowCellular = allowCellular)
+        } else {
+            prepareOrResumeXRay(docId, allowCellular = allowCellular)
+        }
+    }
+
+    private fun enqueueXRayIndexing(
+        docId: String,
+        allowCellular: Boolean?,
+        isFullBook: Boolean,
     ) {
         val state = currentState()
         val hasKey = state.xrayState.hasApiKey
@@ -858,22 +960,40 @@ internal class XRayController(
             if (state.route is AppRoute.Home) showHomeToast(toast) else showReaderToast(toast)
             return
         }
+        val bookState = state.xrayState.bookStatesByDocId[docId]
+        val alreadyCellularApproved = bookState?.requestedOnCellular == true
         val net = networkMonitor?.networkStateFlow?.value
-        if (allowCellular == null && net != null && !net.isUnmeteredWifi) {
+        if (allowCellular == null && !(isFullBook && alreadyCellularApproved) && net != null && !net.isUnmeteredWifi) {
             updateState { cur ->
-                cur.copy(xrayState = cur.xrayState.copy(cellularConfirmDocId = docId))
+                cur.copy(
+                    xrayState = cur.xrayState.copy(
+                        cellularConfirmDocId = docId,
+                        cellularConfirmIsFullBook = isFullBook,
+                    ),
+                )
             }
             return
         }
         updateState { cur ->
-            cur.copy(xrayState = cur.xrayState.copy(cellularConfirmDocId = null))
+            cur.copy(
+                xrayState = cur.xrayState.copy(
+                    cellularConfirmDocId = null,
+                    cellularConfirmIsFullBook = false,
+                ),
+            )
         }
-        val bookState = state.xrayState.bookStatesByDocId[docId]
         val recapSnapshot = state.xrayState.recapSnapshot
         val forceReindex = (bookState?.resolvedStatus == XRayBookIndexStatus.STALE) ||
             (recapSnapshot?.let { it.docId == docId && it.isStale } == true)
         val activeParsed = state.parsedDocument?.takeIf { state.activeDoc?.id == docId }
-        val useCellular = allowCellular == true
+        val useCellular = (allowCellular == true) || (isFullBook && allowCellular == null && alreadyCellularApproved)
+        val rollingCharOffset = if (isFullBook) {
+            null
+        } else if (state.activeDoc?.id == docId) {
+            resolveLeftStartCharOffset(state)
+        } else {
+            0
+        }
         scope.launch {
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
             val currentContentHash = activeParsed?.let { getOrComputeContentHash(it) }
@@ -884,10 +1004,17 @@ internal class XRayController(
                     forceReindex = forceReindex,
                     scheduleJob = true,
                     currentContentHash = currentContentHash,
+                    targetBlocks = null,
+                    rollingFromCharOffset = rollingCharOffset,
                 )
             ) {
                 is XRayEnqueueResult.Queued -> {
-                    val msg = if (useCellular) "X-Ray indexing queued" else "X-Ray queued for Wi-Fi"
+                    val msg = when {
+                        isFullBook && useCellular -> "Full book X-Ray indexing queued"
+                        isFullBook -> "Full book X-Ray queued for Wi-Fi"
+                        useCellular -> "X-Ray indexing queued"
+                        else -> "X-Ray queued for Wi-Fi"
+                    }
                     if (currentState().route is AppRoute.Home) showHomeToast(msg) else showReaderToast(msg)
                     if (currentState().route is AppRoute.XRay) {
                         refreshActiveXRayData(docId)
@@ -909,7 +1036,12 @@ internal class XRayController(
 
     fun dismissCellularConfirm() {
         updateState { cur ->
-            cur.copy(xrayState = cur.xrayState.copy(cellularConfirmDocId = null))
+            cur.copy(
+                xrayState = cur.xrayState.copy(
+                    cellularConfirmDocId = null,
+                    cellularConfirmIsFullBook = false,
+                ),
+            )
         }
     }
 
@@ -928,6 +1060,7 @@ internal class XRayController(
             val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
             repo.clearBookXRay(docId)
             autoIndexAttemptedDocIds.remove(docId)
+            rollingTopUpAttempts.remove(docId)
             synchronized(estimateLock) {
                 if (cachedEstimateKey?.first == docId) {
                     cachedEstimateKey = null
@@ -1250,6 +1383,61 @@ internal class XRayController(
     ) {
         if (!preferences.xrayAutoIndexOnWifiFlow.value) return
         if (networkMonitor?.networkStateFlow?.value?.isUnmeteredWifi != true) return
+        val state = currentState()
+        val existing = state.xrayState.bookStatesByDocId[docId]
+        val isPartialRollingReady = existing != null &&
+            existing.resolvedStatus == XRayBookIndexStatus.READY &&
+            existing.targetBlocks != null &&
+            existing.completedBlocks < existing.totalBlocks
+        val charOffset = if (state.activeDoc?.id == docId) {
+            resolveLeftStartCharOffset(state)
+        } else {
+            0
+        }
+
+        if (isPartialRollingReady) {
+            val completed = existing!!.completedBlocks
+            val totalBlocks = existing.totalBlocks.coerceAtLeast(1)
+            val last = rollingTopUpAttempts[docId]
+            if (last != null && last.completedBlocks == completed) {
+                if (last.triggered) return
+                val totalChars = state.parsedDocument?.takeIf { state.activeDoc?.id == docId }?.totalChars
+                    ?: state.activeDoc?.takeIf { it.id == docId }?.charCount
+                    ?: 0
+                val minAdvanceChars = if (totalChars > 0) {
+                    (totalChars / (totalBlocks * 4)).coerceAtLeast(1)
+                } else {
+                    1
+                }
+                if (charOffset < last.charOffset + minAdvanceChars) {
+                    return
+                }
+            }
+            rollingTopUpAttempts[docId] = RollingTopUpAttempt(
+                completedBlocks = completed,
+                charOffset = charOffset,
+                triggered = false,
+            )
+            autoIndexJob?.cancel()
+            autoIndexJob = scope.launch {
+                val repo = withContext(ioDispatcher) { repositoryProvider?.invoke() } ?: return@launch
+                val triggered = repo.maybeTriggerAutoIndex(
+                    docId = docId,
+                    activeSessionElapsedMs = activeSessionElapsedMs,
+                    sessionProgressDelta = sessionProgressDelta,
+                    currentCharOffset = charOffset,
+                )
+                if (triggered) {
+                    rollingTopUpAttempts[docId] = RollingTopUpAttempt(
+                        completedBlocks = completed,
+                        charOffset = charOffset,
+                        triggered = true,
+                    )
+                }
+            }
+            return
+        }
+
         if (activeSessionElapsedMs < XRayIndexRepository.AUTO_INDEX_MIN_SESSION_MS &&
             sessionProgressDelta < XRayIndexRepository.AUTO_INDEX_MIN_PROGRESS_DELTA
         ) {
@@ -1263,6 +1451,7 @@ internal class XRayController(
                 docId = docId,
                 activeSessionElapsedMs = activeSessionElapsedMs,
                 sessionProgressDelta = sessionProgressDelta,
+                currentCharOffset = charOffset,
             )
         }
     }
@@ -1274,6 +1463,7 @@ internal class XRayController(
         autoIndexJob?.cancel()
         apiKeyGeneration.incrementAndGet()
         autoIndexAttemptedDocIds.clear()
+        rollingTopUpAttempts.clear()
         clearCachedHashesAndEstimates()
         updateState { cur ->
             cur.copy(

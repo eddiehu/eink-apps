@@ -71,13 +71,16 @@ internal fun formatXRayHeaderBadge(
     }
     val completed = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
     val total = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
+    val targetBlocks = snapshot?.targetBlocks ?: bookState?.targetBlocks
     val effectiveCutoff = snapshot?.effectiveCutoff ?: 0
     return when (status) {
         XRayBookIndexStatus.STALE -> "Book updated \u2014 re-index"
         XRayBookIndexStatus.NOT_INDEXED -> "Not Indexed"
         XRayBookIndexStatus.QUEUED,
         XRayBookIndexStatus.INDEXING,
-        -> if (effectiveCutoff > 0 && total > 0) {
+        -> if (targetBlocks != null && total > 0 && targetBlocks < total) {
+            "Indexing $completed/$targetBlocks (of $total)"
+        } else if (effectiveCutoff > 0 && total > 0) {
             "Indexed through Ch. $effectiveCutoff of $total"
         } else if (total > 0) {
             "Indexing $completed/$total"
@@ -94,7 +97,13 @@ internal fun formatXRayHeaderBadge(
         } else {
             "Indexing failed"
         }
-        XRayBookIndexStatus.READY -> if (effectiveCutoff > 0) {
+        XRayBookIndexStatus.READY -> if (total > 0 && completed < total) {
+            if (effectiveCutoff > 0) {
+                "Indexed $completed/$total \u00B7 Ch. $effectiveCutoff"
+            } else {
+                "Indexed $completed/$total"
+            }
+        } else if (effectiveCutoff > 0) {
             if (total > 0 && effectiveCutoff < total) {
                 "Through Ch. $effectiveCutoff of $total"
             } else {
@@ -134,6 +143,7 @@ fun XRayScreen(
     onRefineCurrentChapter: () -> Unit,
     onRefineExactSession: () -> Unit,
     modifier: Modifier = Modifier,
+    onIndexFullBook: ((String) -> Unit)? = null,
     appliedHorizontalCutoutDp: Dp = 0.dp,
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
     hostedInSheet: Boolean = false,
@@ -420,6 +430,28 @@ fun XRayScreen(
                     }
                 }
 
+                val completedBlocks = snapshot?.completedBlocks ?: bookState?.completedBlocks ?: 0
+                val totalBlocks = snapshot?.totalBlocks ?: bookState?.totalBlocks ?: 0
+                val targetBlocks = snapshot?.targetBlocks ?: bookState?.targetBlocks
+                val canIndexFullBook = onIndexFullBook != null &&
+                    !confirmClearBook &&
+                    totalBlocks > 0 &&
+                    (
+                        (status == XRayBookIndexStatus.READY && completedBlocks < totalBlocks) ||
+                            (status.isActiveOrPending && targetBlocks != null && targetBlocks < totalBlocks)
+                        )
+                if (canIndexFullBook) {
+                    EInkButton(
+                        text = "Index Full Book",
+                        onClick = { onIndexFullBook?.invoke(bookId) },
+                        filled = false,
+                        minHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 if (confirmClearBook && status == XRayBookIndexStatus.PAUSED) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -526,6 +558,7 @@ fun XRayScreen(
                     onUseCellular = { onConfirmCellular(true) },
                     onQueueWifiOnly = { onConfirmCellular(false) },
                     onCancel = onDismissCellularConfirm,
+                    isFullBook = xrayState.cellularConfirmIsFullBook,
                 )
             }
 

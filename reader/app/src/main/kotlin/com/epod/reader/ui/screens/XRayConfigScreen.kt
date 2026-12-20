@@ -56,6 +56,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPasswordFieldRow
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkPickerItem
+import com.epod.eink.ui.components.EInkSegmentedToggle
 import com.epod.eink.ui.components.EInkSettingSection
 import com.epod.eink.ui.components.EInkSwitchSettingRow
 import com.epod.eink.ui.components.EInkTopBar
@@ -72,6 +73,7 @@ import com.epod.reader.data.XRayAvailableModel
 import com.epod.reader.data.XRayCacheStats
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.ui.XRayConfigTestStatus
 import com.epod.reader.ui.components.EInkFormatters
 import kotlinx.coroutines.flow.drop
@@ -101,6 +103,8 @@ fun XRayConfigScreen(
     isLoadingModels: Boolean = false,
     modelsLoadError: String? = null,
     onLoadAvailableModels: (forceRefresh: Boolean) -> Unit = {},
+    thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
+    onSelectThinkingLevel: (XRayThinkingLevel) -> Unit = {},
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
@@ -522,6 +526,27 @@ fun XRayConfigScreen(
                                         color = colors.danger,
                                         fontWeight = FontWeight.Bold,
                                     ),
+                                )
+                            }
+                            if (activePreset == XRayModelPresetKind.SELECTED) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                BasicText(
+                                    text = "THINKING",
+                                    style = EInkTypography.sectionLabel.copy(color = colors.inkSecondary),
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                EInkSegmentedToggle(
+                                    options = XRayThinkingLevel.entries.map { it.label },
+                                    selectedIndex = XRayThinkingLevel.entries.indexOf(thinkingLevel).coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        XRayThinkingLevel.entries.getOrNull(idx)?.let(onSelectThinkingLevel)
+                                    },
+                                    minHeight = 36.dp,
+                                    horizontalPadding = 4.dp,
+                                    maxLines = 1,
+                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }

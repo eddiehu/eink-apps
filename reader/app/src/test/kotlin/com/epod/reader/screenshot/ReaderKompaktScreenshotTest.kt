@@ -37,8 +37,11 @@ import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.XRayBookStateEntity
 import com.epod.reader.data.XRayCacheStats
 import com.epod.reader.data.XRayModelCatalog
+import com.epod.reader.data.XRayThinkingLevel
+import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayEntityCard
 import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayEntityTimelineEntry
@@ -965,6 +968,61 @@ class ReaderKompaktScreenshotTest {
         RenderXRayConfigSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
     }
 
+    @Test
+    fun xrayConfigScreen_customThinking_einkDay() = captureFullScreen {
+        RenderXRayConfigSample(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 100,
+            modelId = "gemini-4-carbon",
+            thinkingLevel = XRayThinkingLevel.MEDIUM,
+        )
+    }
+
+    @Test
+    fun xrayConfigScreen_customThinking_einkNight() = captureFullScreen {
+        RenderXRayConfigSample(
+            nightMode = true,
+            nonEInkMode = false,
+            uiFontScalePercent = 100,
+            modelId = "gemini-4-carbon",
+            thinkingLevel = XRayThinkingLevel.HIGH,
+        )
+    }
+
+    @Test
+    fun xrayConfigScreen_customThinking_nonEInkTonalLight() = captureFullScreen {
+        RenderXRayConfigSample(
+            nightMode = false,
+            nonEInkMode = true,
+            uiFontScalePercent = 100,
+            modelId = "gemini-4-carbon",
+            thinkingLevel = XRayThinkingLevel.LOW,
+        )
+    }
+
+    @Test
+    fun xrayConfigScreen_customThinking_nonEInkTonalDark() = captureFullScreen {
+        RenderXRayConfigSample(
+            nightMode = true,
+            nonEInkMode = true,
+            uiFontScalePercent = 100,
+            modelId = "gemini-4-carbon",
+            thinkingLevel = XRayThinkingLevel.AUTO,
+        )
+    }
+
+    @Test
+    fun xrayConfigScreen_customThinking_140Scale_einkDay() = captureFullScreen {
+        RenderXRayConfigSample(
+            nightMode = false,
+            nonEInkMode = false,
+            uiFontScalePercent = 140,
+            modelId = "gemini-4-carbon",
+            thinkingLevel = XRayThinkingLevel.MEDIUM,
+        )
+    }
+
     private fun captureXRayScreen(
         tab: XRayTab,
         nightMode: Boolean,
@@ -1017,6 +1075,97 @@ class ReaderKompaktScreenshotTest {
 
     @Test
     fun xrayScreenIndex_140Scale_einkDay() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+
+    private fun captureXRayPartialWindowScreen(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        composeRule.setContent {
+            val base = previewSampleXRayState(XRayTab.RECAP)
+            val partialState = base.copy(
+                bookStatesByDocId = mapOf(
+                    "book_1" to XRayBookStateEntity(
+                        docId = "book_1",
+                        contentHash = "abc",
+                        modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                        status = XRayBookIndexStatus.READY.name,
+                        totalBlocks = 34,
+                        completedBlocks = 8,
+                        estimatedTokens = 90_000,
+                        updatedAtMs = 1_000L,
+                        targetBlocks = 8,
+                    ),
+                ),
+                recapSnapshot = base.recapSnapshot!!.copy(
+                    status = XRayBookIndexStatus.READY,
+                    totalBlocks = 34,
+                    completedBlocks = 8,
+                    targetBlocks = 8,
+                    effectiveCutoff = 2,
+                ),
+            )
+            EInkTheme(
+                nightMode = nightMode,
+                nonEInkMode = nonEInkMode,
+                lightColorTheme = LightColorTheme.SEPIA,
+                darkColorTheme = DarkColorTheme.NAVY,
+                uiFontScalePercent = uiFontScalePercent,
+            ) {
+                XRayScreen(
+                    bookId = "book_1",
+                    bookTitle = "The Way of Kings",
+                    xrayState = partialState,
+                    isOnline = true,
+                    canRefineOnline = true,
+                    onBack = {},
+                    onOpenConfig = {},
+                    onSelectTab = {},
+                    onSelectRecapMode = {},
+                    onStepRecentBlock = {},
+                    onRecapPageChange = {},
+                    onRecapTotalPagesChange = {},
+                    onSelectEntityFilter = {},
+                    onSearchQueryChanged = {},
+                    onIndexPageChange = {},
+                    onIndexTotalPagesChange = {},
+                    onOpenEntityCard = {},
+                    onDismissEntityCard = {},
+                    onPrepareOrResume = {},
+                    onIndexFullBook = {},
+                    onPauseIndexing = {},
+                    onClearBookXRay = {},
+                    onConfirmCellular = {},
+                    onDismissCellularConfirm = {},
+                    onRefineCurrentChapter = {},
+                    onRefineExactSession = {},
+                    nonEInkMode = nonEInkMode,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Index Full Book").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Honor Is Dead", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    fun xrayScreenPartialWindow_einkDay() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenPartialWindow_einkNight() = captureXRayPartialWindowScreen(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenPartialWindow_nonEInkTonalLight() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenPartialWindow_nonEInkTonalDark() = captureXRayPartialWindowScreen(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
+
+    @Test
+    fun xrayScreenPartialWindow_140Scale_einkDay() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
 
     @Test
     fun xrayEntityCardSheet_einkDay() = captureFullScreen {
@@ -1112,6 +1261,8 @@ class ReaderKompaktScreenshotTest {
         nightMode: Boolean,
         nonEInkMode: Boolean,
         uiFontScalePercent: Int,
+        modelId: String = XRayModelCatalog.FLASH_MODEL_ID,
+        thinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     ) {
         EInkTheme(
             nightMode = nightMode,
@@ -1123,9 +1274,15 @@ class ReaderKompaktScreenshotTest {
             XRayConfigScreen(
                 hasApiKey = true,
                 apiKeyInput = "",
-                modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                modelId = modelId,
                 autoIndexOnWifi = true,
-                testStatus = XRayConfigTestStatus.Success("Verified \u00B7 gemini-3-flash-preview"),
+                testStatus = XRayConfigTestStatus.Success(
+                    if (modelId == XRayModelCatalog.FLASH_MODEL_ID) {
+                        "Verified \u00B7 gemini-3-flash-preview"
+                    } else {
+                        "Verified \u00B7 $modelId"
+                    },
+                ),
                 cacheStats = XRayCacheStats(
                     indexedBookCount = 3,
                     readyBookCount = 2,
@@ -1134,6 +1291,7 @@ class ReaderKompaktScreenshotTest {
                     estimatedBytes = 94_208L,
                 ),
                 isClearingAllData = false,
+                thinkingLevel = thinkingLevel,
                 onApiKeyInputChanged = {},
                 onSaveApiKey = {},
                 onClearApiKey = {},

@@ -65,10 +65,12 @@ internal fun BookDetailsSheet(
     xrayHasApiKey: Boolean = false,
     showXRayCellularConfirm: Boolean = false,
     onPrepareOrResumeXRay: ((String) -> Unit)? = null,
+    onIndexFullBookXRay: ((String) -> Unit)? = null,
     onPauseXRay: ((String) -> Unit)? = null,
     onConfirmXRayCellular: ((String, Boolean) -> Unit)? = null,
     onDismissXRayCellularConfirm: (() -> Unit)? = null,
     onOpenXRayConfig: (() -> Unit)? = null,
+    xrayCellularConfirmIsFullBook: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -307,21 +309,37 @@ internal fun BookDetailsSheet(
                         if (onPrepareOrResumeXRay != null || onOpenXRayConfig != null) {
                             EInkDivider(thickness = 1.dp)
                             val xrayStatus = xrayBookState?.resolvedStatus ?: XRayBookIndexStatus.NOT_INDEXED
+                            val completedBlocks = xrayBookState?.completedBlocks ?: 0
+                            val totalBlocks = xrayBookState?.totalBlocks ?: 0
+                            val targetBlocks = xrayBookState?.targetBlocks
+                            val isPartialReady = xrayStatus == XRayBookIndexStatus.READY &&
+                                totalBlocks > 0 &&
+                                completedBlocks < totalBlocks
+                            val isActiveRolling = xrayStatus.isActiveOrPending &&
+                                targetBlocks != null &&
+                                totalBlocks > 0 &&
+                                targetBlocks < totalBlocks
                             val xrayStatusText = when (xrayStatus) {
                                 XRayBookIndexStatus.NOT_INDEXED -> if (xrayHasApiKey) "Not indexed" else "Set API key"
                                 XRayBookIndexStatus.QUEUED,
                                 XRayBookIndexStatus.INDEXING,
-                                -> if ((xrayBookState?.totalBlocks ?: 0) > 0) {
-                                    "Indexing ${xrayBookState?.completedBlocks ?: 0}/${xrayBookState?.totalBlocks ?: 0}"
+                                -> if (isActiveRolling) {
+                                    "Indexing $completedBlocks/$targetBlocks (of $totalBlocks)"
+                                } else if (totalBlocks > 0) {
+                                    "Indexing $completedBlocks/$totalBlocks"
                                 } else {
                                     "Indexing…"
                                 }
-                                XRayBookIndexStatus.PAUSED -> if ((xrayBookState?.totalBlocks ?: 0) > 0) {
-                                    "Paused ${xrayBookState?.completedBlocks ?: 0}/${xrayBookState?.totalBlocks ?: 0}"
+                                XRayBookIndexStatus.PAUSED -> if (totalBlocks > 0) {
+                                    "Paused $completedBlocks/$totalBlocks"
                                 } else {
                                     "Paused"
                                 }
-                                XRayBookIndexStatus.READY -> "Ready"
+                                XRayBookIndexStatus.READY -> if (isPartialReady) {
+                                    "Indexed $completedBlocks/$totalBlocks"
+                                } else {
+                                    "Ready"
+                                }
                                 XRayBookIndexStatus.FAILED -> "Failed"
                                 XRayBookIndexStatus.STALE -> "Book updated"
                             }
@@ -367,14 +385,25 @@ internal fun BookDetailsSheet(
                                         )
                                     }
                                     XRayBookIndexStatus.READY -> {
-                                        BasicText(
-                                            text = "Indexed",
-                                            style = EInkTypography.caption.copy(
-                                                color = colors.ink,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            maxLines = 1,
-                                        )
+                                        if (isPartialReady && onIndexFullBookXRay != null && !stackRows) {
+                                            EInkButton(
+                                                text = "Index Full Book",
+                                                onClick = { onIndexFullBookXRay(book.id) },
+                                                filled = false,
+                                                minHeight = 40.dp,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            )
+                                        } else {
+                                            BasicText(
+                                                text = if (isPartialReady) "Partial" else "Indexed",
+                                                style = EInkTypography.caption.copy(
+                                                    color = colors.ink,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                     XRayBookIndexStatus.NOT_INDEXED,
                                     XRayBookIndexStatus.PAUSED,
@@ -409,6 +438,19 @@ internal fun BookDetailsSheet(
                                     }
                                 }
                             }
+                            if ((isPartialReady && stackRows) || isActiveRolling) {
+                                onIndexFullBookXRay?.let { indexFull ->
+                                    EInkButton(
+                                        text = "Index Full Book",
+                                        onClick = { indexFull(book.id) },
+                                        filled = false,
+                                        minHeight = 36.dp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -434,6 +476,7 @@ internal fun BookDetailsSheet(
                     onUseCellular = { onConfirmXRayCellular(book.id, true) },
                     onQueueWifiOnly = { onConfirmXRayCellular(book.id, false) },
                     onCancel = onDismissXRayCellularConfirm,
+                    isFullBook = xrayCellularConfirmIsFullBook,
                 )
             }
         }

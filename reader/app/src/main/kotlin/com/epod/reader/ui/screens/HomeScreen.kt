@@ -215,7 +215,9 @@ fun HomeScreen(
     selectedBookXRayState: XRayBookStateEntity? = null,
     xrayHasApiKey: Boolean = false,
     xrayCellularConfirmDocId: String? = null,
+    xrayCellularConfirmIsFullBook: Boolean = false,
     onPrepareOrResumeXRay: ((String) -> Unit)? = null,
+    onIndexFullBookXRay: ((String) -> Unit)? = null,
     onPauseXRay: ((String) -> Unit)? = null,
     onConfirmXRayCellular: ((String, Boolean) -> Unit)? = null,
     onDismissXRayCellularConfirm: (() -> Unit)? = null,
@@ -1376,6 +1378,7 @@ fun HomeScreen(
                 xrayBookState = selectedBookXRayState?.takeIf { it.docId == detailsBook.id },
                 xrayHasApiKey = xrayHasApiKey,
                 onPrepareOrResumeXRay = onPrepareOrResumeXRay,
+                onIndexFullBookXRay = onIndexFullBookXRay,
                 onPauseXRay = onPauseXRay,
                 onOpenXRayConfig = onOpenXRayConfig?.let { openCfg ->
                     {
@@ -1396,6 +1399,7 @@ fun HomeScreen(
                 onUseCellular = { onConfirmXRayCellular(cellularDocId, true) },
                 onQueueWifiOnly = { onConfirmXRayCellular(cellularDocId, false) },
                 onCancel = onDismissXRayCellularConfirm,
+                isFullBook = xrayCellularConfirmIsFullBook,
             )
         }
     }

@@ -250,10 +250,13 @@ internal fun XRayEntityCardSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            BasicText(
-                                text = entry.eventInBlock.ifBlank { entry.bioSnapshot },
-                                style = EInkTypography.body.copy(color = colors.inkSecondary),
-                            )
+                            val detailText = entry.eventInBlock.ifBlank { entry.bioSnapshot }
+                            if (detailText.isNotBlank()) {
+                                BasicText(
+                                    text = detailText,
+                                    style = EInkTypography.body.copy(color = colors.inkSecondary),
+                                )
+                            }
                         }
                     }
                 }
@@ -482,6 +485,7 @@ internal fun XRayCellularConfirmDialog(
     onQueueWifiOnly: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    isFullBook: Boolean = false,
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -524,7 +528,11 @@ internal fun XRayCellularConfirmDialog(
                     style = EInkTypography.headerTitle.copy(color = colors.ink),
                 )
                 BasicText(
-                    text = "Unmetered Wi-Fi is not connected. Prepare X-Ray now on cellular data or queue for Wi-Fi?",
+                    text = if (isFullBook) {
+                        "Unmetered Wi-Fi is not connected. Index the full book now on cellular data or queue for Wi-Fi?"
+                    } else {
+                        "Unmetered Wi-Fi is not connected. Prepare X-Ray now on cellular data or queue for Wi-Fi?"
+                    },
                     style = EInkTypography.body.copy(color = colors.inkSecondary),
                 )
                 Spacer(modifier = Modifier.height(2.dp))

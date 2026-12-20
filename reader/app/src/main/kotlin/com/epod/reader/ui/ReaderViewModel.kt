@@ -55,6 +55,7 @@ import com.epod.reader.data.SyncProgress
 import com.epod.reader.data.TabSyncStatus
 import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayModelPresetKind
+import com.epod.reader.data.XRayThinkingLevel
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.ImageAltText
@@ -2009,6 +2010,9 @@ class ReaderViewModel(
     fun selectXRayModelId(modelId: String): Boolean =
         xrayController.selectModelId(modelId)
 
+    fun selectXRayThinkingLevel(level: XRayThinkingLevel) =
+        xrayController.selectThinkingLevel(level)
+
     fun loadXRayAvailableModels(forceRefresh: Boolean = false) =
         xrayController.loadAvailableModels(forceRefresh)
 
@@ -2061,6 +2065,12 @@ class ReaderViewModel(
 
     fun prepareOrResumeXRay(docId: String, allowCellular: Boolean? = null) =
         xrayController.prepareOrResumeXRay(docId, allowCellular)
+
+    fun indexFullBookXRay(docId: String, allowCellular: Boolean? = null) =
+        xrayController.indexFullBook(docId, allowCellular)
+
+    fun confirmXRayCellular(docId: String, allowCellular: Boolean) =
+        xrayController.confirmCellular(docId, allowCellular)
 
     fun dismissXRayCellularConfirm() =
         xrayController.dismissCellularConfirm()
