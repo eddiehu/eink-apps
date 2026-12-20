@@ -20,10 +20,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -72,9 +76,36 @@ import kotlin.math.roundToInt
 
 const val DEFAULT_PICKER_PAGE_SIZE = 5
 const val DEFAULT_GRID_PICKER_PAGE_SIZE = 6
+internal const val DEFAULT_SCROLLABLE_PICKER_VISIBLE_ROWS = 7
 internal const val DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP = 104f
 internal const val DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP = 120f
 private const val SELECT_BUTTON_CHROME_WIDTH_DP = 32f
+
+internal fun computeScrollablePickerMaxHeightDp(
+    rowMinHeightDp: Float,
+    visibleRows: Int = DEFAULT_SCROLLABLE_PICKER_VISIBLE_ROWS,
+): Float {
+    val safeRowHeight = rowMinHeightDp.takeIf { it.isFinite() && it > 0f } ?: 36f
+    val safeVisibleRows = visibleRows.coerceAtLeast(1)
+    return (safeVisibleRows + 0.5f) * safeRowHeight + (safeVisibleRows - 1).coerceAtLeast(0)
+}
+
+internal fun computeInitialScrollablePickerRowIndex(
+    selectedIndex: Int,
+    itemCount: Int,
+    columns: Int = 1,
+    visibleRows: Int = DEFAULT_SCROLLABLE_PICKER_VISIBLE_ROWS,
+): Int {
+    if (itemCount <= 0 || selectedIndex <= 0) return 0
+    val safeColumns = columns.coerceIn(1, 2)
+    val safeVisibleRows = visibleRows.coerceAtLeast(1)
+    val totalRows = ((itemCount - 1) / safeColumns) + 1
+    if (totalRows <= safeVisibleRows) return 0
+    val selectedRow = selectedIndex.coerceAtMost(itemCount - 1) / safeColumns
+    if (selectedRow < safeVisibleRows) return 0
+    val maxFirstRow = (totalRows - safeVisibleRows).coerceAtLeast(0)
+    return (selectedRow - 1).coerceIn(0, maxFirstRow)
+}
 
 fun computePickerPageCount(
     itemCount: Int,
@@ -758,10 +789,131 @@ fun EInkPickerBody(
     modifier: Modifier = Modifier,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val safeColumns = columns.coerceIn(1, 2)
+    val itemKeys = remember(items) { items.map { it.key } }
+
+    if (style.isTonal) {
+        val maxListHeightDp = computeScrollablePickerMaxHeightDp(
+            rowMinHeightDp = rowMinHeight.value,
+        ).dp
+        val initialRowIndex = computeInitialScrollablePickerRowIndex(
+            selectedIndex = selectedIndex,
+            itemCount = items.size,
+            columns = safeColumns,
+        )
+        val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialRowIndex)
+        LaunchedEffect(itemKeys, selectedIndex, safeColumns) {
+            val targetRow = computeInitialScrollablePickerRowIndex(
+                selectedIndex = selectedIndex,
+                itemCount = items.size,
+                columns = safeColumns,
+            )
+            listState.scrollToItem(targetRow)
+        }
+        if (safeColumns == 1) {
+            LazyColumn(
+                state = listState,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeightDp),
+            ) {
+                itemsIndexed(
+                    items = items,
+                    key = { index, item -> "${index}_${item.key}" },
+                ) { index, item ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (index > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.divider),
+                            )
+                        }
+                        EInkPickerOptionCell(
+                            item = item,
+                            isSelected = index == selectedIndex,
+                            minHeight = rowMinHeight,
+                            onClick = { onSelectIndex(index) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        } else {
+            val pairedRows = remember(items) { items.chunked(2) }
+            LazyColumn(
+                state = listState,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeightDp),
+            ) {
+                itemsIndexed(
+                    items = pairedRows,
+                    key = { rowIdx, pair ->
+                        val secondKey = pair.getOrNull(1)?.key.orEmpty()
+                        "${rowIdx}_${pair[0].key}_$secondKey"
+                    },
+                ) { rowIdx, pair ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (rowIdx > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.divider),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                        ) {
+                            val leftIndex = rowIdx * 2
+                            EInkPickerOptionCell(
+                                item = pair[0],
+                                isSelected = leftIndex == selectedIndex,
+                                minHeight = rowMinHeight,
+                                onClick = { onSelectIndex(leftIndex) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.divider),
+                            )
+                            if (pair.size > 1) {
+                                val rightIndex = rowIdx * 2 + 1
+                                EInkPickerOptionCell(
+                                    item = pair[1],
+                                    isSelected = rightIndex == selectedIndex,
+                                    minHeight = rowMinHeight,
+                                    onClick = { onSelectIndex(rightIndex) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                )
+                            } else {
+                                Spacer(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val safePageSize = pageSize.coerceAtLeast(1)
     val totalPages = computePickerPageCount(items.size, safePageSize)
-    val itemKeys = remember(items) { items.map { it.key } }
     var currentPage by remember(itemKeys, safePageSize) {
         mutableIntStateOf(computeInitialPickerPage(selectedIndex, items.size, safePageSize))
     }

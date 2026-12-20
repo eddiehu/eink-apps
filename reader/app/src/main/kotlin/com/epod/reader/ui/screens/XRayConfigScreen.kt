@@ -103,12 +103,15 @@ fun XRayConfigScreen(
     appliedHorizontalCutoutDp: Dp = 0.dp,
 ) {
     val colors = EInkTheme.colors
+    val style = EInkTheme.style
     val captionStyle = EInkTypography.caption
     val activePreset = XRayModelCatalog.presetKindFor(modelId)
     val pickerState = rememberEInkPickerState()
     val isRouteActive = LocalEInkRouteActive.current
     val isModelDropdownOpen = pickerState.activePicker?.id == XRAY_MODEL_PICKER_ID
     var confirmClearAll by remember { mutableStateOf(false) }
+    var isReplacingApiKey by remember { mutableStateOf(false) }
+    var saveSubmittedWhileReplacing by remember { mutableStateOf(false) }
     var pendingOpenModelsDropdown by remember { mutableStateOf(false) }
     var sawLoadingSinceRequest by remember { mutableStateOf(false) }
 
@@ -139,6 +142,19 @@ fun XRayConfigScreen(
         if (!isRouteActive) {
             pendingOpenModelsDropdown = false
             sawLoadingSinceRequest = false
+            isReplacingApiKey = false
+            saveSubmittedWhileReplacing = false
+        }
+    }
+    LaunchedEffect(hasApiKey, apiKeyInput, testStatus, saveSubmittedWhileReplacing) {
+        if (!hasApiKey) {
+            isReplacingApiKey = false
+            saveSubmittedWhileReplacing = false
+        } else if (saveSubmittedWhileReplacing && apiKeyInput.isEmpty()) {
+            isReplacingApiKey = false
+            saveSubmittedWhileReplacing = false
+        } else if (saveSubmittedWhileReplacing && testStatus is XRayConfigTestStatus.Error) {
+            saveSubmittedWhileReplacing = false
         }
     }
     LaunchedEffect(
@@ -230,50 +246,161 @@ fun XRayConfigScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         EInkSettingSection(title = "GEMINI API KEY") {
-                            EInkPasswordFieldRow(
-                                state = apiKeyFieldState,
-                                contentDescription = "Gemini API Key",
-                                onSubmit = onSaveApiKey,
-                                imeAction = ImeAction.Done,
-                                autofillTypes = emptyList(),
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                EInkButton(
-                                    text = "Save",
-                                    onClick = onSaveApiKey,
-                                    filled = true,
-                                    enabled = apiKeyInput.isNotBlank(),
-                                    minHeight = 40.dp,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.weight(1f),
+                            val showSavedKeyState = hasApiKey && !isReplacingApiKey && apiKeyInput.isEmpty()
+                            if (showSavedKeyState) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .clip(EInkButtonShape)
+                                        .background(colors.surface, EInkButtonShape)
+                                        .border(
+                                            width = style.controlBorderWidth,
+                                            color = colors.border,
+                                            shape = EInkButtonShape,
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BasicText(
+                                        text = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022",
+                                        style = EInkTypography.body.copy(color = colors.ink),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    BasicText(
+                                        text = "Saved",
+                                        style = EInkTypography.caption.copy(
+                                            color = if (style.isTonal) colors.inkSecondary else colors.ink,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    EInkButton(
+                                        text = "Replace",
+                                        onClick = {
+                                            saveSubmittedWhileReplacing = false
+                                            isReplacingApiKey = true
+                                        },
+                                        filled = false,
+                                        minHeight = 40.dp,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    EInkButton(
+                                        text = if (testStatus is XRayConfigTestStatus.Testing) "Testing…" else "Test Key",
+                                        onClick = onTestApiKey,
+                                        filled = false,
+                                        enabled = testStatus !is XRayConfigTestStatus.Testing,
+                                        minHeight = 40.dp,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    EInkButton(
+                                        text = "Clear",
+                                        onClick = onClearApiKey,
+                                        filled = false,
+                                        tone = EInkButtonTone.DESTRUCTIVE,
+                                        minHeight = 40.dp,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            } else {
+                                val submitApiKey: () -> Unit = {
+                                    if (hasApiKey) {
+                                        if (apiKeyInput.isNotBlank()) {
+                                            saveSubmittedWhileReplacing = true
+                                            onSaveApiKey()
+                                        }
+                                    } else {
+                                        onSaveApiKey()
+                                    }
+                                }
+                                EInkPasswordFieldRow(
+                                    state = apiKeyFieldState,
+                                    contentDescription = "Gemini API Key",
+                                    onSubmit = submitApiKey,
+                                    imeAction = ImeAction.Done,
+                                    autofillTypes = emptyList(),
                                 )
-                                EInkButton(
-                                    text = if (testStatus is XRayConfigTestStatus.Testing) "Testing…" else "Test Key",
-                                    onClick = onTestApiKey,
-                                    filled = false,
-                                    enabled = testStatus !is XRayConfigTestStatus.Testing &&
-                                        (apiKeyInput.isNotBlank() || hasApiKey),
-                                    minHeight = 40.dp,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                EInkButton(
-                                    text = "Clear",
-                                    onClick = onClearApiKey,
-                                    filled = false,
-                                    tone = EInkButtonTone.DESTRUCTIVE,
-                                    enabled = hasApiKey || apiKeyInput.isNotBlank(),
-                                    minHeight = 40.dp,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (hasApiKey) {
+                                        EInkButton(
+                                            text = "Save",
+                                            onClick = submitApiKey,
+                                            filled = true,
+                                            enabled = apiKeyInput.isNotBlank(),
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        EInkButton(
+                                            text = "Cancel",
+                                            onClick = {
+                                                saveSubmittedWhileReplacing = false
+                                                isReplacingApiKey = false
+                                                apiKeyFieldState.setTextAndPlaceCursorAtEnd("")
+                                                onApiKeyInputChanged("")
+                                            },
+                                            filled = false,
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        EInkButton(
+                                            text = "Save",
+                                            onClick = onSaveApiKey,
+                                            filled = true,
+                                            enabled = apiKeyInput.isNotBlank(),
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        EInkButton(
+                                            text = if (testStatus is XRayConfigTestStatus.Testing) "Testing…" else "Test Key",
+                                            onClick = onTestApiKey,
+                                            filled = false,
+                                            enabled = testStatus !is XRayConfigTestStatus.Testing &&
+                                                apiKeyInput.isNotBlank(),
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        EInkButton(
+                                            text = "Clear",
+                                            onClick = onClearApiKey,
+                                            filled = false,
+                                            tone = EInkButtonTone.DESTRUCTIVE,
+                                            enabled = apiKeyInput.isNotBlank(),
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                             when (testStatus) {
                                 XRayConfigTestStatus.Idle -> Unit
@@ -622,7 +749,7 @@ internal fun XRayConfigScreenKompaktPreview() {
     EInkTheme(nightModeSetting = NightModeSetting.OFF) {
         XRayConfigScreen(
             hasApiKey = true,
-            apiKeyInput = "AIzaDemoKey",
+            apiKeyInput = "",
             modelId = XRayModelCatalog.FLASH_MODEL_ID,
             autoIndexOnWifi = true,
             testStatus = XRayConfigTestStatus.Success("Connection verified"),

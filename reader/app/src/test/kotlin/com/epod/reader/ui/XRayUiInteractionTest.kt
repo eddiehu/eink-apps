@@ -186,6 +186,7 @@ class XRayUiInteractionTest {
                     onSaveApiKey = {
                         savedKeyCalled++
                         hasApiKey = true
+                        apiKeyInput = ""
                         modelsLoadError = null
                         testStatus = XRayConfigTestStatus.Success("API key saved")
                     },
@@ -247,14 +248,21 @@ class XRayUiInteractionTest {
         assertEquals(1, loadModelsCalls)
         composeRule.onNodeWithText("Save your API key first to load models.").assertIsDisplayed()
 
-        // Enter & save API key
+        // Enter & save API key -> transitions cleanly to Saved State
         composeRule.onNodeWithText("Save").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("Test Key").assertIsNotEnabled()
+        composeRule.onNodeWithText("Clear").assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("Gemini API Key").performScrollTo()
             .performTextInput("AIzaTestKey1234567890")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
         assertEquals(1, savedKeyCalled)
         composeRule.onNodeWithText("API key saved").assertIsDisplayed()
+        composeRule.onNodeWithText("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022").assertIsDisplayed()
+        composeRule.onNodeWithText("Saved").assertIsDisplayed()
+        composeRule.onNodeWithText("Replace").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Show").fetchSemanticsNodes().isEmpty())
 
         composeRule.onNodeWithText("Test Key").performClick()
         assertEquals(1, testKeyCalled)
@@ -288,7 +296,114 @@ class XRayUiInteractionTest {
         assertEquals(1, clearedAllCalled)
 
         composeRule.onNodeWithText("Clear").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(1, clearedKeyCalled)
+        // Clearing saved key returns to empty entry state with Show button visible
+        composeRule.onNodeWithText("Show").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Replace").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `XRayConfigScreen saved key state supports Replace, Cancel, validation error retention, and Save return`() {
+        var hasApiKey by mutableStateOf(true)
+        var apiKeyInput by mutableStateOf("")
+        var testStatus by mutableStateOf<XRayConfigTestStatus>(XRayConfigTestStatus.Idle)
+        var savedKeys = mutableListOf<String>()
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                XRayConfigScreen(
+                    hasApiKey = hasApiKey,
+                    apiKeyInput = apiKeyInput,
+                    modelId = XRayModelCatalog.FLASH_MODEL_ID,
+                    autoIndexOnWifi = true,
+                    testStatus = testStatus,
+                    cacheStats = XRayCacheStats(0, 0, 0, 0, 0L),
+                    isClearingAllData = false,
+                    onApiKeyInputChanged = { apiKeyInput = it },
+                    onSaveApiKey = {
+                        if (apiKeyInput.contains(" ")) {
+                            testStatus = XRayConfigTestStatus.Error("Invalid key format")
+                        } else {
+                            savedKeys += apiKeyInput
+                            hasApiKey = true
+                            apiKeyInput = ""
+                            testStatus = XRayConfigTestStatus.Success("API key saved")
+                        }
+                    },
+                    onClearApiKey = {
+                        hasApiKey = false
+                        apiKeyInput = ""
+                        testStatus = XRayConfigTestStatus.Idle
+                    },
+                    onTestApiKey = {
+                        testStatus = XRayConfigTestStatus.Success("Connection verified")
+                    },
+                    onSelectModelPreset = {},
+                    onSelectModelId = {},
+                    onSetAutoIndexOnWifi = {},
+                    onClearAllData = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Starts in Saved State: masked dots + Saved + Replace / Test Key / Clear, no Show button
+        composeRule.onNodeWithText("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022").assertIsDisplayed()
+        composeRule.onNodeWithText("Saved").assertIsDisplayed()
+        composeRule.onNodeWithText("Replace").assertIsDisplayed()
+        composeRule.onNodeWithText("Test Key").assertIsEnabled()
+        composeRule.onNodeWithText("Clear").assertIsEnabled()
+        assertTrue(composeRule.onAllNodesWithText("Show").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty())
+
+        // Tap Replace -> switches to password field + Show + Save (disabled) / Cancel
+        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Gemini API Key").assertIsDisplayed()
+        composeRule.onNodeWithText("Show").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").assertIsNotEnabled()
+        composeRule.onNodeWithText("Cancel").assertIsEnabled()
+        assertTrue(composeRule.onAllNodesWithText("Replace").fetchSemanticsNodes().isEmpty())
+
+        // Type draft then Cancel -> clears draft and returns cleanly to Saved State
+        composeRule.onNodeWithContentDescription("Gemini API Key").performTextInput("AIzaDraftKey")
+        composeRule.waitForIdle()
+        assertEquals("AIzaDraftKey", apiKeyInput)
+        composeRule.onNodeWithText("Save").assertIsEnabled()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals("", apiKeyInput)
+        composeRule.onNodeWithText("Saved").assertIsDisplayed()
+        composeRule.onNodeWithText("Replace").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Show").fetchSemanticsNodes().isEmpty())
+
+        // Tap Replace -> submit invalid key -> stays in Replace mode showing error
+        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Gemini API Key").performTextInput("bad key")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Invalid key format").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").assertIsDisplayed()
+        assertTrue(savedKeys.isEmpty())
+
+        // Cancel, re-open Replace, enter valid key, Save -> returns to Saved State with status message
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Gemini API Key").performTextInput("AIzaValidReplacement")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("AIzaValidReplacement"), savedKeys)
+        assertEquals("", apiKeyInput)
+        composeRule.onNodeWithText("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022").assertIsDisplayed()
+        composeRule.onNodeWithText("Saved").assertIsDisplayed()
+        composeRule.onNodeWithText("Replace").assertIsDisplayed()
+        composeRule.onNodeWithText("API key saved").assertIsDisplayed()
     }
 
     @Test

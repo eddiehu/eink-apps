@@ -25,6 +25,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -32,6 +35,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -414,6 +418,88 @@ class CoreEInkComposeUiTest {
         composeRule.onNodeWithText("Zeta").performClick()
         assertEquals("Zeta", selected)
         assertTrue(composeRule.onAllNodesWithText("2 / 2").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `EInkDropdown in Non-E-Ink mode uses scrollable list without pagination chrome and auto-scrolls to selection`() {
+        val options = (1..20).map { "Model $it" }
+        var selected by mutableStateOf("Model 1")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPickerHost {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        EInkDropdownSettingRow(
+                            pickerId = "tonal_scroll_picker",
+                            title = "TONAL PICKER",
+                            pickerTitle = "TONAL PICKER",
+                            options = options,
+                            selectedOption = selected,
+                            optionLabel = { it },
+                            onSelectOption = { selected = it },
+                            pageSize = 5,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Open picker from Model 1 -> no Prev/Next or page indicator chrome
+        composeRule.onNodeWithContentDescription("TONAL PICKER: Model 1").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("1 / 4").fetchSemanticsNodes().isEmpty())
+
+        // Scroll to the bottom item and select it
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Model 20"))
+        composeRule.onNodeWithText("Model 20").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("Model 20", selected)
+
+        // Re-open picker -> auto-scrolled so Model 20 is immediately displayed without scrolling
+        composeRule.onNodeWithContentDescription("TONAL PICKER: Model 20").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText("Model 20") and isSelected()).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun `EInkDropdown in Non-E-Ink mode supports 2-column scrollable grid without pagination`() {
+        val options = (1..18).map { "Grid $it" }
+        var selected by mutableStateOf("Grid 1")
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                EInkPickerHost {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        EInkDropdownSettingRow(
+                            pickerId = "tonal_grid_picker",
+                            title = "GRID PICKER",
+                            pickerTitle = "GRID PICKER",
+                            options = options,
+                            selectedOption = selected,
+                            optionLabel = { it },
+                            onSelectOption = { selected = it },
+                            columns = 2,
+                            pageSize = 6,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("GRID PICKER: Grid 1").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("1 / 3").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Grid 18"))
+        composeRule.onNodeWithText("Grid 18").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("Grid 18", selected)
     }
 
     @Test

@@ -1122,7 +1122,7 @@ class ReaderKompaktScreenshotTest {
         ) {
             XRayConfigScreen(
                 hasApiKey = true,
-                apiKeyInput = "AIzaDemoKey",
+                apiKeyInput = "",
                 modelId = XRayModelCatalog.FLASH_MODEL_ID,
                 autoIndexOnWifi = true,
                 testStatus = XRayConfigTestStatus.Success("Connection verified"),

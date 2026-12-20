@@ -376,4 +376,44 @@ class EInkDropdownTest {
         // belowInkTop = 174 + 3 = 177; outerY = 177 - 0 = 177
         assertEquals(177, tonalPlacement.yPx)
     }
+
+    @Test
+    fun `computeScrollablePickerMaxHeightDp scales row height and handles invalid inputs`() {
+        // 7.5 * 36 + 6 = 276dp
+        assertEquals(276f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = 36f), 0.001f)
+        // 7.5 * 42 + 6 = 321dp
+        assertEquals(321f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = 42f), 0.001f)
+        // Custom visibleRows = 1 -> 1.5 * 36 + 0 = 54dp
+        assertEquals(54f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = 36f, visibleRows = 1), 0.001f)
+        assertEquals(54f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = 36f, visibleRows = 0), 0.001f)
+        // Non-finite or non-positive falls back to 36dp
+        assertEquals(276f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = Float.NaN), 0.001f)
+        assertEquals(276f, computeScrollablePickerMaxHeightDp(rowMinHeightDp = -10f), 0.001f)
+    }
+
+    @Test
+    fun `computeInitialScrollablePickerRowIndex keeps short lists at top and scrolls deep selections into view`() {
+        // Empty or negative selection
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = -1, itemCount = 20))
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 3, itemCount = 0))
+
+        // Fits completely within visibleRows -> stays at 0
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 6, itemCount = 7))
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 4, itemCount = 5))
+
+        // Long list: selection within initial viewport stays at 0
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 0, itemCount = 25))
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 6, itemCount = 25))
+
+        // Long list: deep selection starts 1 row above selected row, clamped to maxFirstRow
+        assertEquals(6, computeInitialScrollablePickerRowIndex(selectedIndex = 7, itemCount = 25))
+        assertEquals(11, computeInitialScrollablePickerRowIndex(selectedIndex = 12, itemCount = 25))
+        assertEquals(18, computeInitialScrollablePickerRowIndex(selectedIndex = 24, itemCount = 25))
+        assertEquals(18, computeInitialScrollablePickerRowIndex(selectedIndex = 99, itemCount = 25))
+
+        // 2-column grid (20 items = 10 rows, visibleRows = 7 -> maxFirstRow = 3)
+        assertEquals(0, computeInitialScrollablePickerRowIndex(selectedIndex = 13, itemCount = 20, columns = 2))
+        assertEquals(3, computeInitialScrollablePickerRowIndex(selectedIndex = 17, itemCount = 20, columns = 2))
+        assertEquals(3, computeInitialScrollablePickerRowIndex(selectedIndex = 19, itemCount = 20, columns = 2))
+    }
 }
