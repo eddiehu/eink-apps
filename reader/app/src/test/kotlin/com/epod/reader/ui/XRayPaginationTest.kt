@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -23,15 +25,22 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.runtime.LaunchedEffect
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.theme.DefaultEInkTypography
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -744,5 +753,164 @@ class XRayPaginationTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Blank").assertIsDisplayed()
+    }
+
+    @Test
+    fun `paginateWordLookupContent reserves boxPadPx on multi-page ExplanationBox continuation pages`() {
+        val env = captureMeasureEnv()
+        val measurer = env.textMeasurer
+        val sectionLabelStyle = env.typography.sectionLabel
+        val bodyStyle = env.typography.body
+        val captionStyle = env.typography.caption
+        val buttonStyle = env.typography.button
+        val densityScale = env.densityScale
+
+        val innerWidthPx = (292f * densityScale).toInt()
+        val boxPadPx = (20f * densityScale).toInt()
+        val boxInnerGapPx = (4f * densityScale).toInt()
+        val boxInnerWidth = (innerWidthPx - boxPadPx).coerceAtLeast(32)
+
+        // Single long paragraph (no double-newline break) so continuation page hits firstLine > 0.
+        val longSinglePara = (1..40).joinToString(" ") {
+            "ExplanationSentence$it explains how stormlight behaves during a highstorm."
+        }
+        val lineHeightPx = kotlin.math.ceil(
+            measurer.measure(
+                text = AnnotatedString("Sample line"),
+                style = bodyStyle,
+                constraints = Constraints(maxWidth = boxInnerWidth),
+            ).size.height.toFloat(),
+        ).toInt()
+        // Pick a budget large enough for ~5 lines + boxPadPx, so any missing boxPadPx would pack
+        // an extra line and cause renderedHeight > safePageHeightPx.
+        val safePageHeightPx = boxPadPx + lineHeightPx * 5
+
+        val pages = paginateWordLookupContent(
+            state = WordLookupSheetState(
+                docId = "book_1",
+                tappedWord = "Highstorm",
+                expandedPhrase = "Highstorm",
+                globalCharOffset = 2000,
+                priorExcerpts = emptyList(),
+                hasApiKey = true,
+                isOnline = true,
+                onlineExplanation = longSinglePara,
+            ),
+            highlightedExcerpts = emptyList(),
+            innerWidthPx = innerWidthPx,
+            safePageHeightPx = safePageHeightPx,
+            itemGapPx = (10f * densityScale).toInt(),
+            titleGapPx = (2f * densityScale).toInt(),
+            dividerPx = 2,
+            buttonMinHeightPx = (40f * densityScale).toInt(),
+            buttonPadVPx = (16f * densityScale).toInt(),
+            buttonPadHPx = (20f * densityScale).toInt(),
+            boxPadPx = boxPadPx,
+            boxInnerGapPx = boxInnerGapPx,
+            sectionLabelStyle = sectionLabelStyle,
+            bodyStyle = bodyStyle,
+            captionStyle = captionStyle,
+            captionBoldStyle = captionStyle.copy(fontWeight = FontWeight.Bold),
+            buttonStyle = buttonStyle,
+            textMeasurer = measurer,
+        )
+
+        val continuationBoxes = pages
+            .flatMap { page -> page.filterIsInstance<WordLookupPageItem.ExplanationBox>() }
+            .filter { it.heading == null }
+        assertTrue(
+            "Expected at least one continuation ExplanationBox page without heading",
+            continuationBoxes.isNotEmpty(),
+        )
+
+        for (box in continuationBoxes) {
+            var renderedHeight = boxPadPx
+            box.paragraphs.forEachIndexed { idx, para ->
+                if (idx > 0) renderedHeight += boxInnerGapPx
+                renderedHeight += kotlin.math.ceil(
+                    measurer.measure(
+                        text = AnnotatedString(para),
+                        style = bodyStyle,
+                        constraints = Constraints(maxWidth = boxInnerWidth),
+                    ).size.height.toFloat(),
+                ).toInt()
+            }
+            assertTrue(
+                "Continuation ExplanationBox height ($renderedHeight) exceeded budget ($safePageHeightPx)",
+                renderedHeight <= safePageHeightPx,
+            )
+        }
+    }
+
+    @Test
+    fun `hosted XRayEntityCardSheet subtracts navigationBars bottom inset from E-Ink pagination budget`() {
+        val longBio = (1..26).joinToString(" ") {
+            "NavInsetSentence$it Kaladin guards the chasm bridgehead through the storm."
+        }
+        val card = XRayEntityCard(
+            entityId = "kaladin_nav",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Kaladin Stormblessed",
+            aliases = listOf("Bridgeboy"),
+            firstBlockIndex = 0,
+            latestBio = longBio,
+            timeline = listOf(
+                XRayEntityTimelineEntry(
+                    blockIndex = 1,
+                    blockTitle = "Chapter 1: Honor Is Dead",
+                    bioSnapshot = "",
+                    eventInBlock = "Survived the bridge run.",
+                ),
+            ),
+            lastSeenBlockIndex = 1,
+        )
+
+        composeRule.setContent {
+            val view = LocalView.current
+            LaunchedEffect(view) {
+                val insets = WindowInsetsCompat.Builder()
+                    .setInsets(
+                        WindowInsetsCompat.Type.navigationBars(),
+                        Insets.of(0, 0, 0, 90), // 60dp at 1.5x density
+                    )
+                    .build()
+                ViewCompat.setOnApplyWindowInsetsListener(view.rootView) { _, _ -> insets }
+                ViewCompat.dispatchApplyWindowInsets(view.rootView, insets)
+            }
+            androidx.compose.runtime.CompositionLocalProvider(LocalKompaktViewportSpec provides null) {
+                EInkTheme(nightMode = false, nonEInkMode = false) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        XRayEntityCardSheet(
+                            card = card,
+                            onDismiss = {},
+                            hostedInSheet = true,
+                            nonEInkMode = false,
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val pagerBounds = composeRule.onNodeWithText("1 / ", substring = true).getBoundsInRoot()
+        // Root height is 533dp; 60dp bottom nav inset means pager bar bottom must sit <= 473dp.
+        assertTrue(
+            "Expected pager bar bottom (${pagerBounds.bottom}) above 60dp nav bar (<= 473.dp)",
+            pagerBounds.bottom <= 473.5.dp,
+        )
+
+        // Last line of page 1 bio text must not overlap or clip behind the pager bar
+        val bioNode = composeRule.onNodeWithText("NavInsetSentence1", substring = true).fetchSemanticsNode()
+        val bioBounds = bioNode.boundsInRoot
+        val layouts = mutableListOf<TextLayoutResult>()
+        bioNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertFalse(
+            "Expected page 1 bio not to overflow vertically",
+            layouts.first().didOverflowHeight,
+        )
+        assertTrue(
+            "Expected page 1 bio bottom (${bioBounds.bottom}) above pager bar top (${pagerBounds.top * 1.5f})",
+            bioBounds.bottom <= pagerBounds.top.value * 1.5f + 1f,
+        )
     }
 }

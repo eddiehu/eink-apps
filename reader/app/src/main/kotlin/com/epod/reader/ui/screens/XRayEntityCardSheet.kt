@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -324,7 +326,14 @@ internal fun XRayEntityCardSheet(
             val headerLeftH = badgeRowH + headingGapPx + nameH + aliasesH
             val headerRowH = maxOf(closeBtnPx, headerLeftH) + headerPadVPx
             val headerChromePx = topChromePx + headerRowH + dividerPx + bodyPadVPx + safetyMarginPx
-            val maxBodyHeightPx = (maxCardHeightPx - headerChromePx).coerceAtLeast(72)
+            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+            val navBarBottomInsetPx = if (hostedInSheet && !isKompaktPreview) {
+                WindowInsets.navigationBars.getBottom(density)
+            } else {
+                0
+            }
+            val effectiveMaxCardHeightPx = (maxCardHeightPx - navBarBottomInsetPx).coerceAtLeast(1)
+            val maxBodyHeightPx = (effectiveMaxCardHeightPx - headerChromePx).coerceAtLeast(72)
 
             remember(
                 card,
@@ -719,7 +728,14 @@ internal fun WordLookupSheet(
             val headerLeftH = titleH + titleGapPx + subtitleH
             val headerRowH = maxOf(closeBtnPx, headerLeftH) + headerPadVPx
             val headerChromePx = topChromePx + headerRowH + dividerPx + bodyPadVPx + safetyMarginPx
-            val maxBodyHeightPx = (maxCardHeightPx - headerChromePx).coerceAtLeast(72)
+            val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+            val navBarBottomInsetPx = if (hostedInSheet && !isKompaktPreview) {
+                WindowInsets.navigationBars.getBottom(density)
+            } else {
+                0
+            }
+            val effectiveMaxCardHeightPx = (maxCardHeightPx - navBarBottomInsetPx).coerceAtLeast(1)
+            val maxBodyHeightPx = (effectiveMaxCardHeightPx - headerChromePx).coerceAtLeast(72)
 
             remember(
                 state,
@@ -1122,7 +1138,7 @@ private inline fun streamMeasuredLines(
     currentPageIsEmpty: () -> Boolean,
     usedHeightPx: () -> Int,
     finishPage: () -> Unit,
-    firstSliceOverheadPx: (pageIsEmpty: Boolean) -> Int,
+    sliceOverheadPx: (isFirstLine: Boolean, pageIsEmpty: Boolean) -> Int,
     gapWhenNonEmptyPx: () -> Int,
     onSlice: (startChar: Int, endChar: Int, sliceHeightPx: Int, isFirstLine: Boolean, overheadPx: Int, gapPx: Int) -> Unit,
 ) {
@@ -1131,7 +1147,8 @@ private inline fun streamMeasuredLines(
     while (firstLine < lineCount) {
         val pageEmpty = currentPageIsEmpty()
         val gap = if (pageEmpty) 0 else gapWhenNonEmptyPx()
-        val overhead = if (firstLine == 0) firstSliceOverheadPx(pageEmpty) else 0
+        val isFirstLine = firstLine == 0
+        val overhead = sliceOverheadPx(isFirstLine, pageEmpty)
         val lineTop = layout.getLineTop(firstLine)
         val firstLineH = ceil(layout.getLineBottom(firstLine) - lineTop).toInt().coerceAtLeast(1)
 
@@ -1159,7 +1176,7 @@ private inline fun streamMeasuredLines(
         }
         val (trimS, trimE) = trimSliceBounds(text, startChar, rawEndChar)
         val sliceH = ceil(layout.getLineBottom(lastLine) - lineTop).toInt().coerceAtLeast(1)
-        onSlice(trimS, trimE, sliceH, firstLine == 0, overhead, gap)
+        onSlice(trimS, trimE, sliceH, isFirstLine, overhead, gap)
 
         firstLine = lastLine + 1
         if (firstLine < lineCount) {
@@ -1223,7 +1240,9 @@ internal fun paginateEntityCardContent(
                 currentPageIsEmpty = { currentPage.isEmpty() },
                 usedHeightPx = { usedHeightPx },
                 finishPage = ::finishPage,
-                firstSliceOverheadPx = { _ -> if (pIdx == 0) soFarHeadingH + safeHeadingGap else 0 },
+                sliceOverheadPx = { isFirstLine, _ ->
+                    if (isFirstLine && pIdx == 0) soFarHeadingH + safeHeadingGap else 0
+                },
                 gapWhenNonEmptyPx = { safeGap },
             ) { trimS, trimE, sliceH, isFirstLine, overhead, gap ->
                 val isFirstBioSlice = isFirstLine && pIdx == 0
@@ -1292,12 +1311,16 @@ internal fun paginateEntityCardContent(
                     currentPageIsEmpty = { currentPage.isEmpty() },
                     usedHeightPx = { usedHeightPx },
                     finishPage = ::finishPage,
-                    firstSliceOverheadPx = { pageEmpty ->
-                        val isFirstOfEntry = entryIdx == 0 && pIdx == 0
-                        val divH = if (isFirstOfEntry && hasBio && !pageEmpty) dividerPx + safeGap else 0
-                        val secH = if (isFirstOfEntry) timelineHeadingH + safeGap else 0
-                        val titleH = if (pIdx == 0) entryTitleH + safeTitleGap else 0
-                        divH + secH + titleH
+                    sliceOverheadPx = { isFirstLine, pageEmpty ->
+                        if (!isFirstLine) {
+                            0
+                        } else {
+                            val isFirstOfEntry = entryIdx == 0 && pIdx == 0
+                            val divH = if (isFirstOfEntry && hasBio && !pageEmpty) dividerPx + safeGap else 0
+                            val secH = if (isFirstOfEntry) timelineHeadingH + safeGap else 0
+                            val titleH = if (pIdx == 0) entryTitleH + safeTitleGap else 0
+                            divH + secH + titleH
+                        }
                     },
                     gapWhenNonEmptyPx = { safeGap },
                 ) { trimS, trimE, sliceH, isFirstLine, overhead, gap ->
@@ -1398,9 +1421,13 @@ internal fun paginateWordLookupContent(
                 currentPageIsEmpty = { currentPage.isEmpty() },
                 usedHeightPx = { usedHeightPx },
                 finishPage = ::finishPage,
-                firstSliceOverheadPx = { _ ->
-                    (if (excerptIdx == 0) mentionsHeadingH + safeGap else 0) +
-                        (if (chapterTitleH > 0) chapterTitleH + safeTitleGap else 0)
+                sliceOverheadPx = { isFirstLine, _ ->
+                    if (!isFirstLine) {
+                        0
+                    } else {
+                        (if (excerptIdx == 0) mentionsHeadingH + safeGap else 0) +
+                            (if (chapterTitleH > 0) chapterTitleH + safeTitleGap else 0)
+                    }
                 },
                 gapWhenNonEmptyPx = { safeGap },
             ) { trimS, trimE, sliceH, isFirstLine, overhead, gap ->
@@ -1476,10 +1503,10 @@ internal fun paginateWordLookupContent(
                 currentPageIsEmpty = { currentPage.isEmpty() },
                 usedHeightPx = { usedHeightPx },
                 finishPage = ::finishPage,
-                firstSliceOverheadPx = { pageEmpty ->
+                sliceOverheadPx = { isFirstLine, pageEmpty ->
                     val needsBoxChrome = pageEmpty || !boxOpenOnCurrentPage
                     val boxChromeH = if (needsBoxChrome) boxPadPx else 0
-                    val hdrH = if (pIdx == 0) aiHeadingH + boxInnerGapPx else 0
+                    val hdrH = if (isFirstLine && pIdx == 0) aiHeadingH + boxInnerGapPx else 0
                     boxChromeH + hdrH
                 },
                 gapWhenNonEmptyPx = { if (boxOpenOnCurrentPage) boxInnerGapPx else safeGap },
