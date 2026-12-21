@@ -599,7 +599,7 @@ internal class XRayReaderController(
             ).orEmpty()
 
             val (matchedEntity, excerpts) = withContext(defaultDispatcher) {
-                val match = XRayLocalSearch.findBestEntityMatchForPhrase(
+                var match = XRayLocalSearch.findBestEntityMatchForPhrase(
                     tappedWord = hit.tappedWord,
                     expandedPhrase = hit.expandedPhrase,
                     visibleEntities = visibleEntities,
@@ -610,14 +610,29 @@ internal class XRayReaderController(
                         query = hit.expandedPhrase,
                         anchorGlobalCharOffset = hit.globalCharOffset,
                     )
-                    if (primary.isNotEmpty() || hit.expandedPhrase == hit.tappedWord) {
-                        primary
-                    } else {
+                    val tappedMentions = if (hit.expandedPhrase != hit.tappedWord &&
+                        (primary.isEmpty() || visibleEntities.isNotEmpty())
+                    ) {
                         XRayLocalSearch.extractPriorMentions(
                             parsedDoc = parsed,
                             query = hit.tappedWord,
                             anchorGlobalCharOffset = hit.globalCharOffset,
                         )
+                    } else {
+                        emptyList()
+                    }
+                    if (tappedMentions.isNotEmpty() && visibleEntities.isNotEmpty()) {
+                        match = XRayLocalSearch.findBestEntityMatchForPhrase(
+                            tappedWord = hit.tappedWord,
+                            expandedPhrase = hit.expandedPhrase,
+                            visibleEntities = visibleEntities,
+                            priorMentionsForTappedWord = tappedMentions,
+                        )
+                    }
+                    when {
+                        match != null -> emptyList()
+                        primary.isNotEmpty() || hit.expandedPhrase == hit.tappedWord -> primary
+                        else -> tappedMentions
                     }
                 } else {
                     emptyList()

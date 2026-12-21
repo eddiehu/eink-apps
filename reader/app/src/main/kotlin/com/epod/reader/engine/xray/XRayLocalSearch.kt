@@ -17,6 +17,56 @@ object XRayLocalSearch {
     private const val DEFAULT_MAX_SLICE_CHARS = 24_000
     private const val SLICE_SNAP_WINDOW_CHARS = 80
 
+    private val COMMON_HONORIFICS_AND_TITLES = setOf(
+        "mr", "mrs", "ms", "miss", "dr", "doctor", "prof", "professor",
+        "sir", "dame", "lord", "lady", "king", "queen", "prince", "princess",
+        "emperor", "empress", "duke", "duchess", "baron", "baroness", "count", "countess",
+        "earl", "archduke", "viscount", "marquis", "marquess",
+        "master", "mistress", "squire", "knight", "saint", "st", "elder",
+        "captain", "commander", "general", "admiral", "colonel", "major",
+        "sergeant", "lieutenant", "corporal", "marshal", "commodore", "ensign",
+        "inspector", "detective", "officer", "agent", "constable", "sheriff", "warden",
+        "commissioner", "superintendent", "director", "chief",
+        "judge", "justice", "mayor", "governor", "senator", "minister", "ambassador",
+        "president", "chancellor", "regent", "steward", "viceroy", "provost", "dean",
+        "consul", "tribune", "praetor", "legate", "prefect", "archon", "magister", "inquisitor",
+        "father", "mother", "brother", "sister", "uncle", "aunt",
+        "abbot", "abbess", "bishop", "archbishop", "cardinal", "priest", "reverend", "rev",
+        "rabbi", "imam", "sheikh", "khan", "sultan", "caliph", "tsar", "czar", "shogun", "sensei",
+        "don", "dona", "dom", "monsieur", "madame", "mademoiselle", "signor", "signora", "herr", "frau",
+        "high", "grand", "great", "old", "young", "little",
+    )
+
+    private val NON_TITLE_STOPWORDS = setOf(
+        "the", "and", "but", "for", "nor", "yet", "with", "from", "into", "onto",
+        "over", "under", "after", "before", "until", "since", "because", "although", "though",
+        "when", "while", "where", "here", "there", "then", "than", "that", "this", "these", "those",
+        "what", "who", "whom", "whose", "which", "not", "now", "still", "even", "only", "just",
+        "also", "once", "never", "always", "already", "again", "soon", "later", "earlier",
+        "suddenly", "meanwhile", "however", "instead", "finally", "perhaps", "maybe", "almost",
+        "his", "her", "its", "their", "our", "your", "they", "them", "she", "him", "you", "whoever",
+        "was", "were", "are", "been", "being", "had", "has", "have", "did", "does", "done",
+        "said", "says", "told", "asked", "met", "saw", "seen", "came", "come", "went", "gone",
+        "made", "took", "taken", "gave", "given", "knew", "known", "felt", "left", "kept", "held",
+        "stood", "looked", "turned", "walked", "ran", "spoke", "spoken", "called", "named",
+        "very", "more", "most", "some", "many", "much", "each", "every", "both", "other", "another",
+        "such", "same", "own", "next", "last", "one", "two", "three", "about", "around", "through",
+        "against", "between", "without", "within", "across", "behind", "beside", "beyond", "near",
+        "inside", "outside", "above", "below", "toward", "towards", "during", "among", "upon",
+    )
+
+    private val ROLE_INTRODUCER_WORDS = setOf(
+        "the", "a", "an", "as", "my", "his", "her", "their", "our", "your", "this", "that",
+        "former", "current", "new", "acting", "chief", "head", "high", "grand", "royal",
+        "imperial", "court", "senior", "junior", "first", "second", "third",
+        "titled", "styled", "called", "named", "appointed", "promoted", "elected",
+        "rank", "title", "role", "office", "position", "post",
+    )
+
+    private val GENITIVE_CONNECTORS = setOf("of", "de", "da", "del", "von", "van", "bin", "ibn")
+
+    private val PHRASE_CONNECTORS = setOf("of", "the", "de", "da", "del", "von", "van", "al", "bin", "ibn", "la", "le")
+
     fun computeCutoffBlockExclusive(
         blocks: List<XRayBlockSummary>,
         leftPageStartCharOffset: Int,
@@ -346,16 +396,30 @@ object XRayLocalSearch {
 
     /**
      * Finds the best matching visible entity card for a long-pressed word/phrase.
+     *
+     * Resolution order:
+     * 1. Exact canonical/alias match on [expandedPhrase].
+     * 2. Exact canonical/alias match on [tappedWord] (preserves standalone Lore/Concept cards).
+     * 3. Multi-word entity token match on [tappedWord] (disambiguating shared surnames using
+     *    adjacent role/title tokens in [expandedPhrase] when attested in a candidate's card).
+     * 4. Multi-word phrase fallback when [tappedWord] is an unindexed title/honorific paired with
+     *    a known entity in [expandedPhrase] (e.g., `"Jari Pavitar"` -> `"Thale Pavitar"`,
+     *    `"Captain Vance"` -> `"Elena Vance"`, `"Jari Thale Pavitar"` -> `"Thale Pavitar"`),
+     *    requiring either a contiguous multi-word exact sub-phrase match or positive title
+     *    evidence (card bio/timeline attestation, [priorMentionsForTappedWord] co-occurrence, or
+     *    standard honorifics) so unindexed relatives like `"Adolin Kholin"` never falsely match.
      */
     fun findBestEntityMatchForPhrase(
         tappedWord: String,
         expandedPhrase: String,
         visibleEntities: List<XRayEntityCard>,
+        priorMentionsForTappedWord: List<XRayMentionExcerpt> = emptyList(),
     ): XRayEntityCard? {
         if (visibleEntities.isEmpty()) return null
         val normPhrase = normalizeTerm(expandedPhrase)
         val normWord = normalizeTerm(tappedWord)
         if (normPhrase.isEmpty() && normWord.isEmpty()) return null
+        val phraseTokens = tokenizeNormalizedPhrase(expandedPhrase)
 
         // 1. Exact canonical or alias match on expanded phrase
         if (normPhrase.isNotEmpty()) {
@@ -378,16 +442,281 @@ object XRayLocalSearch {
             val tokenMatches = visibleEntities.filter { card ->
                 val names = listOf(card.canonicalName) + card.aliases
                 names.any { name ->
-                    normalizeTerm(name).split(' ').any { it == normWord }
+                    tokenizeNormalizedPhrase(name).any { it == normWord }
                 }
             }
             if (tokenMatches.isNotEmpty()) {
+                if (tokenMatches.size > 1 && phraseTokens.size >= 2) {
+                    val contextTokens = phraseTokens.filter { tok ->
+                        tok != normWord &&
+                            tok.length >= 3 &&
+                            tok !in PHRASE_CONNECTORS &&
+                            tok !in NON_TITLE_STOPWORDS
+                    }
+                    if (contextTokens.isNotEmpty()) {
+                        tokenMatches.firstOrNull { card ->
+                            contextTokens.any { isTitleAttestedInCard(card, it) }
+                        }?.let { return it }
+                    }
+                }
                 return tokenMatches.firstOrNull { card ->
-                    normalizeTerm(card.canonicalName).split(' ').firstOrNull() == normWord
+                    tokenizeNormalizedPhrase(card.canonicalName).firstOrNull() == normWord
                 } ?: tokenMatches.first()
             }
         }
+
+        // 4. Multi-word phrase fallback when tappedWord is an unindexed title/honorific
+        if (phraseTokens.size < 2 ||
+            normWord.isEmpty() ||
+            normWord in NON_TITLE_STOPWORDS ||
+            normWord in PHRASE_CONNECTORS
+        ) {
+            return null
+        }
+        val tappedIdx = phraseTokens.indexOf(normWord)
+        if (tappedIdx < 0) return null
+
+        // 4A. Contiguous multi-word exact sub-phrase match (e.g., "Jari Thale Pavitar" -> "Thale Pavitar")
+        if (phraseTokens.size >= 3) {
+            for (len in (phraseTokens.size - 1) downTo 2) {
+                for (start in 0..(phraseTokens.size - len)) {
+                    val endExclusive = start + len
+                    if (hasGenitiveConnectorBetween(phraseTokens, tappedIdx, start, endExclusive)) {
+                        continue
+                    }
+                    val subPhrase = phraseTokens.subList(start, endExclusive).joinToString(" ")
+                    visibleEntities.firstOrNull { card ->
+                        normalizeTerm(card.canonicalName) == subPhrase ||
+                            card.aliases.any { normalizeTerm(it) == subPhrase }
+                    }?.let { return it }
+                }
+            }
+        }
+
+        // 4B. Title/honorific + known CHARACTER name token (e.g., "Jari Pavitar" -> "Thale Pavitar")
+        val otherNameTokens = ArrayList<String>(phraseTokens.size - 1)
+        for (idx in phraseTokens.indices) {
+            if (idx == tappedIdx) continue
+            val tok = phraseTokens[idx]
+            if (tok in PHRASE_CONNECTORS || tok in NON_TITLE_STOPWORDS) continue
+            if (hasGenitiveConnectorBetween(phraseTokens, tappedIdx, idx, idx + 1)) continue
+            otherNameTokens.add(tok)
+        }
+        if (otherNameTokens.isEmpty()) return null
+
+        val characterCandidates = ArrayList<Pair<XRayEntityCard, Boolean>>()
+        for (card in visibleEntities) {
+            if (card.category != XRayEntityCategory.CHARACTER) continue
+            val exactHit = otherNameTokens.any { tok ->
+                tok.length >= 2 && (
+                    normalizeTerm(card.canonicalName) == tok ||
+                        card.aliases.any { normalizeTerm(it) == tok }
+                    )
+            }
+            if (exactHit) {
+                characterCandidates.add(card to true)
+                continue
+            }
+            val tokenHit = otherNameTokens.any { tok ->
+                tok.length >= 3 && (
+                    tokenizeNormalizedPhrase(card.canonicalName).any { it == tok } ||
+                        card.aliases.any { alias -> tokenizeNormalizedPhrase(alias).any { it == tok } }
+                    )
+            }
+            if (tokenHit) {
+                characterCandidates.add(card to false)
+            }
+        }
+        if (characterCandidates.isEmpty()) return null
+
+        fun pickBest(matched: List<Pair<XRayEntityCard, Boolean>>): XRayEntityCard =
+            matched.firstOrNull { it.second }?.first ?: matched.first().first
+
+        // Tier 1: Card bio/timeline explicitly attests tappedWord as a role/title for the character
+        if (normWord.length >= 3) {
+            val bioMatched = characterCandidates.filter { isTitleAttestedInCard(it.first, normWord) }
+            if (bioMatched.isNotEmpty()) {
+                return pickBest(bioMatched)
+            }
+        }
+
+        // Tier 2: Earlier book mentions associate lowercase/article-introduced tappedWord with the character
+        if (normWord.length >= 3 && priorMentionsForTappedWord.isNotEmpty()) {
+            val mentionMatched = characterCandidates.filter {
+                isTitleAttestedInPriorMentions(it.first, normWord, priorMentionsForTappedWord)
+            }
+            if (mentionMatched.isNotEmpty()) {
+                return pickBest(mentionMatched)
+            }
+        }
+
+        // Tier 3: Standard honorific/title preceding a known character name (e.g. "Captain Vance")
+        if (normWord in COMMON_HONORIFICS_AND_TITLES) {
+            return pickBest(characterCandidates)
+        }
+
         return null
+    }
+
+    private fun tokenizeNormalizedPhrase(raw: String): List<String> =
+        raw.trim()
+            .split(' ')
+            .map { normalizeTerm(it) }
+            .filter { it.isNotEmpty() }
+
+    private fun hasGenitiveConnectorBetween(
+        tokens: List<String>,
+        tappedIdx: Int,
+        rangeStart: Int,
+        rangeEndExclusive: Int,
+    ): Boolean {
+        val gapStart: Int
+        val gapEnd: Int
+        when {
+            tappedIdx < rangeStart -> {
+                gapStart = tappedIdx + 1
+                gapEnd = rangeStart
+            }
+            tappedIdx >= rangeEndExclusive -> {
+                gapStart = rangeEndExclusive
+                gapEnd = tappedIdx
+            }
+            else -> return false
+        }
+        for (i in gapStart until gapEnd) {
+            if (tokens[i] in GENITIVE_CONNECTORS) return true
+        }
+        return false
+    }
+
+    private fun isTitleAttestedInCard(
+        card: XRayEntityCard,
+        lowerTitle: String,
+    ): Boolean {
+        if (containsRoleAttestation(card.latestBio, lowerTitle, allowSentenceStart = true)) {
+            return true
+        }
+        for (entry in card.timeline) {
+            if (containsRoleAttestation(entry.bioSnapshot, lowerTitle, allowSentenceStart = true)) {
+                return true
+            }
+            if (containsRoleAttestation(entry.eventInBlock, lowerTitle, allowSentenceStart = false)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun containsRoleAttestation(
+        text: String,
+        lowerTerm: String,
+        allowSentenceStart: Boolean,
+    ): Boolean {
+        if (text.length < lowerTerm.length) return false
+        var pos = indexOfWordBoundaryIgnoreCase(text, lowerTerm, startIndex = 0, maxEndExclusive = text.length)
+        while (pos >= 0) {
+            val end = pos + lowerTerm.length
+            if (!isPossessiveAt(text, end)) {
+                if (text[pos].isLowerCase() ||
+                    (allowSentenceStart && isSentenceStartInProse(text, pos)) ||
+                    precedingWordLower(text, pos) in ROLE_INTRODUCER_WORDS
+                ) {
+                    return true
+                }
+            }
+            pos = indexOfWordBoundaryIgnoreCase(text, lowerTerm, startIndex = end, maxEndExclusive = text.length)
+        }
+        return false
+    }
+
+    private fun isTitleAttestedInPriorMentions(
+        card: XRayEntityCard,
+        lowerTitle: String,
+        mentions: List<XRayMentionExcerpt>,
+    ): Boolean {
+        val searchTerms = buildList {
+            add(card.canonicalName)
+            addAll(card.aliases)
+            for (token in card.canonicalName.trim().split(' ')) {
+                val stripped = stripPossessiveSuffix(token)
+                if (stripped.length >= 3 && stripped.lowercase(Locale.US) !in NON_TITLE_STOPWORDS) {
+                    add(stripped)
+                }
+            }
+        }
+        for (excerpt in mentions) {
+            val snippet = excerpt.snippet
+            val s = excerpt.matchStartInSnippet
+            val e = excerpt.matchEndInSnippet
+            if (s < 0 || e <= s || e > snippet.length) continue
+            if (!snippet.substring(s, e).equals(lowerTitle, ignoreCase = true)) continue
+            if (isPossessiveAt(snippet, e)) continue
+            val isRoleUsage = snippet[s].isLowerCase() ||
+                precedingWordLower(snippet, s) in ROLE_INTRODUCER_WORDS
+            if (!isRoleUsage) continue
+
+            val lowerSnippet = snippet.lowercase(Locale.US)
+            val mentionsCard = searchTerms.any { term ->
+                matchesTermInText(
+                    text = snippet,
+                    lowerText = lowerSnippet,
+                    rawTerm = term,
+                    minTermLength = 2,
+                )
+            }
+            if (mentionsCard) return true
+        }
+        return false
+    }
+
+    private fun isPossessiveAt(text: String, endIdx: Int): Boolean {
+        if (endIdx + 1 >= text.length) return false
+        val quote = text[endIdx]
+        if (quote != '\'' && quote != '\u2019') return false
+        val next = text[endIdx + 1]
+        if (next != 's' && next != 'S') return false
+        return endIdx + 2 >= text.length || !isWordTokenChar(text[endIdx + 2])
+    }
+
+    private fun isSentenceStartInProse(text: String, pos: Int): Boolean {
+        var i = pos - 1
+        while (i >= 0 && (
+                text[i] == ' ' ||
+                    text[i] == '\t' ||
+                    text[i] == '"' ||
+                    text[i] == '\u201C' ||
+                    text[i] == '\'' ||
+                    text[i] == '\u2018' ||
+                    text[i] == '(' ||
+                    text[i] == '['
+                )
+        ) {
+            i--
+        }
+        if (i < 0) return true
+        val ch = text[i]
+        return ch == '.' || ch == '!' || ch == '?' || ch == '\n' || ch == '\r' || ch == '\u2014'
+    }
+
+    private fun precedingWordLower(text: String, pos: Int): String? {
+        var end = pos - 1
+        while (end >= 0 && (
+                text[end] == ' ' ||
+                    text[end] == '\t' ||
+                    text[end] == '"' ||
+                    text[end] == '\u201C' ||
+                    text[end] == '(' ||
+                    text[end] == '-'
+                )
+        ) {
+            end--
+        }
+        if (end < 0 || !isWordTokenChar(text[end])) return null
+        var start = end
+        while (start > 0 && isWordTokenChar(text[start - 1])) {
+            start--
+        }
+        return text.substring(start, end + 1).lowercase(Locale.US)
     }
 
     /**

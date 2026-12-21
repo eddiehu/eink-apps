@@ -22,6 +22,7 @@ import com.epod.reader.data.XRayLlmEntityDelta
 import com.epod.reader.data.XRayModelCatalog
 import com.epod.reader.data.XRayModelPresetKind
 import com.epod.reader.data.XRayThinkingLevel
+import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.EpubParser
 import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageLayoutMetrics
@@ -29,6 +30,8 @@ import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.RichText
+import com.epod.reader.engine.TocEntry
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayChunker
 import com.epod.reader.engine.XRayEntityCard
@@ -1386,6 +1389,128 @@ class XRayControllerAndViewModelTest {
                 }
             }
         } finally {
+        }
+    }
+
+    @Test
+    fun `XRayController word long-press resolves in-world title plus surname via prior-mention co-occurrence`() {
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            try {
+                val ch1Prose = "Well. This is Thale Pavitar, Kol. He is the jari of the court of Yarrow—a role akin to a priest. " +
+                    (1..90).joinToString(" ") { "CourtWord$it." }
+                val ch2Prose = "The first was Jari Pavitar, swaggering just like when I met him at the prison. " +
+                    (1..90).joinToString(" ") { "HallWord$it." }
+                val blocks = listOf(
+                    DocBlock.Heading(1, RichText.plain("Chapter 1")),
+                    DocBlock.Paragraph(RichText.plain(ch1Prose)),
+                    DocBlock.Heading(1, RichText.plain("Chapter 2")),
+                    DocBlock.Paragraph(RichText.plain(ch2Prose)),
+                )
+                val parsed = ParsedDocument.create(
+                    docId = "book_pavitar",
+                    title = "Yarrow Court",
+                    author = "Author",
+                    blocks = blocks,
+                    toc = listOf(TocEntry("Chapter 1", 0, 0), TocEntry("Chapter 2", 2, 0)),
+                )
+                val doc = ReaderDocumentEntity(
+                    id = "book_pavitar",
+                    tabSlot = TabSlot.BOOKS.name,
+                    kind = DocumentKinds.BOOK,
+                    location = DocumentLocations.LATER,
+                    shelf = "currently_reading",
+                    title = "Yarrow Court",
+                    author = "Author",
+                    isDownloaded = true,
+                    charCount = parsed.totalChars,
+                )
+                val docDao = InMemoryReaderDocumentDao().apply { upsertAll(listOf(doc)) }
+                val xrayDao = InMemoryXRayDao()
+                val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }.apply {
+                    setGeminiApiKey("AIzaSyPavitarLookupKey1234567890")
+                }
+                val prefs = InMemoryAppPreferences()
+                val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                val llm = FakeXRayLlmClient(
+                    onIndexBlock = { blockIdx, _, _, _, _, _ ->
+                        XRayLlmBlockResult(
+                            blockSummary = "Summary $blockIdx.",
+                            storySoFar = null,
+                            entityDeltas = if (blockIdx == 0) {
+                                listOf(
+                                    XRayLlmEntityDelta(
+                                        entityId = "thale_pavitar",
+                                        name = "Thale Pavitar",
+                                        category = XRayEntityCategory.CHARACTER,
+                                        aliases = listOf("Pavitar"),
+                                        bioSnapshot = "Priest of the court of Yarrow.",
+                                        eventInBlock = "Meets Kol at court.",
+                                    ),
+                                )
+                            } else {
+                                emptyList()
+                            },
+                            aliasMerges = emptyList(),
+                        )
+                    },
+                )
+                val repo = XRayIndexRepository(
+                    documentDao = docDao,
+                    xrayDao = xrayDao,
+                    sessionHistoryDao = InMemoryReadingSessionHistoryDao(),
+                    credentialStore = store,
+                    preferences = prefs,
+                    llmClient = llm,
+                    networkMonitor = net,
+                    scheduler = RecordingXRaySchedulerPort(),
+                    parseBookTextOnly = { parsed },
+                    ioDispatcher = testDispatcher,
+                )
+                repo.enqueueBookIndex(doc.id, allowCellular = true, targetBlocks = 1)
+                repo.processPendingBooks()
+
+                val jariLocalStart = ch2Prose.indexOf("Jari")
+                val jariGlobalOffset = parsed.globalCharOffset(3, jariLocalStart)
+                val ch2Page = RenderedPage(0, emptyList(), parsed.blockStartOffsets[3], parsed.totalChars, "Chapter 2", true, 100)
+                val paginated = PaginatedDocument(
+                    docId = doc.id,
+                    pages = listOf(ch2Page),
+                    totalChars = parsed.totalChars,
+                    layoutMetrics = PageLayoutMetrics(false, 20, 20, 0, 440, 20),
+                )
+                var state = ReaderUiState(
+                    route = AppRoute.Reader(doc.id),
+                    activeDoc = doc,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentReaderPage = 0,
+                )
+                val controller = XRayController(
+                    scope = controllerScope,
+                    preferences = prefs,
+                    networkMonitor = net,
+                    credentialStoreProvider = { store },
+                    repositoryProvider = { repo },
+                    currentState = { state },
+                    updateState = { state = it(state) },
+                    ioDispatcher = testDispatcher,
+                    defaultDispatcher = testDispatcher,
+                )
+
+                controller.onBookWordLongPressed(
+                    PageWordHit("Jari", "Jari Pavitar", 3, jariLocalStart, jariLocalStart + 4, jariGlobalOffset),
+                )
+                advanceUntilIdle()
+
+                val sheet = state.wordLookupSheet
+                assertNotNull(sheet)
+                assertEquals("thale_pavitar", sheet!!.matchedEntity?.entityId)
+                assertEquals("Thale Pavitar", sheet.matchedEntity?.canonicalName)
+            } finally {
+                controllerScope.cancel()
+            }
         }
     }
 }

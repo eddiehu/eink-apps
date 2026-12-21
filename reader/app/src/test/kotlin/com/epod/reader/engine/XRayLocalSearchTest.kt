@@ -188,6 +188,223 @@ class XRayLocalSearchTest {
     }
 
     @Test
+    fun findBestEntityMatchForPhrase_resolvesTitlePlusNameViaBioPriorMentionsAndHonorificsWithoutFalsePositives() {
+        val thaleWithBio = testCard(
+            entityId = "thale_pavitar",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Thale Pavitar",
+            aliases = listOf("Pavitar"),
+            latestBio = "The jari of the court of Yarrow, a priest-like figure who enforces oaths.",
+            lastSeenBlockIndex = 5,
+        )
+        val thaleWithoutJariInBio = testCard(
+            entityId = "thale_pavitar",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Thale Pavitar",
+            aliases = listOf("Pavitar"),
+            latestBio = "A priest of the court of Yarrow who enforces oaths and ancestral fealty.",
+            lastSeenBlockIndex = 5,
+        )
+        val dalinar = testCard(
+            entityId = "dalinar_kholin",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Dalinar Kholin",
+            aliases = listOf("Dalinar"),
+            latestBio = "Highprince of Alethkar and father of Adolin.",
+            lastSeenBlockIndex = 4,
+        )
+        val adolin = testCard(
+            entityId = "adolin_kholin",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Adolin Kholin",
+            aliases = listOf("Adolin"),
+            latestBio = "Skilled duelist and eldest son of Dalinar.",
+            lastSeenBlockIndex = 6,
+        )
+        val elena = testCard(
+            entityId = "elena_vance",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Elena Vance",
+            aliases = listOf("Vance"),
+            latestBio = "Investigates the harbor smuggling ring.",
+            lastSeenBlockIndex = 3,
+        )
+        val alethkar = testCard(
+            entityId = "alethkar",
+            category = XRayEntityCategory.PLACE,
+            canonicalName = "Alethkar",
+            latestBio = "Eastern kingdom of Roshar.",
+            lastSeenBlockIndex = 2,
+        )
+
+        // 1. In-world title + surname ("Jari Pavitar") tapping "Jari" matches via lowercase bio attestation
+        assertEquals(
+            "thale_pavitar",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithBio),
+            )?.entityId,
+        )
+        // Possessive phrase ("Jari Pavitar's") and appositive ("Pavitar the Jari") also match
+        assertEquals(
+            "thale_pavitar",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar's",
+                visibleEntities = listOf(thaleWithBio),
+            )?.entityId,
+        )
+        assertEquals(
+            "thale_pavitar",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Pavitar the Jari",
+                visibleEntities = listOf(thaleWithBio),
+            )?.entityId,
+        )
+
+        // 2. Bio omits coined title ("jari"), but prior excerpt associates lowercase "jari" with Pavitar
+        val excerptSnippet = "The purple-faced man, Pavitar, is the jari of the court. A priest who enforces oaths."
+        val jariStart = excerptSnippet.indexOf("jari")
+        val priorJariMention = XRayMentionExcerpt(
+            blockIndex = 1,
+            globalCharOffset = 200,
+            chapterTitle = "Chapter 20",
+            snippet = excerptSnippet,
+            matchStartInSnippet = jariStart,
+            matchEndInSnippet = jariStart + 4,
+        )
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithoutJariInBio),
+            ),
+        )
+        assertEquals(
+            "thale_pavitar",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithoutJariInBio),
+                priorMentionsForTappedWord = listOf(priorJariMention),
+            )?.entityId,
+        )
+
+        // 3. Standard honorific/title ("Captain Vance") matches CHARACTER even when title absent from bio
+        assertEquals(
+            "elena_vance",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Captain",
+                expandedPhrase = "Captain Vance",
+                visibleEntities = listOf(elena),
+            )?.entityId,
+        )
+
+        // 4. Exact 2-word sub-phrase ("Jari Thale Pavitar") matches even when title absent from bio
+        assertEquals(
+            "thale_pavitar",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Thale Pavitar",
+                visibleEntities = listOf(thaleWithoutJariInBio),
+            )?.entityId,
+        )
+
+        // 5. Disambiguates shared surname ("Highprince Kholin") to Dalinar over more-recent Adolin
+        // whether tapping "Highprince" OR "Kholin"
+        val kholinPair = listOf(adolin, dalinar)
+        assertEquals(
+            "dalinar_kholin",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Highprince",
+                expandedPhrase = "Highprince Kholin",
+                visibleEntities = kholinPair,
+            )?.entityId,
+        )
+        assertEquals(
+            "dalinar_kholin",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Kholin",
+                expandedPhrase = "Highprince Kholin",
+                visibleEntities = kholinPair,
+            )?.entityId,
+        )
+
+        // 6. Negative: unindexed relative ("Adolin Kholin") must NOT match Dalinar even though
+        // Dalinar's bio mentions "father of Adolin" or "Adolin's"
+        val dalinarWithPossessiveBio = dalinar.copy(
+            latestBio = "Adolin's father and Highprince of Alethkar.",
+        )
+        val adolinMentionSnippet = "Dalinar greeted Adolin at the pavilion."
+        val adolinIdx = adolinMentionSnippet.indexOf("Adolin")
+        val capitalizedAdolinMention = XRayMentionExcerpt(
+            blockIndex = 1,
+            globalCharOffset = 100,
+            chapterTitle = "Chapter 2",
+            snippet = adolinMentionSnippet,
+            matchStartInSnippet = adolinIdx,
+            matchEndInSnippet = adolinIdx + 6,
+        )
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Adolin",
+                expandedPhrase = "Adolin Kholin",
+                visibleEntities = listOf(dalinar),
+                priorMentionsForTappedWord = listOf(capitalizedAdolinMention),
+            ),
+        )
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Adolin",
+                expandedPhrase = "Adolin Kholin",
+                visibleEntities = listOf(dalinarWithPossessiveBio),
+            ),
+        )
+
+        // 7. Negative: sentence-initial stopwords, genitive "of" phrases, and PLACE targets do not falsely match
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Suddenly",
+                expandedPhrase = "Suddenly Thale Pavitar",
+                visibleEntities = listOf(thaleWithBio),
+            ),
+        )
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "King",
+                expandedPhrase = "King of Alethkar",
+                visibleEntities = listOf(alethkar, dalinar),
+            ),
+        )
+        assertNull(
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Son",
+                expandedPhrase = "Son of Dalinar",
+                visibleEntities = listOf(dalinar),
+            ),
+        )
+
+        // 8. Exact tapped-word entity still wins if "Jari" is its own standalone CONCEPT card
+        val jariConcept = testCard(
+            entityId = "jari_concept",
+            category = XRayEntityCategory.CONCEPT,
+            canonicalName = "Jari",
+            latestBio = "A court priest who enforces oaths.",
+            lastSeenBlockIndex = 5,
+        )
+        assertEquals(
+            "jari_concept",
+            XRayLocalSearch.findBestEntityMatchForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithBio, jariConcept),
+            )?.entityId,
+        )
+    }
+
+    @Test
     fun extractPriorMentions_zeroAllocScanResolvesDescendingTocAndWordBoundariesAcrossManyBlocks() {
         val blocks = ArrayList<DocBlock>()
         val toc = ArrayList<TocEntry>()
