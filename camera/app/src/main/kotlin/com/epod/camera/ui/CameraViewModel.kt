@@ -24,6 +24,7 @@ import com.epod.camera.model.GrainLevel
 import com.epod.camera.model.WbPreset
 import com.epod.camera.processing.DevelopCoordinator
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearanceState
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.CustomFontState
@@ -126,6 +127,21 @@ data class CameraUiState(
             evBias = evBias,
             wbPreset = wbPreset,
         )
+
+    val appearanceState: EInkAppearanceState
+        get() = EInkAppearanceState(
+            nightModeSetting = nightModeSetting,
+            darkAppIcon = darkAppIcon,
+            launcherIconStyle = launcherIconStyle,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+            uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
+            kompaktPreviewMode = kompaktPreviewMode,
+            muditaDisplayMode = muditaDisplayMode,
+            muditaKompaktMode = muditaKompaktMode,
+        )
 }
 
 internal data class CameraLocalState(
@@ -139,37 +155,6 @@ internal data class CameraLocalState(
     val rawCaptureCount: Int = 0,
     val rawCaptureTotalBytes: Long = 0L,
     val rawCaptureSummary: String = "0 saved · 0.0 MB",
-)
-
-private data class AppearancePartA(
-    val nightModeSetting: NightModeSetting,
-    val nonEInkMode: Boolean,
-    val lightColorTheme: LightColorTheme,
-    val darkColorTheme: DarkColorTheme,
-    val darkAppIcon: Boolean,
-)
-
-private data class AppearancePartB(
-    val launcherIconStyle: LauncherIconStyle,
-    val uiFontSelection: EInkFontSelection,
-    val uiFontScalePercent: Int,
-    val kompaktPreviewMode: KompaktPreviewMode,
-    val muditaDisplayMode: MuditaDisplayMode,
-    val muditaKompaktMode: Boolean,
-)
-
-private data class AppearanceSnapshot(
-    val nightModeSetting: NightModeSetting,
-    val nonEInkMode: Boolean,
-    val lightColorTheme: LightColorTheme,
-    val darkColorTheme: DarkColorTheme,
-    val darkAppIcon: Boolean,
-    val launcherIconStyle: LauncherIconStyle,
-    val uiFontSelection: EInkFontSelection,
-    val uiFontScalePercent: Int,
-    val kompaktPreviewMode: KompaktPreviewMode,
-    val muditaDisplayMode: MuditaDisplayMode,
-    val muditaKompaktMode: Boolean,
 )
 
 private data class CameraPrefsSnapshot(
@@ -204,50 +189,6 @@ class CameraViewModel(
     private val storageOpsMutex = Mutex()
     private val clearRequestedSeq = AtomicLong(0L)
 
-    private val appearanceFlow = combine(
-        combine(
-            settings.nightModeSettingFlow,
-            settings.nonEInkModeFlow,
-            settings.lightColorThemeFlow,
-            settings.darkColorThemeFlow,
-            settings.darkAppIconFlow,
-        ) { night, nonEInk, light, dark, darkIcon ->
-            AppearancePartA(night, nonEInk, light, dark, darkIcon)
-        },
-        combine(
-            combine(
-                settings.launcherIconStyleFlow,
-                settings.uiFontSelectionFlow,
-                settings.uiFontScalePercentFlow,
-            ) { iconStyle, fontSel, fontScale ->
-                Triple(iconStyle, fontSel, fontScale)
-            },
-            combine(
-                settings.kompaktPreviewModeFlow,
-                settings.muditaDisplayModeFlow,
-                settings.muditaKompaktModeFlow,
-            ) { previewMode, displayMode, kompaktMode ->
-                Triple(previewMode, displayMode, kompaktMode)
-            },
-        ) { (iconStyle, fontSel, fontScale), (previewMode, displayMode, kompaktMode) ->
-            AppearancePartB(iconStyle, fontSel, fontScale, previewMode, displayMode, kompaktMode)
-        },
-    ) { a, b ->
-        AppearanceSnapshot(
-            nightModeSetting = a.nightModeSetting,
-            nonEInkMode = a.nonEInkMode,
-            lightColorTheme = a.lightColorTheme,
-            darkColorTheme = a.darkColorTheme,
-            darkAppIcon = a.darkAppIcon,
-            launcherIconStyle = b.launcherIconStyle,
-            uiFontSelection = b.uiFontSelection,
-            uiFontScalePercent = b.uiFontScalePercent,
-            kompaktPreviewMode = b.kompaktPreviewMode,
-            muditaDisplayMode = b.muditaDisplayMode,
-            muditaKompaktMode = b.muditaKompaktMode,
-        )
-    }
-
     private val cameraPrefsFlow = combine(
         combine(
             settings.stockFlow,
@@ -274,7 +215,7 @@ class CameraViewModel(
         customFontStore?.state ?: MutableStateFlow(CustomFontState())
 
     val uiState: StateFlow<CameraUiState> = combine(
-        combine(localState, cameraPrefsFlow, appearanceFlow) { local, cam, app ->
+        combine(localState, cameraPrefsFlow, settings.appearanceStateFlow) { local, cam, app ->
             Triple(local, cam, app)
         },
         combine(

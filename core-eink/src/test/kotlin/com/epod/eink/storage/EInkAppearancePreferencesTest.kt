@@ -138,4 +138,108 @@ class EInkAppearancePreferencesTest {
         assertEquals(MuditaDisplayMode.CLEAR, bootstrap.muditaDisplayModeFlow.value)
         assertTrue(bootstrap.muditaKompaktModeFlow.value)
     }
+
+    @Test
+    fun `appearanceStateFlow updates synchronously on every setter and keeps launcherIconStyle and darkAppIcon atomic`() {
+        val backing = EphemeralMemorySharedPreferences()
+        val prefs = SharedPrefsEInkAppearancePreferences(
+            prefs = backing,
+            defaultMuditaKompaktMode = false,
+        )
+
+        assertEquals(EInkAppearanceState(), prefs.appearanceStateFlow.value)
+
+        prefs.setNightModeSetting(NightModeSetting.ON)
+        assertEquals(NightModeSetting.ON, prefs.appearanceStateFlow.value.nightModeSetting)
+
+        prefs.setLauncherIconStyle(LauncherIconStyle.BLACK)
+        assertEquals(LauncherIconStyle.BLACK, prefs.appearanceStateFlow.value.launcherIconStyle)
+        assertTrue(prefs.appearanceStateFlow.value.darkAppIcon)
+
+        prefs.setLauncherIconStyle(LauncherIconStyle.NAVY)
+        assertEquals(LauncherIconStyle.NAVY, prefs.appearanceStateFlow.value.launcherIconStyle)
+        assertFalse(prefs.appearanceStateFlow.value.darkAppIcon)
+
+        prefs.setDarkAppIcon(true)
+        assertEquals(LauncherIconStyle.BLACK, prefs.appearanceStateFlow.value.launcherIconStyle)
+        assertTrue(prefs.appearanceStateFlow.value.darkAppIcon)
+
+        prefs.setDarkAppIcon(false)
+        assertEquals(LauncherIconStyle.WHITE, prefs.appearanceStateFlow.value.launcherIconStyle)
+        assertFalse(prefs.appearanceStateFlow.value.darkAppIcon)
+
+        prefs.setNonEInkMode(true)
+        assertTrue(prefs.appearanceStateFlow.value.nonEInkMode)
+
+        prefs.setLightColorTheme(LightColorTheme.SEPIA)
+        assertEquals(LightColorTheme.SEPIA, prefs.appearanceStateFlow.value.lightColorTheme)
+
+        prefs.setDarkColorTheme(DarkColorTheme.NAVY)
+        assertEquals(DarkColorTheme.NAVY, prefs.appearanceStateFlow.value.darkColorTheme)
+
+        prefs.setUiFontSelection(EInkFontSelection("literata", EInkFontWeight.MEDIUM))
+        assertEquals(
+            EInkFontSelection("literata", EInkFontWeight.MEDIUM),
+            prefs.appearanceStateFlow.value.uiFontSelection,
+        )
+
+        prefs.setUiFontScalePercent(125)
+        assertEquals(125, prefs.appearanceStateFlow.value.uiFontScalePercent)
+
+        prefs.setWifiOnlyDownloads(false)
+        assertFalse(prefs.appearanceStateFlow.value.wifiOnlyDownloads)
+
+        prefs.setKompaktPreviewMode(KompaktPreviewMode.FIT_SCREEN)
+        assertEquals(KompaktPreviewMode.FIT_SCREEN, prefs.appearanceStateFlow.value.kompaktPreviewMode)
+
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.QUALITY)
+        assertEquals(MuditaDisplayMode.QUALITY, prefs.appearanceStateFlow.value.muditaDisplayMode)
+
+        prefs.setMuditaKompaktMode(true)
+        assertTrue(prefs.appearanceStateFlow.value.muditaKompaktMode)
+
+        val reloaded = SharedPrefsEInkAppearancePreferences(
+            prefs = backing,
+            defaultMuditaKompaktMode = false,
+        )
+        assertEquals(prefs.appearanceStateFlow.value, reloaded.appearanceStateFlow.value)
+    }
+
+    @Test
+    fun `InMemoryAppearancePrefs appearanceStateFlow stays in sync with SharedPrefsEInkAppearancePreferences`() {
+        val memory = InMemoryAppearancePrefs()
+        val shared = SharedPrefsEInkAppearancePreferences(
+            prefs = EphemeralMemorySharedPreferences(),
+            defaultMuditaKompaktMode = false,
+        )
+        assertEquals(shared.appearanceStateFlow.value, memory.appearanceStateFlow.value)
+
+        fun applyAll(target: EInkAppearancePreferences) {
+            target.setNightModeSetting(NightModeSetting.OFF)
+            target.setLauncherIconStyle(LauncherIconStyle.BLACK)
+            target.setNonEInkMode(true)
+            target.setLightColorTheme(LightColorTheme.LIGHT_GRAY)
+            target.setDarkColorTheme(DarkColorTheme.DARK_GRAY)
+            target.setUiFontSelection(EInkFontSelection("  ", EInkFontWeight.SEMIBOLD))
+            target.setUiFontScalePercent(999)
+            target.setWifiOnlyDownloads(false)
+            target.setKompaktPreviewMode(KompaktPreviewMode.PHYSICAL_4_3)
+            target.setMuditaDisplayMode(MuditaDisplayMode.SPEED)
+            target.setMuditaKompaktMode(true)
+        }
+
+        applyAll(memory)
+        applyAll(shared)
+
+        assertEquals(shared.appearanceStateFlow.value, memory.appearanceStateFlow.value)
+        assertEquals(140, memory.appearanceStateFlow.value.uiFontScalePercent)
+        assertEquals("lato", memory.appearanceStateFlow.value.uiFontSelection.fontId)
+        assertTrue(memory.appearanceStateFlow.value.darkAppIcon)
+
+        memory.setDarkAppIcon(false)
+        shared.setDarkAppIcon(false)
+        assertEquals(shared.appearanceStateFlow.value, memory.appearanceStateFlow.value)
+        assertEquals(LauncherIconStyle.WHITE, memory.appearanceStateFlow.value.launcherIconStyle)
+        assertFalse(memory.appearanceStateFlow.value.darkAppIcon)
+    }
 }

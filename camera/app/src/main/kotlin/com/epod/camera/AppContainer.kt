@@ -15,13 +15,10 @@ import com.epod.camera.processing.DevelopCoordinator
 import com.epod.camera.processing.FilmDevelopEngine
 import com.epod.camera.processing.ForegroundViewfinderGuard
 import com.epod.eink.artwork.MonochromeArtworkCache
-import com.epod.eink.storage.EInkBootstrapAppearance
-import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.EInkBootstrapAppearanceHolder
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.system.syncBootstrapAndPrewarmUiFont
 import com.epod.eink.ui.font.CustomFontStore
-import com.epod.eink.ui.font.EInkFontCatalog
-import com.epod.eink.ui.font.EInkFontWeight
-import com.epod.eink.ui.font.prewarmComposeFontFamily
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
@@ -30,9 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
@@ -40,18 +35,16 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val prewarmStarted = AtomicBoolean(false)
-    private val _isCoreReadyFlow = MutableStateFlow(false)
-    val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
-
-    private val bootstrapAppearance = EInkBootstrapAppearance()
-    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = bootstrapAppearance.nightModeFlow
-    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrapAppearance.nonEInkModeFlow
+    val bootstrap = EInkBootstrapAppearanceHolder()
+    val isCoreReadyFlow: StateFlow<Boolean> = bootstrap.isCoreReadyFlow
+    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = bootstrap.bootstrapNightModeFlow
+    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrap.bootstrapNonEInkModeFlow
     val bootstrapMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
-        bootstrapAppearance.muditaDisplayModeFlow
+        bootstrap.bootstrapMuditaDisplayModeFlow
     val bootstrapMuditaKompaktModeFlow: StateFlow<Boolean> =
-        bootstrapAppearance.muditaKompaktModeFlow
-    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrapAppearance.lightColorThemeFlow
-    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrapAppearance.darkColorThemeFlow
+        bootstrap.bootstrapMuditaKompaktModeFlow
+    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrap.bootstrapLightColorThemeFlow
+    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrap.bootstrapDarkColorThemeFlow
 
     val settingsStore: CameraSettingsStore by lazy { CameraSettingsStore(appContext) }
     val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
@@ -134,26 +127,19 @@ class AppContainer(context: Context) {
                 val fontsWarm = launch { customFontStore.warmFromCache() }
                 val queueWarm = launch { runCatching { captureQueueStore.recoverAndRefresh() } }
                 settingsStore
-                bootstrapAppearance.syncFrom(settingsStore)
-                LauncherIconManager.reconcileOnStartup(appContext, settingsStore.launcherIconStyleFlow.value)
-                fontsWarm.join()
-                val uiSel = settingsStore.uiFontSelectionFlow.value
-                val uiFamily = EInkFontCatalog.resolveOrFallback(
-                    fontId = uiSel.fontId,
-                    userFonts = customFontStore.state.value.userFonts,
-                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                )
-                prewarmComposeFontFamily(
-                    family = uiFamily,
-                    preferredWeight = EInkFontWeight.REGULAR,
-                    context = appContext,
+                syncBootstrapAndPrewarmUiFont(
+                    bootstrap = bootstrap,
+                    prefs = settingsStore,
+                    customFontStore = customFontStore,
+                    appContext = appContext,
+                    fontsWarm = fontsWarm,
                 )
                 queueWarm.join()
                 artworkCache
                 galleryRepository
                 developCoordinator
             } finally {
-                _isCoreReadyFlow.value = true
+                bootstrap.markCoreReady()
             }
         }
     }

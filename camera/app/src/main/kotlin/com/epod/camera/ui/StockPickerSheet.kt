@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.epod.camera.model.FilmStock
+import com.epod.eink.ui.components.CheckmarkGlyph
+import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
@@ -124,7 +126,7 @@ fun StockPickerSheetContent(
                 onClick = onDismiss,
                 buttonSize = 32.dp,
             ) { fg ->
-                CloseIcon(color = fg, modifier = Modifier.size(14.dp))
+                CloseCrossGlyph(color = fg, modifier = Modifier.size(14.dp))
             }
         }
         EInkDivider(thickness = 1.dp)
@@ -171,7 +173,7 @@ private fun StockPickerRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (selected) {
-            CheckmarkIcon(
+            CheckmarkGlyph(
                 color = rowColors.foreground,
                 modifier = Modifier.size(16.dp),
             )

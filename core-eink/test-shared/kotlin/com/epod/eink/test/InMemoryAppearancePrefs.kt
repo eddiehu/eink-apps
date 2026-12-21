@@ -2,6 +2,7 @@ package com.epod.eink.test
 
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.storage.EInkAppearancePreferences
+import com.epod.eink.storage.EInkAppearanceState
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.font.EInkFontCatalog
@@ -13,6 +14,7 @@ import com.epod.eink.ui.theme.NightModeSetting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Shared in-memory [EInkAppearancePreferences] implementation and delegation target for tests
@@ -46,7 +48,24 @@ open class InMemoryAppearancePrefs(
     private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
     private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
     private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
+    private val _appearanceStateFlow = MutableStateFlow(
+        EInkAppearanceState(
+            nightModeSetting = _nightModeSettingFlow.value,
+            darkAppIcon = _darkAppIconFlow.value,
+            launcherIconStyle = _launcherIconStyleFlow.value,
+            nonEInkMode = _nonEInkModeFlow.value,
+            lightColorTheme = _lightColorThemeFlow.value,
+            darkColorTheme = _darkColorThemeFlow.value,
+            uiFontSelection = _uiFontSelectionFlow.value,
+            uiFontScalePercent = _uiFontScalePercentFlow.value,
+            wifiOnlyDownloads = _wifiOnlyDownloadsFlow.value,
+            kompaktPreviewMode = _kompaktPreviewModeFlow.value,
+            muditaDisplayMode = _muditaDisplayModeFlow.value,
+            muditaKompaktMode = _muditaKompaktModeFlow.value,
+        ),
+    )
 
+    override val appearanceStateFlow: StateFlow<EInkAppearanceState> = _appearanceStateFlow.asStateFlow()
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
@@ -62,6 +81,7 @@ open class InMemoryAppearancePrefs(
 
     override fun setNightModeSetting(setting: NightModeSetting) {
         _nightModeSettingFlow.value = setting
+        _appearanceStateFlow.update { it.copy(nightModeSetting = setting) }
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
@@ -69,43 +89,58 @@ open class InMemoryAppearancePrefs(
     }
 
     override fun setLauncherIconStyle(style: LauncherIconStyle) {
+        val darkIcon = style == LauncherIconStyle.BLACK
         _launcherIconStyleFlow.value = style
-        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
+        _darkAppIconFlow.value = darkIcon
+        _appearanceStateFlow.update {
+            it.copy(launcherIconStyle = style, darkAppIcon = darkIcon)
+        }
     }
 
     override fun setNonEInkMode(enabled: Boolean) {
         _nonEInkModeFlow.value = enabled
+        _appearanceStateFlow.update { it.copy(nonEInkMode = enabled) }
     }
 
     override fun setLightColorTheme(theme: LightColorTheme) {
         _lightColorThemeFlow.value = theme
+        _appearanceStateFlow.update { it.copy(lightColorTheme = theme) }
     }
 
     override fun setDarkColorTheme(theme: DarkColorTheme) {
         _darkColorThemeFlow.value = theme
+        _appearanceStateFlow.update { it.copy(darkColorTheme = theme) }
     }
 
     override fun setUiFontSelection(selection: EInkFontSelection) {
-        _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+        val normalized = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
+        _uiFontSelectionFlow.value = normalized
+        _appearanceStateFlow.update { it.copy(uiFontSelection = normalized) }
     }
 
     override fun setUiFontScalePercent(percent: Int) {
-        _uiFontScalePercentFlow.value = EInkUiFontScale.normalizePercent(percent)
+        val normalized = EInkUiFontScale.normalizePercent(percent)
+        _uiFontScalePercentFlow.value = normalized
+        _appearanceStateFlow.update { it.copy(uiFontScalePercent = normalized) }
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
         _wifiOnlyDownloadsFlow.value = wifiOnly
+        _appearanceStateFlow.update { it.copy(wifiOnlyDownloads = wifiOnly) }
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         _kompaktPreviewModeFlow.value = mode
+        _appearanceStateFlow.update { it.copy(kompaktPreviewMode = mode) }
     }
 
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
         _muditaDisplayModeFlow.value = mode
+        _appearanceStateFlow.update { it.copy(muditaDisplayMode = mode) }
     }
 
     override fun setMuditaKompaktMode(enabled: Boolean) {
         _muditaKompaktModeFlow.value = enabled
+        _appearanceStateFlow.update { it.copy(muditaKompaktMode = enabled) }
     }
 }

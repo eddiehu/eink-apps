@@ -5,11 +5,11 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import androidx.room.withTransaction
-import com.epod.eink.storage.EInkBootstrapAppearance
 import com.epod.eink.system.AndroidNetworkMonitor
-import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.EInkBootstrapAppearanceHolder
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkMonitor
+import com.epod.eink.system.syncBootstrapAndPrewarmUiFont
 import com.epod.eink.ui.font.CustomFontStore
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontWeight
@@ -59,9 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -71,18 +69,16 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val prewarmStarted = AtomicBoolean(false)
-    private val _isCoreReadyFlow = MutableStateFlow(false)
-    val isCoreReadyFlow: StateFlow<Boolean> = _isCoreReadyFlow.asStateFlow()
-
-    private val bootstrapAppearance = EInkBootstrapAppearance()
-    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = bootstrapAppearance.nightModeFlow
-    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrapAppearance.nonEInkModeFlow
+    val bootstrap = EInkBootstrapAppearanceHolder()
+    val isCoreReadyFlow: StateFlow<Boolean> = bootstrap.isCoreReadyFlow
+    val bootstrapNightModeFlow: StateFlow<NightModeSetting> = bootstrap.bootstrapNightModeFlow
+    val bootstrapNonEInkModeFlow: StateFlow<Boolean> = bootstrap.bootstrapNonEInkModeFlow
     val bootstrapMuditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
-        bootstrapAppearance.muditaDisplayModeFlow
+        bootstrap.bootstrapMuditaDisplayModeFlow
     val bootstrapMuditaKompaktModeFlow: StateFlow<Boolean> =
-        bootstrapAppearance.muditaKompaktModeFlow
-    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrapAppearance.lightColorThemeFlow
-    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrapAppearance.darkColorThemeFlow
+        bootstrap.bootstrapMuditaKompaktModeFlow
+    val bootstrapLightColorThemeFlow: StateFlow<LightColorTheme> = bootstrap.bootstrapLightColorThemeFlow
+    val bootstrapDarkColorThemeFlow: StateFlow<DarkColorTheme> = bootstrap.bootstrapDarkColorThemeFlow
 
     val appPreferences: AppPreferences by lazy { SharedPrefsAppPreferences(appContext) }
     val customFontStore: CustomFontStore by lazy { CustomFontStore(appContext) }
@@ -300,7 +296,7 @@ class AppContainer(context: Context) {
     }
 
     internal fun markCoreReadyForTest() {
-        _isCoreReadyFlow.value = true
+        bootstrap.markCoreReady()
     }
 
     /**
@@ -326,23 +322,16 @@ class AppContainer(context: Context) {
                 }
                 val httpWarm = launch { okHttpClient }
                 appPreferences
-                bootstrapAppearance.syncFrom(appPreferences)
-                LauncherIconManager.reconcileOnStartup(appContext, appPreferences.launcherIconStyleFlow.value)
                 networkMonitor
-                accountWarm.join()
-                fontsWarm.join()
+                syncBootstrapAndPrewarmUiFont(
+                    bootstrap = bootstrap,
+                    prefs = appPreferences,
+                    customFontStore = customFontStore,
+                    appContext = appContext,
+                    fontsWarm = fontsWarm,
+                    beforeUiFontPrewarm = { accountWarm.join() },
+                )
                 val userFonts = customFontStore.state.value.userFonts
-                val uiSel = appPreferences.uiFontSelectionFlow.value
-                val uiFamily = EInkFontCatalog.resolveOrFallback(
-                    fontId = uiSel.fontId,
-                    userFonts = userFonts,
-                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                )
-                prewarmComposeFontFamily(
-                    family = uiFamily,
-                    preferredWeight = EInkFontWeight.REGULAR,
-                    context = appContext,
-                )
                 val activeTabKey = appPreferences.selectedHomeTabFlow.value
                 val activeReadingSel = appPreferences.readingFontSelectionFor(activeTabKey)
                 val activeReadingFamily = EInkFontCatalog.resolveOrFallback(
@@ -386,7 +375,7 @@ class AppContainer(context: Context) {
                 runCatching { syncCoordinator.ensureIntegrity() }
                 runCatching { appPreferences.warmForStartup() }
             } finally {
-                _isCoreReadyFlow.value = true
+                bootstrap.markCoreReady()
             }
             val userFonts = customFontStore.state.value.userFonts
             for (tabKey in HomeTabKey.entries) {

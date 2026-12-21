@@ -1,13 +1,13 @@
 # Camera (`com.epod.camera`)
 
 ## Map (`camera/app/src/`)
-- `:core-eink`:`EInkTheme`,`EInkPrimitives`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`EInkAppearanceScreen`,`EInkDevSettingsScreen`,`EInkFontPicker`,`KompaktPreview`,`MonochromeArtworkCache`,`SafeKey`,`LauncherIconManager`,`MuditaDisplayModeController`.
+- `:core-eink`:`EInkTheme`,`EInkApplication`,`EInkBootstrapAppearanceHolder`,`EInkSettingsRoutes`,`EInkChromeAndButtons`,`EInkSystemBindings`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`EInkAppearanceScreen`,`EInkDevSettingsScreen`,`EInkUiFontPickerScreen`,`KompaktPreview`,`MonochromeArtworkCache`,`SafeKey`,`LauncherIconManager`,`MuditaDisplayModeController`.
 - Root:`baseline-prof.txt`,`CameraApplication`,`AppContainer`,`MainActivity`.
 - `model/`:`CameraModels`,`FilmRecipes` + `assets/luts/{gold200,classic_chrome,proccd,trix400}.cube`.
 - `data/`:`CameraSettingsStore`,`CaptureQueueStore`,`RawCaptureArchiveStore`,`MediaStoreGalleryRepository`,`GalleryArtworkLoader`.
 - `camera/`:`CameraConfig`,`KompaktCameraController`.
 - `processing/`:`ColorMath`,`FilmDevelopEngine`,`GlesFilmDevelopRenderer`,`CpuFilmDevelopEngine`,`DevelopCoordinator`,`DevelopJobService`.
-- `ui/`:`CameraViewModel`,`CameraIcons`,`ViewfinderScreen`,`StockPickerSheet`,`GalleryScreen`,`PhotoViewerScreen`,`CameraSettingsScreen`.
+- `ui/`:`CameraViewModel`,`CameraIcons`,`CameraPreviewView`,`ViewfinderScreen`,`StockPickerSheet`,`GalleryScreen`,`PhotoViewerScreen`,`CameraSettingsScreen`.
 - `tools/`:`RawDevelopCli`.
 - `test/`:`KompaktCameraControllerTest`,`CameraSettingsStoreTest`,`CaptureQueueStoreTest`,`RawCaptureArchiveStoreTest`,`MediaStoreGalleryRepositoryTest`,`GalleryArtworkLoaderTest`,`ColorMathTest`,`FilmDevelopEngineTest`,`CpuFilmDevelopEngineTest`,`DevelopCoordinatorTest`,`CameraScreenshotTest`,`CameraUiTest`,`CameraViewModelTest`,`testutil/CameraTestFixtures`,`tools/RawDevelopCliTest`.
 

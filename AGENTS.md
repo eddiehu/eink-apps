@@ -15,7 +15,7 @@
 - **Mudita Kompakt**: 4.3" E-Ink (`480×800 px`, `240 dpi`/`1.5x` = `320×533 dp`, MuditaOS K/API 31, **zero GMS**). Fit `320×533 dp` (no clip/free-scroll); verify via `KompaktPreviewContainer` (`KompaktPreview.kt`).
 
 ## Non-Negotiable UI & Compose Invariants
-- **No Material/AppCompat**: Zero `androidx.compose.material*` or `AppCompat`. Use `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`) + `EInkPrimitives.kt`.
+- **No Material/AppCompat**: Zero `androidx.compose.material*` or `AppCompat`. Use `androidx.compose.foundation` (`BasicText`, `Box`, `Row`, `Column`, `Canvas`) + `:core-eink` (`EInkChromeAndButtons.kt`, `EInkGesturesAndModifiers.kt`).
 - **Two-Mode Theme (`EInkTheme`)**: Strict E-Ink (`nonEInkMode = false`) uses `DayEInkColors` `#FFFFFF`/`#000000` & `NightEInkColors` `#000000`/`#FFFFFF` (`StrictEInkStyle`: no gray, gradients, shadows, animations, ripples, overscroll). Tonal (`nonEInkMode = true`) uses `LightColorTheme`/`DarkColorTheme` & `TonalNonEInkStyle` (`core-eink/AGENTS.md`).
 - **Static Cursors**: `cursorBrush = SolidColor(Color.Unspecified)` + manual static cursor in `drawWithContent` when focused.
 - **Paged Viewports, Icons & Settings**: Prefer fixed-cell `InstantPageFlipContainer`. Icons via `Canvas` (`EInkIcons.kt`/app icons; no emoji/font glyphs). `fontFeatureSettings="tnum"` on counters/timestamps. Zero `EInkDivider`s in `*SettingsScreen*.kt`; `EInkSettingsScaffold` adds two `1.dp` dividers + pins `Dev Settings` last.

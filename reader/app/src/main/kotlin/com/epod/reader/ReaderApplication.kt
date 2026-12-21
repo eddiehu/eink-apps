@@ -1,45 +1,9 @@
 package com.epod.reader
 
-import android.app.Application
-import android.os.SystemClock
-import com.epod.eink.system.ColdStartTracker
-import com.epod.eink.system.LauncherIconManager
+import com.epod.eink.system.EInkApplication
 
-class ReaderApplication : Application() {
-    lateinit var container: AppContainer
-        private set
-
-    override fun onCreate() {
-        coldStartTracker.ensureProcessStartRecorded()
-        super.onCreate()
-        LauncherIconManager.install(this)
-        container = AppContainer(this).also { it.prewarmAsync() }
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (::container.isInitialized) {
-            container.trimMemory(level)
-        }
-    }
-
-    companion object {
-        private val coldStartTracker = ColdStartTracker()
-
-        val processStartRealtimeMs: Long
-            get() = coldStartTracker.processStartRealtimeMs
-
-        val coldStartFullyDrawnMs: Long?
-            get() = coldStartTracker.coldStartFullyDrawnMs
-
-        fun recordColdStartFullyDrawn(
-            activityStartRealtimeMs: Long,
-            nowRealtimeMs: Long = SystemClock.elapsedRealtime(),
-        ) {
-            coldStartTracker.recordFullyDrawn(
-                activityStartRealtimeMs = activityStartRealtimeMs,
-                nowRealtimeMs = nowRealtimeMs,
-            )
-        }
-    }
+class ReaderApplication : EInkApplication<AppContainer>() {
+    override fun createContainer(): AppContainer = AppContainer(this)
+    override fun onPrewarmContainer(container: AppContainer) = container.prewarmAsync()
+    override fun onTrimContainerMemory(container: AppContainer, level: Int) = container.trimMemory(level)
 }

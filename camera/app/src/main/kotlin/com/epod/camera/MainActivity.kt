@@ -13,8 +13,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
-import android.view.Surface
-import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -43,7 +41,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,8 +51,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.epod.camera.camera.CameraConfigResolver
 import com.epod.camera.ui.CameraPermissionState
+import com.epod.camera.ui.CameraPreviewView
 import com.epod.camera.ui.CameraRawCaptureDevSection
 import com.epod.camera.ui.CameraRoute
 import com.epod.camera.ui.CameraSettingsScreen
@@ -68,24 +65,23 @@ import com.epod.camera.ui.ViewfinderScreen
 import com.epod.camera.ui.isCameraRootRoute
 import com.epod.camera.ui.resolveCameraRouteParent
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.EInkApplication
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
-import com.epod.eink.ui.components.EInkAppearanceScreen
-import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkBootstrapSplashHost
 import com.epod.eink.ui.components.EInkPushNavigationHost
-import com.epod.eink.ui.components.EInkUiFontPickerScreen
+import com.epod.eink.ui.components.EInkSettingsRoutes
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.applyEInkSystemBars
 import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
+import com.epod.eink.ui.components.createMuditaDisplayModeController
 import com.epod.eink.ui.components.enableEInkEdgeToEdge
-import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
-import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberDisplayCutoutState
 import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.formatUiFontSelectionSummary
-import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import kotlinx.coroutines.awaitCancellation
 
@@ -118,51 +114,31 @@ class MainActivity : ComponentActivity() {
         val container = (application as CameraApplication).container
         container.prewarmAsync()
 
-        val displayModeController = MuditaDisplayModeController(
+        val displayModeController = createMuditaDisplayModeController(
             activity = this,
-            initialEnabled = !container.bootstrapNonEInkModeFlow.value,
-            preferredMode = MuditaDisplayMode.SPEED,
-            initialKompaktModeEnabled = container.bootstrapMuditaKompaktModeFlow.value,
+            bootstrap = container.bootstrap,
+            preferredModeOverride = MuditaDisplayMode.SPEED,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = CameraViewModel.Factory(container)
 
         val applySystemBars: (Boolean, Int, Boolean) -> Unit = { nightMode, backgroundArgb, showStatusBar ->
-            @Suppress("DEPRECATION")
-            run {
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                window.navigationBarColor = backgroundArgb
-            }
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            controller.isAppearanceLightStatusBars = !nightMode
-            controller.isAppearanceLightNavigationBars = !nightMode
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (showStatusBar) {
-                controller.show(WindowInsetsCompat.Type.statusBars())
-            } else {
-                controller.hide(WindowInsetsCompat.Type.statusBars())
-            }
+            applyEInkSystemBars(
+                window = window,
+                useDarkIcons = !nightMode,
+                navigationBarColorArgb = backgroundArgb,
+                showStatusBar = showStatusBar,
+                useTransientSwipe = true,
+            )
         }
 
         setContent {
             val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
             if (!isCoreReady) {
-                val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
-                val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
-                val bootstrapMuditaKompaktMode by container.bootstrapMuditaKompaktModeFlow.collectAsStateWithLifecycle()
-                val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
-                val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaKompaktMode) {
-                    displayModeController.setKompaktModeEnabled(bootstrapMuditaKompaktMode)
-                    displayModeController.setEnabled(!bootstrapNonEInkMode)
-                    displayModeController.setPreferredMode(MuditaDisplayMode.SPEED)
-                }
-                EInkBootstrapSplash(
-                    nightModeSetting = bootstrapNightMode,
-                    nonEInkMode = bootstrapNonEInkMode,
-                    lightColorTheme = bootstrapLightTheme,
-                    darkColorTheme = bootstrapDarkTheme,
+                EInkBootstrapSplashHost(
+                    bootstrap = container.bootstrap,
+                    displayModeController = displayModeController,
+                    preferredModeOverride = MuditaDisplayMode.SPEED,
                     onApplySystemBars = { nightMode, bgArgb -> applySystemBars(nightMode, bgArgb, false) },
                 )
             } else {
@@ -191,7 +167,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     muditaDisplayModeController = displayModeController,
                     onFirstFrameDrawn = {
-                        CameraApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                        EInkApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                         runCatching { reportFullyDrawn() }
                     },
                     onRetryPermission = ::requestRuntimePermissions,
@@ -351,14 +327,11 @@ private fun CameraAppShell(
     val previewSize by container.cameraController.selectedPreviewSizeFlow.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val isScreenInteractive = rememberIsScreenInteractive()
-    val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
-    val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
 
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var surfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
-    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, _ ->
@@ -416,14 +389,6 @@ private fun CameraAppShell(
         } else {
             container.cameraController.close()
             container.developCoordinator.onViewfinderPaused()
-        }
-    }
-
-    // Keep preview TextureView aspect transform updated
-    LaunchedEffect(textureViewRef, previewSize) {
-        val tv = textureViewRef ?: return@LaunchedEffect
-        if (tv.width > 0 && tv.height > 0) {
-            applyTexturePreviewTransform(tv, previewSize.width, previewSize.height)
         }
     }
 
@@ -528,57 +493,10 @@ private fun CameraAppShell(
                                         cachedThumbnailLookup = { viewModel.peekCachedBitmapOrNull(it, isPreview = true) },
                                         thumbnailLoader = { viewModel.loadBitmap(it, isPreview = true) },
                                         previewContent = { previewMod ->
-                                            AndroidView(
+                                            CameraPreviewView(
+                                                previewSize = previewSize,
+                                                onSurfaceTextureChanged = { surfaceTexture = it },
                                                 modifier = previewMod,
-                                                factory = { ctx ->
-                                                    TextureView(ctx).apply {
-                                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                                            override fun onSurfaceTextureAvailable(
-                                                                st: SurfaceTexture,
-                                                                width: Int,
-                                                                height: Int,
-                                                            ) {
-                                                                surfaceTexture = st
-                                                                applyTexturePreviewTransform(
-                                                                    this@apply,
-                                                                    previewSize.width,
-                                                                    previewSize.height,
-                                                                )
-                                                            }
-
-                                                            override fun onSurfaceTextureSizeChanged(
-                                                                st: SurfaceTexture,
-                                                                width: Int,
-                                                                height: Int,
-                                                            ) {
-                                                                applyTexturePreviewTransform(
-                                                                    this@apply,
-                                                                    previewSize.width,
-                                                                    previewSize.height,
-                                                                )
-                                                            }
-
-                                                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                                                if (surfaceTexture === st) {
-                                                                    surfaceTexture = null
-                                                                }
-                                                                return true
-                                                            }
-
-                                                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                                                        }
-                                                    }.also { textureViewRef = it }
-                                                },
-                                                update = { tv ->
-                                                    textureViewRef = tv
-                                                    if (tv.width > 0 && tv.height > 0) {
-                                                        applyTexturePreviewTransform(
-                                                            tv,
-                                                            previewSize.width,
-                                                            previewSize.height,
-                                                        )
-                                                    }
-                                                },
                                             )
                                         },
                                     )
@@ -642,57 +560,43 @@ private fun CameraAppShell(
                             }
 
                             is CameraRoute.AppearanceSettings -> {
-                                EInkAppearanceScreen(
-                                    nightModeSetting = state.nightModeSetting,
+                                EInkSettingsRoutes.Appearance(
+                                    appearance = state.appearanceState,
                                     onBack = { viewModel.navigateBack() },
                                     onSetNightModeSetting = viewModel::setNightModeSetting,
-                                    darkAppIcon = state.darkAppIcon,
                                     onSetDarkAppIcon = viewModel::setDarkAppIcon,
-                                    launcherIconStyle = state.launcherIconStyle,
                                     onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
-                                    nonEInkMode = state.nonEInkMode,
-                                    muditaDisplayMode = state.muditaDisplayMode.takeIf { state.muditaKompaktMode },
                                     onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-                                    lightColorTheme = state.lightColorTheme,
                                     onSetLightColorTheme = viewModel::setLightColorTheme,
-                                    darkColorTheme = state.darkColorTheme,
                                     onSetDarkColorTheme = viewModel::setDarkColorTheme,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
                                 )
                             }
 
                             is CameraRoute.UiFontPicker -> {
-                                EInkUiFontPickerScreen(
-                                    selection = state.uiFontSelection,
+                                EInkSettingsRoutes.UiFontPicker(
+                                    appearance = state.appearanceState,
                                     userFonts = state.userFonts,
-                                    fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                                    nonEInkMode = state.nonEInkMode,
-                                    uiFontScalePercent = state.uiFontScalePercent,
-                                    onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
-                                    onSelect = viewModel::setUiFontSelection,
-                                    onBack = { viewModel.navigateBack() },
-                                    customFontFolderLabel = formatCustomFontFolderSubtitle(
-                                        folderName = state.customFontFolderName,
-                                        importedFamilyCount = state.userFonts.size,
-                                    ),
+                                    customFontFolderName = state.customFontFolderName,
                                     isScanningCustomFonts = state.isScanningCustomFonts,
-                                    onPickCustomFontFolder = pickCustomFontFolder,
+                                    onBack = { viewModel.navigateBack() },
+                                    onSelectUiFontSelection = viewModel::setUiFontSelection,
+                                    onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
+                                    onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
                                     onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
                                     onClearCustomFontFolder = viewModel::clearCustomFontFolder,
                                 )
                             }
 
                             is CameraRoute.DevSettings -> {
-                                EInkDevSettingsScreen(
-                                    kompaktPreviewMode = state.kompaktPreviewMode,
+                                EInkSettingsRoutes.DevSettings(
+                                    appearance = state.appearanceState,
                                     storageSummary = state.storageSummary,
-                                    coldStartMs = CameraApplication.coldStartFullyDrawnMs,
+                                    muditaDisplayModeController = muditaDisplayModeController,
                                     onBack = { viewModel.navigateBack() },
                                     onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
                                     onRefreshStorageStats = viewModel::refreshStorageStats,
-                                    muditaKompaktMode = state.muditaKompaktMode,
                                     onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
-                                    eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
                                     extraSections = {
                                         CameraRawCaptureDevSection(
                                             keepRawCaptures = state.keepRawCaptures,
@@ -744,28 +648,4 @@ private fun CameraSettingsContent(
         onOpenDevSettings = viewModel::openDevSettings,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
     )
-}
-
-private fun applyTexturePreviewTransform(
-    textureView: TextureView,
-    bufferWidth: Int,
-    bufferHeight: Int,
-) {
-    val w = textureView.width
-    val h = textureView.height
-    if (w <= 0 || h <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return
-    val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        textureView.display?.rotation ?: Surface.ROTATION_0
-    } else {
-        @Suppress("DEPRECATION")
-        textureView.display?.rotation ?: Surface.ROTATION_0
-    }
-    val matrix = CameraConfigResolver.computePreviewTransform(
-        viewWidth = w,
-        viewHeight = h,
-        bufferWidth = bufferWidth,
-        bufferHeight = bufferHeight,
-        displayRotation = rotation,
-    )
-    textureView.setTransform(matrix)
 }

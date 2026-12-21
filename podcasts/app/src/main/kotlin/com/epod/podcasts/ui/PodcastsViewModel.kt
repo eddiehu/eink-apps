@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearanceState
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkMonitor
@@ -330,7 +331,23 @@ data class PodcastsUiState(
     val notesState: NotesChaptersUiState = NotesChaptersUiState(),
     val podcastDetailState: PodcastDetailUiState = PodcastDetailUiState(),
     val episodeDetailState: EpisodeDetailUiState = EpisodeDetailUiState(),
-)
+) {
+    val appearanceState: EInkAppearanceState
+        get() = EInkAppearanceState(
+            nightModeSetting = nightModeSetting,
+            darkAppIcon = darkAppIcon,
+            launcherIconStyle = launcherIconStyle,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+            uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
+            wifiOnlyDownloads = wifiOnlyDownloads,
+            kompaktPreviewMode = kompaktPreviewMode,
+            muditaDisplayMode = muditaDisplayMode,
+            muditaKompaktMode = muditaKompaktMode,
+        )
+}
 
 class PodcastsViewModel(
     private val authStore: AuthStore,
@@ -430,14 +447,8 @@ class PodcastsViewModel(
 
     private data class CoreSnapshot(
         val session: AuthSession?,
-        val nightModeSetting: NightModeSetting,
-        val wifiOnly: Boolean,
+        val appearance: EInkAppearanceState,
         val playbackSpeed: Float,
-        val darkAppIcon: Boolean,
-        val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
-        val nonEInkMode: Boolean = false,
-        val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
-        val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
     )
 
     private data class MediaSnapshot(
@@ -497,26 +508,11 @@ class PodcastsViewModel(
     )
 
     private val coreFlow = combine(
-        combine(
-            authStore.sessionFlow,
-            appPreferences.nightModeSettingFlow,
-            appPreferences.wifiOnlyDownloadsFlow,
-            appPreferences.playbackSpeedFlow,
-            appPreferences.darkAppIconFlow,
-        ) { session, nightModeSetting, wifiOnly, speed, darkAppIcon ->
-            CoreSnapshot(session, nightModeSetting, wifiOnly, speed, darkAppIcon)
-        },
-        appPreferences.launcherIconStyleFlow,
-        appPreferences.nonEInkModeFlow,
-        appPreferences.lightColorThemeFlow,
-        appPreferences.darkColorThemeFlow,
-    ) { core, launcherIconStyle, nonEInkMode, lightColorTheme, darkColorTheme ->
-        core.copy(
-            launcherIconStyle = launcherIconStyle,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = lightColorTheme,
-            darkColorTheme = darkColorTheme,
-        )
+        authStore.sessionFlow,
+        appPreferences.appearanceStateFlow,
+        appPreferences.playbackSpeedFlow,
+    ) { session, appearance, speed ->
+        CoreSnapshot(session, appearance, speed)
     }.distinctUntilChanged()
 
     private val mergedFeedFlow = combine(
@@ -691,28 +687,8 @@ class PodcastsViewModel(
         )
     }.distinctUntilChanged()
 
-    private data class DisplayPrefsSnapshot(
-        val kompaktPreviewMode: KompaktPreviewMode,
-        val muditaDisplayMode: MuditaDisplayMode,
-        val muditaKompaktMode: Boolean,
-        val artworkVersion: Long,
-    )
-
-    private val displayPrefsFlow = combine(
-        appPreferences.kompaktPreviewModeFlow,
-        appPreferences.muditaDisplayModeFlow,
-        appPreferences.muditaKompaktModeFlow,
-        artworkVersionFlow,
-    ) { kompaktPreviewMode, muditaDisplayMode, muditaKompaktMode, artworkVersion ->
-        DisplayPrefsSnapshot(
-            kompaktPreviewMode = kompaktPreviewMode,
-            muditaDisplayMode = muditaDisplayMode,
-            muditaKompaktMode = muditaKompaktMode,
-            artworkVersion = artworkVersion,
-        )
-    }.distinctUntilChanged()
-
     private val initialBackfillState = syncCoordinator.feedBackfillStateFlow.value
+    private val initialAppearance = appPreferences.appearanceStateFlow.value
     private val initialMergedFeed = SyncCoordinator.mergeFeedWithBackfill(
         syncCoordinator.feedFlow.value,
         initialBackfillState.revealedEpisodes,
@@ -731,28 +707,31 @@ class PodcastsViewModel(
             coreFlow,
             mediaFlow,
             localUiFlow,
-            displayPrefsFlow,
+            artworkVersionFlow,
             podcastsLibraryFlow,
-        ) { core, media, local, displayPrefs, library ->
+        ) { core, media, local, artworkVersion, library ->
             val isLoggedIn = core.session != null
             val effectiveRoute = computeEffectiveRoute(isLoggedIn, local.browseStack, local.overlayRoute)
+            val app = core.appearance
             PodcastsUiState(
                 isLoggedIn = isLoggedIn,
                 session = core.session,
                 route = effectiveRoute,
                 browseStack = if (isLoggedIn) local.browseStack else listOf(AppRoute.Queue),
-                nightModeSetting = core.nightModeSetting,
-                darkAppIcon = core.darkAppIcon,
-                launcherIconStyle = core.launcherIconStyle,
-                nonEInkMode = core.nonEInkMode,
-                lightColorTheme = core.lightColorTheme,
-                darkColorTheme = core.darkColorTheme,
-                wifiOnlyDownloads = core.wifiOnly,
+                nightModeSetting = app.nightModeSetting,
+                darkAppIcon = app.darkAppIcon,
+                launcherIconStyle = app.launcherIconStyle,
+                nonEInkMode = app.nonEInkMode,
+                lightColorTheme = app.lightColorTheme,
+                darkColorTheme = app.darkColorTheme,
+                uiFontSelection = app.uiFontSelection,
+                uiFontScalePercent = app.uiFontScalePercent,
+                wifiOnlyDownloads = app.wifiOnlyDownloads,
                 playbackSpeed = core.playbackSpeed,
-                kompaktPreviewMode = displayPrefs.kompaktPreviewMode,
-                muditaKompaktMode = displayPrefs.muditaKompaktMode,
-                muditaDisplayMode = displayPrefs.muditaDisplayMode,
-                artworkVersion = displayPrefs.artworkVersion,
+                kompaktPreviewMode = app.kompaktPreviewMode,
+                muditaKompaktMode = app.muditaKompaktMode,
+                muditaDisplayMode = app.muditaDisplayMode,
+                artworkVersion = artworkVersion,
                 queue = media.queue,
                 feedEpisodes = media.feedEpisodes,
                 subscribedPodcasts = library.subscribedPodcasts,
@@ -769,21 +748,11 @@ class PodcastsViewModel(
                 notesState = local.notesState,
             )
         },
-        appPreferences.uiFontSelectionFlow,
-        appPreferences.uiFontScalePercentFlow,
         customFontStateFlow,
         syncingFlagsFlow,
         detailFlow,
-    ) { args ->
-        val base = args[0] as PodcastsUiState
-        val uiFontSelection = args[1] as EInkFontSelection
-        val uiFontScalePercent = args[2] as Int
-        val customFontState = args[3] as CustomFontState
-        val syncingFlags = args[4] as SyncingFlags
-        val detail = args[5] as DetailSnapshot
+    ) { base, customFontState, syncingFlags, detail ->
         base.copy(
-            uiFontSelection = uiFontSelection,
-            uiFontScalePercent = uiFontScalePercent,
             userFonts = customFontState.userFonts,
             customFontGeneration = customFontState.generation,
             customFontFolderName = customFontState.folderName,
@@ -804,23 +773,23 @@ class PodcastsViewModel(
             session = authStore.currentSession,
             route = computeEffectiveRoute(authStore.isLoggedIn, _browseStack.value, _overlayRoute.value),
             browseStack = _browseStack.value,
-            nightModeSetting = appPreferences.nightModeSettingFlow.value,
-            darkAppIcon = appPreferences.darkAppIconFlow.value,
-            launcherIconStyle = appPreferences.launcherIconStyleFlow.value,
-            nonEInkMode = appPreferences.nonEInkModeFlow.value,
-            lightColorTheme = appPreferences.lightColorThemeFlow.value,
-            darkColorTheme = appPreferences.darkColorThemeFlow.value,
-            uiFontSelection = appPreferences.uiFontSelectionFlow.value,
-            uiFontScalePercent = appPreferences.uiFontScalePercentFlow.value,
+            nightModeSetting = initialAppearance.nightModeSetting,
+            darkAppIcon = initialAppearance.darkAppIcon,
+            launcherIconStyle = initialAppearance.launcherIconStyle,
+            nonEInkMode = initialAppearance.nonEInkMode,
+            lightColorTheme = initialAppearance.lightColorTheme,
+            darkColorTheme = initialAppearance.darkColorTheme,
+            uiFontSelection = initialAppearance.uiFontSelection,
+            uiFontScalePercent = initialAppearance.uiFontScalePercent,
             userFonts = customFontStateFlow.value.userFonts,
             customFontGeneration = customFontStateFlow.value.generation,
             customFontFolderName = customFontStateFlow.value.folderName,
             isScanningCustomFonts = customFontStateFlow.value.isScanning,
-            wifiOnlyDownloads = appPreferences.wifiOnlyDownloadsFlow.value,
+            wifiOnlyDownloads = initialAppearance.wifiOnlyDownloads,
             playbackSpeed = appPreferences.playbackSpeedFlow.value,
-            kompaktPreviewMode = appPreferences.kompaktPreviewModeFlow.value,
-            muditaKompaktMode = appPreferences.muditaKompaktModeFlow.value,
-            muditaDisplayMode = appPreferences.muditaDisplayModeFlow.value,
+            kompaktPreviewMode = initialAppearance.kompaktPreviewMode,
+            muditaKompaktMode = initialAppearance.muditaKompaktMode,
+            muditaDisplayMode = initialAppearance.muditaDisplayMode,
             artworkVersion = artworkVersionFlow.value,
             queue = normalizeQueueForUi(syncCoordinator.queueFlow.value),
             feedEpisodes = normalizeFeedForUi(initialMergedFeed, initialNowPlaying?.uuid),

@@ -38,6 +38,7 @@ import com.epod.eink.ui.components.EInkButtonTone
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.TrashGlyph
 import com.epod.eink.ui.components.rememberResponsiveScreenPadding
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -102,7 +103,7 @@ fun PhotoViewerScreen(
                             onClick = { confirmDelete = true },
                             buttonSize = 36.dp,
                         ) { fg ->
-                            TrashIcon(color = fg, modifier = Modifier.size(18.dp))
+                            TrashGlyph(color = fg, modifier = Modifier.size(18.dp))
                         }
                     }
                 },

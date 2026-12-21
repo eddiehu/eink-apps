@@ -14,10 +14,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.epod.camera.model.FlashMode
-import com.epod.eink.ui.components.CheckmarkGlyph
-import com.epod.eink.ui.components.CloseCrossGlyph
-import com.epod.eink.ui.components.SettingsGearGlyph
-import com.epod.eink.ui.components.TrashGlyph
 
 /**
  * Custom Canvas vector glyphs for Camera UI so no emoji or font-fallback glyphs are used.
@@ -229,36 +225,4 @@ fun GalleryGridGlyph(
             }
         }
     }
-}
-
-@Composable
-fun GearGlyph(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    SettingsGearGlyph(color = color, modifier = modifier)
-}
-
-@Composable
-fun CheckmarkIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    CheckmarkGlyph(color = color, modifier = modifier)
-}
-
-@Composable
-fun TrashIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    TrashGlyph(color = color, modifier = modifier)
-}
-
-@Composable
-fun CloseIcon(
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    CloseCrossGlyph(color = color, modifier = modifier)
 }

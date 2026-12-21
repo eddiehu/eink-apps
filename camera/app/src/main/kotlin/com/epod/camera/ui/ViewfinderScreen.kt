@@ -54,6 +54,7 @@ import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkToastBanner
+import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
@@ -263,7 +264,7 @@ fun ViewfinderScreen(
                         buttonSize = 36.dp,
                         modifier = Modifier.size(36.dp),
                     ) { fg ->
-                        GearGlyph(color = fg, modifier = Modifier.size(18.dp))
+                        SettingsGearGlyph(color = fg, modifier = Modifier.size(18.dp))
                     }
                 }
                 EInkDivider(thickness = style.barDividerWidth)

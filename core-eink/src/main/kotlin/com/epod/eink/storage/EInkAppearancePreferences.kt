@@ -18,12 +18,32 @@ import com.epod.eink.ui.theme.NightModeSetting
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * Immutable snapshot of all shared ePod appearance, display, font, and download-network preferences.
+ */
+data class EInkAppearanceState(
+    val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
+    val darkAppIcon: Boolean = false,
+    val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
+    val nonEInkMode: Boolean = false,
+    val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+    val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+    val uiFontSelection: EInkFontSelection = EInkFontSelection(),
+    val uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
+    val wifiOnlyDownloads: Boolean = true,
+    val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+    val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+    val muditaKompaktMode: Boolean = false,
+)
 
 /**
  * Shared appearance, display, launcher icon, font, and download-network preferences
  * common to all ePod Android apps.
  */
 interface EInkAppearancePreferences {
+    val appearanceStateFlow: StateFlow<EInkAppearanceState>
     val nightModeSettingFlow: StateFlow<NightModeSetting>
     val darkAppIconFlow: StateFlow<Boolean>
     val launcherIconStyleFlow: StateFlow<LauncherIconStyle>
@@ -78,7 +98,24 @@ class SharedPrefsEInkAppearancePreferences(
             defaultMuditaKompaktMode
         },
     )
+    private val _appearanceStateFlow = MutableStateFlow(
+        EInkAppearanceState(
+            nightModeSetting = _nightModeSettingFlow.value,
+            darkAppIcon = _darkAppIconFlow.value,
+            launcherIconStyle = _launcherIconStyleFlow.value,
+            nonEInkMode = _nonEInkModeFlow.value,
+            lightColorTheme = _lightColorThemeFlow.value,
+            darkColorTheme = _darkColorThemeFlow.value,
+            uiFontSelection = _uiFontSelectionFlow.value,
+            uiFontScalePercent = _uiFontScalePercentFlow.value,
+            wifiOnlyDownloads = _wifiOnlyDownloadsFlow.value,
+            kompaktPreviewMode = _kompaktPreviewModeFlow.value,
+            muditaDisplayMode = _muditaDisplayModeFlow.value,
+            muditaKompaktMode = _muditaKompaktModeFlow.value,
+        ),
+    )
 
+    override val appearanceStateFlow: StateFlow<EInkAppearanceState> = _appearanceStateFlow.asStateFlow()
     override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
     override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
     override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
@@ -95,6 +132,7 @@ class SharedPrefsEInkAppearancePreferences(
     override fun setNightModeSetting(setting: NightModeSetting) {
         NightModeSetting.writeToPrefs(prefs, setting)
         _nightModeSettingFlow.value = setting
+        _appearanceStateFlow.update { it.copy(nightModeSetting = setting) }
     }
 
     override fun setDarkAppIcon(darkIcon: Boolean) {
@@ -102,57 +140,70 @@ class SharedPrefsEInkAppearancePreferences(
     }
 
     override fun setLauncherIconStyle(style: LauncherIconStyle) {
+        val darkIcon = style == LauncherIconStyle.BLACK
         LauncherIconStyle.writeToPrefs(prefs, style)
         _launcherIconStyleFlow.value = style
-        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
+        _darkAppIconFlow.value = darkIcon
+        _appearanceStateFlow.update {
+            it.copy(launcherIconStyle = style, darkAppIcon = darkIcon)
+        }
         onApplyLauncherIconStyle(style)
     }
 
     override fun setNonEInkMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NON_EINK_MODE, enabled).apply()
         _nonEInkModeFlow.value = enabled
+        _appearanceStateFlow.update { it.copy(nonEInkMode = enabled) }
     }
 
     override fun setLightColorTheme(theme: LightColorTheme) {
         LightColorTheme.writeToPrefs(prefs, theme)
         _lightColorThemeFlow.value = theme
+        _appearanceStateFlow.update { it.copy(lightColorTheme = theme) }
     }
 
     override fun setDarkColorTheme(theme: DarkColorTheme) {
         DarkColorTheme.writeToPrefs(prefs, theme)
         _darkColorThemeFlow.value = theme
+        _appearanceStateFlow.update { it.copy(darkColorTheme = theme) }
     }
 
     override fun setUiFontSelection(selection: EInkFontSelection) {
         val normalized = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
         writeUiFontToPrefs(prefs, normalized)
         _uiFontSelectionFlow.value = normalized
+        _appearanceStateFlow.update { it.copy(uiFontSelection = normalized) }
     }
 
     override fun setUiFontScalePercent(percent: Int) {
         val normalized = EInkUiFontScale.normalizePercent(percent)
         writeUiFontScalePercentToPrefs(prefs, normalized)
         _uiFontScalePercentFlow.value = normalized
+        _appearanceStateFlow.update { it.copy(uiFontScalePercent = normalized) }
     }
 
     override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
         prefs.edit().putBoolean(KEY_WIFI_ONLY, wifiOnly).apply()
         _wifiOnlyDownloadsFlow.value = wifiOnly
+        _appearanceStateFlow.update { it.copy(wifiOnlyDownloads = wifiOnly) }
     }
 
     override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
         prefs.edit().putString(KEY_KOMPAKT_PREVIEW_MODE, mode.name).apply()
         _kompaktPreviewModeFlow.value = mode
+        _appearanceStateFlow.update { it.copy(kompaktPreviewMode = mode) }
     }
 
     override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
         MuditaDisplayMode.writeToPrefs(prefs, mode)
         _muditaDisplayModeFlow.value = mode
+        _appearanceStateFlow.update { it.copy(muditaDisplayMode = mode) }
     }
 
     override fun setMuditaKompaktMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_MUDITA_KOMPAKT_MODE, enabled).apply()
         _muditaKompaktModeFlow.value = enabled
+        _appearanceStateFlow.update { it.copy(muditaKompaktMode = enabled) }
     }
 
     companion object {

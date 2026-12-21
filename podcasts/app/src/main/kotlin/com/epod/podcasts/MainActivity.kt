@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -38,24 +37,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.system.EInkApplication
 import com.epod.eink.system.MuditaDisplayModeController
 import com.epod.eink.ui.components.BindMuditaDisplayMode
-import com.epod.eink.ui.components.EInkAppearanceScreen
-import com.epod.eink.ui.components.EInkDevSettingsScreen
+import com.epod.eink.ui.components.EInkBootstrapSplashHost
 import com.epod.eink.ui.components.EInkPushNavigationHost
-import com.epod.eink.ui.components.EInkUiFontPickerScreen
+import com.epod.eink.ui.components.EInkSettingsRoutes
 import com.epod.eink.ui.components.KompaktPreviewContainer
+import com.epod.eink.ui.components.applyEInkSystemBars
 import com.epod.eink.ui.components.computeNonImmersiveCutoutInsetsPx
+import com.epod.eink.ui.components.createMuditaDisplayModeController
 import com.epod.eink.ui.components.eInkPollIntervalMs
 import com.epod.eink.ui.components.enableEInkEdgeToEdge
-import com.epod.eink.ui.components.formatCustomFontFolderSubtitle
-import com.epod.eink.ui.components.rememberCustomFontFolderLauncher
 import com.epod.eink.ui.components.rememberDisplayCutoutState
 import com.epod.eink.ui.components.rememberEInkShellCutoutInsets
 import com.epod.eink.ui.components.rememberIsScreenInteractive
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.formatUiFontSelectionSummary
-import com.epod.eink.ui.theme.EInkBootstrapSplash
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.podcasts.data.toQueueCandidate
@@ -89,44 +87,26 @@ class MainActivity : ComponentActivity() {
 
         val container = (application as PodcastsApplication).container
         container.prewarmAsync()
-        val displayModeController = MuditaDisplayModeController(
+        val displayModeController = createMuditaDisplayModeController(
             activity = this,
-            initialEnabled = !container.bootstrapNonEInkModeFlow.value,
-            preferredMode = container.bootstrapMuditaDisplayModeFlow.value,
-            initialKompaktModeEnabled = container.bootstrapMuditaKompaktModeFlow.value,
+            bootstrap = container.bootstrap,
         )
         muditaDisplayModeController = displayModeController
         val viewModelFactory = PodcastsViewModel.Factory.fromContainer(container)
         val applySystemBars: (Boolean, Int) -> Unit = { nightMode, backgroundArgb ->
-            @Suppress("DEPRECATION")
-            run {
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                window.navigationBarColor = backgroundArgb
-            }
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            controller.isAppearanceLightStatusBars = !nightMode
-            controller.isAppearanceLightNavigationBars = !nightMode
+            applyEInkSystemBars(
+                window = window,
+                useDarkIcons = !nightMode,
+                navigationBarColorArgb = backgroundArgb,
+            )
         }
 
         setContent {
             val isCoreReady by container.isCoreReadyFlow.collectAsStateWithLifecycle()
             if (!isCoreReady) {
-                val bootstrapNightMode by container.bootstrapNightModeFlow.collectAsStateWithLifecycle()
-                val bootstrapNonEInkMode by container.bootstrapNonEInkModeFlow.collectAsStateWithLifecycle()
-                val bootstrapMuditaDisplayMode by container.bootstrapMuditaDisplayModeFlow.collectAsStateWithLifecycle()
-                val bootstrapMuditaKompaktMode by container.bootstrapMuditaKompaktModeFlow.collectAsStateWithLifecycle()
-                val bootstrapLightTheme by container.bootstrapLightColorThemeFlow.collectAsStateWithLifecycle()
-                val bootstrapDarkTheme by container.bootstrapDarkColorThemeFlow.collectAsStateWithLifecycle()
-                LaunchedEffect(bootstrapNonEInkMode, bootstrapMuditaDisplayMode, bootstrapMuditaKompaktMode) {
-                    displayModeController.setKompaktModeEnabled(bootstrapMuditaKompaktMode)
-                    displayModeController.setEnabled(!bootstrapNonEInkMode)
-                    displayModeController.setPreferredMode(bootstrapMuditaDisplayMode)
-                }
-                EInkBootstrapSplash(
-                    nightModeSetting = bootstrapNightMode,
-                    nonEInkMode = bootstrapNonEInkMode,
-                    lightColorTheme = bootstrapLightTheme,
-                    darkColorTheme = bootstrapDarkTheme,
+                EInkBootstrapSplashHost(
+                    bootstrap = container.bootstrap,
+                    displayModeController = displayModeController,
                     onApplySystemBars = applySystemBars,
                 )
             } else {
@@ -135,7 +115,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     muditaDisplayModeController = displayModeController,
                     onFirstFrameDrawn = {
-                        PodcastsApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
+                        EInkApplication.recordColdStartFullyDrawn(activityCreateRealtimeMs)
                         runCatching { reportFullyDrawn() }
                     },
                     onApplySystemBars = applySystemBars,
@@ -167,8 +147,6 @@ private fun PodcastsAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val isScreenInteractive = rememberIsScreenInteractive()
-    val eInkDisplayDiagnosticsSummary by muditaDisplayModeController.diagnosticsSummaryFlow.collectAsStateWithLifecycle()
-    val pickCustomFontFolder = rememberCustomFontFolderLauncher(viewModel::selectCustomFontFolder)
     var previousRoute by remember { mutableStateOf(state.route) }
 
     BindMuditaDisplayMode(
@@ -416,27 +394,46 @@ private fun PodcastsAppShell(
                             }
 
                             is PodcastsAnimatedShellRoute.AppearanceSettings -> {
-                                PodcastsAppearanceContent(
-                                    state = state,
-                                    viewModel = viewModel,
+                                EInkSettingsRoutes.Appearance(
+                                    appearance = state.appearanceState,
+                                    onBack = { viewModel.navigateBack() },
+                                    onSetNightModeSetting = viewModel::setNightModeSetting,
+                                    onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                                    onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                                    onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                                    onSetLightColorTheme = viewModel::setLightColorTheme,
+                                    onSetDarkColorTheme = viewModel::setDarkColorTheme,
                                     appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                                    showMuditaDisplayMode = state.muditaKompaktMode,
                                 )
                             }
 
                             is PodcastsAnimatedShellRoute.UiFontPicker -> {
-                                PodcastsUiFontPickerContent(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    pickCustomFontFolder = pickCustomFontFolder,
+                                EInkSettingsRoutes.UiFontPicker(
+                                    appearance = state.appearanceState,
+                                    userFonts = state.userFonts,
+                                    customFontFolderName = state.customFontFolderName,
+                                    isScanningCustomFonts = state.isScanningCustomFonts,
+                                    onBack = { viewModel.navigateBack() },
+                                    onSelectUiFontSelection = viewModel::setUiFontSelection,
+                                    onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
+                                    onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
+                                    onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+                                    onClearCustomFontFolder = viewModel::clearCustomFontFolder,
                                 )
                             }
 
                             is PodcastsAnimatedShellRoute.DevSettings -> {
-                                PodcastsDevSettingsContent(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+                                EInkSettingsRoutes.DevSettings(
+                                    appearance = state.appearanceState,
+                                    storageSummary = EInkFormatters.formatStorageSummary(
+                                        episodeCount = state.storageStats.downloadedEpisodeCount,
+                                        totalMegabytes = state.storageStats.totalMegabytes,
+                                    ),
+                                    muditaDisplayModeController = muditaDisplayModeController,
+                                    onBack = { viewModel.navigateBack() },
+                                    onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+                                    onRefreshStorageStats = viewModel::refreshStorageStats,
+                                    onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
                                 )
                             }
                         }
@@ -522,27 +519,46 @@ private fun PodcastsAppShell(
                     }
 
                     is AppRoute.AppearanceSettings -> {
-                        PodcastsAppearanceContent(
-                            state = state,
-                            viewModel = viewModel,
+                        EInkSettingsRoutes.Appearance(
+                            appearance = state.appearanceState,
+                            onBack = { viewModel.navigateBack() },
+                            onSetNightModeSetting = viewModel::setNightModeSetting,
+                            onSetDarkAppIcon = viewModel::setDarkAppIcon,
+                            onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
+                            onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
+                            onSetLightColorTheme = viewModel::setLightColorTheme,
+                            onSetDarkColorTheme = viewModel::setDarkColorTheme,
                             appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-                            showMuditaDisplayMode = state.muditaKompaktMode,
                         )
                     }
 
                     is AppRoute.UiFontPicker -> {
-                        PodcastsUiFontPickerContent(
-                            state = state,
-                            viewModel = viewModel,
-                            pickCustomFontFolder = pickCustomFontFolder,
+                        EInkSettingsRoutes.UiFontPicker(
+                            appearance = state.appearanceState,
+                            userFonts = state.userFonts,
+                            customFontFolderName = state.customFontFolderName,
+                            isScanningCustomFonts = state.isScanningCustomFonts,
+                            onBack = { viewModel.navigateBack() },
+                            onSelectUiFontSelection = viewModel::setUiFontSelection,
+                            onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
+                            onSelectCustomFontFolder = viewModel::selectCustomFontFolder,
+                            onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
+                            onClearCustomFontFolder = viewModel::clearCustomFontFolder,
                         )
                     }
 
                     is AppRoute.DevSettings -> {
-                        PodcastsDevSettingsContent(
-                            state = state,
-                            viewModel = viewModel,
-                            eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
+                        EInkSettingsRoutes.DevSettings(
+                            appearance = state.appearanceState,
+                            storageSummary = EInkFormatters.formatStorageSummary(
+                                episodeCount = state.storageStats.downloadedEpisodeCount,
+                                totalMegabytes = state.storageStats.totalMegabytes,
+                            ),
+                            muditaDisplayModeController = muditaDisplayModeController,
+                            onBack = { viewModel.navigateBack() },
+                            onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
+                            onRefreshStorageStats = viewModel::refreshStorageStats,
+                            onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
                         )
                     }
                 }
@@ -749,80 +765,6 @@ private fun PodcastsSettingsContent(
         onOpenDevSettings = viewModel::openDevSettings,
         onSignOut = viewModel::signOut,
         appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-    )
-}
-
-@Composable
-private fun PodcastsAppearanceContent(
-    state: PodcastsUiState,
-    viewModel: PodcastsViewModel,
-    appliedHorizontalCutoutDp: Dp,
-    showMuditaDisplayMode: Boolean = false,
-) {
-    EInkAppearanceScreen(
-        nightModeSetting = state.nightModeSetting,
-        onBack = { viewModel.navigateBack() },
-        onSetNightModeSetting = viewModel::setNightModeSetting,
-        darkAppIcon = state.darkAppIcon,
-        onSetDarkAppIcon = viewModel::setDarkAppIcon,
-        launcherIconStyle = state.launcherIconStyle,
-        onSetLauncherIconStyle = viewModel::setLauncherIconStyle,
-        nonEInkMode = state.nonEInkMode,
-        muditaDisplayMode = state.muditaDisplayMode.takeIf { showMuditaDisplayMode },
-        onSetMuditaDisplayMode = viewModel::setMuditaDisplayMode,
-        lightColorTheme = state.lightColorTheme,
-        onSetLightColorTheme = viewModel::setLightColorTheme,
-        darkColorTheme = state.darkColorTheme,
-        onSetDarkColorTheme = viewModel::setDarkColorTheme,
-        appliedHorizontalCutoutDp = appliedHorizontalCutoutDp,
-    )
-}
-
-@Composable
-private fun PodcastsUiFontPickerContent(
-    state: PodcastsUiState,
-    viewModel: PodcastsViewModel,
-    pickCustomFontFolder: () -> Unit,
-) {
-    EInkUiFontPickerScreen(
-        selection = state.uiFontSelection,
-        userFonts = state.userFonts,
-        fallbackId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-        nonEInkMode = state.nonEInkMode,
-        uiFontScalePercent = state.uiFontScalePercent,
-        onSelectUiFontScalePercent = viewModel::setUiFontScalePercent,
-        onSelect = viewModel::setUiFontSelection,
-        onBack = { viewModel.navigateBack() },
-        customFontFolderLabel = formatCustomFontFolderSubtitle(
-            folderName = state.customFontFolderName,
-            importedFamilyCount = state.userFonts.size,
-        ),
-        isScanningCustomFonts = state.isScanningCustomFonts,
-        onPickCustomFontFolder = pickCustomFontFolder,
-        onRescanCustomFontFolder = viewModel::rescanCustomFontFolder,
-        onClearCustomFontFolder = viewModel::clearCustomFontFolder,
-    )
-}
-
-@Composable
-private fun PodcastsDevSettingsContent(
-    state: PodcastsUiState,
-    viewModel: PodcastsViewModel,
-    eInkDisplayDiagnosticsSummary: String?,
-) {
-    EInkDevSettingsScreen(
-        kompaktPreviewMode = state.kompaktPreviewMode,
-        storageSummary = EInkFormatters.formatStorageSummary(
-            episodeCount = state.storageStats.downloadedEpisodeCount,
-            totalMegabytes = state.storageStats.totalMegabytes,
-        ),
-        coldStartMs = PodcastsApplication.coldStartFullyDrawnMs,
-        onBack = { viewModel.navigateBack() },
-        onSetKompaktPreviewMode = viewModel::setKompaktPreviewMode,
-        onRefreshStorageStats = viewModel::refreshStorageStats,
-        muditaKompaktMode = state.muditaKompaktMode,
-        onSetMuditaKompaktMode = viewModel::setMuditaKompaktMode,
-        eInkDisplayDiagnosticsSummary = eInkDisplayDiagnosticsSummary,
     )
 }
 

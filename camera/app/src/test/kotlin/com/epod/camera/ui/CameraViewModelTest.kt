@@ -27,13 +27,8 @@ import com.epod.camera.processing.DevelopCoordinator
 import com.epod.camera.processing.DevelopJobScheduler
 import com.epod.camera.processing.ForegroundViewfinderGuard
 import com.epod.camera.processing.ShotDeveloper
-import com.epod.eink.preview.KompaktPreviewMode
-import com.epod.eink.system.LauncherIconStyle
-import com.epod.eink.ui.font.EInkFontSelection
-import com.epod.eink.ui.font.EInkUiFontScale
-import com.epod.eink.ui.theme.DarkColorTheme
-import com.epod.eink.ui.theme.LightColorTheme
-import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.eink.storage.EInkAppearancePreferences
+import com.epod.eink.test.InMemoryAppearancePrefs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -84,22 +79,14 @@ class CameraViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private class FakeCameraPrefs : CameraPreferences {
+    private class FakeCameraPrefs(
+        private val appearance: InMemoryAppearancePrefs = InMemoryAppearancePrefs(),
+    ) : CameraPreferences, EInkAppearancePreferences by appearance {
         private val _stock = MutableStateFlow(FilmStock.DEFAULT)
         private val _flash = MutableStateFlow(FlashMode.DEFAULT)
         private val _ev = MutableStateFlow(EvBias.DEFAULT)
         private val _grain = MutableStateFlow(GrainLevel.DEFAULT)
         private val _wb = MutableStateFlow(WbPreset.DEFAULT)
-        private val _night = MutableStateFlow(NightModeSetting.AUTO)
-        private val _darkIcon = MutableStateFlow(false)
-        private val _iconStyle = MutableStateFlow(LauncherIconStyle.WHITE)
-        private val _nonEInk = MutableStateFlow(false)
-        private val _light = MutableStateFlow(LightColorTheme.WHITE)
-        private val _dark = MutableStateFlow(DarkColorTheme.BLACK)
-        private val _fontSel = MutableStateFlow(EInkFontSelection())
-        private val _fontScale = MutableStateFlow(EInkUiFontScale.DEFAULT_PERCENT)
-        private val _wifi = MutableStateFlow(true)
-        private val _preview = MutableStateFlow(KompaktPreviewMode.OFF)
         private val _keepRaw = MutableStateFlow(false)
 
         override val stockFlow = _stock.asStateFlow()
@@ -108,32 +95,12 @@ class CameraViewModelTest {
         override val grainLevelFlow = _grain.asStateFlow()
         override val wbPresetFlow = _wb.asStateFlow()
         override val keepRawCapturesFlow = _keepRaw.asStateFlow()
-        override val nightModeSettingFlow = _night.asStateFlow()
-        override val darkAppIconFlow = _darkIcon.asStateFlow()
-        override val launcherIconStyleFlow = _iconStyle.asStateFlow()
-        override val nonEInkModeFlow = _nonEInk.asStateFlow()
-        override val lightColorThemeFlow = _light.asStateFlow()
-        override val darkColorThemeFlow = _dark.asStateFlow()
-        override val uiFontSelectionFlow = _fontSel.asStateFlow()
-        override val uiFontScalePercentFlow = _fontScale.asStateFlow()
-        override val wifiOnlyDownloadsFlow = _wifi.asStateFlow()
-        override val kompaktPreviewModeFlow = _preview.asStateFlow()
 
         override fun setStock(stock: FilmStock) { _stock.value = stock }
         override fun setFlashMode(mode: FlashMode) { _flash.value = mode }
         override fun setEvBias(bias: EvBias) { _ev.value = bias }
         override fun setGrainLevel(level: GrainLevel) { _grain.value = level }
         override fun setWbPreset(preset: WbPreset) { _wb.value = preset }
-        override fun setNightModeSetting(setting: NightModeSetting) { _night.value = setting }
-        override fun setDarkAppIcon(darkIcon: Boolean) { _darkIcon.value = darkIcon }
-        override fun setLauncherIconStyle(style: LauncherIconStyle) { _iconStyle.value = style }
-        override fun setNonEInkMode(enabled: Boolean) { _nonEInk.value = enabled }
-        override fun setLightColorTheme(theme: LightColorTheme) { _light.value = theme }
-        override fun setDarkColorTheme(theme: DarkColorTheme) { _dark.value = theme }
-        override fun setUiFontSelection(selection: EInkFontSelection) { _fontSel.value = selection }
-        override fun setUiFontScalePercent(percent: Int) { _fontScale.value = percent }
-        override fun setWifiOnlyDownloads(wifiOnly: Boolean) { _wifi.value = wifiOnly }
-        override fun setKompaktPreviewMode(mode: KompaktPreviewMode) { _preview.value = mode }
         override fun setKeepRawCaptures(enabled: Boolean) { _keepRaw.value = enabled }
     }
 

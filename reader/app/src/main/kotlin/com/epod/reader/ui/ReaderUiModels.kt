@@ -1,6 +1,7 @@
 package com.epod.reader.ui
 
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearanceState
 import com.epod.eink.system.CutoutOverlayMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
@@ -387,6 +388,22 @@ data class ReaderUiState(
 
     val isStatusBarVisible: Boolean
         get() = (route !is AppRoute.Reader && !(nonEInkMode && (route is AppRoute.Toc || route is AppRoute.XRay))) || showOverlay
+
+    val appearanceState: EInkAppearanceState
+        get() = EInkAppearanceState(
+            nightModeSetting = nightModeSetting,
+            darkAppIcon = darkAppIcon,
+            launcherIconStyle = launcherIconStyle,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+            uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
+            wifiOnlyDownloads = wifiOnlyDownloads,
+            kompaktPreviewMode = kompaktPreviewMode,
+            muditaDisplayMode = muditaDisplayMode,
+            muditaKompaktMode = muditaKompaktMode,
+        )
 
     fun readingCharsPerMinuteFor(itemType: HomeTabKey): Float =
         readingCharsPerMinuteByTab[itemType.readingPaceBucket()]
