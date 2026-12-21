@@ -458,6 +458,7 @@ internal class ReaderDocumentOpenHelper(
                     cutoutInsets = cutoutInsets,
                     dualPane = effectiveDualPane,
                     enableWideTableHorizontalScroll = !effectiveReaderPaginated,
+                    enableContinuousTallImageStrips = !effectiveReaderPaginated,
                     layoutDispatcher = defaultDispatcher,
                     onPartial = { partial ->
                         withContext(callerContext) {

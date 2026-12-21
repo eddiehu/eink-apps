@@ -94,4 +94,33 @@ class FeedImageCachePolicyTest {
             assertEquals(c.upgradeColor, metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
         }
     }
+
+    @Test
+    fun deviceScreenMetricsPx_preservesTallComicBoundsAndClassifiesNaturallySmallStrips() {
+        val kompakt = DeviceScreenMetricsPx.KOMPAKT_DEFAULT // 480x800
+        val phone = DeviceScreenMetricsPx(1080, 2400)
+
+        // 357 x 6000 xkcd comic (2.14 MP) is naturally small for preview on both Kompakt and 1080p phone
+        assertEquals(true, kompakt.isNaturallySmallForFeedPreview(357, 6000, colorMode = false))
+        assertEquals(true, phone.isNaturallySmallForFeedPreview(357, 6000, colorMode = false))
+        assertEquals(true, phone.isNaturallySmallForFeedPreview(357, 6000, colorMode = true))
+
+        val (kompaktFullW, kompaktFullH) = kompakt.fullResInlineTargetBounds(357, 6000)
+        assertEquals(480, kompaktFullW)
+        assertEquals(true, kompaktFullH >= 6000)
+
+        // Huge 2000 x 12000 strip is NOT naturally small for preview; full-res respects 8MP budget
+        assertEquals(false, phone.isNaturallySmallForFeedPreview(2000, 12_000, colorMode = false))
+        val (phoneFullW, phoneFullH) = phone.fullResInlineTargetBounds(2000, 12_000)
+        assertEquals(1080, phoneFullW)
+        assertEquals((8_000_000L / 1080L).toInt(), phoneFullH)
+
+        val (phonePreviewW, phonePreviewH) = phone.feedPreviewTargetBounds(2000, 12_000, colorMode = false)
+        assertEquals(480, phonePreviewW)
+        assertEquals((2_500_000L / 480L).toInt(), phonePreviewH)
+
+        // Normal photos keep standard preview classification
+        assertEquals(true, phone.isNaturallySmallForFeedPreview(400, 600, colorMode = false))
+        assertEquals(false, phone.isNaturallySmallForFeedPreview(600, 800, colorMode = false))
+    }
 }

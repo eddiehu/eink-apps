@@ -117,14 +117,14 @@ class PageLayoutImagesAndTablesTest {
         assertFalse(bodyStyle.italic)
         assertEquals(expectedBodyPx, bodyStyle.textSizePx, 0.01f)
 
-        // 3. Tiny <64x64 icon stays capped at 2x, and very tall portrait image stays within maxImgHeight
+        // 3. Tiny <64x64 icon stays capped at 2x, and non-strip portrait image stays within maxImgHeight
         val edgeImagesDoc = ParsedDocument.create(
             docId = "img_edges_doc",
             title = "Edges",
             author = null,
             blocks = listOf(
                 DocBlock.ImageBlock(src = "icon.png", intrinsicWidth = 24, intrinsicHeight = 24),
-                DocBlock.ImageBlock(src = "tall.png", intrinsicWidth = 400, intrinsicHeight = 3000),
+                DocBlock.ImageBlock(src = "portrait.png", intrinsicWidth = 400, intrinsicHeight = 840),
             ),
         )
         val edgesPaginated = localEngine.paginate(

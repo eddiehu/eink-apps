@@ -3,6 +3,7 @@ package com.epod.reader.data
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.view.Display
+import com.epod.eink.artwork.MonochromeLuminanceConverter
 import kotlin.math.max
 import kotlin.math.min
 
@@ -39,6 +40,35 @@ data class DeviceScreenMetricsPx(
         fullResInlineWidthPx > feedPreviewMaxWidthPx(colorMode) ||
             fullResInlineHeightPx > feedPreviewMaxHeightPx(colorMode)
 
+    fun fullResInlineTargetBounds(srcWidthPx: Int, srcHeightPx: Int): Pair<Int, Int> =
+        MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+            srcWidthPx = srcWidthPx,
+            srcHeightPx = srcHeightPx,
+            baseMaxWidthPx = fullResInlineWidthPx,
+            baseMaxHeightPx = fullResInlineHeightPx,
+            maxTallHeightPx = MAX_TALL_IMAGE_HEIGHT_PX,
+            maxTotalPixels = FULL_RES_TALL_MAX_PIXELS,
+        )
+
+    fun feedPreviewTargetBounds(srcWidthPx: Int, srcHeightPx: Int, colorMode: Boolean): Pair<Int, Int> =
+        MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+            srcWidthPx = srcWidthPx,
+            srcHeightPx = srcHeightPx,
+            baseMaxWidthPx = feedPreviewMaxWidthPx(colorMode),
+            baseMaxHeightPx = feedPreviewMaxHeightPx(colorMode),
+            maxTallHeightPx = MAX_TALL_IMAGE_HEIGHT_PX,
+            maxTotalPixels = PREVIEW_TALL_MAX_PIXELS,
+        )
+
+    fun isNaturallySmallForFeedPreview(srcWidthPx: Int, srcHeightPx: Int, colorMode: Boolean): Boolean {
+        if (srcWidthPx <= 0 || srcHeightPx <= 0) return false
+        val (previewMaxW, previewMaxH) = feedPreviewTargetBounds(srcWidthPx, srcHeightPx, colorMode)
+        val pixels = srcWidthPx.toLong() * srcHeightPx.toLong()
+        return srcWidthPx <= previewMaxW &&
+            srcHeightPx <= previewMaxH &&
+            pixels <= PREVIEW_TALL_MAX_PIXELS
+    }
+
     companion object {
         const val MAX_FULL_RES_INLINE_WIDTH_PX = 1080
         const val MAX_FULL_RES_INLINE_HEIGHT_PX = 1620
@@ -46,6 +76,9 @@ data class DeviceScreenMetricsPx(
         const val MONO_PREVIEW_MAX_HEIGHT_PX = 720
         const val COLOR_PREVIEW_MAX_WIDTH_PX = 640
         const val COLOR_PREVIEW_MAX_HEIGHT_PX = 960
+        const val FULL_RES_TALL_MAX_PIXELS = MonochromeLuminanceConverter.DEFAULT_TALL_TRANSCODE_MAX_PIXELS
+        const val PREVIEW_TALL_MAX_PIXELS = MonochromeLuminanceConverter.PREVIEW_TALL_TRANSCODE_MAX_PIXELS
+        const val MAX_TALL_IMAGE_HEIGHT_PX = MonochromeLuminanceConverter.MAX_SOURCE_IMAGE_DIM_PX
 
         val KOMPAKT_DEFAULT = DeviceScreenMetricsPx(
             shortEdgePx = 480,

@@ -6,6 +6,7 @@ import com.epod.reader.engine.PageFooterAndSpreadBalancer.filterLinksForRange
 import com.epod.reader.engine.PageFooterAndSpreadBalancer.rebalanceFinalPageForFooter
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -24,7 +25,17 @@ class PageLayoutEngine(
     private val measurer: ParagraphMeasurer,
     private val maxCachedLayouts: Int = DEFAULT_MAX_CACHED_LAYOUTS,
     private val maxCachedChars: Int = DEFAULT_MAX_CACHED_CHARS,
+    private val imageGutterResolver: ImageGutterResolver? = null,
 ) {
+    private data class PlannedImageStrip(
+        val srcTopPx: Int,
+        val srcHeightPx: Int,
+        val drawWidthPx: Int,
+        val drawHeightPx: Int,
+        val hasOverlapFromPrevious: Boolean,
+        val startsOnNewPage: Boolean,
+    )
+
     private data class CacheKey(
         val docId: String,
         val contentStamp: Int,
@@ -38,6 +49,7 @@ class PageLayoutEngine(
         val dualPane: Boolean,
         val centerGutterDpBits: Int,
         val enableWideTableHorizontalScroll: Boolean,
+        val enableContinuousTallImageStrips: Boolean,
     )
 
     private data class NormalizedLayoutKey(
@@ -67,6 +79,7 @@ class PageLayoutEngine(
         dualPane: Boolean,
         centerGutterDp: Float,
         enableWideTableHorizontalScroll: Boolean,
+        enableContinuousTallImageStrips: Boolean,
     ): NormalizedLayoutKey {
         val safeWidth = viewportWidthPx.coerceAtLeast(160)
         val safeHeight = viewportHeightPx.coerceAtLeast(200)
@@ -87,6 +100,7 @@ class PageLayoutEngine(
             dualPane = dualPane,
             centerGutterDpBits = safeCenterGutterDp.toRawBits(),
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
         )
         return NormalizedLayoutKey(
             safeWidth = safeWidth,
@@ -112,6 +126,7 @@ class PageLayoutEngine(
         dualPane: Boolean = false,
         centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
         enableWideTableHorizontalScroll: Boolean = false,
+        enableContinuousTallImageStrips: Boolean = enableWideTableHorizontalScroll,
         isCancelled: () -> Boolean = { false },
     ): PaginatedDocument {
         val normalized = resolveNormalizedKey(
@@ -127,6 +142,7 @@ class PageLayoutEngine(
             dualPane = dualPane,
             centerGutterDp = centerGutterDp,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
         )
         val (cached, startEpoch) = getCachedOrEvictForIncoming(normalized.cacheKey, doc.totalChars)
         if (cached != null) return cached
@@ -144,6 +160,7 @@ class PageLayoutEngine(
             dualPane = dualPane,
             centerGutterDp = normalized.safeCenterGutterDp,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
             isCancelled = isCancelled,
         )
         return putInCache(normalized.cacheKey, computed, expectedEpoch = startEpoch)
@@ -163,6 +180,7 @@ class PageLayoutEngine(
         dualPane: Boolean = false,
         centerGutterDp: Float = DEFAULT_DUAL_PANE_GUTTER_DP,
         enableWideTableHorizontalScroll: Boolean = false,
+        enableContinuousTallImageStrips: Boolean = enableWideTableHorizontalScroll,
         parallelism: Int = DEFAULT_CHAPTER_PARALLELISM,
         layoutDispatcher: CoroutineDispatcher = Dispatchers.Default,
         onPartial: suspend (PaginatedDocument) -> Unit = {},
@@ -183,6 +201,7 @@ class PageLayoutEngine(
             dualPane = dualPane,
             centerGutterDp = centerGutterDp,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
         )
         val (cached, startEpoch) = getCachedOrEvictForIncoming(normalized.cacheKey, doc.totalChars)
         if (cached != null) return cached
@@ -210,6 +229,7 @@ class PageLayoutEngine(
                 dualPane = dualPane,
                 centerGutterDp = safeCenterGutterDp,
                 enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+                enableContinuousTallImageStrips = enableContinuousTallImageStrips,
                 isCancelled = { !callContext.isActive },
             )
             callContext.ensureActive()
@@ -241,6 +261,7 @@ class PageLayoutEngine(
             scaledDensity = safeScaledDensity,
             finalPageFooterReservePx = safeFooterReserve,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
             isCancelled = { !callContext.isActive },
         )
 
@@ -291,6 +312,7 @@ class PageLayoutEngine(
                                 scaledDensity = safeScaledDensity,
                                 finalPageFooterReservePx = safeFooterReserve,
                                 enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+                                enableContinuousTallImageStrips = enableContinuousTallImageStrips,
                                 isCancelled = { !workerContext.isActive },
                                 passMeasurer = workerMeasurer,
                             )
@@ -622,6 +644,7 @@ class PageLayoutEngine(
         scaledDensity: Float,
         finalPageFooterReservePx: Int,
         enableWideTableHorizontalScroll: Boolean,
+        enableContinuousTallImageStrips: Boolean,
         isCancelled: () -> Boolean,
         passMeasurer: ParagraphMeasurer = measurer.forLayoutPass(),
     ): ArrayList<PageBuilder> {
@@ -634,6 +657,7 @@ class PageLayoutEngine(
             density = density,
             scaledDensity = scaledDensity,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
             isCancelled = isCancelled,
             explicitBreakStartPages = null,
             passMeasurer = passMeasurer,
@@ -667,6 +691,7 @@ class PageLayoutEngine(
         dualPane: Boolean,
         centerGutterDp: Float,
         enableWideTableHorizontalScroll: Boolean,
+        enableContinuousTallImageStrips: Boolean,
         isCancelled: () -> Boolean = { false },
     ): PaginatedDocument {
         val geometry = resolveLayoutGeometry(
@@ -710,6 +735,7 @@ class PageLayoutEngine(
             density = density,
             scaledDensity = scaledDensity,
             enableWideTableHorizontalScroll = enableWideTableHorizontalScroll,
+            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
             isCancelled = isCancelled,
             explicitBreakStartPages = explicitBreakStartPages,
         )
@@ -746,6 +772,7 @@ class PageLayoutEngine(
         density: Float,
         scaledDensity: Float,
         enableWideTableHorizontalScroll: Boolean,
+        enableContinuousTallImageStrips: Boolean,
         isCancelled: () -> Boolean,
         explicitBreakStartPages: MutableSet<Int>?,
         passMeasurer: ParagraphMeasurer = measurer.forLayoutPass(),
@@ -845,44 +872,6 @@ class PageLayoutEngine(
                 }
 
                 is DocBlock.ImageBlock -> {
-                    val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
-                    val (drawW, drawH) = if (block.isInlineGlyph) {
-                        val glyphPx = (bodyTextSizePx * INLINE_GLYPH_SIZE_EM).roundToInt().coerceAtLeast(16)
-                        computeImageDimensions(
-                            intrinsicW = block.intrinsicWidth.takeIf { it > 0 } ?: glyphPx,
-                            intrinsicH = block.intrinsicHeight.takeIf { it > 0 } ?: glyphPx,
-                            maxWidthPx = minOf(contentWidthPx, glyphPx * 4),
-                            maxHeightPx = glyphPx,
-                            minDimensionPx = 16,
-                        )
-                    } else {
-                        val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
-                        val wideCappedWidth = minOf(
-                            contentWidthPx,
-                            (MAX_WIDE_IMAGE_WIDTH_DP * density).roundToInt().coerceAtLeast(24),
-                        )
-                        val effectiveMaxImgWidth = if (block.intrinsicWidth > 0) {
-                            minOf(
-                                wideCappedWidth,
-                                maxOf(block.intrinsicWidth * 2, (240f * density).roundToInt()),
-                            )
-                        } else {
-                            wideCappedWidth
-                        }.coerceAtLeast(24)
-                        computeImageDimensions(
-                            intrinsicW = block.intrinsicWidth,
-                            intrinsicH = block.intrinsicHeight,
-                            maxWidthPx = effectiveMaxImgWidth,
-                            maxHeightPx = maxImgHeight,
-                        )
-                    }
-                    if (currentPage.items.isNotEmpty() &&
-                        currentPage.cursorY + topGap + drawH > contentBottomLimitPx
-                    ) {
-                        commitCurrentPageAndReset()
-                    }
-                    val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
-                    val x = contentLeftPx + (contentWidthPx - drawW) / 2
                     val nextCaptionParagraph = (doc.blocks.getOrNull(blockIndex + 1) as? DocBlock.Paragraph)
                         ?.takeIf { it.isCaption }
                     val followedByCaption = nextCaptionParagraph != null
@@ -894,26 +883,105 @@ class PageLayoutEngine(
                         normalizeImageTextForComparison(nextCaptionParagraph.text.plainText) ==
                         normalizeImageTextForComparison(block.alt)
                     val showAltBadge = !block.isInlineGlyph && altDisplay != null && !altMatchesCaption
-                    currentPage.addSlice(
-                        slice = PageSlice.ImageSlice(
-                            blockIndex = blockIndex,
-                            xPx = x,
-                            yPx = y,
-                            widthPx = drawW,
-                            heightPx = drawH,
-                            src = block.src,
-                            localPath = block.localPath,
-                            alt = block.alt,
-                            isAnimated = block.isAnimated,
-                            linkUrl = block.linkUrl,
-                            title = block.title,
-                            showAltBadge = showAltBadge,
-                        ),
-                        charStart = blockGlobalStart,
-                        charEnd = blockGlobalEnd,
-                        nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
+
+                    val wideCappedWidth = minOf(
+                        contentWidthPx,
+                        (MAX_WIDE_IMAGE_WIDTH_DP * density).roundToInt().coerceAtLeast(24),
                     )
-                    currentPage.lastCssBottomGapPx = 0
+                    val fullWidthDrawHeightPx = if (!block.isInlineGlyph &&
+                        block.intrinsicWidth >= TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
+                        block.intrinsicHeight > 0
+                    ) {
+                        (wideCappedWidth.toDouble() * block.intrinsicHeight.toDouble() / block.intrinsicWidth.toDouble())
+                            .roundToInt()
+                    } else {
+                        0
+                    }
+                    val isTallStripCandidate = !block.isInlineGlyph &&
+                        block.intrinsicWidth >= TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
+                        block.intrinsicHeight > 0 &&
+                        (block.intrinsicHeight.toFloat() / block.intrinsicWidth.toFloat()) >= TALL_IMAGE_MIN_ASPECT_RATIO &&
+                        fullWidthDrawHeightPx > (fullPageBudgetPx * TALL_IMAGE_MIN_PAGE_MULTIPLE).roundToInt()
+
+                    if (isTallStripCandidate) {
+                        currentPage = layoutTallImageBlock(
+                            block = block,
+                            blockIndex = blockIndex,
+                            blockGlobalStart = blockGlobalStart,
+                            blockGlobalEnd = blockGlobalEnd,
+                            wideCappedWidth = wideCappedWidth,
+                            fullWidthDrawHeightPx = fullWidthDrawHeightPx,
+                            contentLeftPx = contentLeftPx,
+                            contentWidthPx = contentWidthPx,
+                            contentBottomLimitPx = contentBottomLimitPx,
+                            fullPageBudgetPx = fullPageBudgetPx,
+                            paragraphGapPx = paragraphGapPx,
+                            imageCaptionGapPx = imageCaptionGapPx,
+                            followedByCaption = followedByCaption,
+                            baseShowAltBadge = showAltBadge,
+                            enableContinuousTallImageStrips = enableContinuousTallImageStrips,
+                            isCancelled = isCancelled,
+                            currentPage = currentPage,
+                            commitCurrentPageAndReset = ::commitCurrentPageAndReset,
+                        )
+                    } else {
+                        val topGap = if (currentPage.items.isEmpty()) 0 else paragraphGapPx
+                        val (drawW, drawH) = if (block.isInlineGlyph) {
+                            val glyphPx = (bodyTextSizePx * INLINE_GLYPH_SIZE_EM).roundToInt().coerceAtLeast(16)
+                            computeImageDimensions(
+                                intrinsicW = block.intrinsicWidth.takeIf { it > 0 } ?: glyphPx,
+                                intrinsicH = block.intrinsicHeight.takeIf { it > 0 } ?: glyphPx,
+                                maxWidthPx = minOf(contentWidthPx, glyphPx * 4),
+                                maxHeightPx = glyphPx,
+                                minDimensionPx = 16,
+                            )
+                        } else {
+                            val maxImgHeight = (fullPageBudgetPx * 0.88f).roundToInt().coerceAtLeast(48)
+                            val effectiveMaxImgWidth = if (block.intrinsicWidth > 0) {
+                                minOf(
+                                    wideCappedWidth,
+                                    maxOf(block.intrinsicWidth * 2, (240f * density).roundToInt()),
+                                )
+                            } else {
+                                wideCappedWidth
+                            }.coerceAtLeast(24)
+                            computeImageDimensions(
+                                intrinsicW = block.intrinsicWidth,
+                                intrinsicH = block.intrinsicHeight,
+                                maxWidthPx = effectiveMaxImgWidth,
+                                maxHeightPx = maxImgHeight,
+                            )
+                        }
+                        if (currentPage.items.isNotEmpty() &&
+                            currentPage.cursorY + topGap + drawH > contentBottomLimitPx
+                        ) {
+                            commitCurrentPageAndReset()
+                        }
+                        val y = currentPage.cursorY + (if (currentPage.items.isEmpty()) 0 else paragraphGapPx)
+                        val x = contentLeftPx + (contentWidthPx - drawW) / 2
+                        currentPage.addSlice(
+                            slice = PageSlice.ImageSlice(
+                                blockIndex = blockIndex,
+                                xPx = x,
+                                yPx = y,
+                                widthPx = drawW,
+                                heightPx = drawH,
+                                src = block.src,
+                                localPath = block.localPath,
+                                alt = block.alt,
+                                isAnimated = block.isAnimated,
+                                linkUrl = block.linkUrl,
+                                title = block.title,
+                                showAltBadge = showAltBadge,
+                                intrinsicWidthPx = block.intrinsicWidth,
+                                intrinsicHeightPx = block.intrinsicHeight,
+                            ),
+                            charStart = blockGlobalStart,
+                            charEnd = blockGlobalEnd,
+                            nextCursorY = y + drawH + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx),
+                        )
+                        currentPage.lastCssBottomGapPx = 0
+                    }
                 }
 
                 is DocBlock.EmbedBlock -> {
@@ -1400,6 +1468,246 @@ class PageLayoutEngine(
         )
     }
 
+    private fun layoutTallImageBlock(
+        block: DocBlock.ImageBlock,
+        blockIndex: Int,
+        blockGlobalStart: Int,
+        blockGlobalEnd: Int,
+        wideCappedWidth: Int,
+        fullWidthDrawHeightPx: Int,
+        contentLeftPx: Int,
+        contentWidthPx: Int,
+        contentBottomLimitPx: Int,
+        fullPageBudgetPx: Int,
+        paragraphGapPx: Int,
+        imageCaptionGapPx: Int,
+        followedByCaption: Boolean,
+        baseShowAltBadge: Boolean,
+        enableContinuousTallImageStrips: Boolean,
+        isCancelled: () -> Boolean,
+        currentPage: PageBuilder,
+        commitCurrentPageAndReset: () -> PageBuilder,
+    ): PageBuilder {
+        var page = currentPage
+        val topGapIfSharing = if (page.items.isEmpty()) 0 else paragraphGapPx
+        val remainingOnCurrentPage = contentBottomLimitPx - (page.cursorY + topGapIfSharing)
+        val minFirstStripSpace = (fullPageBudgetPx * TALL_IMAGE_START_REMAINING_FRACTION)
+            .roundToInt()
+            .coerceAtLeast(48)
+        if (page.items.isNotEmpty() && remainingOnCurrentPage < minFirstStripSpace) {
+            page = commitCurrentPageAndReset()
+        }
+
+        val normalStripMaxH = if (enableContinuousTallImageStrips) {
+            minOf(fullPageBudgetPx, MAX_CONTINUOUS_STRIP_DRAW_HEIGHT_PX).coerceAtLeast(1)
+        } else {
+            fullPageBudgetPx.coerceAtLeast(1)
+        }
+
+        val advanceFactor = if (enableContinuousTallImageStrips) 1.0 else (1.0 - TALL_IMAGE_OVERLAP_FRACTION)
+        val maxTotalDrawHAtCap = (MAX_TALL_IMAGE_STRIPS.toDouble() * normalStripMaxH.toDouble() * advanceFactor)
+            .coerceAtLeast(normalStripMaxH.toDouble())
+        val stripDrawW = if (fullWidthDrawHeightPx.toDouble() > maxTotalDrawHAtCap) {
+            (wideCappedWidth.toDouble() * (maxTotalDrawHAtCap / fullWidthDrawHeightPx.toDouble()))
+                .roundToInt()
+                .coerceIn(24, wideCappedWidth)
+        } else {
+            wideCappedWidth
+        }
+
+        val intrinsicW = block.intrinsicWidth
+        val intrinsicH = block.intrinsicHeight
+        val pixelsPerSrcPx = stripDrawW.toDouble() / intrinsicW.toDouble()
+        val firstStripTopGap = if (page.items.isEmpty()) 0 else paragraphGapPx
+        val firstStripAvailH = (contentBottomLimitPx - (page.cursorY + firstStripTopGap)).coerceAtLeast(1)
+
+        val planned = ArrayList<PlannedImageStrip>()
+        var srcStart = 0
+        var prevOverlapped = false
+        var isFirstStrip = true
+
+        while (srcStart < intrinsicH && planned.size < MAX_TALL_IMAGE_STRIPS) {
+            if (isCancelled()) {
+                throw CancellationException("Pagination cancelled")
+            }
+            val rawAvailH = if (isFirstStrip) minOf(firstStripAvailH, normalStripMaxH) else normalStripMaxH
+            val remainingSrcH = intrinsicH - srcStart
+            val remainingDrawH = (remainingSrcH * pixelsPerSrcPx).roundToInt().coerceAtLeast(1)
+
+            if (remainingDrawH <= rawAvailH) {
+                planned.add(
+                    PlannedImageStrip(
+                        srcTopPx = srcStart,
+                        srcHeightPx = remainingSrcH,
+                        drawWidthPx = stripDrawW,
+                        drawHeightPx = remainingDrawH.coerceAtMost(rawAvailH),
+                        hasOverlapFromPrevious = prevOverlapped,
+                        startsOnNewPage = !isFirstStrip,
+                    ),
+                )
+                break
+            }
+            if (planned.size == MAX_TALL_IMAGE_STRIPS - 1) {
+                val (fitW, fitH) = computeImageDimensions(
+                    intrinsicW = intrinsicW,
+                    intrinsicH = remainingSrcH,
+                    maxWidthPx = stripDrawW,
+                    maxHeightPx = rawAvailH,
+                    minDimensionPx = 1,
+                )
+                planned.add(
+                    PlannedImageStrip(
+                        srcTopPx = srcStart,
+                        srcHeightPx = remainingSrcH,
+                        drawWidthPx = fitW,
+                        drawHeightPx = fitH,
+                        hasOverlapFromPrevious = prevOverlapped,
+                        startsOnNewPage = !isFirstStrip,
+                    ),
+                )
+                break
+            }
+
+            val idealSrcSpan = floor(rawAvailH.toDouble() / pixelsPerSrcPx).toInt().coerceAtLeast(1)
+            val idealSrcEnd = (srcStart + idealSrcSpan).coerceAtMost(intrinsicH)
+            if (idealSrcEnd >= intrinsicH) {
+                planned.add(
+                    PlannedImageStrip(
+                        srcTopPx = srcStart,
+                        srcHeightPx = remainingSrcH,
+                        drawWidthPx = stripDrawW,
+                        drawHeightPx = minOf(rawAvailH, remainingDrawH),
+                        hasOverlapFromPrevious = prevOverlapped,
+                        startsOnNewPage = !isFirstStrip,
+                    ),
+                )
+                break
+            }
+
+            if (enableContinuousTallImageStrips) {
+                val stripSrcH = idealSrcEnd - srcStart
+                val stripDrawH = (stripSrcH * pixelsPerSrcPx).roundToInt().coerceIn(1, rawAvailH)
+                planned.add(
+                    PlannedImageStrip(
+                        srcTopPx = srcStart,
+                        srcHeightPx = stripSrcH,
+                        drawWidthPx = stripDrawW,
+                        drawHeightPx = stripDrawH,
+                        hasOverlapFromPrevious = false,
+                        startsOnNewPage = !isFirstStrip,
+                    ),
+                )
+                srcStart = idealSrcEnd
+                prevOverlapped = false
+            } else {
+                val minSearchY = (srcStart + (idealSrcSpan * TALL_IMAGE_GUTTER_SEARCH_START_FRACTION).roundToInt())
+                    .coerceIn(srcStart + 1, idealSrcEnd)
+                val resolver = imageGutterResolver
+                val localPath = block.localPath
+                val gutterY = if (resolver != null &&
+                    !localPath.isNullOrBlank() &&
+                    minSearchY < idealSrcEnd
+                ) {
+                    runCatching {
+                        resolver.findHorizontalGutterY(
+                            localPath = localPath,
+                            intrinsicWidthPx = intrinsicW,
+                            intrinsicHeightPx = intrinsicH,
+                            minSrcY = minSearchY,
+                            maxSrcY = idealSrcEnd,
+                            preferredSrcY = idealSrcEnd,
+                        )
+                    }.getOrNull()?.takeIf { it in (srcStart + 1) until intrinsicH && it <= idealSrcEnd }
+                } else {
+                    null
+                }
+                if (gutterY != null) {
+                    val stripSrcH = gutterY - srcStart
+                    val stripDrawH = (stripSrcH * pixelsPerSrcPx).roundToInt().coerceIn(1, rawAvailH)
+                    planned.add(
+                        PlannedImageStrip(
+                            srcTopPx = srcStart,
+                            srcHeightPx = stripSrcH,
+                            drawWidthPx = stripDrawW,
+                            drawHeightPx = stripDrawH,
+                            hasOverlapFromPrevious = prevOverlapped,
+                            startsOnNewPage = !isFirstStrip,
+                        ),
+                    )
+                    srcStart = gutterY
+                    prevOverlapped = false
+                } else {
+                    val stripSrcH = idealSrcEnd - srcStart
+                    val stripDrawH = (stripSrcH * pixelsPerSrcPx).roundToInt().coerceIn(1, rawAvailH)
+                    planned.add(
+                        PlannedImageStrip(
+                            srcTopPx = srcStart,
+                            srcHeightPx = stripSrcH,
+                            drawWidthPx = stripDrawW,
+                            drawHeightPx = stripDrawH,
+                            hasOverlapFromPrevious = prevOverlapped,
+                            startsOnNewPage = !isFirstStrip,
+                        ),
+                    )
+                    val overlapSrcPx = (idealSrcSpan * TALL_IMAGE_OVERLAP_FRACTION).roundToInt().coerceAtLeast(1)
+                    srcStart = (idealSrcEnd - overlapSrcPx).coerceAtLeast(srcStart + 1)
+                    prevOverlapped = true
+                }
+            }
+            isFirstStrip = false
+        }
+
+        val totalStrips = planned.size
+        for ((stripIdx, strip) in planned.withIndex()) {
+            if (strip.startsOnNewPage) {
+                page = commitCurrentPageAndReset()
+            }
+            val y = if (stripIdx == 0) {
+                page.cursorY + (if (page.items.isEmpty()) 0 else paragraphGapPx)
+            } else {
+                page.cursorY
+            }
+            val x = contentLeftPx + (contentWidthPx - strip.drawWidthPx) / 2
+            val isLastStrip = stripIdx == planned.lastIndex
+            val nextCursorY = if (isLastStrip) {
+                y + strip.drawHeightPx + (if (followedByCaption) imageCaptionGapPx else paragraphGapPx)
+            } else {
+                y + strip.drawHeightPx
+            }
+            page.addSlice(
+                slice = PageSlice.ImageSlice(
+                    blockIndex = blockIndex,
+                    xPx = x,
+                    yPx = y,
+                    widthPx = strip.drawWidthPx,
+                    heightPx = strip.drawHeightPx,
+                    src = block.src,
+                    localPath = block.localPath,
+                    alt = block.alt,
+                    isAnimated = block.isAnimated,
+                    linkUrl = block.linkUrl,
+                    title = block.title,
+                    showAltBadge = baseShowAltBadge && stripIdx == 0,
+                    srcLeftPx = 0,
+                    srcTopPx = strip.srcTopPx,
+                    srcWidthPx = intrinsicW,
+                    srcHeightPx = strip.srcHeightPx,
+                    stripIndex = stripIdx,
+                    stripCount = totalStrips,
+                    hasOverlapFromPrevious = strip.hasOverlapFromPrevious,
+                    isTallImageStrip = totalStrips > 1,
+                    intrinsicWidthPx = intrinsicW,
+                    intrinsicHeightPx = intrinsicH,
+                ),
+                charStart = blockGlobalStart,
+                charEnd = blockGlobalEnd,
+                nextCursorY = nextCursorY,
+            )
+            page.lastCssBottomGapPx = 0
+        }
+        return page
+    }
+
     private fun estimateEmbedTitleLines(title: String?, innerWidthPx: Int, titleTextSizePx: Float): Int {
         if (title.isNullOrBlank()) return 0
         val avgCharPx = (titleTextSizePx * 0.5f).coerceAtLeast(1f)
@@ -1437,6 +1745,14 @@ class PageLayoutEngine(
         const val DEFAULT_DUAL_PANE_GUTTER_DP = 32f
         const val MAX_WIDE_IMAGE_WIDTH_DP = 440f
         const val MAX_WIDE_EMBED_WIDTH_DP = 480f
+        const val TALL_IMAGE_MIN_ASPECT_RATIO = 2.2f
+        const val TALL_IMAGE_MIN_PAGE_MULTIPLE = 1.35f
+        const val TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX = 48
+        const val MAX_TALL_IMAGE_STRIPS = 40
+        const val MAX_CONTINUOUS_STRIP_DRAW_HEIGHT_PX = 1_600
+        const val TALL_IMAGE_START_REMAINING_FRACTION = 0.35f
+        const val TALL_IMAGE_GUTTER_SEARCH_START_FRACTION = 0.80f
+        const val TALL_IMAGE_OVERLAP_FRACTION = 0.10f
 
         fun computeContentStamp(doc: ParsedDocument): Int =
             com.epod.reader.engine.computeContentStamp(doc)

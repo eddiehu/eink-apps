@@ -51,6 +51,7 @@ import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.XRayIndexScheduler
 import com.epod.reader.data.XRayLlmClient
 import com.epod.reader.data.readDeviceScreenMetricsPx
+import com.epod.reader.engine.AndroidImageGutterResolver
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
 import com.epod.reader.engine.PageLayoutEngine
 import java.io.File
@@ -198,7 +199,10 @@ class AppContainer(context: Context) {
     }
 
     val pageLayoutEngine: PageLayoutEngine by lazy {
-        PageLayoutEngine(measurer = layoutMeasurer)
+        PageLayoutEngine(
+            measurer = layoutMeasurer,
+            imageGutterResolver = AndroidImageGutterResolver(),
+        )
     }
 
     val sessionTracker: ReadingSessionTracker by lazy {

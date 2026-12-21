@@ -1,6 +1,7 @@
 package com.epod.reader.data
 
 import android.graphics.Bitmap
+import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
 import com.epod.eink.storage.SafeKey
@@ -27,6 +28,8 @@ class MonochromeArtworkRepository(
     private val bitmapDecoder: (ByteArray) -> Bitmap? = { bytes ->
         decodeSampledRgb565(bytes, MAX_INLINE_WIDTH_PX, MAX_INLINE_HEIGHT_PX)
     },
+    private val regionBitmapDecoder: (File, Int, Int, Int, Int, Int, Int) -> Bitmap? =
+        MonochromeLuminanceConverter::decodeRegionRgb565,
 ) {
     private val cache = MonochromeArtworkCache(
         cacheDir = coversDir,
@@ -50,6 +53,17 @@ class MonochromeArtworkRepository(
     private fun fileMemoryKey(filePath: String, colorMode: Boolean = isColorMode): String =
         if (colorMode) "file:color:$filePath" else "file:mono:$filePath"
 
+    private fun regionMemoryKey(
+        filePath: String,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+        colorMode: Boolean = isColorMode,
+    ): String = "region:${if (colorMode) "color" else "mono"}:$filePath:$srcLeft:$srcTop:$srcWidth:$srcHeight:$maxOutWidthPx:$maxOutHeightPx"
+
     private fun transcodeForMode(
         rawBytes: ByteArray,
         maxWidthPx: Int,
@@ -69,8 +83,97 @@ class MonochromeArtworkRepository(
         return cache.memoryBitmapCache.get(fileMemoryKey(filePath))
     }
 
+    fun peekLocalFileRegionBitmap(
+        filePath: String,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+    ): Bitmap? {
+        if (filePath.isBlank() ||
+            srcWidth <= 0 ||
+            srcHeight <= 0 ||
+            maxOutWidthPx <= 0 ||
+            maxOutHeightPx <= 0
+        ) {
+            return null
+        }
+        return cache.memoryBitmapCache.get(
+            regionMemoryKey(
+                filePath = filePath,
+                srcLeft = srcLeft,
+                srcTop = srcTop,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                maxOutWidthPx = maxOutWidthPx,
+                maxOutHeightPx = maxOutHeightPx,
+            ),
+        )
+    }
+
     fun warmDiskCachedBitmapIfPresent(cacheKey: String): Bitmap? =
         cache.warmDiskCachedBitmapIfPresent(cacheKey)
+
+    private suspend fun resolveLocalFileForDecode(
+        filePath: String,
+        colorMode: Boolean,
+        expectedGen: Long,
+    ): File? {
+        val requestedFile = File(filePath)
+        val activeFullSuffix = pngSuffixFor(colorMode)
+        val activePreviewSuffix = previewSuffixFor(colorMode)
+        val otherFullSuffix = pngSuffixFor(!colorMode)
+        val otherPreviewSuffix = previewSuffixFor(!colorMode)
+        val strippedStem = stripTranscodedPngSuffix(requestedFile.name)
+        return if (strippedStem != null) {
+            val parent = requestedFile.parentFile
+            val activeFullSibling = File(parent, "$strippedStem$activeFullSuffix")
+            val activePreviewSibling = File(parent, "$strippedStem$activePreviewSuffix")
+            val otherFullSibling = File(parent, "$strippedStem$otherFullSuffix")
+            val otherPreviewSibling = File(parent, "$strippedStem$otherPreviewSuffix")
+            when {
+                cache.isValidDiskFile(activeFullSibling) -> activeFullSibling
+                cache.isValidDiskFile(activePreviewSibling) -> activePreviewSibling
+                cache.isValidDiskFile(otherFullSibling) -> otherFullSibling
+                cache.isValidDiskFile(otherPreviewSibling) -> otherPreviewSibling
+                cache.isValidDiskFile(requestedFile) -> requestedFile
+                else -> null
+            }
+        } else {
+            val parent = requestedFile.parentFile
+            val base = requestedFile.nameWithoutExtension
+            val sibling = File(parent, "$base$activeFullSuffix")
+            val previewSibling = File(parent, "$base$activePreviewSuffix")
+            val fallbackSibling = File(parent, "$base$otherFullSuffix")
+            val fallbackPreviewSibling = File(parent, "$base$otherPreviewSuffix")
+            when {
+                cache.isValidDiskFile(sibling) -> sibling
+                cache.isValidDiskFile(previewSibling) -> previewSibling
+                cache.isValidDiskFile(requestedFile, maxBytes = MAX_LOCAL_SOURCE_IMAGE_BYTES) -> {
+                    cache.withKeyLock("local:${requestedFile.absolutePath}") {
+                        currentCoroutineContext().ensureActive()
+                        if (!cache.isGenerationCurrent(expectedGen)) {
+                            null
+                        } else if (cache.isValidDiskFile(sibling)) {
+                            sibling
+                        } else {
+                            transcodeLocalImageInPlaceOrSibling(
+                                sourceFile = requestedFile,
+                                maxWidthPx = MAX_INLINE_WIDTH_PX,
+                                maxHeightPx = MAX_INLINE_HEIGHT_PX,
+                                colorMode = colorMode,
+                            )
+                        }
+                    }
+                }
+                cache.isValidDiskFile(fallbackSibling) -> fallbackSibling
+                cache.isValidDiskFile(fallbackPreviewSibling) -> fallbackPreviewSibling
+                else -> null
+            }
+        }
+    }
 
     suspend fun decodeLocalFileBitmap(filePath: String): Bitmap? {
         val expectedGen = cache.currentGeneration()
@@ -80,62 +183,14 @@ class MonochromeArtworkRepository(
             val key = fileMemoryKey(filePath, colorMode)
             cache.memoryBitmapCache.get(key)?.let { return@withContext it }
 
-            val requestedFile = File(filePath)
-            val activeFullSuffix = pngSuffixFor(colorMode)
-            val activePreviewSuffix = previewSuffixFor(colorMode)
-            val otherFullSuffix = pngSuffixFor(!colorMode)
-            val otherPreviewSuffix = previewSuffixFor(!colorMode)
-            val strippedStem = stripTranscodedPngSuffix(requestedFile.name)
-            val resolvedFile = if (strippedStem != null) {
-                val parent = requestedFile.parentFile
-                val activeFullSibling = File(parent, "$strippedStem$activeFullSuffix")
-                val activePreviewSibling = File(parent, "$strippedStem$activePreviewSuffix")
-                val otherFullSibling = File(parent, "$strippedStem$otherFullSuffix")
-                val otherPreviewSibling = File(parent, "$strippedStem$otherPreviewSuffix")
-                when {
-                    cache.isValidDiskFile(activeFullSibling) -> activeFullSibling
-                    cache.isValidDiskFile(activePreviewSibling) -> activePreviewSibling
-                    cache.isValidDiskFile(otherFullSibling) -> otherFullSibling
-                    cache.isValidDiskFile(otherPreviewSibling) -> otherPreviewSibling
-                    cache.isValidDiskFile(requestedFile) -> requestedFile
-                    else -> null
-                }
-            } else {
-                val parent = requestedFile.parentFile
-                val base = requestedFile.nameWithoutExtension
-                val sibling = File(parent, "$base$activeFullSuffix")
-                val previewSibling = File(parent, "$base$activePreviewSuffix")
-                val fallbackSibling = File(parent, "$base$otherFullSuffix")
-                val fallbackPreviewSibling = File(parent, "$base$otherPreviewSuffix")
-                when {
-                    cache.isValidDiskFile(sibling) -> sibling
-                    cache.isValidDiskFile(previewSibling) -> previewSibling
-                    cache.isValidDiskFile(requestedFile, maxBytes = MAX_LOCAL_SOURCE_IMAGE_BYTES) -> {
-                        cache.withKeyLock("local:${requestedFile.absolutePath}") {
-                            currentCoroutineContext().ensureActive()
-                            if (!cache.isGenerationCurrent(expectedGen)) {
-                                null
-                            } else if (cache.isValidDiskFile(sibling)) {
-                                sibling
-                            } else {
-                                transcodeLocalImageInPlaceOrSibling(
-                                    sourceFile = requestedFile,
-                                    maxWidthPx = MAX_INLINE_WIDTH_PX,
-                                    maxHeightPx = MAX_INLINE_HEIGHT_PX,
-                                    colorMode = colorMode,
-                                )
-                            }
-                        }
-                    }
-                    cache.isValidDiskFile(fallbackSibling) -> fallbackSibling
-                    cache.isValidDiskFile(fallbackPreviewSibling) -> fallbackPreviewSibling
-                    else -> null
-                }
-            } ?: return@withContext null
+            val resolvedFile = resolveLocalFileForDecode(filePath, colorMode, expectedGen)
+                ?: return@withContext null
 
             currentCoroutineContext().ensureActive()
             if (!cache.isGenerationCurrent(expectedGen)) return@withContext null
             val bytes = cache.readBoundedFileBytes(resolvedFile) ?: return@withContext null
+            val activeFullSuffix = pngSuffixFor(colorMode)
+            val activePreviewSuffix = previewSuffixFor(colorMode)
             val isExactModeMatch = resolvedFile.name.endsWith(activeFullSuffix) ||
                 resolvedFile.name.endsWith(activePreviewSuffix) ||
                 !isTranscodedPngName(resolvedFile.name)
@@ -144,6 +199,73 @@ class MonochromeArtworkRepository(
                 expectedGeneration = expectedGen,
                 isExactModeMatch = isExactModeMatch,
                 bytes = bytes,
+            )
+        }
+    }
+
+    suspend fun decodeLocalFileRegionBitmap(
+        filePath: String,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+    ): Bitmap? {
+        val expectedGen = cache.currentGeneration()
+        return withContext(ioDispatcher) {
+            if (filePath.isBlank() ||
+                srcWidth <= 0 ||
+                srcHeight <= 0 ||
+                maxOutWidthPx <= 0 ||
+                maxOutHeightPx <= 0 ||
+                !cache.isGenerationCurrent(expectedGen)
+            ) {
+                return@withContext null
+            }
+            val colorMode = isColorMode
+            val key = regionMemoryKey(
+                filePath = filePath,
+                srcLeft = srcLeft,
+                srcTop = srcTop,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+                maxOutWidthPx = maxOutWidthPx,
+                maxOutHeightPx = maxOutHeightPx,
+                colorMode = colorMode,
+            )
+            cache.memoryBitmapCache.get(key)?.let { return@withContext it }
+
+            val resolvedFile = resolveLocalFileForDecode(filePath, colorMode, expectedGen)
+                ?: return@withContext null
+
+            currentCoroutineContext().ensureActive()
+            if (!cache.isGenerationCurrent(expectedGen)) return@withContext null
+
+            val activeFullSuffix = pngSuffixFor(colorMode)
+            val activePreviewSuffix = previewSuffixFor(colorMode)
+            val isExactModeMatch = resolvedFile.name.endsWith(activeFullSuffix) ||
+                resolvedFile.name.endsWith(activePreviewSuffix) ||
+                !isTranscodedPngName(resolvedFile.name)
+
+            val decoded = MonochromeArtworkCache.runCatchingCancellable {
+                regionBitmapDecoder(
+                    resolvedFile,
+                    srcLeft,
+                    srcTop,
+                    srcWidth,
+                    srcHeight,
+                    maxOutWidthPx,
+                    maxOutHeightPx,
+                )
+            }.getOrNull() ?: return@withContext null
+
+            currentCoroutineContext().ensureActive()
+            cache.cacheDecodedBitmapIfCurrent(
+                memKey = key,
+                expectedGeneration = expectedGen,
+                isExactModeMatch = isExactModeMatch,
+                bitmap = decoded,
             )
         }
     }
@@ -260,7 +382,20 @@ class MonochromeArtworkRepository(
                 )?.firstFrameBytes
             }
         }.getOrNull() ?: return null
-        val transcoded = transcodeForMode(raw, maxWidthPx, maxHeightPx, colorMode) ?: return sourceFile
+        val sniffedDims = ImageHeaderSniffer.sniffBytes(raw)
+        val (effectiveMaxW, effectiveMaxH) = if (sniffedDims != null) {
+            MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+                srcWidthPx = sniffedDims.first,
+                srcHeightPx = sniffedDims.second,
+                baseMaxWidthPx = maxWidthPx,
+                baseMaxHeightPx = maxHeightPx,
+                maxTallHeightPx = DeviceScreenMetricsPx.MAX_TALL_IMAGE_HEIGHT_PX,
+                maxTotalPixels = DeviceScreenMetricsPx.FULL_RES_TALL_MAX_PIXELS,
+            )
+        } else {
+            maxWidthPx to maxHeightPx
+        }
+        val transcoded = transcodeForMode(raw, effectiveMaxW, effectiveMaxH, colorMode) ?: return sourceFile
         SafeKey.writeBytesAtomically(sibling, transcoded)
         if (sibling != sourceFile && !GifFirstFrameExtractor.isAnimatedFile(sourceFile)) {
             sourceFile.delete()
@@ -273,6 +408,7 @@ class MonochromeArtworkRepository(
         cache.pruneOrphanedFiles(
             retainMemoryKeyPredicate = { key ->
                 key.startsWith("file:") ||
+                    key.startsWith("region:") ||
                     key.removePrefix("mono:").removePrefix("color:") in activeCacheKeys
             },
             retainStemPredicate = { stem -> stem in allowedStems },

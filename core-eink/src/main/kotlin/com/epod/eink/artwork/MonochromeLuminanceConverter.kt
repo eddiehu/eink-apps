@@ -2,8 +2,12 @@ package com.epod.eink.artwork
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.ImageDecoder
+import android.graphics.Rect
+import android.os.Build
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
@@ -19,10 +23,83 @@ object MonochromeLuminanceConverter {
     const val COLOR_PNG_SUFFIX = ".color.png"
     const val MONOCHROME_PREVIEW_SUFFIX = ".sm.v2.png"
     const val COLOR_PREVIEW_SUFFIX = ".sm.color.png"
-    const val MAX_SOURCE_IMAGE_DIM_PX = 8_192
+    const val MAX_SOURCE_IMAGE_DIM_PX = 16_384
     const val MAX_SOURCE_IMAGE_PIXELS = 36_000_000L
+    const val DEFAULT_TALL_TRANSCODE_MAX_PIXELS = 8_000_000L
+    const val PREVIEW_TALL_TRANSCODE_MAX_PIXELS = 2_500_000L
+    const val MAX_SAFE_TEXTURE_DIM_PX = 2_048
+    const val MAX_INLINE_DECODE_DIM_PX = 2_048
     internal const val COLOR_ARTWORK_JPEG_QUALITY = 88
     const val PREVIEW_IMAGE_JPEG_QUALITY = 80
+
+    data class ClampedRegionPx(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val width: Int get() = right - left
+        val height: Int get() = bottom - top
+    }
+
+    fun computeTallAwareTargetBounds(
+        srcWidthPx: Int,
+        srcHeightPx: Int,
+        baseMaxWidthPx: Int,
+        baseMaxHeightPx: Int,
+        maxTallHeightPx: Int = MAX_SOURCE_IMAGE_DIM_PX,
+        maxTotalPixels: Long = DEFAULT_TALL_TRANSCODE_MAX_PIXELS,
+    ): Pair<Int, Int> {
+        val safeBaseW = baseMaxWidthPx.coerceAtLeast(1)
+        val safeBaseH = baseMaxHeightPx.coerceAtLeast(1)
+        if (srcWidthPx <= 0 || srcHeightPx <= 0) return safeBaseW to safeBaseH
+        if (srcHeightPx.toLong() <= srcWidthPx.toLong() * 2L) return safeBaseW to safeBaseH
+        val effectiveW = minOf(srcWidthPx, safeBaseW).coerceAtLeast(1)
+        val safeMaxPixels = maxTotalPixels.coerceAtLeast(1L)
+        val budgetHeight = (safeMaxPixels / effectiveW.toLong())
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val cappedTallHeight = maxTallHeightPx.coerceAtLeast(safeBaseH)
+        val effectiveMaxHeight = minOf(cappedTallHeight, budgetHeight).coerceAtLeast(safeBaseH)
+        return safeBaseW to effectiveMaxHeight
+    }
+
+    fun clampRegionBounds(
+        imageWidthPx: Int,
+        imageHeightPx: Int,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+    ): ClampedRegionPx? {
+        if (imageWidthPx <= 0 || imageHeightPx <= 0 || srcWidth <= 0 || srcHeight <= 0) return null
+        val left = srcLeft.coerceIn(0, imageWidthPx)
+        val top = srcTop.coerceIn(0, imageHeightPx)
+        val right = (srcLeft.toLong() + srcWidth.toLong())
+            .coerceIn(0L, imageWidthPx.toLong())
+            .toInt()
+        val bottom = (srcTop.toLong() + srcHeight.toLong())
+            .coerceIn(0L, imageHeightPx.toLong())
+            .toInt()
+        if (right <= left || bottom <= top) return null
+        return ClampedRegionPx(left = left, top = top, right = right, bottom = bottom)
+    }
+
+    fun computeStrictPowerOfTwoSampleSize(
+        outWidth: Int,
+        outHeight: Int,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+    ): Int {
+        if (outWidth <= 0 || outHeight <= 0 || maxWidthPx <= 0 || maxHeightPx <= 0) return 1
+        var sampleSize = 1
+        while ((outWidth + sampleSize - 1) / sampleSize > maxWidthPx ||
+            (outHeight + sampleSize - 1) / sampleSize > maxHeightPx
+        ) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
 
     fun isWithinSourcePixelLimits(
         widthPx: Int,
@@ -261,6 +338,8 @@ object MonochromeLuminanceConverter {
         maxHeightPx: Int,
     ): Bitmap? {
         if (bytes.isEmpty() || !isAndroidBitmapRuntimeAvailable) return null
+        val safeMaxW = minOf(maxWidthPx.coerceAtLeast(1), MAX_INLINE_DECODE_DIM_PX)
+        val safeMaxH = minOf(maxHeightPx.coerceAtLeast(1), MAX_INLINE_DECODE_DIM_PX)
         val sniffedDims = ImageHeaderSniffer.sniffBytes(bytes)
         if (sniffedDims != null && !isWithinSourcePixelLimits(sniffedDims.first, sniffedDims.second)) {
             return null
@@ -272,25 +351,173 @@ object MonochromeLuminanceConverter {
         ) {
             return null
         }
-        val sampleSize = computePowerOfTwoSampleSize(
-            outWidth = boundsOpts.outWidth,
-            outHeight = boundsOpts.outHeight,
-            maxWidthPx = maxWidthPx,
-            maxHeightPx = maxHeightPx,
+        val srcW = if (boundsOpts.outWidth > 0) boundsOpts.outWidth else (sniffedDims?.first ?: 0)
+        val srcH = if (boundsOpts.outHeight > 0) boundsOpts.outHeight else (sniffedDims?.second ?: 0)
+        var sampleSize = computePowerOfTwoSampleSize(
+            outWidth = srcW,
+            outHeight = srcH,
+            maxWidthPx = safeMaxW,
+            maxHeightPx = safeMaxH,
         )
+        if (srcW > 0 && srcH > 0) {
+            while ((srcW + sampleSize - 1) / sampleSize > MAX_INLINE_DECODE_DIM_PX ||
+                (srcH + sampleSize - 1) / sampleSize > MAX_INLINE_DECODE_DIM_PX
+            ) {
+                sampleSize *= 2
+            }
+        }
         val rgb565Opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rgb565Opts)?.let { return it }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, rgb565Opts)?.let {
+            return enforceMaxTextureBounds(it, MAX_INLINE_DECODE_DIM_PX, MAX_INLINE_DECODE_DIM_PX)
+        }
 
         val argb8888Opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, argb8888Opts)?.let { return it }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, argb8888Opts)?.let {
+            return enforceMaxTextureBounds(it, MAX_INLINE_DECODE_DIM_PX, MAX_INLINE_DECODE_DIM_PX)
+        }
 
-        return decodeSoftwareBitmapWithImageDecoder(bytes, maxWidthPx, maxHeightPx)
+        return decodeSoftwareBitmapWithImageDecoder(bytes, safeMaxW, safeMaxH)?.let {
+            enforceMaxTextureBounds(it, MAX_INLINE_DECODE_DIM_PX, MAX_INLINE_DECODE_DIM_PX)
+        }
+    }
+
+    fun decodeRegionRgb565(
+        file: File,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+    ): Bitmap? {
+        if (!file.exists() || !file.isFile) return null
+        val fileLen = file.length()
+        if (fileLen <= 0L || fileLen > MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES.toLong()) {
+            return null
+        }
+        if (srcWidth <= 0 || srcHeight <= 0 || maxOutWidthPx <= 0 || maxOutHeightPx <= 0) {
+            return null
+        }
+        if (!isAndroidBitmapRuntimeAvailable) return null
+
+        val sniffedDims = ImageHeaderSniffer.sniffFile(file)
+        val (imgW, imgH) = if (sniffedDims != null) {
+            sniffedDims
+        } else {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            boundsOpts.outWidth to boundsOpts.outHeight
+        }
+        if (!isWithinSourcePixelLimits(imgW, imgH)) return null
+
+        val clamped = clampRegionBounds(
+            imageWidthPx = imgW,
+            imageHeightPx = imgH,
+            srcLeft = srcLeft,
+            srcTop = srcTop,
+            srcWidth = srcWidth,
+            srcHeight = srcHeight,
+        ) ?: return null
+
+        val safeMaxW = minOf(maxOutWidthPx.coerceAtLeast(1), MAX_SAFE_TEXTURE_DIM_PX)
+        val safeMaxH = minOf(maxOutHeightPx.coerceAtLeast(1), MAX_SAFE_TEXTURE_DIM_PX)
+        val sampleSize = computeStrictPowerOfTwoSampleSize(
+            outWidth = clamped.width,
+            outHeight = clamped.height,
+            maxWidthPx = safeMaxW,
+            maxHeightPx = safeMaxH,
+        )
+
+        val regionBmp = decodeRegionWithRegionDecoder(
+            file = file,
+            rect = Rect(clamped.left, clamped.top, clamped.right, clamped.bottom),
+            sampleSize = sampleSize,
+        )
+        if (regionBmp != null) {
+            return enforceMaxTextureBounds(regionBmp, safeMaxW, safeMaxH)
+        }
+
+        // Safe fallback when BitmapRegionDecoder does not support the format or fails
+        val bytes = runCatching { file.readBytes() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() && it.size <= MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES }
+            ?: return null
+        val fullSampled = decodeSampledRgb565(bytes, MAX_SAFE_TEXTURE_DIM_PX, MAX_SAFE_TEXTURE_DIM_PX)
+            ?: return null
+        val scaleX = fullSampled.width.toDouble() / imgW.toDouble()
+        val scaleY = fullSampled.height.toDouble() / imgH.toDouble()
+        val cropLeft = (clamped.left * scaleX).roundToInt().coerceIn(0, (fullSampled.width - 1).coerceAtLeast(0))
+        val cropTop = (clamped.top * scaleY).roundToInt().coerceIn(0, (fullSampled.height - 1).coerceAtLeast(0))
+        val cropRight = (clamped.right * scaleX).roundToInt().coerceIn(cropLeft + 1, fullSampled.width)
+        val cropBottom = (clamped.bottom * scaleY).roundToInt().coerceIn(cropTop + 1, fullSampled.height)
+        val cropW = (cropRight - cropLeft).coerceAtLeast(1)
+        val cropH = (cropBottom - cropTop).coerceAtLeast(1)
+        val cropped = try {
+            Bitmap.createBitmap(fullSampled, cropLeft, cropTop, cropW, cropH)
+        } catch (_: Throwable) {
+            fullSampled.recycle()
+            return null
+        }
+        if (cropped !== fullSampled) {
+            fullSampled.recycle()
+        }
+        return enforceMaxTextureBounds(cropped, safeMaxW, safeMaxH)
+    }
+
+    private fun decodeRegionWithRegionDecoder(
+        file: File,
+        rect: Rect,
+        sampleSize: Int,
+    ): Bitmap? {
+        val decoder = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BitmapRegionDecoder.newInstance(file.absolutePath)
+            } else {
+                @Suppress("DEPRECATION")
+                BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            }
+        }.getOrNull() ?: return null
+        return try {
+            val rgb565Opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            runCatching { decoder.decodeRegion(rect, rgb565Opts) }.getOrNull()
+                ?: run {
+                    val argbOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    runCatching { decoder.decodeRegion(rect, argbOpts) }.getOrNull()
+                }
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+    }
+
+    private fun enforceMaxTextureBounds(
+        bitmap: Bitmap,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
+    ): Bitmap {
+        if (bitmap.width <= maxWidthPx && bitmap.height <= maxHeightPx) return bitmap
+        val scale = minOf(
+            maxWidthPx.toFloat() / bitmap.width.toFloat(),
+            maxHeightPx.toFloat() / bitmap.height.toFloat(),
+        )
+        val targetW = (bitmap.width * scale).roundToInt().coerceIn(1, maxWidthPx)
+        val targetH = (bitmap.height * scale).roundToInt().coerceIn(1, maxHeightPx)
+        val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        if (scaled !== bitmap) {
+            bitmap.recycle()
+        }
+        return scaled
     }
 
     private fun decodeSoftwareBitmapWithImageDecoder(

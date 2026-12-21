@@ -210,6 +210,16 @@ sealed interface PageSlice {
         val linkUrl: String? = null,
         val title: String? = null,
         val showAltBadge: Boolean = false,
+        val srcLeftPx: Int = 0,
+        val srcTopPx: Int = 0,
+        val srcWidthPx: Int = 0,
+        val srcHeightPx: Int = 0,
+        val stripIndex: Int = 0,
+        val stripCount: Int = 1,
+        val hasOverlapFromPrevious: Boolean = false,
+        val isTallImageStrip: Boolean = false,
+        val intrinsicWidthPx: Int = 0,
+        val intrinsicHeightPx: Int = 0,
     ) : PageSlice
 
     /**

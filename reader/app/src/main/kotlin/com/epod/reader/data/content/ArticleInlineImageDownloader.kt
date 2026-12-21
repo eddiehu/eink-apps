@@ -346,11 +346,25 @@ internal class ArticleInlineImageDownloader(
                         currentCoroutineContext().ensureActive()
                         if (shouldAbort()) return@withPermit
 
+                        val sniffedDims = ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes)
+                        val (effectiveMaxW, effectiveMaxH) = if (sniffedDims != null) {
+                            MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+                                srcWidthPx = sniffedDims.first,
+                                srcHeightPx = sniffedDims.second,
+                                baseMaxWidthPx = maxWidthPx,
+                                baseMaxHeightPx = maxHeightPx,
+                                maxTallHeightPx = DeviceScreenMetricsPx.MAX_TALL_IMAGE_HEIGHT_PX,
+                                maxTotalPixels = DeviceScreenMetricsPx.FULL_RES_TALL_MAX_PIXELS,
+                            )
+                        } else {
+                            maxWidthPx to maxHeightPx
+                        }
+
                         val transcodedBytes = runCatching {
                             artworkRepository.transcodeBytesToByteArray(
                                 rawBytes = extracted.firstFrameBytes,
-                                maxWidthPx = maxWidthPx,
-                                maxHeightPx = maxHeightPx,
+                                maxWidthPx = effectiveMaxW,
+                                maxHeightPx = effectiveMaxH,
                                 colorMode = colorMode,
                             )
                         }.getOrNull()
@@ -722,12 +736,22 @@ internal class ArticleInlineImageDownloader(
 
                                 val sniffedDims = ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes)
                                 val naturallySmall = sniffedDims != null &&
-                                    sniffedDims.first in 1..previewMaxW &&
-                                    sniffedDims.second in 1..previewMaxH
+                                    metrics.isNaturallySmallForFeedPreview(
+                                        srcWidthPx = sniffedDims.first,
+                                        srcHeightPx = sniffedDims.second,
+                                        colorMode = colorMode,
+                                    )
                                 val saveAsFinal = !upgradeOnOpenNeeded || naturallySmall
                                 val destFile = if (saveAsFinal) fullResFile else previewFile
-                                val targetW = if (saveAsFinal) fullResW else previewMaxW
-                                val targetH = if (saveAsFinal) fullResH else previewMaxH
+                                val (targetW, targetH) = if (sniffedDims != null) {
+                                    if (saveAsFinal) {
+                                        metrics.fullResInlineTargetBounds(sniffedDims.first, sniffedDims.second)
+                                    } else {
+                                        metrics.feedPreviewTargetBounds(sniffedDims.first, sniffedDims.second, colorMode)
+                                    }
+                                } else {
+                                    if (saveAsFinal) (fullResW to fullResH) else (previewMaxW to previewMaxH)
+                                }
 
                                 currentCoroutineContext().ensureActive()
                                 val transcodedBytes = runCatching {

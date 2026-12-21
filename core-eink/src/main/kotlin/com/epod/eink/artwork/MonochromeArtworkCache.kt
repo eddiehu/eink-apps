@@ -286,12 +286,26 @@ class MonochromeArtworkCache(
     ): Bitmap? {
         if (!isGenerationCurrent(expectedGeneration)) return null
         val decoded = decoder(bytes) ?: return null
+        return cacheDecodedBitmapIfCurrent(
+            memKey = memKey,
+            expectedGeneration = expectedGeneration,
+            isExactModeMatch = isExactModeMatch,
+            bitmap = decoded,
+        )
+    }
+
+    fun cacheDecodedBitmapIfCurrent(
+        memKey: String,
+        expectedGeneration: Long,
+        isExactModeMatch: Boolean,
+        bitmap: Bitmap,
+    ): Bitmap? {
         val stillCurrent = runIfGenerationCurrentLocked(expectedGeneration) {
             if (isExactModeMatch) {
-                memoryBitmapCache.put(memKey, decoded)
+                memoryBitmapCache.put(memKey, bitmap)
             }
         }
-        return if (stillCurrent) decoded else null
+        return if (stillCurrent) bitmap else null
     }
 
     suspend fun replaceModeEntry(

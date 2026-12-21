@@ -537,10 +537,13 @@ class MonochromeArtworkAndHeaderSnifferTest {
 
     @Test
     fun `MonochromeLuminanceConverter enforces source image dimension and pixel ceilings before decoding`() {
+        assertEquals(16_384, MonochromeLuminanceConverter.MAX_SOURCE_IMAGE_DIM_PX)
         assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(100, 100))
         assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(8_192, 4_000))
-        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(8_193, 100))
-        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(100, 8_193))
+        assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(357, 16_384))
+        assertTrue(MonochromeLuminanceConverter.isWithinSourcePixelLimits(16_384, 2_000))
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(16_385, 100))
+        assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(100, 16_385))
         assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(7_000, 7_000)) // 49M > 36M
         assertFalse(MonochromeLuminanceConverter.isWithinSourcePixelLimits(0, 100))
 
@@ -562,12 +565,78 @@ class MonochromeArtworkAndHeaderSnifferTest {
         val okPng = syntheticPngHeader(1200, 1600)
         assertNotNull(MonochromeLuminanceConverter.transcodeToMonochromePng(okPng, 800, 800))
 
-        val tooWidePng = syntheticPngHeader(9_000, 100)
+        val tallComicPng = syntheticPngHeader(357, 12_000)
+        assertNotNull(MonochromeLuminanceConverter.transcodeToMonochromePng(tallComicPng, 480, 12_000))
+
+        val tooWidePng = syntheticPngHeader(17_000, 100)
         assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(tooWidePng, 800, 800))
         assertNull(MonochromeLuminanceConverter.transcodeToColorPng(tooWidePng, 800, 800))
 
         val pixelBombPng = syntheticPngHeader(7_000, 7_000)
         assertNull(MonochromeLuminanceConverter.transcodeToMonochromePng(pixelBombPng, 800, 800))
         assertNull(MonochromeLuminanceConverter.transcodeToCompressedColor(pixelBombPng, 800, 800))
+    }
+
+    @Test
+    fun `computeTallAwareTargetBounds, clampRegionBounds, and strict sample size enforce tall and texture bounds`() {
+        // Non-tall images keep exact base bounds
+        assertEquals(
+            1080 to 1620,
+            MonochromeLuminanceConverter.computeTallAwareTargetBounds(1200, 2400, 1080, 1620),
+        )
+        assertEquals(
+            480 to 720,
+            MonochromeLuminanceConverter.computeTallAwareTargetBounds(0, 6000, 480, 720),
+        )
+
+        // 357 x 6000 xkcd comic keeps full height under both preview (2.5MP) and full-res (8MP) budgets
+        val (xkcdPreviewW, xkcdPreviewH) = MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+            srcWidthPx = 357,
+            srcHeightPx = 6000,
+            baseMaxWidthPx = 480,
+            baseMaxHeightPx = 720,
+            maxTotalPixels = MonochromeLuminanceConverter.PREVIEW_TALL_TRANSCODE_MAX_PIXELS,
+        )
+        assertEquals(480, xkcdPreviewW)
+        assertTrue("Expected tall preview height >= 6000, got $xkcdPreviewH", xkcdPreviewH >= 6000)
+
+        val (xkcdFullW, xkcdFullH) = MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+            srcWidthPx = 357,
+            srcHeightPx = 6000,
+            baseMaxWidthPx = 1080,
+            baseMaxHeightPx = 1620,
+            maxTotalPixels = MonochromeLuminanceConverter.DEFAULT_TALL_TRANSCODE_MAX_PIXELS,
+        )
+        assertEquals(1080, xkcdFullW)
+        assertEquals(16_384, xkcdFullH)
+
+        // Wide tall strip (2000 x 12000) caps width to 1080 and keeps output within 8MP pixel budget
+        val (wideFullW, wideFullH) = MonochromeLuminanceConverter.computeTallAwareTargetBounds(
+            srcWidthPx = 2000,
+            srcHeightPx = 12_000,
+            baseMaxWidthPx = 1080,
+            baseMaxHeightPx = 1620,
+            maxTotalPixels = 8_000_000L,
+        )
+        assertEquals(1080, wideFullW)
+        assertEquals(8_000_000L / 1080L, wideFullH.toLong())
+
+        // clampRegionBounds clamps overflow/negative coords and rejects empty/disjoint rects
+        assertEquals(
+            MonochromeLuminanceConverter.ClampedRegionPx(left = 0, top = 100, right = 357, bottom = 500),
+            MonochromeLuminanceConverter.clampRegionBounds(357, 6000, -20, 100, 500, 400),
+        )
+        assertEquals(
+            MonochromeLuminanceConverter.ClampedRegionPx(left = 0, top = 5800, right = 357, bottom = 6000),
+            MonochromeLuminanceConverter.clampRegionBounds(357, 6000, 0, 5800, 357, 1000),
+        )
+        assertNull(MonochromeLuminanceConverter.clampRegionBounds(357, 6000, 0, 6000, 357, 500))
+        assertNull(MonochromeLuminanceConverter.clampRegionBounds(357, 6000, 0, 100, 0, 500))
+        assertNull(MonochromeLuminanceConverter.clampRegionBounds(0, 6000, 0, 100, 100, 500))
+
+        // computeStrictPowerOfTwoSampleSize guarantees ceil(dim / sampleSize) <= max
+        assertEquals(1, MonochromeLuminanceConverter.computeStrictPowerOfTwoSampleSize(480, 720, 480, 720))
+        assertEquals(2, MonochromeLuminanceConverter.computeStrictPowerOfTwoSampleSize(481, 720, 480, 720))
+        assertEquals(4, MonochromeLuminanceConverter.computeStrictPowerOfTwoSampleSize(357, 6000, 2048, 2048))
     }
 }
