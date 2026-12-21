@@ -33,6 +33,7 @@ class PageLayoutEngine(
         val drawWidthPx: Int,
         val drawHeightPx: Int,
         val hasOverlapFromPrevious: Boolean,
+        val overlapFractionFromPrevious: Float,
         val startsOnNewPage: Boolean,
     )
 
@@ -898,6 +899,7 @@ class PageLayoutEngine(
                         0
                     }
                     val isTallStripCandidate = !block.isInlineGlyph &&
+                        !block.isAnimated &&
                         block.intrinsicWidth >= TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
                         block.intrinsicHeight > 0 &&
                         (block.intrinsicHeight.toFloat() / block.intrinsicWidth.toFloat()) >= TALL_IMAGE_MIN_ASPECT_RATIO &&
@@ -1523,8 +1525,16 @@ class PageLayoutEngine(
 
         val planned = ArrayList<PlannedImageStrip>()
         var srcStart = 0
+        var prevSrcEnd = 0
         var prevOverlapped = false
         var isFirstStrip = true
+
+        fun computeOverlapFraction(curSrcStart: Int, curSrcHeight: Int): Float =
+            if (prevOverlapped && curSrcHeight > 0 && prevSrcEnd > curSrcStart) {
+                ((prevSrcEnd - curSrcStart).toFloat() / curSrcHeight.toFloat()).coerceIn(0f, 0.9f)
+            } else {
+                0f
+            }
 
         while (srcStart < intrinsicH && planned.size < MAX_TALL_IMAGE_STRIPS) {
             if (isCancelled()) {
@@ -1542,6 +1552,7 @@ class PageLayoutEngine(
                         drawWidthPx = stripDrawW,
                         drawHeightPx = remainingDrawH.coerceAtMost(rawAvailH),
                         hasOverlapFromPrevious = prevOverlapped,
+                        overlapFractionFromPrevious = computeOverlapFraction(srcStart, remainingSrcH),
                         startsOnNewPage = !isFirstStrip,
                     ),
                 )
@@ -1562,6 +1573,7 @@ class PageLayoutEngine(
                         drawWidthPx = fitW,
                         drawHeightPx = fitH,
                         hasOverlapFromPrevious = prevOverlapped,
+                        overlapFractionFromPrevious = computeOverlapFraction(srcStart, remainingSrcH),
                         startsOnNewPage = !isFirstStrip,
                     ),
                 )
@@ -1578,6 +1590,7 @@ class PageLayoutEngine(
                         drawWidthPx = stripDrawW,
                         drawHeightPx = minOf(rawAvailH, remainingDrawH),
                         hasOverlapFromPrevious = prevOverlapped,
+                        overlapFractionFromPrevious = computeOverlapFraction(srcStart, remainingSrcH),
                         startsOnNewPage = !isFirstStrip,
                     ),
                 )
@@ -1594,9 +1607,11 @@ class PageLayoutEngine(
                         drawWidthPx = stripDrawW,
                         drawHeightPx = stripDrawH,
                         hasOverlapFromPrevious = false,
+                        overlapFractionFromPrevious = 0f,
                         startsOnNewPage = !isFirstStrip,
                     ),
                 )
+                prevSrcEnd = idealSrcEnd
                 srcStart = idealSrcEnd
                 prevOverlapped = false
             } else {
@@ -1631,9 +1646,11 @@ class PageLayoutEngine(
                             drawWidthPx = stripDrawW,
                             drawHeightPx = stripDrawH,
                             hasOverlapFromPrevious = prevOverlapped,
+                            overlapFractionFromPrevious = computeOverlapFraction(srcStart, stripSrcH),
                             startsOnNewPage = !isFirstStrip,
                         ),
                     )
+                    prevSrcEnd = gutterY
                     srcStart = gutterY
                     prevOverlapped = false
                 } else {
@@ -1646,9 +1663,11 @@ class PageLayoutEngine(
                             drawWidthPx = stripDrawW,
                             drawHeightPx = stripDrawH,
                             hasOverlapFromPrevious = prevOverlapped,
+                            overlapFractionFromPrevious = computeOverlapFraction(srcStart, stripSrcH),
                             startsOnNewPage = !isFirstStrip,
                         ),
                     )
+                    prevSrcEnd = idealSrcEnd
                     val overlapSrcPx = (idealSrcSpan * TALL_IMAGE_OVERLAP_FRACTION).roundToInt().coerceAtLeast(1)
                     srcStart = (idealSrcEnd - overlapSrcPx).coerceAtLeast(srcStart + 1)
                     prevOverlapped = true
@@ -1658,6 +1677,8 @@ class PageLayoutEngine(
         }
 
         val totalStrips = planned.size
+        val blockCharLen = (blockGlobalEnd - blockGlobalStart).coerceAtLeast(0)
+        var runningCharStart = blockGlobalStart
         for ((stripIdx, strip) in planned.withIndex()) {
             if (strip.startsOnNewPage) {
                 page = commitCurrentPageAndReset()
@@ -1674,6 +1695,22 @@ class PageLayoutEngine(
             } else {
                 y + strip.drawHeightPx
             }
+            val stripCharStart = runningCharStart
+            val stripCharEnd = if (isLastStrip) {
+                blockGlobalEnd
+            } else {
+                val stripSrcEnd = (strip.srcTopPx + strip.srcHeightPx).coerceIn(0, intrinsicH)
+                val proportionalEnd = blockGlobalStart +
+                    ((stripSrcEnd.toDouble() / intrinsicH.toDouble()) * blockCharLen.toDouble()).roundToInt()
+                if (blockCharLen >= totalStrips) {
+                    val minEnd = stripCharStart + 1
+                    val maxEnd = (blockGlobalEnd - (totalStrips - 1 - stripIdx)).coerceAtLeast(minEnd)
+                    proportionalEnd.coerceIn(minEnd, maxEnd)
+                } else {
+                    proportionalEnd.coerceIn(stripCharStart, blockGlobalEnd)
+                }
+            }
+            runningCharStart = stripCharEnd
             page.addSlice(
                 slice = PageSlice.ImageSlice(
                     blockIndex = blockIndex,
@@ -1695,12 +1732,13 @@ class PageLayoutEngine(
                     stripIndex = stripIdx,
                     stripCount = totalStrips,
                     hasOverlapFromPrevious = strip.hasOverlapFromPrevious,
+                    overlapFractionFromPrevious = strip.overlapFractionFromPrevious,
                     isTallImageStrip = totalStrips > 1,
                     intrinsicWidthPx = intrinsicW,
                     intrinsicHeightPx = intrinsicH,
                 ),
-                charStart = blockGlobalStart,
-                charEnd = blockGlobalEnd,
+                charStart = stripCharStart,
+                charEnd = stripCharEnd,
                 nextCursorY = nextCursorY,
             )
             page.lastCssBottomGapPx = 0

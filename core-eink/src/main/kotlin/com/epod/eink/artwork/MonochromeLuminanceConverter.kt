@@ -395,6 +395,8 @@ object MonochromeLuminanceConverter {
         srcHeight: Int,
         maxOutWidthPx: Int,
         maxOutHeightPx: Int,
+        expectedSrcWidthPx: Int = 0,
+        expectedSrcHeightPx: Int = 0,
     ): Bitmap? {
         if (!file.exists() || !file.isFile) return null
         val fileLen = file.length()
@@ -416,14 +418,43 @@ object MonochromeLuminanceConverter {
         }
         if (!isWithinSourcePixelLimits(imgW, imgH)) return null
 
-        val clamped = clampRegionBounds(
-            imageWidthPx = imgW,
-            imageHeightPx = imgH,
-            srcLeft = srcLeft,
-            srcTop = srcTop,
-            srcWidth = srcWidth,
-            srcHeight = srcHeight,
-        ) ?: return null
+        val clamped = if (
+            expectedSrcWidthPx > 0 &&
+            expectedSrcHeightPx > 0 &&
+            (imgW != expectedSrcWidthPx || imgH != expectedSrcHeightPx)
+        ) {
+            val expectedClamped = clampRegionBounds(
+                imageWidthPx = expectedSrcWidthPx,
+                imageHeightPx = expectedSrcHeightPx,
+                srcLeft = srcLeft,
+                srcTop = srcTop,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+            ) ?: return null
+            val scaleX = imgW.toDouble() / expectedSrcWidthPx.toDouble()
+            val scaleY = imgH.toDouble() / expectedSrcHeightPx.toDouble()
+            val scaledLeft = (expectedClamped.left * scaleX).roundToInt().coerceIn(0, (imgW - 1).coerceAtLeast(0))
+            val scaledTop = (expectedClamped.top * scaleY).roundToInt().coerceIn(0, (imgH - 1).coerceAtLeast(0))
+            val scaledRight = (expectedClamped.right * scaleX).roundToInt().coerceIn(scaledLeft + 1, imgW)
+            val scaledBottom = (expectedClamped.bottom * scaleY).roundToInt().coerceIn(scaledTop + 1, imgH)
+            clampRegionBounds(
+                imageWidthPx = imgW,
+                imageHeightPx = imgH,
+                srcLeft = scaledLeft,
+                srcTop = scaledTop,
+                srcWidth = scaledRight - scaledLeft,
+                srcHeight = scaledBottom - scaledTop,
+            )
+        } else {
+            clampRegionBounds(
+                imageWidthPx = imgW,
+                imageHeightPx = imgH,
+                srcLeft = srcLeft,
+                srcTop = srcTop,
+                srcWidth = srcWidth,
+                srcHeight = srcHeight,
+            )
+        } ?: return null
 
         val safeMaxW = minOf(maxOutWidthPx.coerceAtLeast(1), MAX_SAFE_TEXTURE_DIM_PX)
         val safeMaxH = minOf(maxOutHeightPx.coerceAtLeast(1), MAX_SAFE_TEXTURE_DIM_PX)

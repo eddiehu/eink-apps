@@ -175,6 +175,57 @@ class MonochromeLuminanceConverterRobolectricTest {
         assertNull(MonochromeLuminanceConverter.decodeRegionRgb565(stripFile, 0, 0, 0, 400, 480, 800))
         assertNull(MonochromeLuminanceConverter.decodeRegionRgb565(File(tempFolder.root, "missing.png"), 0, 0, 100, 100, 100, 100))
 
+        // 3b. Expected source dimensions differing from actual file dimensions scale proportionally
+        //     (e.g., preview-to-full-res upgrade or mode switch where layout expected 240x3200 vs actual 120x1600)
+        val scaledTop = MonochromeLuminanceConverter.decodeRegionRgb565(
+            file = stripFile,
+            srcLeft = 0,
+            srcTop = 0,
+            srcWidth = 240,
+            srcHeight = 800,
+            maxOutWidthPx = 480,
+            maxOutHeightPx = 800,
+            expectedSrcWidthPx = 240,
+            expectedSrcHeightPx = 3200,
+        )
+        assertNotNull(scaledTop)
+        assertEquals(120, scaledTop!!.width)
+        assertEquals(400, scaledTop.height)
+        assertEquals(0, Color.red(scaledTop.getPixel(60, 200)))
+        scaledTop.recycle()
+
+        val scaledBottom = MonochromeLuminanceConverter.decodeRegionRgb565(
+            file = stripFile,
+            srcLeft = 0,
+            srcTop = 2000,
+            srcWidth = 240,
+            srcHeight = 1200,
+            maxOutWidthPx = 480,
+            maxOutHeightPx = 800,
+            expectedSrcWidthPx = 240,
+            expectedSrcHeightPx = 3200,
+        )
+        assertNotNull(scaledBottom)
+        assertEquals(120, scaledBottom!!.width)
+        assertEquals(600, scaledBottom.height)
+        assertEquals(255, Color.red(scaledBottom.getPixel(60, 300)))
+        scaledBottom.recycle()
+
+        // Out-of-bounds region in expected coordinate space still returns null
+        assertNull(
+            MonochromeLuminanceConverter.decodeRegionRgb565(
+                file = stripFile,
+                srcLeft = 0,
+                srcTop = 3200,
+                srcWidth = 240,
+                srcHeight = 400,
+                maxOutWidthPx = 480,
+                maxOutHeightPx = 800,
+                expectedSrcWidthPx = 240,
+                expectedSrcHeightPx = 3200,
+            ),
+        )
+
         // 4. Tall >2048px image: full decodeSampledRgb565 caps height <= MAX_INLINE_DECODE_DIM_PX (2048)
         //    and decodeRegionRgb565 still returns valid bounded strips
         val tallHeight = 2600

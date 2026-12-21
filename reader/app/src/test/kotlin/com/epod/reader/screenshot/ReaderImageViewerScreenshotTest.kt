@@ -143,7 +143,7 @@ class ReaderImageViewerScreenshotTest {
                     paints = paints,
                     peekInlineImageBitmap = { sampleBmp },
                     loadInlineImageBitmap = { sampleBmp },
-                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                         Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
                     },
                     loadAnimatedMediaFile = { _, _, _ -> null },
@@ -178,7 +178,7 @@ class ReaderImageViewerScreenshotTest {
             onRowPageChange = {},
             onReportPageBounds = { _, _ -> },
             peekInlineImageBitmap = { sampleBmp },
-            peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+            peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                 Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
             },
             onDismiss = {},

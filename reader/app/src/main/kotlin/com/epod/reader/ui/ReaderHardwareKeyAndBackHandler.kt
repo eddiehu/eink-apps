@@ -139,8 +139,10 @@ internal class ReaderHardwareKeyAndBackHandler(
                             when {
                                 state.activeImageRowPage > 0 ->
                                     openHelper.setActiveImageRowPage(state.activeImageRowPage - 1)
-                                state.activeImageColPage > 0 ->
+                                state.activeImageColPage > 0 -> {
                                     openHelper.setActiveImageColPage(state.activeImageColPage - 1)
+                                    openHelper.setActiveImageRowPage((state.activeImageTotalRowPages - 1).coerceAtLeast(0))
+                                }
                             }
                         } else {
                             when {

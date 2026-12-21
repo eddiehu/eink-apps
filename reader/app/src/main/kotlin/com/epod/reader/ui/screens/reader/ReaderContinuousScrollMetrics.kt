@@ -8,6 +8,7 @@ import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.engine.charLength
 import com.epod.reader.ui.ConfirmAction
+import kotlin.math.roundToInt
 
 internal data class VisiblePageItemBounds(
     val index: Int,
@@ -217,6 +218,40 @@ internal fun captureContinuousScrollAnchor(
         val globalChar = parsed.globalCharOffset(slice.blockIndex, localChar)
         return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
     }
+    if (slice is PageSlice.ImageSlice &&
+        slice.isTallImageStrip &&
+        slice.srcHeightPx > 0 &&
+        slice.intrinsicHeightPx > 0
+    ) {
+        val blockCharLen = parsed.blocks.getOrNull(slice.blockIndex)?.charLength()?.coerceAtLeast(1) ?: 1
+        val sliceHeight = slice.heightPx.coerceAtLeast(1)
+        val withinSliceY = (anchorPageY - slice.yPx).coerceIn(0, sliceHeight)
+        val srcY = slice.srcTopPx.toDouble() +
+            (withinSliceY.toDouble() * slice.srcHeightPx.toDouble() / sliceHeight.toDouble())
+        val localChar = ((srcY / slice.intrinsicHeightPx.toDouble()) * blockCharLen.toDouble())
+            .roundToInt()
+            .coerceIn(0, (blockCharLen - 1).coerceAtLeast(0))
+        val stripStart = ((slice.srcTopPx.toDouble() / slice.intrinsicHeightPx.toDouble()) * blockCharLen.toDouble())
+            .roundToInt()
+            .coerceIn(0, (blockCharLen - 1).coerceAtLeast(0))
+        val stripEnd = if (slice.stripIndex >= slice.stripCount - 1) {
+            blockCharLen
+        } else {
+            (((slice.srcTopPx + slice.srcHeightPx).toDouble() / slice.intrinsicHeightPx.toDouble()) * blockCharLen.toDouble())
+                .roundToInt()
+                .coerceIn(stripStart + 1, blockCharLen)
+        }
+        val stripSpanChars = (stripEnd - stripStart).coerceAtLeast(1)
+        val snappedWithinY = (
+            ((localChar - stripStart).toDouble() / stripSpanChars.toDouble()).coerceIn(0.0, 1.0) *
+                sliceHeight.toDouble()
+            ).roundToInt()
+        val snappedItemLocalY = metrics.topGapPx + ((slice.yPx + snappedWithinY) - metrics.trimTopPx)
+        val maxDelta = maxOf(metrics.totalItemHeightPx, sliceHeight)
+        val delta = (snappedItemLocalY - scrollYInItem).coerceIn(-sliceHeight, maxDelta)
+        val globalChar = parsed.globalCharOffset(slice.blockIndex, localChar)
+        return ContinuousScrollAnchor(globalCharOffset = globalChar, lineTopDeltaPx = delta)
+    }
     val sliceItemLocalY = metrics.topGapPx + (slice.yPx - metrics.trimTopPx)
     val sliceHeight = slice.heightPx.coerceAtLeast(1)
     val maxDelta = maxOf(metrics.totalItemHeightPx, sliceHeight)
@@ -323,6 +358,43 @@ internal fun resolveContinuousScrollTarget(
                         }
                     }
                     if (exactMatch != null) break
+                }
+            } else if (slice is PageSlice.ImageSlice &&
+                slice.isTallImageStrip &&
+                slice.srcHeightPx > 0 &&
+                slice.intrinsicHeightPx > 0
+            ) {
+                val blockCharLen = parsed.blocks.getOrNull(slice.blockIndex)?.charLength()?.coerceAtLeast(1) ?: 1
+                val stripStart = ((slice.srcTopPx.toDouble() / slice.intrinsicHeightPx.toDouble()) * blockCharLen.toDouble())
+                    .roundToInt()
+                    .coerceIn(0, (blockCharLen - 1).coerceAtLeast(0))
+                val isLastStrip = slice.stripIndex >= slice.stripCount - 1
+                val stripEnd = if (isLastStrip) {
+                    blockCharLen
+                } else {
+                    (((slice.srcTopPx + slice.srcHeightPx).toDouble() / slice.intrinsicHeightPx.toDouble()) * blockCharLen.toDouble())
+                        .roundToInt()
+                        .coerceIn(stripStart + 1, blockCharLen)
+                }
+                val stripSpanChars = (stripEnd - stripStart).coerceAtLeast(1)
+                val inStripFrac = ((blockPos.charOffset - stripStart).toDouble() / stripSpanChars.toDouble())
+                    .coerceIn(0.0, 1.0)
+                val targetPageY = slice.yPx + (inStripFrac * slice.heightPx.toDouble()).roundToInt()
+                val itemLocalY = metrics.topGapPx + (targetPageY - metrics.trimTopPx)
+                val matchesStrip = blockPos.charOffset >= stripStart &&
+                    (blockPos.charOffset < stripEnd || (isLastStrip && blockPos.charOffset <= stripEnd))
+                if (matchesStrip) {
+                    exactMatch = pIdx to itemLocalY
+                    break
+                }
+                val dist = when {
+                    blockPos.charOffset < stripStart -> stripStart - blockPos.charOffset
+                    blockPos.charOffset >= stripEnd -> (blockPos.charOffset - stripEnd) + 1
+                    else -> 0
+                }
+                if (dist < bestBlockCharDistance) {
+                    bestBlockCharDistance = dist
+                    nearestBlockMatch = pIdx to itemLocalY
                 }
             } else if (nearestBlockMatch == null) {
                 val itemLocalY = metrics.topGapPx + (slice.yPx - metrics.trimTopPx)

@@ -3,7 +3,9 @@ package com.epod.reader.engine
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.ui.screens.captureContinuousScrollAnchor
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
+import com.epod.reader.ui.screens.resolveContinuousScrollTarget
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
@@ -380,6 +382,159 @@ class TallImageGutterAndPaginationTest {
         assertTrue(extremeStrips.size in 2..PageLayoutEngine.MAX_TALL_IMAGE_STRIPS)
         assertEquals(30_000, extremeStrips.last().srcTopPx + extremeStrips.last().srcHeightPx)
     }
+
+    @Test
+    fun paginate_tallImageProgressCharRestoreContinuousAnchorAnimatedExclusionAndExactOverlapFraction() {
+        val engine = PageLayoutEngine(DeterministicTestMeasurer())
+        val density = 1.5f
+        val viewportW = 480
+        val viewportH = 800
+
+        // 1. Tall static comic gets TALL_IMAGE_CHAR_SPAN, monotonic progress, middle-strip charOffset restore,
+        //    and exact overlapFractionFromPrevious (including shorter final strip)
+        val tallBlock = DocBlock.ImageBlock(
+            src = "https://imgs.xkcd.com/comics/tall.png",
+            localPath = "/cache/tall.v2.png",
+            intrinsicWidth = 357,
+            intrinsicHeight = 2500,
+        )
+        assertEquals(TALL_IMAGE_CHAR_SPAN, tallBlock.charLength())
+        val doc = ParsedDocument.create(
+            docId = "tall_progress_restore",
+            title = "Tall Progress",
+            author = null,
+            blocks = listOf(tallBlock),
+        )
+        val paginated = engine.paginate(
+            doc = doc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = defaultFormatting,
+            density = density,
+            scaledDensity = density,
+            enableWideTableHorizontalScroll = false,
+        )
+        assertTrue("Expected >= 4 strip pages, got ${paginated.pages.size}", paginated.pages.size >= 4)
+
+        // Strictly monotonic progressForPage and charOffset ranges across all strip pages
+        var prevProgress = -1f
+        for (i in paginated.pages.indices) {
+            val p = paginated.pages[i]
+            assertTrue("Page $i must have strictly positive char span", p.endCharOffset > p.startCharOffset)
+            val progress = paginated.progressForPage(i)
+            assertTrue("progressForPage($i)=$progress must exceed previous $prevProgress", progress > prevProgress)
+            prevProgress = progress
+
+            // Resolving midpoint charOffset maps back to the exact strip page i
+            val midChar = (p.startCharOffset + p.endCharOffset) / 2
+            assertEquals("Midpoint char $midChar should resolve to page $i", i, paginated.pageIndexForCharOffset(midChar))
+        }
+
+        // Exact overlapFractionFromPrevious on every overlapping strip (including shorter final strip)
+        val strips = paginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(0f, strips[0].overlapFractionFromPrevious, 1e-5f)
+        for (i in 1 until strips.size) {
+            val prev = strips[i - 1]
+            val cur = strips[i]
+            assertTrue(cur.hasOverlapFromPrevious)
+            val expectedFrac = ((prev.srcTopPx + prev.srcHeightPx - cur.srcTopPx).toFloat() / cur.srcHeightPx.toFloat())
+                .coerceIn(0f, 0.9f)
+            assertEquals(
+                "Strip $i overlapFractionFromPrevious must match exact source overlap ratio",
+                expectedFrac,
+                cur.overlapFractionFromPrevious,
+                1e-4f,
+            )
+        }
+
+        // 2. Continuous scroll mid-comic anchor capture & restore (same layout and after width/orientation reflow)
+        val continuous = engine.paginate(
+            doc = doc,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            formatting = defaultFormatting,
+            density = density,
+            scaledDensity = density,
+            enableWideTableHorizontalScroll = true,
+        )
+        assertTrue("Expected >= 4 continuous strip pages", continuous.pages.size >= 4)
+        val contMetrics = computeContinuousScrollPageMetrics(
+            pages = continuous.pages,
+            outerVerticalMarginPx = continuous.layoutMetrics.outerVerticalMarginPx,
+            paragraphGapPx = 16,
+        )
+        val targetPage = 2
+        val targetOffset = (contMetrics[targetPage].contentHeightPx / 2).coerceAtLeast(1)
+        val anchor = captureContinuousScrollAnchor(
+            parsed = doc,
+            paginated = continuous,
+            pageMetrics = contMetrics,
+            firstVisibleItemIndex = targetPage,
+            firstVisibleItemScrollOffsetPx = targetOffset,
+        )
+        assertTrue("Captured mid-comic char offset must be > 0, got ${anchor.globalCharOffset}", anchor.globalCharOffset > 20)
+
+        // Same-layout restore lands on the exact strip and pixel offset
+        val restoredSame = resolveContinuousScrollTarget(
+            parsed = doc,
+            paginated = continuous,
+            pageMetrics = contMetrics,
+            anchor = anchor,
+        )
+        assertEquals(targetPage, restoredSame.pageIndex)
+        assertTrue(
+            "Expected pixel-accurate restore near $targetOffset, got ${restoredSame.scrollOffsetPx}",
+            kotlin.math.abs(restoredSame.scrollOffsetPx - targetOffset) <= 2,
+        )
+
+        // Reflowed (landscape/wider viewport) restore lands past Strip 0 on the proportional strip
+        val landscapeContinuous = engine.paginate(
+            doc = doc,
+            viewportWidthPx = 800,
+            viewportHeightPx = 480,
+            formatting = defaultFormatting,
+            density = density,
+            scaledDensity = density,
+            enableWideTableHorizontalScroll = true,
+        )
+        val landscapeMetrics = computeContinuousScrollPageMetrics(
+            pages = landscapeContinuous.pages,
+            outerVerticalMarginPx = landscapeContinuous.layoutMetrics.outerVerticalMarginPx,
+            paragraphGapPx = 16,
+        )
+        val restoredReflow = resolveContinuousScrollTarget(
+            parsed = doc,
+            paginated = landscapeContinuous,
+            pageMetrics = landscapeMetrics,
+            anchor = anchor.copy(lineTopDeltaPx = 0),
+        )
+        assertTrue(
+            "Reflowed mid-comic restore must not snap back to Strip 0 (got page ${restoredReflow.pageIndex})",
+            restoredReflow.pageIndex > 0,
+        )
+
+        // 3. Tall animated GIF is excluded from strip slicing and keeps charLength = 1
+        val tallGif = DocBlock.ImageBlock(
+            src = "https://example.com/tall.gif",
+            localPath = "/cache/tall.gif",
+            intrinsicWidth = 357,
+            intrinsicHeight = 4000,
+            isAnimated = true,
+        )
+        assertEquals(1, tallGif.charLength())
+        val gifDoc = ParsedDocument.create(
+            docId = "tall_gif",
+            title = "Tall GIF",
+            author = null,
+            blocks = listOf(tallGif),
+        )
+        val gifPaginated = engine.paginate(gifDoc, viewportW, viewportH, defaultFormatting, density, density)
+        val gifSlices = gifPaginated.pages.flatMap { it.items }.filterIsInstance<PageSlice.ImageSlice>()
+        assertEquals(1, gifSlices.size)
+        assertFalse(gifSlices[0].isTallImageStrip)
+        assertEquals(1, gifSlices[0].stripCount)
+        assertTrue(gifSlices[0].isAnimated)
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -434,5 +589,20 @@ class AndroidImageGutterResolverRobolectricTest {
             preferredSrcY = 650,
         )
         assertNull(noneY)
+
+        // Sibling fallback: deleted .sm.v2.png path resolves upgraded .v2.png sibling and maps gutter back to expected intrinsic space
+        val upgradedSibling = File(tempFolder.root, "comic_upgraded.v2.png").apply { writeBytes(out.toByteArray()) }
+        assertTrue(upgradedSibling.exists())
+        val deletedPreviewPath = File(tempFolder.root, "comic_upgraded.sm.v2.png").absolutePath
+        val siblingGutterY = resolver.findHorizontalGutterY(
+            localPath = deletedPreviewPath,
+            intrinsicWidthPx = 100, // half of actual 200x1000 file
+            intrinsicHeightPx = 500,
+            minSrcY = 190,
+            maxSrcY = 240,
+            preferredSrcY = 240,
+        )
+        assertNotNull("Expected sibling .v2.png fallback to detect gutter", siblingGutterY)
+        assertTrue("Expected gutter mapped into 210..220, got $siblingGutterY", siblingGutterY!! in 210..220)
     }
 }

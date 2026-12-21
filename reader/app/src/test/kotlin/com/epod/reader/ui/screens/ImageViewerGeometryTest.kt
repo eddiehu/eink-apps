@@ -95,6 +95,15 @@ class ImageViewerGeometryTest {
         assertEquals(600, overlapGrid.tiles[0][0].srcHeight)
         assertEquals(540, overlapGrid.tiles[1][0].srcTop)
         assertTrue(overlapGrid.tiles[1][0].hasOverlapFromPrevious)
+        assertEquals(60f / 600f, overlapGrid.tiles[1][0].overlapFractionFromPrevious, 1e-4f)
+        // Final shorter strip computes exact overlap fraction > 0.10f (srcTop=1620, prevEnd=1680 -> overlap=60 out of 380)
+        val lastOverlapTile = overlapGrid.tiles.last()[0]
+        assertTrue(lastOverlapTile.hasOverlapFromPrevious)
+        val prevTile = overlapGrid.tiles[overlapGrid.rowCount - 2][0]
+        val expectedLastFrac = ((prevTile.srcTop + prevTile.srcHeight - lastOverlapTile.srcTop).toFloat() /
+            lastOverlapTile.srcHeight.toFloat()).coerceIn(0f, 0.9f)
+        assertEquals(expectedLastFrac, lastOverlapTile.overlapFractionFromPrevious, 1e-4f)
+        assertTrue("Short final strip overlap fraction should exceed 0.10f", lastOverlapTile.overlapFractionFromPrevious > 0.12f)
     }
 
     @Test
@@ -122,6 +131,9 @@ class ImageViewerGeometryTest {
             val next = grid.tiles[r + 1][0]
             assertTrue("Expected vertical overlap between row $r and ${r + 1}", cur.srcTop + cur.srcHeight > next.srcTop)
             assertTrue(next.hasOverlapFromPrevious)
+            val expectedFrac = ((cur.srcTop + cur.srcHeight - next.srcTop).toFloat() / next.srcHeight.toFloat())
+                .coerceIn(0f, 0.9f)
+            assertEquals(expectedFrac, next.overlapFractionFromPrevious, 1e-4f)
         }
         assertEquals(0, grid.tiles.first().first().srcLeft)
         assertEquals(0, grid.tiles.first().first().srcTop)

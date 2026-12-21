@@ -288,6 +288,8 @@ fun resolveImageAltDisplay(alt: String?, title: String?): ImageAltText? {
     return ImageAltText(primary = cleanTitle ?: cleanAlt!!)
 }
 
+const val TALL_IMAGE_CHAR_SPAN = 100
+
 fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.Heading -> text.length.coerceAtLeast(1)
     is DocBlock.Paragraph -> text.length.coerceAtLeast(1)
@@ -298,7 +300,17 @@ fun DocBlock.charLength(): Int = when (this) {
     is DocBlock.ArticleMeta -> text.length.coerceAtLeast(1)
     DocBlock.ArticleHeaderRule -> 1
     DocBlock.PageBreak -> 0
-    is DocBlock.ImageBlock -> 1
+    is DocBlock.ImageBlock -> if (
+        !isInlineGlyph &&
+        !isAnimated &&
+        intrinsicWidth >= PageLayoutEngine.TALL_IMAGE_MIN_INTRINSIC_WIDTH_PX &&
+        intrinsicHeight > 0 &&
+        intrinsicHeight.toFloat() / intrinsicWidth.toFloat() >= PageLayoutEngine.TALL_IMAGE_MIN_ASPECT_RATIO
+    ) {
+        TALL_IMAGE_CHAR_SPAN
+    } else {
+        1
+    }
     is DocBlock.EmbedBlock -> (quoteBody?.length ?: 1).coerceAtLeast(1)
     is DocBlock.TableBlock -> {
         val captionLen = caption?.plainText?.length ?: 0

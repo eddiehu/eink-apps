@@ -168,7 +168,7 @@ class TallImageCachingAndRegionDecodeTest {
             assetDownloader = FakeAssetDownloader(),
             ioDispatcher = ioDispatcher,
             colorModeProvider = { colorMode },
-            regionBitmapDecoder = { file, _, srcTop, _, srcH, _, _ ->
+            regionBitmapDecoder = { file, _, srcTop, _, srcH, _, _, _, _ ->
                 decodeCalls += Triple(file.name, srcTop, srcH)
                 when {
                     file.name == colorFile.name -> colorBmp0
@@ -210,5 +210,98 @@ class TallImageCachingAndRegionDecodeTest {
         // clearCache evicts all region entries
         repo.clearCache()
         assertNull(repo.peekLocalFileRegionBitmap(monoFile.absolutePath, 0, 0, 357, 700, 480, 800))
+    }
+
+    @Test
+    fun resolveExistingImageFile_andExpectedDimsRegionDecode_handlePreviewUpgradeAndSiblingMismatch() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = tempFolder.newFolder("region_sibling_upgrade")
+        val coversDir = File(tempDir, "covers").apply { mkdirs() }
+        val imgDir = File(tempDir, "imgs").apply { mkdirs() }
+
+        // Simulate preview file deleted after background upgrade to full-res .v2.png
+        val deletedPreviewPath = File(imgDir, "xkcd.sm.v2.png").absolutePath
+        val upgradedFullFile = File(imgDir, "xkcd.v2.png").apply {
+            writeBytes(ReaderTestFixtures.makeValidPngHeader(357, 6000))
+        }
+        assertEquals(
+            upgradedFullFile.absolutePath,
+            MonochromeArtworkRepository.resolveExistingImageFile(deletedPreviewPath, colorMode = false)?.absolutePath,
+        )
+        // Also resolves across modes when color sibling does not exist yet
+        assertEquals(
+            upgradedFullFile.absolutePath,
+            MonochromeArtworkRepository.resolveExistingImageFile(deletedPreviewPath, colorMode = true)?.absolutePath,
+        )
+        // Missing image without any sibling returns null
+        assertNull(MonochromeArtworkRepository.resolveExistingImageFile(File(imgDir, "missing.v2.png").absolutePath))
+
+        val capturedExpected = mutableListOf<Triple<String, Int, Int>>()
+        val bmpPreviewSpace = allocateTestBitmap()
+        val bmpFullSpace = allocateTestBitmap()
+        val repo = MonochromeArtworkRepository(
+            coversDir = coversDir,
+            assetDownloader = FakeAssetDownloader(),
+            ioDispatcher = ioDispatcher,
+            regionBitmapDecoder = { file, _, _, _, _, _, _, expW, expH ->
+                capturedExpected += Triple(file.name, expW, expH)
+                if (expH == 3000) bmpPreviewSpace else bmpFullSpace
+            },
+        )
+
+        val decodedFromStalePreviewPath = repo.decodeLocalFileRegionBitmap(
+            filePath = deletedPreviewPath,
+            srcLeft = 0,
+            srcTop = 500,
+            srcWidth = 178,
+            srcHeight = 500,
+            maxOutWidthPx = 480,
+            maxOutHeightPx = 800,
+            expectedSrcWidthPx = 178,
+            expectedSrcHeightPx = 3000,
+        )
+        assertSame(bmpPreviewSpace, decodedFromStalePreviewPath)
+        assertEquals(Triple("xkcd.v2.png", 178, 3000), capturedExpected.single())
+        assertSame(
+            bmpPreviewSpace,
+            repo.peekLocalFileRegionBitmap(
+                filePath = deletedPreviewPath,
+                srcLeft = 0,
+                srcTop = 500,
+                srcWidth = 178,
+                srcHeight = 500,
+                maxOutWidthPx = 480,
+                maxOutHeightPx = 800,
+                expectedSrcWidthPx = 178,
+                expectedSrcHeightPx = 3000,
+            ),
+        )
+        // Distinct expectedSrcWidth/Height uses distinct RAM cache key
+        assertNull(
+            repo.peekLocalFileRegionBitmap(
+                filePath = deletedPreviewPath,
+                srcLeft = 0,
+                srcTop = 500,
+                srcWidth = 178,
+                srcHeight = 500,
+                maxOutWidthPx = 480,
+                maxOutHeightPx = 800,
+                expectedSrcWidthPx = 357,
+                expectedSrcHeightPx = 6000,
+            ),
+        )
+        val decodedFullSpace = repo.decodeLocalFileRegionBitmap(
+            filePath = deletedPreviewPath,
+            srcLeft = 0,
+            srcTop = 500,
+            srcWidth = 178,
+            srcHeight = 500,
+            maxOutWidthPx = 480,
+            maxOutHeightPx = 800,
+            expectedSrcWidthPx = 357,
+            expectedSrcHeightPx = 6000,
+        )
+        assertSame(bmpFullSpace, decodedFullSpace)
+        assertEquals(Triple("xkcd.v2.png", 357, 6000), capturedExpected.last())
     }
 }

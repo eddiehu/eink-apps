@@ -2196,6 +2196,8 @@ class ReaderViewModel(
         srcHeight: Int,
         maxOutWidthPx: Int,
         maxOutHeightPx: Int,
+        expectedSrcWidthPx: Int = 0,
+        expectedSrcHeightPx: Int = 0,
     ): Bitmap? = artworkRepository.peekLocalFileRegionBitmap(
         filePath = filePath,
         srcLeft = srcLeft,
@@ -2204,6 +2206,8 @@ class ReaderViewModel(
         srcHeight = srcHeight,
         maxOutWidthPx = maxOutWidthPx,
         maxOutHeightPx = maxOutHeightPx,
+        expectedSrcWidthPx = expectedSrcWidthPx,
+        expectedSrcHeightPx = expectedSrcHeightPx,
     )
 
     suspend fun loadCoverBitmap(doc: ReaderDocumentEntity): Bitmap? =
@@ -2224,6 +2228,8 @@ class ReaderViewModel(
         srcHeight: Int,
         maxOutWidthPx: Int,
         maxOutHeightPx: Int,
+        expectedSrcWidthPx: Int = 0,
+        expectedSrcHeightPx: Int = 0,
     ): Bitmap? = artworkRepository.decodeLocalFileRegionBitmap(
         filePath = localPath,
         srcLeft = srcLeft,
@@ -2232,6 +2238,8 @@ class ReaderViewModel(
         srcHeight = srcHeight,
         maxOutWidthPx = maxOutWidthPx,
         maxOutHeightPx = maxOutHeightPx,
+        expectedSrcWidthPx = expectedSrcWidthPx,
+        expectedSrcHeightPx = expectedSrcHeightPx,
     )
 
     suspend fun loadAnimatedMediaFile(

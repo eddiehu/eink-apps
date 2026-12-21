@@ -5,9 +5,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -33,6 +37,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -44,10 +49,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +86,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.MonochromeArtworkRepository
 import com.epod.reader.engine.AndroidImageGutterResolver
 import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.ImageAltText
@@ -85,7 +94,6 @@ import com.epod.reader.engine.ImageGutterResolver
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.resolveImageAltDisplay
 import com.epod.reader.ui.components.RotateRightGlyph
-import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -111,7 +119,9 @@ internal fun ReaderImageViewerSheet(
         srcHeight: Int,
         maxOutWidthPx: Int,
         maxOutHeightPx: Int,
-    ) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+        expectedSrcWidthPx: Int,
+        expectedSrcHeightPx: Int,
+    ) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadInlineImageRegionBitmap: suspend (
         filePath: String,
         srcLeft: Int,
@@ -120,7 +130,9 @@ internal fun ReaderImageViewerSheet(
         srcHeight: Int,
         maxOutWidthPx: Int,
         maxOutHeightPx: Int,
-    ) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+        expectedSrcWidthPx: Int,
+        expectedSrcHeightPx: Int,
+    ) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     topCutoutInset: Dp = 0.dp,
@@ -169,17 +181,24 @@ internal fun ReaderImageViewerSheet(
             produceState<Pair<Int, Int>?>(
                 initialValue = peekInlineImageBitmap(image.localPath)?.let { it.width to it.height },
                 image.localPath,
+                nonEInkMode,
             ) {
                 value = withContext(Dispatchers.IO) {
-                    val file = File(image.localPath)
-                    ImageHeaderSniffer.sniffFile(file)
+                    val file = MonochromeArtworkRepository.resolveExistingImageFile(
+                        filePath = image.localPath,
+                        colorMode = nonEInkMode,
+                    )
+                    file?.let { ImageHeaderSniffer.sniffFile(it) }
                         ?: loadInlineImageBitmap(image.localPath)?.let { it.width to it.height }
                 }
             }.value
         } else {
-            remember(image.localPath) {
+            remember(image.localPath, nonEInkMode) {
                 peekInlineImageBitmap(image.localPath)?.let { it.width to it.height }
-                    ?: ImageHeaderSniffer.sniffFile(File(image.localPath))
+                    ?: MonochromeArtworkRepository.resolveExistingImageFile(
+                        filePath = image.localPath,
+                        colorMode = nonEInkMode,
+                    )?.let { ImageHeaderSniffer.sniffFile(it) }
             }
         }
     } else {
@@ -465,8 +484,8 @@ private fun EInkImageViewerBody(
     userFonts: List<EInkFontFamily>,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     onToggleRotate: () -> Unit,
     onToggleAlt: () -> Unit,
     onColPageChange: (Int) -> Unit,
@@ -514,10 +533,12 @@ private fun EInkImageViewerBody(
 
             val srcW = intrinsicDims?.first ?: viewportWidthPx
             val srcH = intrinsicDims?.second ?: viewportHeightPx
+            val expectedSrcW = intrinsicDims?.first ?: 0
+            val expectedSrcH = intrinsicDims?.second ?: 0
 
-            val grid: ImageViewerTileGrid? = if (computeLayoutAsync) {
-                produceState<ImageViewerTileGrid?>(
-                    initialValue = null,
+            var asyncGrid by remember(image.src, image.localPath) { mutableStateOf<ImageViewerTileGrid?>(null) }
+            if (computeLayoutAsync) {
+                LaunchedEffect(
                     srcW,
                     srcH,
                     viewportWidthPx,
@@ -526,7 +547,7 @@ private fun EInkImageViewerBody(
                     rotated90,
                     image.localPath,
                 ) {
-                    value = withContext(Dispatchers.Default) {
+                    asyncGrid = withContext(Dispatchers.IO) {
                         val path = image.localPath
                         val lookup: ((Int, Int, Int) -> Int?)? =
                             if (!path.isNullOrBlank() && !rotated90 && zoomMode == ImageViewerZoomMode.FIT_WIDTH) {
@@ -553,7 +574,10 @@ private fun EInkImageViewerBody(
                             gutterLookup = lookup,
                         )
                     }
-                }.value
+                }
+            }
+            val grid: ImageViewerTileGrid? = if (computeLayoutAsync) {
+                asyncGrid
             } else {
                 remember(
                     srcW,
@@ -583,6 +607,7 @@ private fun EInkImageViewerBody(
             val safeRow = rowPage.coerceIn(0, (grid.rowCount - 1).coerceAtLeast(0))
             val safeCol = colPage.coerceIn(0, (grid.colCount - 1).coerceAtLeast(0))
             val activeTile = grid.tiles[safeRow][safeCol]
+            val drawRotated90 = grid.rotated90
 
             LaunchedEffect(grid.colCount, grid.rowCount) {
                 onReportPageBounds(grid.colCount, grid.rowCount)
@@ -593,10 +618,24 @@ private fun EInkImageViewerBody(
                 activeTile.srcTop == 0 &&
                 activeTile.srcWidth == srcW &&
                 activeTile.srcHeight == srcH
-            val maxOutW = activeTile.srcWidth.coerceIn(64, 2048)
-            val maxOutH = activeTile.srcHeight.coerceIn(64, 2048)
+            val maxOutW = minOf(
+                activeTile.srcWidth,
+                if (drawRotated90) viewportHeightPx else viewportWidthPx,
+            ).coerceIn(64, 2048)
+            val maxOutH = minOf(
+                activeTile.srcHeight,
+                if (drawRotated90) viewportWidthPx else viewportHeightPx,
+            ).coerceIn(64, 2048)
 
-            val warmTileBitmap = remember(localPath, activeTile, isFullImageTile) {
+            val warmTileBitmap = remember(
+                localPath,
+                activeTile,
+                isFullImageTile,
+                maxOutW,
+                maxOutH,
+                expectedSrcW,
+                expectedSrcH,
+            ) {
                 if (localPath.isNullOrBlank()) {
                     null
                 } else {
@@ -610,6 +649,8 @@ private fun EInkImageViewerBody(
                                 activeTile.srcHeight,
                                 maxOutW,
                                 maxOutH,
+                                expectedSrcW,
+                                expectedSrcH,
                             )
                     } else {
                         peekInlineImageRegionBitmap(
@@ -620,6 +661,8 @@ private fun EInkImageViewerBody(
                             activeTile.srcHeight,
                             maxOutW,
                             maxOutH,
+                            expectedSrcW,
+                            expectedSrcH,
                         ) ?: if (isFullImageTile) peekInlineImageBitmap(localPath) else null
                     }
                     bmp?.asImageBitmap()
@@ -631,6 +674,10 @@ private fun EInkImageViewerBody(
                 localPath,
                 activeTile,
                 isFullImageTile,
+                maxOutW,
+                maxOutH,
+                expectedSrcW,
+                expectedSrcH,
             ) {
                 if (localPath.isNullOrBlank()) {
                     value = null
@@ -648,6 +695,8 @@ private fun EInkImageViewerBody(
                                     activeTile.srcHeight,
                                     maxOutW,
                                     maxOutH,
+                                    expectedSrcW,
+                                    expectedSrcH,
                                 )
                         } else {
                             loadInlineImageRegionBitmap(
@@ -658,6 +707,8 @@ private fun EInkImageViewerBody(
                                 activeTile.srcHeight,
                                 maxOutW,
                                 maxOutH,
+                                expectedSrcW,
+                                expectedSrcH,
                             ) ?: if (isFullImageTile) loadInlineImageBitmap(localPath) else null
                         }
                         bmp?.asImageBitmap()
@@ -709,8 +760,8 @@ private fun EInkImageViewerBody(
                                 .fillMaxSize()
                                 .semantics { contentDescription = tileDescription },
                         ) {
-                            val tileEffW = if (rotated90) activeTile.srcHeight else activeTile.srcWidth
-                            val tileEffH = if (rotated90) activeTile.srcWidth else activeTile.srcHeight
+                            val tileEffW = if (drawRotated90) activeTile.srcHeight else activeTile.srcWidth
+                            val tileEffH = if (drawRotated90) activeTile.srcWidth else activeTile.srcHeight
                             val scale = minOf(
                                 size.width / tileEffW.toFloat().coerceAtLeast(1f),
                                 size.height / tileEffH.toFloat().coerceAtLeast(1f),
@@ -720,7 +771,7 @@ private fun EInkImageViewerBody(
                             val cx = size.width * 0.5f
                             val cy = size.height * 0.5f
 
-                            if (rotated90) {
+                            if (drawRotated90) {
                                 rotate(degrees = 90f, pivot = Offset(cx, cy)) {
                                     drawImage(
                                         image = activeBmp,
@@ -752,7 +803,12 @@ private fun EInkImageViewerBody(
                                 val tileLeft = cx - dstEffW * 0.5f
                                 val tileRight = cx + dstEffW * 0.5f
                                 val tileTop = cy - dstEffH * 0.5f
-                                val overlapY = tileTop + dstEffH * IMAGE_VIEWER_OVERLAP_FRACTION
+                                val overlapFrac = if (activeTile.overlapFractionFromPrevious > 0f) {
+                                    activeTile.overlapFractionFromPrevious
+                                } else {
+                                    IMAGE_VIEWER_OVERLAP_FRACTION
+                                }
+                                val overlapY = tileTop + dstEffH * overlapFrac
                                 val tickLen = minOf(6.dp.toPx(), dstEffW * 0.25f)
                                 val strokePx = 1.dp.toPx()
                                 drawLine(
@@ -874,6 +930,8 @@ private fun ImageViewerPagerAndZoomRow(
     onCycleZoom: (() -> Unit)?,
 ) {
     val colors = EInkTheme.colors
+    val isTonal = EInkTheme.style.isTonal
+    val buttonShape = if (isTonal) RoundedCornerShape(6.dp) else RectangleShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -892,6 +950,7 @@ private fun ImageViewerPagerAndZoomRow(
                 enabled = canGoPrev,
                 buttonSize = 32.dp,
                 borderWidth = 1.dp,
+                shape = buttonShape,
             ) {
                 ChevronGlyph(
                     color = if (canGoPrev) colors.ink else colors.inkDisabled,
@@ -917,6 +976,7 @@ private fun ImageViewerPagerAndZoomRow(
                 enabled = canGoNext,
                 buttonSize = 32.dp,
                 borderWidth = 1.dp,
+                shape = buttonShape,
             ) {
                 ChevronGlyph(
                     color = if (canGoNext) colors.ink else colors.inkDisabled,
@@ -967,8 +1027,8 @@ private fun NonEInkImageViewerBody(
     userFonts: List<EInkFontFamily>,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     onToggleRotate: () -> Unit,
     onToggleAlt: () -> Unit,
     onReportPageBounds: (Int, Int) -> Unit,
@@ -1006,21 +1066,21 @@ private fun NonEInkImageViewerBody(
             val vpH = constraints.maxHeight.coerceAtLeast(1)
             val srcW = intrinsicDims?.first ?: vpW
             val srcH = intrinsicDims?.second ?: vpH
+            val expectedSrcW = intrinsicDims?.first ?: 0
+            val expectedSrcH = intrinsicDims?.second ?: 0
             val effW = if (rotated90) srcH else srcW
             val effH = if (rotated90) srcW else srcH
-            val isTallStripScroll = (effH.toFloat() / effW.toFloat() >= 2.0f) && !rotated90
+            val isTallStripScroll = (effH.toFloat() / effW.toFloat() >= 2.0f)
+            val lazyListState = rememberLazyListState()
 
-            fun clampPan(rawPan: Offset, curScale: Float): Offset {
-                if (curScale <= 1.01f) return Offset.Zero
+            fun maxPanBounds(curScale: Float): Pair<Float, Float> {
+                if (curScale <= 1.01f) return 0f to 0f
                 val fitScale = minOf(vpW.toFloat() / effW.toFloat(), vpH.toFloat() / effH.toFloat())
                 val drawnW = if (isTallStripScroll) vpW.toFloat() else effW * fitScale
                 val drawnH = if (isTallStripScroll) vpH.toFloat() else effH * fitScale
                 val maxPanX = ((drawnW * curScale - vpW) * 0.5f).coerceAtLeast(0f)
                 val maxPanY = ((drawnH * curScale - vpH) * 0.5f).coerceAtLeast(0f)
-                return Offset(
-                    x = rawPan.x.coerceIn(-maxPanX, maxPanX),
-                    y = rawPan.y.coerceIn(-maxPanY, maxPanY),
-                )
+                return maxPanX to maxPanY
             }
 
             val gestureModifier = Modifier
@@ -1037,100 +1097,247 @@ private fun NonEInkImageViewerBody(
                         },
                     )
                 }
-                .pointerInput(isTallStripScroll, effW, effH, vpW, vpH) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                        scale = nextScale
-                        panOffset = clampPan(panOffset + pan, nextScale)
-                    }
-                }
+                .pointerInput(isTallStripScroll, effW, effH, vpW, vpH, lazyListState) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        var cumulativePan = Offset.Zero
+                        var pastTouchSlop = false
+                        var wasPinching = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount == 0) break
 
-            val localPath = image.localPath
-            if (isTallStripScroll && !localPath.isNullOrBlank()) {
-                val strips = remember(srcW, srcH) {
-                    buildContinuousScrollImageStrips(
-                        intrinsicWidth = srcW,
-                        intrinsicHeight = srcH,
-                        rotated90 = false,
-                        maxStripSrcPx = 1600,
-                    )
-                }
-                val itemWidthDp = with(density) { vpW.toDp() }
-                Box(
-                    modifier = gestureModifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = panOffset.x
-                        translationY = panOffset.y
-                    },
-                ) {
-                    LazyColumn(
-                        userScrollEnabled = scale <= 1.01f,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(
-                            items = strips,
-                            key = { "strip_${it.rowIndex}_${it.srcTop}" },
-                        ) { strip ->
-                            val stripHeightDp = itemWidthDp * (strip.srcHeight.toFloat() / strip.srcWidth.toFloat())
-                            val maxOutW = strip.srcWidth.coerceIn(64, 2048)
-                            val maxOutH = strip.srcHeight.coerceIn(64, 2048)
-                            val warmStrip = remember(localPath, strip) {
-                                peekInlineImageRegionBitmap(
-                                    localPath,
-                                    strip.srcLeft,
-                                    strip.srcTop,
-                                    strip.srcWidth,
-                                    strip.srcHeight,
-                                    maxOutW,
-                                    maxOutH,
-                                )?.asImageBitmap()
-                            }
-                            val stripBmp by produceState<ImageBitmap?>(
-                                initialValue = warmStrip,
-                                localPath,
-                                strip,
-                            ) {
-                                if (warmStrip != null) {
-                                    value = warmStrip
+                            if (pressedCount >= 2) {
+                                wasPinching = true
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                if (nextScale <= 1.01f) {
+                                    panOffset = Offset.Zero
                                 } else {
-                                    value = withContext(Dispatchers.IO) {
-                                        loadInlineImageRegionBitmap(
-                                            localPath,
-                                            strip.srcLeft,
-                                            strip.srcTop,
-                                            strip.srcWidth,
-                                            strip.srcHeight,
-                                            maxOutW,
-                                            maxOutH,
-                                        )?.asImageBitmap()
+                                    val (maxPanX, maxPanY) = maxPanBounds(nextScale)
+                                    val rawX = panOffset.x + pan.x
+                                    val rawY = panOffset.y + pan.y
+                                    val clampedX = rawX.coerceIn(-maxPanX, maxPanX)
+                                    val clampedY = rawY.coerceIn(-maxPanY, maxPanY)
+                                    panOffset = Offset(clampedX, clampedY)
+                                    val overflowY = rawY - clampedY
+                                    if (isTallStripScroll && overflowY != 0f) {
+                                        lazyListState.dispatchRawDelta(-overflowY / nextScale)
                                     }
                                 }
-                            }
-                            Canvas(
-                                modifier = Modifier
-                                    .width(itemWidthDp)
-                                    .height(stripHeightDp),
-                            ) {
-                                val bmp = stripBmp
-                                if (bmp != null) {
-                                    drawImage(
-                                        image = bmp,
-                                        dstOffset = IntOffset.Zero,
-                                        dstSize = IntSize(
-                                            size.width.roundToInt().coerceAtLeast(1),
-                                            size.height.roundToInt().coerceAtLeast(1),
-                                        ),
-                                    )
-                                } else {
-                                    drawRect(color = colors.surfaceSubtle)
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged() || change.pressed) {
+                                        change.consume()
+                                    }
+                                }
+                            } else if (wasPinching) {
+                                event.changes.forEach { change ->
+                                    if (change.positionChanged()) change.consume()
+                                }
+                            } else if (scale > 1.01f) {
+                                val pan = event.calculatePan()
+                                if (!pastTouchSlop) {
+                                    cumulativePan += pan
+                                    if (cumulativePan.getDistance() > touchSlop) {
+                                        pastTouchSlop = true
+                                    }
+                                }
+                                if (pastTouchSlop && pan != Offset.Zero) {
+                                    val (maxPanX, maxPanY) = maxPanBounds(scale)
+                                    val rawX = panOffset.x + pan.x
+                                    val rawY = panOffset.y + pan.y
+                                    val clampedX = rawX.coerceIn(-maxPanX, maxPanX)
+                                    val clampedY = rawY.coerceIn(-maxPanY, maxPanY)
+                                    panOffset = Offset(clampedX, clampedY)
+                                    val overflowY = rawY - clampedY
+                                    if (isTallStripScroll && overflowY != 0f) {
+                                        lazyListState.dispatchRawDelta(-overflowY / scale)
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+            val localPath = image.localPath
+            if (isTallStripScroll && !localPath.isNullOrBlank()) {
+                val strips = remember(srcW, srcH, rotated90) {
+                    buildContinuousScrollImageStrips(
+                        intrinsicWidth = srcW,
+                        intrinsicHeight = srcH,
+                        rotated90 = rotated90,
+                        maxStripSrcPx = 1600,
+                    )
+                }
+                val stripLoadResults = remember(localPath, rotated90, srcW, srcH) {
+                    mutableStateMapOf<Int, Boolean>()
+                }
+                val allAttemptedStripsFailed = stripLoadResults.isNotEmpty() &&
+                    stripLoadResults.values.none { it }
+                val itemWidthDp = with(density) { vpW.toDp() }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = gestureModifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = panOffset.x
+                            translationY = panOffset.y
+                        },
+                    ) {
+                        LazyColumn(
+                            state = lazyListState,
+                            userScrollEnabled = scale <= 1.01f,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(
+                                items = strips,
+                                key = { "strip_${rotated90}_${it.rowIndex}_${it.srcLeft}_${it.srcTop}" },
+                            ) { strip ->
+                                val stripEffW = if (rotated90) strip.srcHeight else strip.srcWidth
+                                val stripEffH = if (rotated90) strip.srcWidth else strip.srcHeight
+                                val stripHeightDp = itemWidthDp * (stripEffH.toFloat() / stripEffW.toFloat().coerceAtLeast(1f))
+                                val maxOutW: Int
+                                val maxOutH: Int
+                                if (!rotated90) {
+                                    maxOutW = minOf(strip.srcWidth, vpW * 2).coerceIn(64, 2048)
+                                    maxOutH = if (strip.srcWidth > 0) {
+                                        ((strip.srcHeight.toDouble() * maxOutW.toDouble()) / strip.srcWidth.toDouble())
+                                            .roundToInt()
+                                            .coerceIn(64, 2048)
+                                    } else {
+                                        strip.srcHeight.coerceIn(64, 2048)
+                                    }
+                                } else {
+                                    maxOutH = minOf(strip.srcHeight, vpW * 2).coerceIn(64, 2048)
+                                    maxOutW = if (strip.srcHeight > 0) {
+                                        ((strip.srcWidth.toDouble() * maxOutH.toDouble()) / strip.srcHeight.toDouble())
+                                            .roundToInt()
+                                            .coerceIn(64, 2048)
+                                    } else {
+                                        strip.srcWidth.coerceIn(64, 2048)
+                                    }
+                                }
+                                val warmStrip = remember(
+                                    localPath,
+                                    strip,
+                                    maxOutW,
+                                    maxOutH,
+                                    expectedSrcW,
+                                    expectedSrcH,
+                                ) {
+                                    peekInlineImageRegionBitmap(
+                                        localPath,
+                                        strip.srcLeft,
+                                        strip.srcTop,
+                                        strip.srcWidth,
+                                        strip.srcHeight,
+                                        maxOutW,
+                                        maxOutH,
+                                        expectedSrcW,
+                                        expectedSrcH,
+                                    )?.asImageBitmap()
+                                }
+                                val stripBmp by produceState<ImageBitmap?>(
+                                    initialValue = warmStrip,
+                                    localPath,
+                                    strip,
+                                    maxOutW,
+                                    maxOutH,
+                                    expectedSrcW,
+                                    expectedSrcH,
+                                ) {
+                                    if (warmStrip != null) {
+                                        stripLoadResults[strip.rowIndex] = true
+                                        value = warmStrip
+                                    } else {
+                                        val loaded = withContext(Dispatchers.IO) {
+                                            loadInlineImageRegionBitmap(
+                                                localPath,
+                                                strip.srcLeft,
+                                                strip.srcTop,
+                                                strip.srcWidth,
+                                                strip.srcHeight,
+                                                maxOutW,
+                                                maxOutH,
+                                                expectedSrcW,
+                                                expectedSrcH,
+                                            )?.asImageBitmap()
+                                        }
+                                        stripLoadResults[strip.rowIndex] = loaded != null
+                                        value = loaded
+                                    }
+                                }
+                                Canvas(
+                                    modifier = Modifier
+                                        .width(itemWidthDp)
+                                        .height(stripHeightDp),
+                                ) {
+                                    val bmp = stripBmp
+                                    if (bmp != null) {
+                                        if (rotated90) {
+                                            val cx = size.width * 0.5f
+                                            val cy = size.height * 0.5f
+                                            rotate(degrees = 90f, pivot = Offset(cx, cy)) {
+                                                drawImage(
+                                                    image = bmp,
+                                                    dstOffset = IntOffset(
+                                                        (cx - size.height * 0.5f).roundToInt(),
+                                                        (cy - size.width * 0.5f).roundToInt(),
+                                                    ),
+                                                    dstSize = IntSize(
+                                                        size.height.roundToInt().coerceAtLeast(1),
+                                                        size.width.roundToInt().coerceAtLeast(1),
+                                                    ),
+                                                )
+                                            }
+                                        } else {
+                                            drawImage(
+                                                image = bmp,
+                                                dstOffset = IntOffset.Zero,
+                                                dstSize = IntSize(
+                                                    size.width.roundToInt().coerceAtLeast(1),
+                                                    size.height.roundToInt().coerceAtLeast(1),
+                                                ),
+                                            )
+                                        }
+                                    } else {
+                                        drawRect(color = colors.surfaceSubtle)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (allAttemptedStripsFailed) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.background),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                text = altDisplay?.primary
+                                    ?: if (image.isAnimated) "GIF unavailable offline" else "Image unavailable offline",
+                                style = EInkTypography.body.copy(
+                                    color = colors.inkSecondary,
+                                    textAlign = TextAlign.Center,
+                                ),
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
+                }
             } else {
-                val warmFull = remember(localPath) {
+                val warmFull = remember(localPath, srcW, srcH, expectedSrcW, expectedSrcH) {
                     localPath?.let { path ->
                         peekInlineImageBitmap(path)?.asImageBitmap()
                             ?: peekInlineImageRegionBitmap(
@@ -1141,6 +1348,8 @@ private fun NonEInkImageViewerBody(
                                 srcH,
                                 srcW.coerceIn(64, 2048),
                                 srcH.coerceIn(64, 2048),
+                                expectedSrcW,
+                                expectedSrcH,
                             )?.asImageBitmap()
                     }
                 }
@@ -1149,6 +1358,8 @@ private fun NonEInkImageViewerBody(
                     localPath,
                     srcW,
                     srcH,
+                    expectedSrcW,
+                    expectedSrcH,
                 ) {
                     if (localPath.isNullOrBlank()) {
                         value = null
@@ -1166,6 +1377,8 @@ private fun NonEInkImageViewerBody(
                                         srcH,
                                         srcW.coerceIn(64, 2048),
                                         srcH.coerceIn(64, 2048),
+                                        expectedSrcW,
+                                        expectedSrcH,
                                     )
                                 )?.asImageBitmap()
                         }
@@ -1364,7 +1577,7 @@ internal fun ReaderImageViewerDayEInkPreview() {
                 onRowPageChange = {},
                 onReportPageBounds = { _, _ -> },
                 peekInlineImageBitmap = { previewBmp },
-                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                     Bitmap.createBitmap(previewBmp, srcL, srcT, srcW, srcH)
                 },
                 onDismiss = {},
@@ -1404,7 +1617,7 @@ internal fun ReaderImageViewerNightEInkPreview() {
                 onRowPageChange = {},
                 onReportPageBounds = { _, _ -> },
                 peekInlineImageBitmap = { previewBmp },
-                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                     Bitmap.createBitmap(previewBmp, srcL, srcT, srcW, srcH)
                 },
                 onDismiss = {},
@@ -1448,7 +1661,7 @@ internal fun ReaderImageViewerTonalSepiaPreview() {
                 onRowPageChange = {},
                 onReportPageBounds = { _, _ -> },
                 peekInlineImageBitmap = { previewBmp },
-                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                     Bitmap.createBitmap(previewBmp, srcL, srcT, srcW, srcH)
                 },
                 onDismiss = {},

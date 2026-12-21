@@ -1447,4 +1447,112 @@ class ReaderPageCanvasTapTest {
             ),
         )
     }
+
+    @Test
+    fun resolvePaginatedReaderTapDecision_dualPaneCenterThirdOpensImageViewerInBothPanes() {
+        val leftImg = PageSlice.ImageSlice(
+            blockIndex = 10,
+            xPx = 20,
+            yPx = 100,
+            widthPx = 400,
+            heightPx = 300,
+            src = "https://img.example.com/left.png",
+            localPath = "/tmp/left.png",
+            alt = "Left image",
+            intrinsicWidthPx = 400,
+            intrinsicHeightPx = 300,
+        )
+        val rightImg = PageSlice.ImageSlice(
+            blockIndex = 11,
+            xPx = 20,
+            yPx = 100,
+            widthPx = 400,
+            heightPx = 300,
+            src = "https://img.example.com/right.png",
+            localPath = "/tmp/right.png",
+            alt = "Right image",
+            intrinsicWidthPx = 400,
+            intrinsicHeightPx = 300,
+        )
+        val leftPage = RenderedPage(
+            pageIndex = 0,
+            items = listOf(leftImg),
+            startCharOffset = 0,
+            endCharOffset = 10,
+            contentBottomPx = 420,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        val rightPage = RenderedPage(
+            pageIndex = 1,
+            items = listOf(rightImg),
+            startCharOffset = 10,
+            endCharOffset = 20,
+            contentBottomPx = 420,
+            activeChapterTitle = null,
+            isFinalPage = false,
+        )
+        // viewportWidth = 1000: left pane [40..480] (paneWidth = 440), gutter (480..520), right pane [520..960]
+        val dualMetrics = PageLayoutMetrics(
+            dualPane = true,
+            outerHorizontalMarginPx = 40,
+            outerVerticalMarginPx = 20,
+            centerGutterPx = 40,
+            paneWidthPx = 440,
+        )
+
+        // Center of left pane (tapX = 260 -> localTapX = 220, middle third of 440) opens left image viewer
+        val leftCenter = resolvePaginatedReaderTapDecision(
+            tapX = 260f,
+            tapY = 220f,
+            viewportWidthPx = 1000,
+            metrics = dualMetrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_IMAGE_VIEWER, leftCenter.action)
+        assertEquals(10, leftCenter.imageBlockIndex)
+
+        // Left edge of left pane (tapX = 80 -> localTapX = 40, outer left third) still turns PREV_PAGE
+        val leftEdge = resolvePaginatedReaderTapDecision(
+            tapX = 80f,
+            tapY = 220f,
+            viewportWidthPx = 1000,
+            metrics = dualMetrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.PREV_PAGE, leftEdge.action)
+
+        // Center of right pane (tapX = 740 -> localTapX = 220, middle third of 440) opens right image viewer
+        val rightCenter = resolvePaginatedReaderTapDecision(
+            tapX = 740f,
+            tapY = 220f,
+            viewportWidthPx = 1000,
+            metrics = dualMetrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_IMAGE_VIEWER, rightCenter.action)
+        assertEquals(11, rightCenter.imageBlockIndex)
+
+        // Right edge of right pane (tapX = 920 -> localTapX = 400, outer right third) still turns NEXT_PAGE
+        val rightEdge = resolvePaginatedReaderTapDecision(
+            tapX = 920f,
+            tapY = 220f,
+            viewportWidthPx = 1000,
+            metrics = dualMetrics,
+            leftPage = leftPage,
+            rightPage = rightPage,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.NEXT_PAGE, rightEdge.action)
+    }
 }

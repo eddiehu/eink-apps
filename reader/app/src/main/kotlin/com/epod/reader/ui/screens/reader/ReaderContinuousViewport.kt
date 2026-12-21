@@ -113,8 +113,8 @@ internal fun ReaderContinuousViewport(
     onFetchFullArticle: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
 ) {
     val colors = EInkTheme.colors

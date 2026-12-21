@@ -117,6 +117,12 @@ class ReaderImageViewerViewModelTest : ReaderViewModelTestBase() {
 
         assertTrue(vm.onVolumeUpPressed())
         assertEquals(0, vm.uiState.value.activeImageColPage)
+        assertEquals(2, vm.uiState.value.activeImageRowPage)
+
+        // Additional Volume Up decrements row inside col 0
+        assertTrue(vm.onVolumeUpPressed())
+        assertEquals(0, vm.uiState.value.activeImageColPage)
+        assertEquals(1, vm.uiState.value.activeImageRowPage)
 
         // Back dismisses image viewer while staying in Reader
         vm.navigateBack()

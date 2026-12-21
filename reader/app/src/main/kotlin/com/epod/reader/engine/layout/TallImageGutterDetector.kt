@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.epod.eink.artwork.ImageHeaderSniffer
 import com.epod.eink.artwork.MonochromeArtworkCache
 import com.epod.eink.artwork.MonochromeLuminanceConverter
+import com.epod.reader.data.MonochromeArtworkRepository
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -164,8 +165,7 @@ class AndroidImageGutterResolver : ImageGutterResolver {
         preferredSrcY: Int,
     ): Int? {
         if (localPath.isBlank() || intrinsicWidthPx <= 0 || intrinsicHeightPx <= 0) return null
-        val file = File(localPath)
-        if (!file.exists() || !file.isFile) return null
+        val file = MonochromeArtworkRepository.resolveExistingImageFile(localPath) ?: return null
         val fileLen = file.length()
         if (fileLen <= 0L || fileLen > MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES.toLong()) {
             return null

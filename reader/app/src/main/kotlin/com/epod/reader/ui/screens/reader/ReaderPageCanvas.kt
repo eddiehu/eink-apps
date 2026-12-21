@@ -562,6 +562,8 @@ private data class ImageDecodeRequest(
     val srcHeight: Int = 0,
     val maxOutWidthPx: Int = 0,
     val maxOutHeightPx: Int = 0,
+    val expectedSrcWidthPx: Int = 0,
+    val expectedSrcHeightPx: Int = 0,
 ) {
     val isRegion: Boolean
         get() = srcWidth > 0 && srcHeight > 0
@@ -578,6 +580,8 @@ private fun PageSlice.ImageSlice.toDecodeRequest(): ImageDecodeRequest? {
             srcHeight = srcHeightPx,
             maxOutWidthPx = widthPx.coerceIn(64, 2048),
             maxOutHeightPx = heightPx.coerceIn(64, 2048),
+            expectedSrcWidthPx = intrinsicWidthPx,
+            expectedSrcHeightPx = intrinsicHeightPx,
         )
     } else {
         ImageDecodeRequest(path = path)
@@ -596,8 +600,8 @@ internal fun ReaderPageView(
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     modifier: Modifier = Modifier,
-    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
-    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _, _, _ -> null },
     isScrollableMode: Boolean = false,
     wideTableScrollOffsets: SnapshotStateMap<Int, Int>? = null,
     showOverlay: Boolean = false,
@@ -634,6 +638,8 @@ internal fun ReaderPageView(
                         req.srcHeight,
                         req.maxOutWidthPx,
                         req.maxOutHeightPx,
+                        req.expectedSrcWidthPx,
+                        req.expectedSrcHeightPx,
                     )
                 } else {
                     peekInlineImageBitmap(req.path)
@@ -669,6 +675,8 @@ internal fun ReaderPageView(
                                     req.srcHeight,
                                     req.maxOutWidthPx,
                                     req.maxOutHeightPx,
+                                    req.expectedSrcWidthPx,
+                                    req.expectedSrcHeightPx,
                                 )
                             } else {
                                 loadInlineImageBitmap(req.path)
@@ -861,7 +869,12 @@ internal fun ReaderPageView(
                                     dstSize = IntSize(slice.widthPx, slice.heightPx),
                                 )
                                 if (slice.hasOverlapFromPrevious && !isScrollableMode && !nonEInkMode) {
-                                    val overlapY = slice.yPx + slice.heightPx * 0.10f
+                                    val overlapFrac = if (slice.overlapFractionFromPrevious > 0f) {
+                                        slice.overlapFractionFromPrevious
+                                    } else {
+                                        0.10f
+                                    }
+                                    val overlapY = slice.yPx + slice.heightPx * overlapFrac
                                     val tickLenPx = minOf(6.dp.toPx(), slice.widthPx * 0.25f)
                                     val tickStrokePx = 1.dp.toPx()
                                     drawLine(

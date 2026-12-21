@@ -217,6 +217,7 @@ sealed interface PageSlice {
         val stripIndex: Int = 0,
         val stripCount: Int = 1,
         val hasOverlapFromPrevious: Boolean = false,
+        val overlapFractionFromPrevious: Float = 0f,
         val isTallImageStrip: Boolean = false,
         val intrinsicWidthPx: Int = 0,
         val intrinsicHeightPx: Int = 0,

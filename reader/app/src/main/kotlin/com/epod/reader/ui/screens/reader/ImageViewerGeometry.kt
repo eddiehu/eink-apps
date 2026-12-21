@@ -18,6 +18,7 @@ internal data class ImageTileSpec(
     val srcWidth: Int,
     val srcHeight: Int,
     val hasOverlapFromPrevious: Boolean = false,
+    val overlapFractionFromPrevious: Float = 0f,
 )
 
 internal data class ImageViewerTileGrid(
@@ -119,13 +120,33 @@ internal fun buildImageViewerTileGrid(
             )
         }
 
-        val yBands = ArrayList<Triple<Int, Int, Boolean>>()
+        data class OrientedYBand(
+            val top: Int,
+            val bottom: Int,
+            val hasOverlap: Boolean,
+            val overlapFraction: Float,
+        )
+        val yBands = ArrayList<OrientedYBand>()
         var oyStart = 0
+        var prevOyEnd = 0
         var prevOverlapped = false
+        fun computeOverlapFraction(curStart: Int, curEnd: Int): Float =
+            if (prevOverlapped && curEnd > curStart && prevOyEnd > curStart) {
+                ((prevOyEnd - curStart).toFloat() / (curEnd - curStart).toFloat()).coerceIn(0f, 0.9f)
+            } else {
+                0f
+            }
         while (oyStart < effH) {
             val remaining = effH - oyStart
             if (remaining <= idealSpanY || yBands.size == IMAGE_VIEWER_MAX_ROWS - 1) {
-                yBands.add(Triple(oyStart, effH, prevOverlapped))
+                yBands.add(
+                    OrientedYBand(
+                        top = oyStart,
+                        bottom = effH,
+                        hasOverlap = prevOverlapped,
+                        overlapFraction = computeOverlapFraction(oyStart, effH),
+                    ),
+                )
                 break
             }
             val idealEnd = (oyStart + idealSpanY).coerceAtMost(effH)
@@ -142,30 +163,47 @@ internal fun buildImageViewerTileGrid(
                 null
             }
             if (gutterY != null) {
-                yBands.add(Triple(oyStart, gutterY, prevOverlapped))
+                yBands.add(
+                    OrientedYBand(
+                        top = oyStart,
+                        bottom = gutterY,
+                        hasOverlap = prevOverlapped,
+                        overlapFraction = computeOverlapFraction(oyStart, gutterY),
+                    ),
+                )
+                prevOyEnd = gutterY
                 oyStart = gutterY
                 prevOverlapped = false
             } else {
-                yBands.add(Triple(oyStart, idealEnd, prevOverlapped))
+                yBands.add(
+                    OrientedYBand(
+                        top = oyStart,
+                        bottom = idealEnd,
+                        hasOverlap = prevOverlapped,
+                        overlapFraction = computeOverlapFraction(oyStart, idealEnd),
+                    ),
+                )
+                prevOyEnd = idealEnd
                 val overlap = (idealSpanY * IMAGE_VIEWER_OVERLAP_FRACTION).roundToInt().coerceAtLeast(1)
                 oyStart = (idealEnd - overlap).coerceAtLeast(oyStart + 1)
                 prevOverlapped = true
             }
         }
 
-        val tiles = yBands.mapIndexed { rowIdx, (oyTop, oyBottom, hasOverlap) ->
+        val tiles = yBands.mapIndexed { rowIdx, band ->
             listOf(
                 mapOrientedRectToSourceTile(
                     rowIndex = rowIdx,
                     colIndex = 0,
                     oxLeft = 0,
                     oxRight = effW,
-                    oyTop = oyTop,
-                    oyBottom = oyBottom,
+                    oyTop = band.top,
+                    oyBottom = band.bottom,
                     srcImgW = safeW,
                     srcImgH = safeH,
                     rotated90 = rotated90,
-                    hasOverlapFromPrevious = hasOverlap,
+                    hasOverlapFromPrevious = band.hasOverlap,
+                    overlapFractionFromPrevious = band.overlapFraction,
                 ),
             )
         }
@@ -199,6 +237,13 @@ internal fun buildImageViewerTileGrid(
     )
 
     val tiles = ySegments.mapIndexed { rowIdx, (oyTop, oyBottom) ->
+        val prevEnd = if (rowIdx > 0) ySegments[rowIdx - 1].second else 0
+        val hasOverlap = rowIdx > 0 && prevEnd > oyTop
+        val overlapFrac = if (hasOverlap && oyBottom > oyTop) {
+            ((prevEnd - oyTop).toFloat() / (oyBottom - oyTop).toFloat()).coerceIn(0f, 0.9f)
+        } else {
+            0f
+        }
         xSegments.mapIndexed { colIdx, (oxLeft, oxRight) ->
             mapOrientedRectToSourceTile(
                 rowIndex = rowIdx,
@@ -210,7 +255,8 @@ internal fun buildImageViewerTileGrid(
                 srcImgW = safeW,
                 srcImgH = safeH,
                 rotated90 = rotated90,
-                hasOverlapFromPrevious = rowIdx > 0,
+                hasOverlapFromPrevious = hasOverlap,
+                overlapFractionFromPrevious = overlapFrac,
             )
         }
     }
@@ -309,6 +355,7 @@ private fun mapOrientedRectToSourceTile(
     srcImgH: Int,
     rotated90: Boolean,
     hasOverlapFromPrevious: Boolean,
+    overlapFractionFromPrevious: Float = 0f,
 ): ImageTileSpec {
     return if (!rotated90) {
         val left = oxLeft.coerceIn(0, (srcImgW - 1).coerceAtLeast(0))
@@ -323,6 +370,7 @@ private fun mapOrientedRectToSourceTile(
             srcWidth = width,
             srcHeight = height,
             hasOverlapFromPrevious = hasOverlapFromPrevious,
+            overlapFractionFromPrevious = overlapFractionFromPrevious,
         )
     } else {
         val left = oyTop.coerceIn(0, (srcImgW - 1).coerceAtLeast(0))
@@ -337,6 +385,7 @@ private fun mapOrientedRectToSourceTile(
             srcWidth = (right - left).coerceAtLeast(1),
             srcHeight = (bottom - top).coerceAtLeast(1),
             hasOverlapFromPrevious = hasOverlapFromPrevious,
+            overlapFractionFromPrevious = overlapFractionFromPrevious,
         )
     }
 }

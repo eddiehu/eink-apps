@@ -102,13 +102,14 @@ internal fun resolvePaginatedReaderTapDecision(
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
     val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
-    val allowImageViewer = resolveReaderTapZoneAction(tapX, viewportWidthPx) == ReaderTapAction.TOGGLE_OVERLAY
     val hit = if (metrics.dualPane) {
         val target = resolveDualPaneTapTarget(
             tapX = tapX,
             metrics = metrics,
             hasRightPage = rightPage != null,
         )
+        val allowImageViewer = target != null &&
+            resolveReaderTapZoneAction(target.localTapX, metrics.paneWidthPx) == ReaderTapAction.TOGGLE_OVERLAY
         when (target?.paneIndex) {
             0 -> findPageTapHit(
                 page = leftPage,
@@ -141,6 +142,7 @@ internal fun resolvePaginatedReaderTapDecision(
             else -> null
         }
     } else {
+        val allowImageViewer = resolveReaderTapZoneAction(tapX, viewportWidthPx) == ReaderTapAction.TOGGLE_OVERLAY
         findPageTapHit(
             page = leftPage,
             tapX = tapX,

@@ -2,18 +2,34 @@ package com.epod.reader.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
+import com.epod.eink.ui.theme.NightModeSetting
+import com.epod.reader.data.DocumentKinds
+import com.epod.reader.data.DocumentLocations
+import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.engine.DocBlock
+import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFooterMetricMode
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RichText
+import com.epod.reader.testutil.DeterministicTestMeasurer
 import com.epod.reader.ui.screens.ReaderImageViewerSheet
+import com.epod.reader.ui.screens.ReaderScreen
 import com.epod.reader.ui.screens.createPreviewComicStripBitmap
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -58,7 +74,7 @@ class ReaderImageViewerComposeTest {
                     onRowPageChange = { rowPage = it },
                     onReportPageBounds = { _, _ -> },
                     peekInlineImageBitmap = { sampleBmp },
-                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                         Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
                     },
                     onDismiss = { dismissed++ },
@@ -130,7 +146,7 @@ class ReaderImageViewerComposeTest {
                     onRowPageChange = {},
                     onReportPageBounds = { _, _ -> },
                     peekInlineImageBitmap = { sampleBmp },
-                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _ ->
+                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
                         Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
                     },
                     onDismiss = { dismissed++ },
@@ -143,7 +159,197 @@ class ReaderImageViewerComposeTest {
         composeRule.onNodeWithContentDescription("Show alt text").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tonal scroll alt text.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Hide alt text").performClick()
+        composeRule.waitForIdle()
+
+        // Double-tap zooms to 250% and displays zoom bar with Reset button
+        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Zoom 250%").assertIsDisplayed()
+        composeRule.onNodeWithText("Reset").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Zoom 250%").assertDoesNotExist()
+
+        // Rotate 90° toggles rotation state on tall strip cleanly
+        composeRule.onNodeWithContentDescription("Rotate 90 degrees").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Reset rotation").assertIsDisplayed()
+
         composeRule.onNodeWithContentDescription("Close image viewer").performClick()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun imageViewerSheet_showsUnavailableFallbackForMissingImageAndGifAndStandaloneBackHandler() {
+        var dismissed = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        // 1. Non-E-Ink tall strip with null decode shows "Image unavailable offline" instead of blank tiles
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            EInkTheme(nightMode = false, nonEInkMode = true) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/missing_tall.png",
+                        alt = null,
+                        title = null,
+                        localPath = "/nonexistent/missing_tall.png",
+                        intrinsicWidth = 360,
+                        intrinsicHeight = 1440,
+                    ),
+                    titleLabel = "Missing Strip",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = true,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    peekInlineImageBitmap = { null },
+                    loadInlineImageBitmap = { null },
+                    peekInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> null },
+                    loadInlineImageRegionBitmap = { _, _, _, _, _, _, _, _, _ -> null },
+                    onDismiss = { dismissed++ },
+                    hostedInModal = false,
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Image unavailable offline").assertIsDisplayed()
+
+        // Standalone BackHandler (hostedInModal = false) invokes onDismiss
+        composeRule.runOnUiThread {
+            checkNotNull(backDispatcher).onBackPressed()
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun imageViewerSheet_showsGifUnavailableOfflineFallback() {
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderImageViewerSheet(
+                    image = DocBlock.ImageBlock(
+                        src = "https://example.com/missing.gif",
+                        alt = null,
+                        title = null,
+                        localPath = null,
+                        intrinsicWidth = 320,
+                        intrinsicHeight = 240,
+                        isAnimated = true,
+                    ),
+                    titleLabel = "Missing GIF",
+                    colPage = 0,
+                    rowPage = 0,
+                    nonEInkMode = false,
+                    horizontalCutoutInset = 0.dp,
+                    onColPageChange = {},
+                    onRowPageChange = {},
+                    onReportPageBounds = { _, _ -> },
+                    onDismiss = {},
+                    computeLayoutAsync = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("GIF unavailable offline").assertIsDisplayed()
+    }
+
+    @Test
+    fun readerScreen_mountsImageViewerSheetWhenActiveImageBlockIndexSet() {
+        val sampleBmp = createPreviewComicStripBitmap(width = 360, height = 1080)
+        val parsed = ParsedDocument.create(
+            docId = "screen_img_doc",
+            title = "Screen Image Test",
+            author = "Tester",
+            blocks = listOf(
+                DocBlock.Paragraph(RichText.plain("Intro line.")),
+                DocBlock.ImageBlock(
+                    src = "https://example.com/comic.png",
+                    alt = "Comic alt",
+                    title = "Mounted Comic Title",
+                    localPath = "/preview/comic.png",
+                    intrinsicWidth = sampleBmp.width,
+                    intrinsicHeight = sampleBmp.height,
+                ),
+            ),
+        )
+        val formatting = ReaderFormatting()
+        val paginated = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
+            doc = parsed,
+            viewportWidthPx = 480,
+            viewportHeightPx = 800,
+            formatting = formatting,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+        )
+        val doc = ReaderDocumentEntity(
+            id = "screen_img_doc",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Screen Image Test",
+            author = "Tester",
+            isDownloaded = true,
+        )
+        var dismissed = 0
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                ReaderScreen(
+                    doc = doc,
+                    parsedDocument = parsed,
+                    paginatedDocument = paginated,
+                    currentPage = 0,
+                    formatting = formatting,
+                    footerMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+                    nightModeSetting = NightModeSetting.OFF,
+                    nonEInkMode = false,
+                    isDownloading = false,
+                    isLoading = false,
+                    loadError = null,
+                    showOverlay = false,
+                    showFormattingSheet = false,
+                    confirmAction = ConfirmAction.NONE,
+                    activeImageBlockIndex = 1,
+                    activeImageTitle = "Mounted Comic Title",
+                    activeImageColPage = 0,
+                    activeImageRowPage = 0,
+                    onViewportMeasured = { _, _, _, _, _, _ -> },
+                    onPrevPage = {},
+                    onNextPage = {},
+                    onToggleOverlay = {},
+                    onBack = {},
+                    onOpenToc = {},
+                    onToggleFormattingSheet = {},
+                    onDismissImageViewer = { dismissed++ },
+                    onRequestConfirmAction = {},
+                    onConfirmPendingAction = {},
+                    onCancelConfirmAction = {},
+                    onRetryLoad = {},
+                    onSetFontSizeSp = {},
+                    onSetLineHeightMultiplier = {},
+                    onSetHorizontalMarginDp = {},
+                    onSetVerticalMarginDp = {},
+                    onSetJustified = {},
+                    onSetNightModeSetting = {},
+                    onCycleFooterMetricMode = {},
+                    peekInlineImageBitmap = { sampleBmp },
+                    loadInlineImageBitmap = { sampleBmp },
+                    peekInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                        Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                    },
+                    loadInlineImageRegionBitmap = { _, srcL, srcT, srcW, srcH, _, _, _, _ ->
+                        Bitmap.createBitmap(sampleBmp, srcL, srcT, srcW, srcH)
+                    },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mounted Comic Title").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Close image viewer").performClick()
+        composeRule.waitForIdle()
         assertEquals(1, dismissed)
     }
 }
