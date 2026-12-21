@@ -1372,4 +1372,113 @@ class EpisodeDownloadManagerTest {
                 client.connectionPool.evictAll()
             }
         }
+
+    @Test
+    fun `reconcileWithQueue arriving while draining pass is exiting after cancel schedules rerun and downloads cleanly`() =
+        runBlocking {
+            val localStore = InMemoryPodcastLocalStore()
+            val prefs = InMemoryAppPreferences(wifiOnlyDownloads = true)
+            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+
+            val firstRequestEntered = CountDownLatch(1)
+            val cancelRequested = AtomicBoolean(false)
+            val cleanupFinished = AtomicBoolean(false)
+            val inDrainExitWindow = CountDownLatch(1)
+            val allowDrainExit = CountDownLatch(1)
+            val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+            val observingStore = object : PodcastLocalStore by localStore {
+                override suspend fun updateDownloadState(
+                    uuid: String,
+                    status: DownloadStatus,
+                    progressPct: Int,
+                    localAudioPath: String?,
+                ) {
+                    localStore.updateDownloadState(uuid, status, progressPct, localAudioPath)
+                    if (uuid == "ep-rerun" && cancelRequested.get() && status == DownloadStatus.PENDING) {
+                        cleanupFinished.set(true)
+                    }
+                }
+
+                override suspend fun getQueue(): List<QueuedEpisodeEntity> {
+                    if (cleanupFinished.compareAndSet(true, false)) {
+                        inDrainExitWindow.countDown()
+                        allowDrainExit.await(3, TimeUnit.SECONDS)
+                    }
+                    return localStore.getQueue()
+                }
+            }
+
+            val testServer = okhttp3.mockwebserver.MockWebServer()
+            testServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    return if (requestCount.incrementAndGet() == 1) {
+                        firstRequestEntered.countDown()
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "audio/mpeg")
+                            .setBody(okio.Buffer().write(ByteArray(128 * 1024) { 'A'.code.toByte() }))
+                            .throttleBody(1024, 500, TimeUnit.MILLISECONDS)
+                    } else {
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "audio/mpeg")
+                            .setBody(okio.Buffer().write(ByteArray(1024) { 'C'.code.toByte() }))
+                    }
+                }
+            }
+            testServer.start()
+
+            val client = OkHttpClient.Builder().build()
+            val testJob = Job()
+            val testScope = CoroutineScope(testJob + Dispatchers.IO)
+            try {
+                val manager = EpisodeDownloadManager(
+                    episodesDir = tempDir,
+                    localStore = observingStore,
+                    appPreferences = prefs,
+                    networkMonitor = network,
+                    httpClient = client,
+                    scope = testScope,
+                    ioDispatcher = Dispatchers.IO,
+                )
+
+                val ep = QueuedEpisodeEntity(
+                    uuid = "ep-rerun",
+                    queuePosition = 0,
+                    podcastUuid = "pod-1",
+                    enclosureUrl = testServer.url("/ep-rerun.mp3").toString(),
+                )
+                localStore.replaceQueue(listOf(ep))
+                manager.reconcileWithQueue(listOf(ep))
+
+                assertTrue("First request should start", firstRequestEntered.await(3, TimeUnit.SECONDS))
+                // Trigger deleteEpisodeFiles first and wait until cleanupCancelledAttempt finishes
+                // and drainPendingDownloads loops back to getQueue() while downloadQueueJob is still active.
+                cancelRequested.set(true)
+                manager.deleteEpisodeFiles("ep-rerun")
+                assertTrue(
+                    "Drain worker should reach post-cancel loop check before exiting",
+                    inDrainExitWindow.await(3, TimeUnit.SECONDS),
+                )
+
+                // Now re-queue while downloadQueueJob is still active and exiting its first pass.
+                localStore.replaceQueue(listOf(ep))
+                manager.reconcileWithQueue(listOf(ep))
+                allowDrainExit.countDown()
+
+                kotlinx.coroutines.withTimeout(5_000L) {
+                    localStore.observeQueue().first { queue ->
+                        queue.firstOrNull { it.uuid == "ep-rerun" }?.downloadStatus == DownloadStatus.DOWNLOADED
+                    }
+                }
+                assertEquals(1024L, File(tempDir, "ep-rerun.audio").length())
+            } finally {
+                allowDrainExit.countDown()
+                testJob.cancel()
+                testServer.shutdown()
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
 }

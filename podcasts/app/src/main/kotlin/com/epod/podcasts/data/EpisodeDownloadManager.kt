@@ -134,6 +134,7 @@ class EpisodeDownloadManager(
     private val cancelledUuids = ConcurrentHashMap.newKeySet<String>()
     private val failureStateByUuid = ConcurrentHashMap<String, DownloadFailureState>()
     private var downloadQueueJob: Job? = null
+    private var drainRerunRequested: Boolean = false
 
     private val activeDownloadLock = Any()
 
@@ -213,6 +214,7 @@ class EpisodeDownloadManager(
 
     override suspend fun deleteAllDownloads() = withContext(ioDispatcher) {
         val jobToCancel = reconcileMutex.withLock {
+            drainRerunRequested = false
             val job = downloadQueueJob
             downloadQueueJob = null
             job
@@ -322,13 +324,17 @@ class EpisodeDownloadManager(
 
                 // 3. Kick off sequential queue-order download worker if network policy permits
                 if (!networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
+                    drainRerunRequested = false
                     downloadQueueJob?.cancel()
                     return@withLock
                 }
 
-                if (downloadQueueJob?.isActive != true) {
+                if (downloadQueueJob?.isActive == true) {
+                    drainRerunRequested = true
+                } else {
+                    drainRerunRequested = false
                     downloadQueueJob = scope.launch(ioDispatcher) {
-                        drainPendingDownloads()
+                        runDownloadQueueLoop()
                     }
                 }
             }
@@ -351,6 +357,26 @@ class EpisodeDownloadManager(
             _storageStatsFlow.value = stats
         }
         drainPendingDownloads()
+    }
+
+    private suspend fun runDownloadQueueLoop() {
+        val currentJob = currentCoroutineContext()[Job]
+        while (true) {
+            drainPendingDownloads()
+            val shouldRerun = reconcileMutex.withLock {
+                if (drainRerunRequested && networkMonitor.canDownload(appPreferences.wifiOnlyDownloadsFlow.value)) {
+                    drainRerunRequested = false
+                    true
+                } else {
+                    drainRerunRequested = false
+                    if (downloadQueueJob === currentJob) {
+                        downloadQueueJob = null
+                    }
+                    false
+                }
+            }
+            if (!shouldRerun) break
+        }
     }
 
     private suspend fun drainPendingDownloads() {
