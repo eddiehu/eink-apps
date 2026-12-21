@@ -24,6 +24,10 @@ echo "Compiling pure-Java kompakt-utilities classes & tests..."
 javac -source 11 -target 11 -d "$OUT_DIR" \
   "$SRC_DIR/BrightnessScale.java" \
   "$SRC_DIR/FileTransferServer.java" \
+  "$SRC_DIR/FileTransferWebSpa.java" \
+  "$SRC_DIR/HttpCodecAndJson.java" \
+  "$SRC_DIR/HttpSecurityGuards.java" \
+  "$SRC_DIR/PinSessionAuth.java" \
   "$SRC_DIR/QrEncoder.java" \
   "$SRC_DIR/NotificationLogStore.java" \
   "$SRC_DIR/WifiSleepPolicy.java" \

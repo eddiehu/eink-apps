@@ -44,7 +44,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
     private View wakeShieldView;
     private BroadcastReceiver screenReceiver;
 
-    private QuickToggleController.WirelessAdbEndpointMonitor sheetMonitor;
+    private WirelessAdbEndpointMonitor sheetMonitor;
     private SegmentedToggle sheetTailscaleSeg;
     private TextView sheetTailscaleNaBadge;
     private SegmentedToggle sheetAdbSeg;
@@ -501,7 +501,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         try {
             windowManager.addView(backdrop, lp);
             popupView = backdrop;
-            sheetMonitor = new QuickToggleController.WirelessAdbEndpointMonitor(this, this::applySheetState);
+            sheetMonitor = new WirelessAdbEndpointMonitor(this, this::applySheetState);
             sheetMonitor.start();
         } catch (Exception e) {
             Log.e(TAG, "Failed to show quick settings bottom sheet", e);
@@ -629,7 +629,7 @@ public class UtilitiesAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void applySheetState(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+    private void applySheetState(WirelessAdbEndpointMonitor.State state) {
         if (popupView == null || sheetTailscaleSeg == null || sheetAdbSeg == null) {
             return;
         }

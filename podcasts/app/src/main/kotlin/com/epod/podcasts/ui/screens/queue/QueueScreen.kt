@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,11 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,15 +38,10 @@ import com.epod.eink.ui.components.EInkBottomTabBar
 import com.epod.eink.ui.components.EInkBottomTabItem
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
-import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkFloatingNavPill
 import com.epod.eink.ui.components.EInkIconButton
-import com.epod.eink.ui.components.EInkInlineAction
 import com.epod.eink.ui.components.EInkInlineActionState
 import com.epod.eink.ui.components.EInkPickerHost
-import com.epod.eink.ui.components.EInkScrollableList
-import com.epod.eink.ui.components.EInkSwipeActionRow
-import com.epod.eink.ui.components.EInkSwipeActionSpec
 import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.EInkTopRefreshBar
@@ -60,8 +51,6 @@ import com.epod.eink.ui.components.PodcastsGlyph
 import com.epod.eink.ui.components.SettingsGearGlyph
 import com.epod.eink.ui.components.SlidersGlyph
 import com.epod.eink.ui.components.UpNextQueueGlyph
-import com.epod.eink.ui.components.VerticalChevronGlyph
-import com.epod.eink.ui.components.eInkCombinedClickable
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.isExposingTopContentPadding
 import com.epod.eink.ui.components.rememberEInkInlineActionState
@@ -605,283 +594,65 @@ fun QueueScreen(
                             }
 
                             PodcastsHomeTab.FEED -> {
-                                if (feedEpisodes.isEmpty()) {
-                                    val emptyText = if (isFeedLoading || isSyncing) {
-                                        "Loading feed…"
-                                    } else {
-                                        "No recent episodes.\nPull down to refresh."
-                                    }
-                                    CenteredBodyMessage(emptyText)
-                                } else {
-                                    val feedFooterContent: (@Composable () -> Unit)? = when {
-                                        isFeedLoadingMore -> {
-                                            {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = rowHorizPadDp, vertical = 14.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    BasicText(
-                                                        text = "Loading older episodes…",
-                                                        style = EInkTypography.caption.copy(
-                                                            color = colors.inkSecondary,
-                                                            textAlign = TextAlign.Center,
-                                                        ),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        feedBackfillError != null -> {
-                                            {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = rowHorizPadDp, vertical = 12.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    BasicText(
-                                                        text = feedBackfillError,
-                                                        style = EInkTypography.caption.copy(
-                                                            color = colors.inkSecondary,
-                                                            textAlign = TextAlign.Center,
-                                                        ),
-                                                    )
-                                                    EInkButton(
-                                                        text = "Retry",
-                                                        onClick = onRetryLoadMoreFeed,
-                                                        minHeight = 32.dp,
-                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        else -> null
-                                    }
-                                    val feedOnSwipePastEnd: (() -> Unit)? = if (!nonEInkMode && !isFeedLoadingMore) {
-                                        when {
-                                            feedBackfillError != null -> {
-                                                {
-                                                    inlineActionState.dismiss()
-                                                    onRetryLoadMoreFeed()
-                                                }
-                                            }
-                                            canLoadMoreFeed -> {
-                                                {
-                                                    inlineActionState.dismiss()
-                                                    onLoadMoreFeed()
-                                                }
-                                            }
-                                            else -> null
-                                        }
-                                    } else {
-                                        null
-                                    }
-                                    HomeEpisodeTabList(
-                                        items = feedEpisodes,
-                                        nonEInkMode = nonEInkMode,
-                                        listState = feedListState,
-                                        chromePadding = chromePadding,
-                                        isRefreshing = isSyncing || isFeedLoading,
-                                        visibleTopBarBottomPx = visibleTopBarBottomPx,
-                                        currentPage = feedPage,
-                                        onPageChange = { feedPage = it },
-                                        onUserPageFlip = { nextPage ->
-                                            inlineActionState.dismiss()
-                                            if (canLoadMoreFeed &&
-                                                !isFeedLoadingMore &&
-                                                feedBackfillError == null &&
-                                                nextPage > feedPage &&
-                                                nextPage >= (feedTotalPages - 2).coerceAtLeast(1)
-                                            ) {
-                                                onLoadMoreFeed()
-                                            }
-                                        },
-                                        onSwipePastEnd = feedOnSwipePastEnd,
-                                        onTotalPagesChanged = { feedTotalPages = it },
-                                        inlineActionState = inlineActionState,
-                                        onSyncNow = onSyncNow,
-                                        onNearEnd = if (canLoadMoreFeed && !isFeedLoadingMore && feedBackfillError == null) {
-                                            onLoadMoreFeed
-                                        } else {
-                                            null
-                                        },
-                                        nearEndThreshold = 5,
-                                        isLoadingMore = isFeedLoadingMore,
-                                        footerContent = feedFooterContent,
-                                        itemKey = { it.uuid },
-                                        actionsFor = { episode ->
-                                            remember(episode, onPlayFeedEpisodeNow, onPlayFeedNext, onPlayFeedLast) {
-                                                buildEpisodePlayActions(
-                                                    onPlayNow = { onPlayFeedEpisodeNow(episode) },
-                                                    onPlayNext = { onPlayFeedNext(episode) },
-                                                    onPlayLast = { onPlayFeedLast(episode) },
-                                                )
-                                            }
-                                        },
-                                        swipeActionsFor = { episode ->
-                                            remember(episode, onPlayFeedNext, onPlayFeedLast) {
-                                                val actions = buildEpisodePlayActions(
-                                                    onPlayNext = { onPlayFeedNext(episode) },
-                                                    onPlayLast = { onPlayFeedLast(episode) },
-                                                )
-                                                EInkSwipeActionSpec(
-                                                    startPrimary = actions[0],
-                                                    startSecondary = actions[1],
-                                                )
-                                            }
-                                        },
-                                        onLongClickItem = { episode -> onPlayFeedEpisodeNow(episode) },
-                                        onClickItem = onFeedEpisodeClicked,
-                                    ) { episode, _, titleMaxLines, verticalPadding, rowGap, rowModifier ->
-                                        val feedDisplay = remember(episode, nowPlaying?.uuid, queuedByUuid) {
-                                            episode.withQueuedOverlay(nowPlaying?.uuid, queuedByUuid)
-                                        }
-                                        FeedEpisodeRow(
-                                            episode = feedDisplay.effectiveEpisode,
-                                            nowEpochMs = nowEpochMs,
-                                            isNowPlaying = feedDisplay.isNowPlaying,
-                                            isQueued = feedDisplay.isQueued,
-                                            titleMaxLines = titleMaxLines,
-                                            verticalPadding = verticalPadding,
-                                            rowGap = rowGap,
-                                            horizontalPadding = rowHorizPadDp,
-                                            nonEInkMode = nonEInkMode,
-                                            cachedThumbnailLookup = cachedThumbnailLookup,
-                                            thumbnailLoader = thumbnailLoader,
-                                            artworkVersion = artworkVersion,
-                                            modifier = rowModifier,
-                                        )
-                                    }
-                                }
+                                QueueFeedTabBody(
+                                    feedEpisodes = feedEpisodes,
+                                    isFeedLoading = isFeedLoading,
+                                    isSyncing = isSyncing,
+                                    isFeedLoadingMore = isFeedLoadingMore,
+                                    canLoadMoreFeed = canLoadMoreFeed,
+                                    feedBackfillError = feedBackfillError,
+                                    nonEInkMode = nonEInkMode,
+                                    feedListState = feedListState,
+                                    chromePadding = chromePadding,
+                                    visibleTopBarBottomPx = visibleTopBarBottomPx,
+                                    rowHorizontalPadding = rowHorizPadDp,
+                                    feedPage = feedPage,
+                                    feedTotalPages = feedTotalPages,
+                                    onFeedPageChange = { feedPage = it },
+                                    onFeedTotalPagesChanged = { feedTotalPages = it },
+                                    inlineActionState = inlineActionState,
+                                    nowPlayingUuid = nowPlaying?.uuid,
+                                    queuedByUuid = queuedByUuid,
+                                    nowEpochMs = nowEpochMs,
+                                    cachedThumbnailLookup = cachedThumbnailLookup,
+                                    thumbnailLoader = thumbnailLoader,
+                                    artworkVersion = artworkVersion,
+                                    onSyncNow = onSyncNow,
+                                    onLoadMoreFeed = onLoadMoreFeed,
+                                    onRetryLoadMoreFeed = onRetryLoadMoreFeed,
+                                    onPlayFeedEpisodeNow = onPlayFeedEpisodeNow,
+                                    onPlayFeedNext = onPlayFeedNext,
+                                    onPlayFeedLast = onPlayFeedLast,
+                                    onFeedEpisodeClicked = onFeedEpisodeClicked,
+                                )
                             }
 
                             PodcastsHomeTab.UP_NEXT -> {
-                                if (nowPlaying == null) {
-                                    CenteredBodyMessage("Your Up Next queue is empty.")
-                                } else if (upNextEpisodes.isEmpty()) {
-                                    CenteredBodyMessage("No more episodes up next.")
-                                } else {
-                                    val showDragHandles = nonEInkMode && displayedUpNextEpisodes.size >= 2
-
-                                    HomeEpisodeTabList(
-                                        items = displayedUpNextEpisodes,
-                                        nonEInkMode = nonEInkMode,
-                                        listState = queueListState,
-                                        chromePadding = chromePadding,
-                                        isRefreshing = isSyncing,
-                                        visibleTopBarBottomPx = visibleTopBarBottomPx,
-                                        currentPage = queuePage,
-                                        onPageChange = { queuePage = it },
-                                        onUserPageFlip = { inlineActionState.dismiss() },
-                                        onTotalPagesChanged = { queueTotalPages = it },
-                                        onRowsPerPageChanged = { queueRowsPerPage = it },
-                                        inlineActionState = inlineActionState,
-                                        onSyncNow = onSyncNow,
-                                        itemKey = { it.uuid },
-                                        itemModifier = if (nonEInkMode) {
-                                            { _, episode ->
-                                                upNextDraggingItemModifier(
-                                                    episodeUuid = episode.uuid,
-                                                    dragState = dragState,
-                                                    queueListState = queueListState,
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        suppressItemAnimationForKey = if (nonEInkMode) {
-                                            { key -> key == dragState.draggingUuid }
-                                        } else {
-                                            null
-                                        },
-                                        leadingStripWidthDp = 40f,
-                                        leadingStripFor = { episode, globalIdx ->
-                                            UpNextReorderLeadingStrip(
-                                                canMoveUp = globalIdx > 0,
-                                                canMoveDown = globalIdx < upNextEpisodes.lastIndex,
-                                                onMoveUp = { onMoveUpNextEpisodeBy(episode, -1) },
-                                                onMoveDown = { onMoveUpNextEpisodeBy(episode, 1) },
-                                                onLongPressUp = {
-                                                    inlineActionState.dismiss()
-                                                    onPlayUpNextNext(episode)
-                                                },
-                                                onLongPressDown = {
-                                                    inlineActionState.dismiss()
-                                                    onPlayUpNextLast(episode)
-                                                },
-                                            )
-                                        },
-                                        actionsFor = { episode ->
-                                            remember(
-                                                episode,
-                                                onPlayQueueEpisodeNow,
-                                                onRemoveFromUpNext,
-                                            ) {
-                                                buildEpisodePlayActions(
-                                                    onPlayNow = { onPlayQueueEpisodeNow(episode) },
-                                                    onRemove = { onRemoveFromUpNext(episode) },
-                                                )
-                                            }
-                                        },
-                                        swipeActionsFor = { episode ->
-                                            remember(
-                                                episode,
-                                                onPlayUpNextNext,
-                                                onPlayUpNextLast,
-                                                onRemoveFromUpNext,
-                                            ) {
-                                                val actions = buildEpisodePlayActions(
-                                                    onPlayNext = { onPlayUpNextNext(episode) },
-                                                    onPlayLast = { onPlayUpNextLast(episode) },
-                                                    onRemove = { onRemoveFromUpNext(episode) },
-                                                )
-                                                EInkSwipeActionSpec(
-                                                    startPrimary = actions[0],
-                                                    startSecondary = actions[1],
-                                                    endPrimary = actions[2],
-                                                )
-                                            }
-                                        },
-                                        onLongClickItem = { episode -> onPlayQueueEpisodeNow(episode) },
-                                        onClickItem = onEpisodeClicked,
-                                    ) { episode, idx, titleMaxLines, verticalPadding, rowGap, rowModifier ->
-                                        val isReorderPreview = dragState.draggingUuid != null ||
-                                            dragState.optimisticOrderUuids != null
-                                        val displayPosition = if (isReorderPreview) {
-                                            idx + 1
-                                        } else {
-                                            episode.queuePosition.takeIf { it > 0 } ?: (idx + 1)
-                                        }
-                                        val dragHandle: (@Composable () -> Unit)? = if (showDragHandles) {
-                                            {
-                                                UpNextDragHandle(
-                                                    episode = episode,
-                                                    displayedUpNextEpisodes = displayedUpNextEpisodes,
-                                                    nowPlayingUuid = nowPlaying.uuid,
-                                                    dragState = dragState,
-                                                    queueListState = queueListState,
-                                                    onReorderUpNext = onReorderUpNext,
-                                                    episodeIndex = idx,
-                                                    onMoveUpNextEpisodeBy = onMoveUpNextEpisodeBy,
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        }
-                                        QueueEpisodeRow(
-                                            episode = episode,
-                                            displayPosition = displayPosition,
-                                            titleMaxLines = titleMaxLines,
-                                            verticalPadding = verticalPadding,
-                                            rowGap = rowGap,
-                                            horizontalPadding = rowHorizPadDp,
-                                            dragHandleContent = dragHandle,
-                                            modifier = rowModifier,
-                                        )
-                                    }
-                                }
+                                QueueUpNextTabBody(
+                                    nowPlaying = nowPlaying,
+                                    upNextEpisodes = upNextEpisodes,
+                                    displayedUpNextEpisodes = displayedUpNextEpisodes,
+                                    nonEInkMode = nonEInkMode,
+                                    queueListState = queueListState,
+                                    dragState = dragState,
+                                    chromePadding = chromePadding,
+                                    isSyncing = isSyncing,
+                                    visibleTopBarBottomPx = visibleTopBarBottomPx,
+                                    rowHorizontalPadding = rowHorizPadDp,
+                                    queuePage = queuePage,
+                                    onQueuePageChange = { queuePage = it },
+                                    onQueueTotalPagesChanged = { queueTotalPages = it },
+                                    onQueueRowsPerPageChanged = { queueRowsPerPage = it },
+                                    inlineActionState = inlineActionState,
+                                    onSyncNow = onSyncNow,
+                                    onMoveUpNextEpisodeBy = onMoveUpNextEpisodeBy,
+                                    onReorderUpNext = onReorderUpNext,
+                                    onPlayUpNextNext = onPlayUpNextNext,
+                                    onPlayUpNextLast = onPlayUpNextLast,
+                                    onPlayQueueEpisodeNow = onPlayQueueEpisodeNow,
+                                    onRemoveFromUpNext = onRemoveFromUpNext,
+                                    onEpisodeClicked = onEpisodeClicked,
+                                )
                             }
                         }
 
@@ -951,168 +722,6 @@ fun QueueScreen(
                     hostedInSheet = true,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun UpNextReorderLeadingStrip(
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onLongPressUp: () -> Unit,
-    onLongPressDown: () -> Unit,
-) {
-    val colors = EInkTheme.colors
-    val haptic = LocalHapticFeedback.current
-    Column(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .eInkCombinedClickable(
-                    enabled = canMoveUp,
-                    contentDescription = "Move Up",
-                    onLongClickLabel = if (canMoveUp) "Move to Play Next" else null,
-                    onLongClick = if (canMoveUp) {
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLongPressUp()
-                        }
-                    } else {
-                        null
-                    },
-                    onClick = onMoveUp,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (canMoveUp) {
-                VerticalChevronGlyph(
-                    color = colors.ink,
-                    directionDown = false,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-        EInkDivider(thickness = 1.dp)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .eInkCombinedClickable(
-                    enabled = canMoveDown,
-                    contentDescription = "Move Down",
-                    onLongClickLabel = if (canMoveDown) "Move to Play Last" else null,
-                    onLongClick = if (canMoveDown) {
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onLongPressDown()
-                        }
-                    } else {
-                        null
-                    },
-                    onClick = onMoveDown,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (canMoveDown) {
-                VerticalChevronGlyph(
-                    color = colors.ink,
-                    directionDown = true,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun <T> HomeEpisodeTabList(
-    items: List<T>,
-    nonEInkMode: Boolean,
-    listState: LazyListState,
-    chromePadding: PaddingValues,
-    isRefreshing: Boolean,
-    visibleTopBarBottomPx: () -> Int,
-    currentPage: Int,
-    onPageChange: (Int) -> Unit,
-    onUserPageFlip: (Int) -> Unit,
-    onTotalPagesChanged: (Int) -> Unit,
-    inlineActionState: EInkInlineActionState,
-    onSyncNow: () -> Unit,
-    itemKey: (T) -> Any,
-    actionsFor: @Composable (T) -> List<EInkInlineAction>,
-    swipeActionsFor: @Composable (T) -> EInkSwipeActionSpec,
-    onLongClickItem: (T) -> Unit,
-    onClickItem: (T) -> Unit,
-    onRowsPerPageChanged: ((Int) -> Unit)? = null,
-    onSwipePastEnd: (() -> Unit)? = null,
-    itemModifier: ((index: Int, item: T) -> Modifier)? = null,
-    suppressItemAnimationForKey: ((Any) -> Boolean)? = null,
-    leadingStripWidthDp: Float = 0f,
-    leadingStripFor: (@Composable BoxScope.(item: T, globalIdx: Int) -> Unit)? = null,
-    onNearEnd: (() -> Unit)? = null,
-    nearEndThreshold: Int = 5,
-    isLoadingMore: Boolean = false,
-    footerContent: (@Composable () -> Unit)? = null,
-    rowContent: @Composable (
-        item: T,
-        index: Int,
-        titleMaxLines: Int,
-        verticalPadding: Dp,
-        rowGap: Dp,
-        rowModifier: Modifier,
-    ) -> Unit,
-) {
-    if (nonEInkMode) {
-        EInkScrollableList(
-            items = items,
-            state = listState,
-            contentPadding = chromePadding,
-            animateItems = true,
-            key = { _, item -> itemKey(item) },
-            itemModifier = itemModifier,
-            suppressItemAnimationForKey = suppressItemAnimationForKey,
-            onPullToRefresh = onSyncNow,
-            isRefreshing = isRefreshing,
-            refreshBarTopOffsetPx = visibleTopBarBottomPx,
-            onNearEnd = onNearEnd,
-            nearEndThreshold = nearEndThreshold,
-            isLoadingMore = isLoadingMore,
-            footerContent = footerContent,
-            modifier = Modifier.fillMaxSize(),
-        ) { index, item ->
-            val swipeActions = swipeActionsFor(item)
-            val onClick = remember(item, onClickItem) { { onClickItem(item) } }
-            val onLongClick = remember(item, onLongClickItem) { { onLongClickItem(item) } }
-            EInkSwipeActionRow(
-                actions = swipeActions,
-                onClick = onClick,
-                onLongClick = onLongClick,
-                onLongClickLabel = "Play Now",
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                rowContent(item, index, 2, 10.dp, 3.dp, Modifier.fillMaxWidth())
-            }
-        }
-    } else {
-        PagedEpisodeSlotList(
-            items = items,
-            currentPage = currentPage,
-            onPageChange = onPageChange,
-            onUserPageFlip = onUserPageFlip,
-            onTotalPagesChanged = onTotalPagesChanged,
-            onRowsPerPageChanged = onRowsPerPageChanged,
-            onSwipePastEnd = onSwipePastEnd,
-            inlineActionState = inlineActionState,
-            itemKey = itemKey,
-            actionsFor = actionsFor,
-            onClickItem = onClickItem,
-            leadingStripWidthDp = leadingStripWidthDp,
-            leadingStripFor = leadingStripFor,
-        ) { item, globalIdx, titleMaxLines, verticalPadding, rowGap ->
-            rowContent(item, globalIdx, titleMaxLines, verticalPadding, rowGap, Modifier.fillMaxSize())
         }
     }
 }

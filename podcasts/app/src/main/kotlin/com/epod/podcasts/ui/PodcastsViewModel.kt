@@ -12,32 +12,24 @@ import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkMonitor
 import com.epod.eink.ui.font.CustomFontState
 import com.epod.eink.ui.font.CustomFontStore
-import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
-import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.podcasts.AppContainer
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
-import com.epod.podcasts.api.EpisodePlayingStatus
-import com.epod.podcasts.api.PodcastEpisodesSortOrder
 import com.epod.podcasts.data.AppPreferences
-import com.epod.podcasts.data.ChapterEntity
 import com.epod.podcasts.data.ChapterExtractor
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.EpisodeDownloadController
-import com.epod.podcasts.data.EpisodeNotesTarget
 import com.epod.podcasts.data.FeedEpisodeEntity
 import com.epod.podcasts.data.ParsedShowNotes
-import com.epod.podcasts.data.PodcastDetailData
 import com.epod.podcasts.data.PodcastDetailEpisode
 import com.epod.podcasts.data.PodcastsLayoutMode
 import com.epod.podcasts.data.PodcastsSortOrder
 import com.epod.podcasts.data.QueueCandidate
 import com.epod.podcasts.data.QueuedEpisodeEntity
-import com.epod.podcasts.data.StorageStats
 import com.epod.podcasts.data.SubscribedPodcastEntity
 import com.epod.podcasts.data.SyncCoordinator
 import com.epod.podcasts.data.SyncStatus
@@ -45,15 +37,11 @@ import com.epod.podcasts.data.parsePublishedEpochMs
 import com.epod.podcasts.data.toQueueCandidate
 import com.epod.podcasts.playback.PlaybackState
 import com.epod.podcasts.playback.PlayerController
-import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -61,10 +49,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -73,281 +59,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-
-enum class PodcastsHomeTab(val label: String) {
-    PODCASTS("Podcasts"),
-    FEED("Feed"),
-    UP_NEXT("Up Next"),
-}
-
-enum class NowPlayingTopBarMode {
-    Default,
-    SpeedStrip,
-    ConfirmMarkPlayed,
-}
-
-sealed interface BrowseRoute : AppRoute
-
-sealed interface AppRoute {
-    data object Login : AppRoute
-    data class Chapters(val episodeUuid: String) : AppRoute
-    data object NowPlaying : AppRoute
-    data class Description(val episodeUuid: String) : AppRoute
-    data object Queue : BrowseRoute
-
-    data class PodcastDetail(
-        val podcastUuid: String,
-    ) : BrowseRoute
-
-    data class EpisodeDetail(
-        val episodeUuid: String,
-        val podcastUuid: String,
-    ) : BrowseRoute
-
-    data class Settings(
-        val returnTo: AppRoute = AppRoute.Queue,
-    ) : AppRoute
-
-    data class AppearanceSettings(
-        val returnTo: AppRoute = AppRoute.Queue,
-    ) : AppRoute
-
-    data class UiFontPicker(
-        val returnTo: AppRoute = AppRoute.Queue,
-    ) : AppRoute
-
-    data class DevSettings(
-        val returnTo: AppRoute = AppRoute.Queue,
-    ) : AppRoute
-}
-
-internal fun sanitizePodcastsReturnRoute(route: AppRoute): AppRoute =
-    if (route is AppRoute.Settings ||
-        route is AppRoute.AppearanceSettings ||
-        route is AppRoute.UiFontPicker ||
-        route is AppRoute.DevSettings ||
-        route == AppRoute.Login
-    ) {
-        AppRoute.Queue
-    } else {
-        route
-    }
-
-internal fun resolvePodcastsPushParent(route: AppRoute): AppRoute? = when (route) {
-    is AppRoute.Settings -> sanitizePodcastsReturnRoute(route.returnTo)
-    is AppRoute.AppearanceSettings -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
-    is AppRoute.UiFontPicker -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
-    is AppRoute.DevSettings -> AppRoute.Settings(returnTo = sanitizePodcastsReturnRoute(route.returnTo))
-    is AppRoute.PodcastDetail -> AppRoute.Queue
-    is AppRoute.EpisodeDetail -> if (route.podcastUuid.isNotBlank()) {
-        AppRoute.PodcastDetail(route.podcastUuid)
-    } else {
-        AppRoute.Queue
-    }
-    AppRoute.Login,
-    AppRoute.Queue,
-    AppRoute.NowPlaying,
-    is AppRoute.Chapters,
-    is AppRoute.Description -> null
-}
-
-internal fun isPodcastsRootRoute(route: AppRoute): Boolean = when (route) {
-    AppRoute.Login,
-    AppRoute.Queue,
-    AppRoute.NowPlaying,
-    is AppRoute.Chapters,
-    is AppRoute.Description -> true
-    is AppRoute.PodcastDetail,
-    is AppRoute.EpisodeDetail,
-    is AppRoute.Settings,
-    is AppRoute.AppearanceSettings,
-    is AppRoute.UiFontPicker,
-    is AppRoute.DevSettings -> false
-}
-
-internal fun stripLeadingThe(title: String): String {
-    val trimmed = title.trim()
-    return if (trimmed.length > 4 && trimmed.startsWith("the ", ignoreCase = true)) {
-        trimmed.substring(4).trimStart()
-    } else {
-        trimmed
-    }
-}
-
-internal fun sortSubscribedPodcasts(
-    podcasts: List<SubscribedPodcastEntity>,
-    sortOrder: PodcastsSortOrder,
-    latestEpisodeEpochByPodcast: Map<String, Long>,
-): List<SubscribedPodcastEntity> {
-    if (podcasts.size <= 1) return podcasts
-    val alphabeticalComparator = compareBy<SubscribedPodcastEntity>(
-        { stripLeadingThe(it.title).lowercase(Locale.US) },
-        { it.title.lowercase(Locale.US) },
-        { it.uuid },
-    )
-    if (sortOrder == PodcastsSortOrder.ALPHABETICAL) {
-        return podcasts.sortedWith(alphabeticalComparator)
-    }
-    return podcasts.sortedWith(
-        compareByDescending<SubscribedPodcastEntity> { latestEpisodeEpochByPodcast[it.uuid] ?: 0L }
-            .thenComparing(alphabeticalComparator),
-    )
-}
-
-internal fun sortSubscribedPodcasts(
-    podcasts: List<SubscribedPodcastEntity>,
-    sortOrder: PodcastsSortOrder,
-    feedEpisodes: List<FeedEpisodeEntity>,
-    queue: List<QueuedEpisodeEntity>,
-    cachedDetailLatestEpochByPodcast: Map<String, Long>,
-): List<SubscribedPodcastEntity> {
-    if (podcasts.size <= 1 || sortOrder == PodcastsSortOrder.ALPHABETICAL) {
-        return sortSubscribedPodcasts(podcasts, sortOrder, emptyMap())
-    }
-    val latestByPodcast = HashMap<String, Long>(podcasts.size * 2)
-    for (ep in feedEpisodes) {
-        if (ep.podcastUuid.isNotBlank() && ep.publishedEpochMs > 0L) {
-            val prev = latestByPodcast[ep.podcastUuid] ?: 0L
-            if (ep.publishedEpochMs > prev) latestByPodcast[ep.podcastUuid] = ep.publishedEpochMs
-        }
-    }
-    for (ep in queue) {
-        if (ep.podcastUuid.isNotBlank() && ep.publishedIso.isNotBlank()) {
-            val epochMs = parsePublishedEpochMs(ep.publishedIso)
-            if (epochMs > 0L) {
-                val prev = latestByPodcast[ep.podcastUuid] ?: 0L
-                if (epochMs > prev) latestByPodcast[ep.podcastUuid] = epochMs
-            }
-        }
-    }
-    for ((podUuid, epochMs) in cachedDetailLatestEpochByPodcast) {
-        if (podUuid.isNotBlank() && epochMs > 0L) {
-            val prev = latestByPodcast[podUuid] ?: 0L
-            if (epochMs > prev) latestByPodcast[podUuid] = epochMs
-        }
-    }
-    return sortSubscribedPodcasts(podcasts, sortOrder, latestByPodcast)
-}
-
-data class LoginUiState(
-    val isSubmitting: Boolean = false,
-    val errorMessage: String? = null,
-)
-
-data class NotesChaptersUiState(
-    val episodeUuid: String? = null,
-    val podcastTitle: String = "",
-    val episodeTitle: String = "",
-    val isLoading: Boolean = false,
-    val hasTransientFailure: Boolean = false,
-    val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
-    val chapters: List<ChapterEntity> = emptyList(),
-)
-
-data class PodcastDetailUiState(
-    val podcastUuid: String? = null,
-    val detail: PodcastDetailData? = null,
-    val isLoading: Boolean = false,
-    val isResolvingInitialDetail: Boolean = false,
-    val errorMessage: String? = null,
-    val newestFirst: Boolean = true,
-)
-
-data class EpisodeDetailUiState(
-    val episodeUuid: String? = null,
-    val podcastUuid: String = "",
-    val podcastTitle: String = "",
-    val episodeTitle: String = "",
-    val publishedIso: String = "",
-    val publishedEpochMs: Long = 0L,
-    val durationSec: Long = 0L,
-    val playedUpToMs: Long = 0L,
-    val playingStatus: Int = EpisodePlayingStatus.NOT_PLAYED.code,
-    val enclosureUrl: String = "",
-    val artworkUrl: String? = null,
-    val isQueued: Boolean = false,
-    val isActiveEpisode: Boolean = false,
-    val isPlaying: Boolean = false,
-    val isLoadingNotes: Boolean = false,
-    val hasNotesTransientFailure: Boolean = false,
-    val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
-    val chapters: List<ChapterEntity> = emptyList(),
-) {
-    fun toQueueCandidate(): QueueCandidate = QueueCandidate(
-        uuid = episodeUuid.orEmpty(),
-        podcastUuid = podcastUuid,
-        podcastTitle = podcastTitle,
-        title = episodeTitle,
-        enclosureUrl = enclosureUrl,
-        publishedIso = publishedIso,
-        durationSec = durationSec,
-        playedUpToMs = playedUpToMs,
-        playingStatus = playingStatus,
-        artworkUrl = artworkUrl,
-    )
-}
-
-data class PodcastsUiState(
-    val isLoggedIn: Boolean = false,
-    val session: AuthSession? = null,
-    val route: AppRoute = AppRoute.Login,
-    val browseStack: List<BrowseRoute> = listOf(AppRoute.Queue),
-    val nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
-    val darkAppIcon: Boolean = false,
-    val launcherIconStyle: LauncherIconStyle = LauncherIconStyle.WHITE,
-    val nonEInkMode: Boolean = false,
-    val lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
-    val darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
-    val uiFontSelection: EInkFontSelection = EInkFontSelection(),
-    val uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
-    val userFonts: List<EInkFontFamily> = emptyList(),
-    val customFontGeneration: Long = 0L,
-    val customFontFolderName: String? = null,
-    val isScanningCustomFonts: Boolean = false,
-    val wifiOnlyDownloads: Boolean = true,
-    val playbackSpeed: Float = 1.0f,
-    val kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    val muditaKompaktMode: Boolean = false,
-    val muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
-    val artworkVersion: Long = 0L,
-    val queue: List<QueuedEpisodeEntity> = emptyList(),
-    val feedEpisodes: List<FeedEpisodeEntity> = emptyList(),
-    val subscribedPodcasts: List<SubscribedPodcastEntity> = emptyList(),
-    val isSubscribedPodcastsSyncing: Boolean = false,
-    val podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
-    val podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
-    val podcastsShowTitles: Boolean = true,
-    val selectedHomeTab: PodcastsHomeTab = PodcastsHomeTab.UP_NEXT,
-    val isFeedLoading: Boolean = false,
-    val isFeedLoadingMore: Boolean = false,
-    val canLoadMoreFeed: Boolean = false,
-    val feedBackfillError: String? = null,
-    val nowPlayingEpisode: QueuedEpisodeEntity? = null,
-    val playbackState: PlaybackState = PlaybackState(),
-    val topBarMode: NowPlayingTopBarMode = NowPlayingTopBarMode.Default,
-    val isSyncing: Boolean = false,
-    val storageStats: StorageStats = StorageStats(0, 0L),
-    val loginState: LoginUiState = LoginUiState(),
-    val notesState: NotesChaptersUiState = NotesChaptersUiState(),
-    val podcastDetailState: PodcastDetailUiState = PodcastDetailUiState(),
-    val episodeDetailState: EpisodeDetailUiState = EpisodeDetailUiState(),
-) {
-    val appearanceState: EInkAppearanceState
-        get() = EInkAppearanceState(
-            nightModeSetting = nightModeSetting,
-            darkAppIcon = darkAppIcon,
-            launcherIconStyle = launcherIconStyle,
-            nonEInkMode = nonEInkMode,
-            lightColorTheme = lightColorTheme,
-            darkColorTheme = darkColorTheme,
-            uiFontSelection = uiFontSelection,
-            uiFontScalePercent = uiFontScalePercent,
-            wifiOnlyDownloads = wifiOnlyDownloads,
-            kompaktPreviewMode = kompaktPreviewMode,
-            muditaDisplayMode = muditaDisplayMode,
-            muditaKompaktMode = muditaKompaktMode,
-        )
-}
 
 class PodcastsViewModel(
     private val authStore: AuthStore,
@@ -390,73 +101,41 @@ class PodcastsViewModel(
 
     private val _loginState = MutableStateFlow(LoginUiState())
     private val _notesState = MutableStateFlow(NotesChaptersUiState())
-    private val _podcastDetailState = MutableStateFlow(PodcastDetailUiState())
-    private val _detailCacheNonce = MutableStateFlow(0L)
-    private val podcastSortNewestFirstByUuid = mutableMapOf<String, Boolean>()
-
-    private data class EpisodeDetailTarget(
-        val candidate: QueueCandidate,
-        val publishedEpochMs: Long,
-    )
-
-    private data class EpisodeDetailNotesState(
-        val episodeUuid: String? = null,
-        val isLoading: Boolean = false,
-        val hasTransientFailure: Boolean = false,
-        val showNotes: ParsedShowNotes = ParsedShowNotes("", emptyList()),
-        val chapters: List<ChapterEntity> = emptyList(),
-    )
-
-    private val _episodeDetailTarget = MutableStateFlow<EpisodeDetailTarget?>(null)
-    private val _episodeDetailNotes = MutableStateFlow(EpisodeDetailNotesState())
 
     private var chaptersObserverJob: Job? = null
     private var notesLoadJob: Job? = null
-    private var podcastDetailLoadJob: Job? = null
-    private var episodeDetailChaptersJob: Job? = null
-    private var episodeDetailNotesJob: Job? = null
-    private var artworkLoadJob: Job? = null
-    private var artworkRevalidateJob: Job? = null
-    private var lastRevalidatedNowPlayingPodcastUuid: String? = null
 
-    private val initialPodcastUuid: String =
-        playerController.playbackStateFlow.value.podcastUuid
-            .ifBlank { syncCoordinator.nowPlayingFlow.value?.podcastUuid.orEmpty() }
-    private val initialArtworkBitmap: Bitmap? =
-        if (initialPodcastUuid.isNotBlank()) cachedArtworkLookup(initialPodcastUuid) else null
-
-    private val _artworkBitmap = MutableStateFlow<Pair<String, Bitmap?>>(
-        initialPodcastUuid to initialArtworkBitmap,
-    )
-    val artworkBitmapFlow: StateFlow<Bitmap?> = _artworkBitmap
-        .map { it.second }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, initialArtworkBitmap)
-
-    private data class ArtworkLoadKey(
-        val podcastUuid: String,
-        val fallbackArtUrl: String?,
-        val nonEInkMode: Boolean,
-        val retryNonce: Long,
+    private val detailController = PodcastDetailController(
+        authStore = authStore,
+        syncCoordinator = syncCoordinator,
+        chapterExtractor = chapterExtractor,
+        scope = viewModelScope,
+        defaultDispatcher = defaultDispatcher,
+        artworkRevalidator = artworkRevalidator,
+        onShowToast = { msg -> _actionToastEvents.tryEmit(msg) },
     )
 
-    private val _artworkRetryNonce = MutableStateFlow(0L)
-    private var loadedArtworkPodcastUuid: String? =
-        if (initialArtworkBitmap != null) initialPodcastUuid else null
-    private var loadedArtworkColorMode: Boolean = appPreferences.nonEInkModeFlow.value
-    private var inFlightArtworkKey: ArtworkLoadKey? = null
+    private val artworkCoordinator = NowPlayingArtworkCoordinator(
+        authStore = authStore,
+        appPreferences = appPreferences,
+        syncCoordinator = syncCoordinator,
+        playerController = playerController,
+        cachedArtworkLookup = cachedArtworkLookup,
+        artworkLoader = artworkLoader,
+        cachedThumbnailLookup = cachedThumbnailLookup,
+        thumbnailLoader = thumbnailLoader,
+        artworkVersionFlow = artworkVersionFlow,
+        artworkRevalidator = artworkRevalidator,
+        networkMonitor = networkMonitor,
+        scope = viewModelScope,
+    )
+
+    val artworkBitmapFlow: StateFlow<Bitmap?> = artworkCoordinator.artworkBitmapFlow
 
     private data class CoreSnapshot(
         val session: AuthSession?,
         val appearance: EInkAppearanceState,
         val playbackSpeed: Float,
-    )
-
-    private data class MediaSnapshot(
-        val queue: List<QueuedEpisodeEntity>,
-        val feedEpisodes: List<FeedEpisodeEntity>,
-        val nowPlaying: QueuedEpisodeEntity?,
-        val playbackState: PlaybackState,
-        val storageStats: StorageStats,
     )
 
     private data class PodcastsLibrarySnapshot(
@@ -476,35 +155,10 @@ class PodcastsViewModel(
         val notesState: NotesChaptersUiState,
     )
 
-    private data class DetailSnapshot(
-        val podcastDetail: PodcastDetailUiState,
-        val episodeDetail: EpisodeDetailUiState,
-    )
-
-    private data class EpisodeDetailRawMedia(
-        val queue: List<QueuedEpisodeEntity>,
-        val nowPlaying: QueuedEpisodeEntity?,
-        val feed: List<FeedEpisodeEntity>,
-        val playbackState: PlaybackState,
-        val podcastDetail: PodcastDetailUiState,
-    )
-
-    private data class ActiveMediaKey(
+    private data class ActiveEpisodeKey(
         val activeUuid: String?,
-        val podcastUuid: String,
-        val fallbackArtUrl: String?,
         val isLoggedIn: Boolean,
         val sessionUuid: String?,
-        val nonEInkMode: Boolean,
-        val retryNonce: Long,
-    )
-
-    private data class PodcastDetailOverlayTrigger(
-        val activePodcastUuid: String,
-        val activeHeadUuid: String?,
-        val queueProjection: List<Triple<String, Int, Long>>,
-        val feedProjection: List<Triple<String, Int, Long>>,
-        val detailMutationVersion: Long,
     )
 
     private val coreFlow = combine(
@@ -592,7 +246,9 @@ class PodcastsViewModel(
                     syncCoordinator.subscribedPodcastsFlow,
                     feedLatestEpochByPodcastFlow,
                     queueLatestEpochByPodcastFlow,
-                    _detailCacheNonce.map { syncCoordinator.latestCachedEpisodeEpochMsByPodcast() }.distinctUntilChanged(),
+                    detailController.detailCacheNonceFlow
+                        .map { syncCoordinator.latestCachedEpisodeEpochMsByPodcast() }
+                        .distinctUntilChanged(),
                 ) { podcasts, feedLatest, queueLatest, detailLatest ->
                     val merged = HashMap<String, Long>((podcasts.size * 2).coerceAtLeast(16))
                     for ((k, v) in feedLatest) merged[k] = v
@@ -625,30 +281,10 @@ class PodcastsViewModel(
         PodcastsLibrarySnapshot(sorted, isSyncing, layoutMode, sortOrder, showTitles)
     }.distinctUntilChanged()
 
-    private val episodeDetailMediaFlow = combine(
-        syncCoordinator.queueFlow,
-        syncCoordinator.nowPlayingFlow,
-        mergedFeedFlow,
-        playerController.playbackStateFlow,
-        _podcastDetailState,
-    ) { queue, nowPlaying, feed, playbackState, podcastDetail ->
-        EpisodeDetailRawMedia(queue, nowPlaying, feed, playbackState, podcastDetail)
-    }
-
-    private val episodeDetailFlow = combine(
-        _episodeDetailTarget,
-        _episodeDetailNotes,
-        episodeDetailMediaFlow,
-    ) { target, notes, media ->
-        resolveEpisodeDetailUiState(target, notes, media)
-    }.distinctUntilChanged().flowOn(defaultDispatcher)
-
-    private val detailFlow = combine(
-        _podcastDetailState,
-        episodeDetailFlow,
-    ) { podcastDetail, episodeDetail ->
-        DetailSnapshot(podcastDetail, episodeDetail)
-    }.distinctUntilChanged()
+    private val detailFlow = detailController.detailFlow(
+        mergedFeedFlow = mergedFeedFlow,
+        playbackStateFlow = playerController.playbackStateFlow,
+    )
 
     private val localUiFlow = combine(
         combine(_browseStack, _overlayRoute) { stack, overlay -> stack to overlay },
@@ -826,92 +462,25 @@ class PodcastsViewModel(
         }
 
         // Refresh active PodcastDetail overlays from normalized media + detail mutations without ever hitting network.
-        viewModelScope.launch {
-            combine(
-                mediaFlow,
-                syncCoordinator.detailMutationVersionFlow,
-                _browseStack,
-                _overlayRoute,
-            ) { media, detailMutationVersion, stack, overlayRoute ->
-                if (overlayRoute != null) {
-                    null
-                } else {
-                    val activeDetailRoute = stack.lastOrNull { it is AppRoute.PodcastDetail } as? AppRoute.PodcastDetail
-                    if (activeDetailRoute == null) {
-                        null
-                    } else {
-                        val podUuid = activeDetailRoute.podcastUuid
-                        val activeHeadUuid = media.nowPlaying?.uuid?.takeIf { media.nowPlaying.podcastUuid == podUuid }
-                        PodcastDetailOverlayTrigger(
-                            activePodcastUuid = podUuid,
-                            activeHeadUuid = activeHeadUuid,
-                            queueProjection = media.queue
-                                .filter { it.podcastUuid == podUuid }
-                                .map { Triple(it.uuid, it.playingStatus, it.playedUpToMs) },
-                            feedProjection = media.feedEpisodes
-                                .filter { it.podcastUuid == podUuid }
-                                .map { Triple(it.uuid, it.playingStatus, it.playedUpToMs) },
-                            detailMutationVersion = detailMutationVersion,
-                        )
-                    }
-                }
-            }.distinctUntilChanged().collectLatest { trigger ->
-                if (trigger == null || !authStore.isLoggedIn) return@collectLatest
-                val currentState = _podcastDetailState.value
-                if (currentState.podcastUuid != trigger.activePodcastUuid ||
-                    currentState.detail == null ||
-                    currentState.isLoading ||
-                    currentState.isResolvingInitialDetail
-                ) {
-                    return@collectLatest
-                }
-                val updated = runCatching {
-                    syncCoordinator.reapplyCachedPodcastDetailOverlays(
-                        podcastUuid = trigger.activePodcastUuid,
-                        fallbackDetail = currentState.detail,
-                    )
-                }.getOrNull() ?: return@collectLatest
-                val newestFirst = isPodcastNewestFirst(trigger.activePodcastUuid)
-                val normalized = normalizePodcastDetailForUi(
-                    detail = updated,
-                    activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
-                    newestFirst = newestFirst,
-                )
-                _podcastDetailState.update { st ->
-                    if (st.podcastUuid == trigger.activePodcastUuid &&
-                        (st.detail != normalized || st.newestFirst != newestFirst)
-                    ) {
-                        st.copy(detail = normalized, newestFirst = newestFirst)
-                    } else {
-                        st
-                    }
-                }
-            }
-        }
+        detailController.startOverlaySync(
+            mediaFlow = mediaFlow,
+            browseStackFlow = _browseStack,
+            overlayRouteFlow = _overlayRoute,
+        )
 
-        // Reset Now Playing top bar mode whenever active episode changes; auto-load chapters/notes & artwork.
+        // Reset Now Playing top bar mode whenever active episode changes; auto-load chapters/notes.
         viewModelScope.launch {
             combine(
                 playerController.playbackStateFlow,
                 syncCoordinator.nowPlayingFlow,
                 authStore.sessionFlow,
-                appPreferences.nonEInkModeFlow,
-                _artworkRetryNonce,
-            ) { playback, queueHead, session, nonEInkMode, retryNonce ->
-                val activeUuid = playback.episodeUuid ?: queueHead?.uuid
-                val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
-                val fallbackArtUrl = queueHead?.takeIf { it.podcastUuid == podcastUuid }?.artworkUrl
-                ActiveMediaKey(
-                    activeUuid = activeUuid,
-                    podcastUuid = podcastUuid,
-                    fallbackArtUrl = fallbackArtUrl,
+            ) { playback, queueHead, session ->
+                ActiveEpisodeKey(
+                    activeUuid = playback.episodeUuid ?: queueHead?.uuid,
                     isLoggedIn = session != null,
                     sessionUuid = session?.uuid?.takeIf { it.isNotBlank() },
-                    nonEInkMode = nonEInkMode,
-                    retryNonce = retryNonce,
                 )
-            }.distinctUntilChanged().collect { key ->
-                val (activeUuid, podcastUuid, fallbackArtUrl, isLoggedIn, sessionUuid, nonEInkMode, retryNonce) = key
+            }.distinctUntilChanged().collect { (activeUuid, isLoggedIn, sessionUuid) ->
                 if (!isLoggedIn) {
                     lastObservedSessionUuid = null
                     resetUiStateForAuthOrAccountChange()
@@ -949,125 +518,10 @@ class PodcastsViewModel(
                 } else if (activeUuid != null && _notesState.value.episodeUuid != activeUuid) {
                     resolveEpisodeForUuid(activeUuid)?.let(::loadNotesAndChapters)
                 }
-                if (podcastUuid.isNotBlank()) {
-                    if (lastRevalidatedNowPlayingPodcastUuid != null &&
-                        lastRevalidatedNowPlayingPodcastUuid != podcastUuid
-                    ) {
-                        artworkRevalidateJob?.cancel()
-                        artworkRevalidateJob = null
-                        lastRevalidatedNowPlayingPodcastUuid = null
-                    }
-                    val alreadyLoaded = podcastUuid == loadedArtworkPodcastUuid && nonEInkMode == loadedArtworkColorMode
-                    if (!alreadyLoaded) {
-                        val requestKey = ArtworkLoadKey(
-                            podcastUuid = podcastUuid,
-                            fallbackArtUrl = fallbackArtUrl,
-                            nonEInkMode = nonEInkMode,
-                            retryNonce = retryNonce,
-                        )
-                        if (requestKey != inFlightArtworkKey || artworkLoadJob?.isActive != true) {
-                            artworkLoadJob?.cancel()
-                            inFlightArtworkKey = requestKey
-                            val cachedBmp = cachedArtworkLookup(podcastUuid)
-                            if (cachedBmp != null) {
-                                inFlightArtworkKey = null
-                                loadedArtworkPodcastUuid = podcastUuid
-                                loadedArtworkColorMode = nonEInkMode
-                                _artworkBitmap.value = podcastUuid to cachedBmp
-                                scheduleNowPlayingArtworkRevalidation(podcastUuid, fallbackArtUrl)
-                            } else {
-                                loadedArtworkPodcastUuid = null
-                                _artworkBitmap.value = podcastUuid to null
-                                artworkLoadJob = viewModelScope.launch {
-                                    val bmp = runCatchingNonCancellable {
-                                        artworkLoader(podcastUuid, fallbackArtUrl)
-                                    }.getOrNull()
-                                    if (inFlightArtworkKey == requestKey) {
-                                        inFlightArtworkKey = null
-                                        if (bmp != null) {
-                                            loadedArtworkPodcastUuid = podcastUuid
-                                            loadedArtworkColorMode = nonEInkMode
-                                            scheduleNowPlayingArtworkRevalidation(podcastUuid, fallbackArtUrl)
-                                        } else {
-                                            loadedArtworkPodcastUuid = null
-                                        }
-                                        _artworkBitmap.value = podcastUuid to bmp
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        scheduleNowPlayingArtworkRevalidation(podcastUuid, fallbackArtUrl)
-                    }
-                } else {
-                    artworkLoadJob?.cancel()
-                    artworkRevalidateJob?.cancel()
-                    artworkRevalidateJob = null
-                    lastRevalidatedNowPlayingPodcastUuid = null
-                    inFlightArtworkKey = null
-                    loadedArtworkPodcastUuid = null
-                    _artworkBitmap.value = "" to null
-                }
             }
         }
 
-        // Reload Now Playing cover bitmap whenever an existing disk entry is replaced by modified bytes.
-        viewModelScope.launch {
-            artworkVersionFlow.drop(1).collect {
-                if (authStore.isLoggedIn) {
-                    loadedArtworkPodcastUuid = null
-                    _artworkRetryNonce.update { it + 1L }
-                }
-            }
-        }
-
-        // Retry missing artwork automatically when connectivity recovers or sync succeeds.
-        networkMonitor?.let { monitor ->
-            viewModelScope.launch {
-                monitor.networkStateFlow.drop(1).collect { state ->
-                    if (state.isConnected) {
-                        retryMissingArtworkIfNeeded()
-                    }
-                }
-            }
-        }
-
-        viewModelScope.launch {
-            syncCoordinator.syncStatusFlow.drop(1).collect { status ->
-                if (status is SyncStatus.Synced) {
-                    retryMissingArtworkIfNeeded()
-                }
-            }
-        }
-    }
-
-    private fun retryMissingArtworkIfNeeded() {
-        if (!authStore.isLoggedIn || artworkLoadJob?.isActive == true) return
-        val playback = playerController.playbackStateFlow.value
-        val queueHead = syncCoordinator.nowPlayingFlow.value
-        val podcastUuid = playback.podcastUuid.ifBlank { queueHead?.podcastUuid.orEmpty() }
-        if (podcastUuid.isBlank()) return
-        val currentColorMode = appPreferences.nonEInkModeFlow.value
-        val alreadyLoaded = podcastUuid == loadedArtworkPodcastUuid &&
-            currentColorMode == loadedArtworkColorMode
-        if (!alreadyLoaded) {
-            _artworkRetryNonce.update { it + 1L }
-        }
-    }
-
-    private fun scheduleNowPlayingArtworkRevalidation(
-        podcastUuid: String,
-        fallbackArtUrl: String?,
-    ) {
-        if (!authStore.isLoggedIn || podcastUuid.isBlank()) return
-        if (podcastUuid == lastRevalidatedNowPlayingPodcastUuid) return
-        lastRevalidatedNowPlayingPodcastUuid = podcastUuid
-        artworkRevalidateJob?.cancel()
-        artworkRevalidateJob = viewModelScope.launch {
-            runCatchingNonCancellable {
-                artworkRevalidator(podcastUuid, fallbackArtUrl, false)
-            }
-        }
+        artworkCoordinator.start()
     }
 
     // =========================================================================
@@ -1075,20 +529,16 @@ class PodcastsViewModel(
     // =========================================================================
 
     fun peekCachedThumbnailOrNull(podcastUuid: String): Bitmap? =
-        if (authStore.isLoggedIn) cachedThumbnailLookup(podcastUuid) else null
+        artworkCoordinator.peekCachedThumbnailOrNull(podcastUuid)
 
     fun peekCachedArtwork(podcastUuid: String): Bitmap? =
-        if (authStore.isLoggedIn) cachedArtworkLookup(podcastUuid) ?: cachedThumbnailLookup(podcastUuid) else null
+        artworkCoordinator.peekCachedArtwork(podcastUuid)
 
-    suspend fun loadThumbnailBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? {
-        if (!authStore.isLoggedIn) return null
-        return thumbnailLoader(podcastUuid, fallbackUrl)
-    }
+    suspend fun loadThumbnailBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? =
+        artworkCoordinator.loadThumbnailBitmap(podcastUuid, fallbackUrl)
 
-    suspend fun loadArtworkBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? {
-        if (!authStore.isLoggedIn) return null
-        return artworkLoader(podcastUuid, fallbackUrl)
-    }
+    suspend fun loadArtworkBitmap(podcastUuid: String, fallbackUrl: String?): Bitmap? =
+        artworkCoordinator.loadArtworkBitmap(podcastUuid, fallbackUrl)
 
     private fun computeEffectiveRoute(
         isLoggedIn: Boolean,
@@ -1103,15 +553,6 @@ class PodcastsViewModel(
     private fun currentEffectiveRoute(): AppRoute =
         computeEffectiveRoute(authStore.isLoggedIn, _browseStack.value, _overlayRoute.value)
 
-    private fun updateProtectedDetailTargetsFromStack(stack: List<BrowseRoute>) {
-        val activePodcast = (stack.lastOrNull { it is AppRoute.PodcastDetail } as? AppRoute.PodcastDetail)?.podcastUuid
-        syncCoordinator.setActiveDetailPodcastUuid(activePodcast)
-        val protectedEpisodes = stack.mapNotNullTo(HashSet()) { route ->
-            (route as? AppRoute.EpisodeDetail)?.episodeUuid
-        }
-        syncCoordinator.setProtectedDetailEpisodeUuids(protectedEpisodes)
-    }
-
     private fun resetUiStateForAuthOrAccountChange() {
         lastObservedEpisodeUuid = null
         hasUserNavigated = false
@@ -1124,45 +565,8 @@ class PodcastsViewModel(
         chaptersObserverJob?.cancel()
         chaptersObserverJob = null
         _notesState.value = NotesChaptersUiState()
-        resetDetailStateOnAuthLoss()
-        artworkLoadJob?.cancel()
-        artworkRevalidateJob?.cancel()
-        artworkRevalidateJob = null
-        lastRevalidatedNowPlayingPodcastUuid = null
-        inFlightArtworkKey = null
-        loadedArtworkPodcastUuid = null
-        _artworkBitmap.value = "" to null
-    }
-
-    private fun syncDetailStateWithBrowseStack(stack: List<BrowseRoute>) {
-        if (stack.none { it is AppRoute.EpisodeDetail }) {
-            episodeDetailNotesJob?.cancel()
-            episodeDetailNotesJob = null
-            episodeDetailChaptersJob?.cancel()
-            episodeDetailChaptersJob = null
-            _episodeDetailTarget.value = null
-            _episodeDetailNotes.value = EpisodeDetailNotesState()
-        }
-        if (stack.none { it is AppRoute.PodcastDetail }) {
-            podcastDetailLoadJob?.cancel()
-            podcastDetailLoadJob = null
-            _podcastDetailState.value = PodcastDetailUiState()
-        }
-    }
-
-    private fun resetDetailStateOnAuthLoss() {
-        podcastDetailLoadJob?.cancel()
-        podcastDetailLoadJob = null
-        episodeDetailChaptersJob?.cancel()
-        episodeDetailChaptersJob = null
-        episodeDetailNotesJob?.cancel()
-        episodeDetailNotesJob = null
-        podcastSortNewestFirstByUuid.clear()
-        _podcastDetailState.value = PodcastDetailUiState()
-        _episodeDetailTarget.value = null
-        _episodeDetailNotes.value = EpisodeDetailNotesState()
-        syncCoordinator.setActiveDetailPodcastUuid(null)
-        syncCoordinator.setProtectedDetailEpisodeUuids(emptySet())
+        detailController.resetDetailStateOnAuthLoss()
+        artworkCoordinator.reset()
     }
 
     fun onForegroundStart() {
@@ -1171,7 +575,7 @@ class PodcastsViewModel(
             if (_selectedHomeTab.value == PodcastsHomeTab.PODCASTS) {
                 syncCoordinator.refreshSubscribedPodcastsAsync(force = false)
             }
-            retryMissingArtworkIfNeeded()
+            artworkCoordinator.retryMissingArtworkIfNeeded()
         }
     }
 
@@ -1188,7 +592,7 @@ class PodcastsViewModel(
             } else {
                 syncCoordinator.triggerSyncAsync(silent = false, forceFeed = true)
             }
-            retryMissingArtworkIfNeeded()
+            artworkCoordinator.retryMissingArtworkIfNeeded()
         }
     }
 
@@ -1201,7 +605,7 @@ class PodcastsViewModel(
     fun openNowPlaying() {
         hasUserNavigated = true
         _overlayRoute.value = AppRoute.NowPlaying
-        retryMissingArtworkIfNeeded()
+        artworkCoordinator.retryMissingArtworkIfNeeded()
     }
 
     fun openPodcastDetail(
@@ -1232,333 +636,23 @@ class PodcastsViewModel(
             else -> currentStack + AppRoute.PodcastDetail(cleanUuid)
         }
         _browseStack.value = nextStack
-        updateProtectedDetailTargetsFromStack(nextStack)
-        syncDetailStateWithBrowseStack(nextStack)
-        if (isReturningToExistingDetail && hasLoadedFullPodcastDetail(cleanUuid)) {
-            refreshPodcastDetailOverlaysOnly(cleanUuid)
-        } else {
-            loadPodcastDetail(
-                podcastUuid = cleanUuid,
-                forceRefresh = false,
-                fallbackTitle = fallbackTitle,
-                fallbackAuthor = fallbackAuthor,
-            )
-        }
+        detailController.updateProtectedDetailTargetsFromStack(nextStack)
+        detailController.syncDetailStateWithBrowseStack(nextStack)
+        detailController.onPodcastDetailOpened(
+            podcastUuid = cleanUuid,
+            isReturningToExistingDetail = isReturningToExistingDetail,
+            fallbackTitle = fallbackTitle,
+            fallbackAuthor = fallbackAuthor,
+        )
     }
 
     fun refreshPodcastDetail(podcastUuid: String) {
-        val cleanUuid = podcastUuid.trim()
-        if (cleanUuid.isEmpty()) return
-        loadPodcastDetail(podcastUuid = cleanUuid, forceRefresh = true)
+        detailController.refreshPodcastDetail(podcastUuid)
     }
 
     fun togglePodcastDetailSortOrder() {
-        val current = _podcastDetailState.value
-        val podUuid = current.podcastUuid?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val nextNewestFirst = !isPodcastNewestFirst(podUuid)
-        podcastSortNewestFirstByUuid[podUuid] = nextNewestFirst
-        val nowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid
-        _podcastDetailState.update { st ->
-            if (st.podcastUuid == podUuid) {
-                val updatedDetail = st.detail?.let { detail ->
-                    normalizePodcastDetailForUi(
-                        detail = detail,
-                        activeNowPlayingUuid = nowPlayingUuid,
-                        newestFirst = nextNewestFirst,
-                    )
-                }
-                st.copy(
-                    detail = updatedDetail,
-                    newestFirst = nextNewestFirst,
-                )
-            } else {
-                st
-            }
-        }
+        detailController.togglePodcastDetailSortOrder()
     }
-
-    private fun isPodcastNewestFirst(podcastUuid: String): Boolean =
-        podcastSortNewestFirstByUuid[podcastUuid] ?: true
-
-    private fun hasLoadedFullPodcastDetail(podcastUuid: String): Boolean {
-        val current = _podcastDetailState.value
-        val detail = current.detail
-        return current.podcastUuid == podcastUuid &&
-            detail != null &&
-            !detail.isFromOfflineFallback &&
-            detail.episodes.isNotEmpty()
-    }
-
-    private fun refreshPodcastDetailOverlaysOnly(podcastUuid: String) {
-        podcastDetailLoadJob?.cancel()
-        val fallbackDetail = _podcastDetailState.value
-            .takeIf { it.podcastUuid == podcastUuid }
-            ?.detail
-        podcastDetailLoadJob = viewModelScope.launch {
-            val updated = runCatching {
-                syncCoordinator.reapplyCachedPodcastDetailOverlays(
-                    podcastUuid = podcastUuid,
-                    fallbackDetail = fallbackDetail,
-                )
-            }.getOrNull()
-            if (updated == null) {
-                _podcastDetailState.update { st ->
-                    if (st.podcastUuid == podcastUuid && st.isLoading) {
-                        st.copy(isLoading = false)
-                    } else {
-                        st
-                    }
-                }
-                return@launch
-            }
-            val newestFirst = isPodcastNewestFirst(podcastUuid)
-            val normalized = normalizePodcastDetailForUi(
-                detail = updated,
-                activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
-                newestFirst = newestFirst,
-            )
-            _podcastDetailState.update { st ->
-                if (st.podcastUuid == podcastUuid &&
-                    (st.detail != normalized || st.newestFirst != newestFirst || st.isLoading)
-                ) {
-                    st.copy(
-                        detail = normalized,
-                        isLoading = false,
-                        newestFirst = newestFirst,
-                    )
-                } else {
-                    st
-                }
-            }
-        }
-    }
-
-    private fun loadPodcastDetail(
-        podcastUuid: String,
-        forceRefresh: Boolean,
-        fallbackTitle: String = "",
-        fallbackAuthor: String = "",
-    ) {
-        podcastDetailLoadJob?.cancel()
-        val existing = _podcastDetailState.value.takeIf { it.podcastUuid == podcastUuid }?.detail
-        val subscribed = syncCoordinator.subscribedPodcastsFlow.value.firstOrNull { it.uuid == podcastUuid }
-        val initialNewestFirst = isPodcastNewestFirst(podcastUuid)
-        val seededDetail = existing ?: PodcastDetailData(
-            podcastUuid = podcastUuid,
-            title = subscribed?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
-            author = subscribed?.author?.takeIf { it.isNotBlank() } ?: fallbackAuthor,
-            description = "",
-            artworkUrl = subscribed?.thumbnailUrl,
-            sortOrder = if (initialNewestFirst) {
-                PodcastEpisodesSortOrder.DATE_NEWEST
-            } else {
-                PodcastEpisodesSortOrder.DATE_OLDEST
-            },
-            episodes = emptyList(),
-            isFromOfflineFallback = false,
-        ).takeIf { it.title.isNotBlank() || it.author.isNotBlank() }
-        val fallbackArtUrl = existing?.artworkUrl ?: subscribed?.thumbnailUrl
-
-        if (forceRefresh) {
-            _podcastDetailState.value = PodcastDetailUiState(
-                podcastUuid = podcastUuid,
-                detail = seededDetail,
-                isLoading = true,
-                isResolvingInitialDetail = false,
-                errorMessage = null,
-                newestFirst = initialNewestFirst,
-            )
-            podcastDetailLoadJob = viewModelScope.launch {
-                coroutineScope {
-                    val detailDeferred = async {
-                        runCatchingNonCancellable {
-                            syncCoordinator.fetchPodcastDetail(podcastUuid, forceRefresh = true)
-                        }.getOrNull()
-                    }
-                    val artworkDeferred = async {
-                        runCatchingNonCancellable {
-                            artworkRevalidator(podcastUuid, fallbackArtUrl, true)
-                        }.getOrNull()
-                    }
-                    val loaded = detailDeferred.await()
-                    publishLoadedPodcastDetail(podcastUuid, loaded, forceRefresh = true)
-                    artworkDeferred.await()
-                }
-            }
-            return
-        }
-
-        val shouldResolveSilently = seededDetail?.episodes.isNullOrEmpty()
-        _podcastDetailState.value = PodcastDetailUiState(
-            podcastUuid = podcastUuid,
-            detail = seededDetail,
-            isLoading = false,
-            isResolvingInitialDetail = shouldResolveSilently,
-            errorMessage = null,
-            newestFirst = initialNewestFirst,
-        )
-
-        podcastDetailLoadJob = viewModelScope.launch {
-            val instant = runCatchingNonCancellable {
-                syncCoordinator.getCachedPodcastDetailInstant(podcastUuid)
-            }.getOrNull()
-            if (instant != null) {
-                if (_podcastDetailState.value.podcastUuid != podcastUuid) return@launch
-                val newestFirst = isPodcastNewestFirst(podcastUuid)
-                val normalized = normalizePodcastDetailForUi(
-                    detail = instant,
-                    activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
-                    newestFirst = newestFirst,
-                )
-                _podcastDetailState.value = PodcastDetailUiState(
-                    podcastUuid = podcastUuid,
-                    detail = normalized,
-                    isLoading = false,
-                    isResolvingInitialDetail = false,
-                    errorMessage = null,
-                    newestFirst = newestFirst,
-                )
-                _detailCacheNonce.update { it + 1L }
-
-                coroutineScope {
-                    val swrDeferred = async {
-                        runCatchingNonCancellable {
-                            syncCoordinator.revalidatePodcastDetailIfStale(podcastUuid, forceRefresh = false)
-                        }.getOrNull()
-                    }
-                    val artworkDeferred = async {
-                        runCatchingNonCancellable {
-                            artworkRevalidator(podcastUuid, normalized.artworkUrl ?: fallbackArtUrl, false)
-                        }.getOrNull()
-                    }
-                    val updated = swrDeferred.await()
-                    if (updated != null &&
-                        !updated.isFromOfflineFallback &&
-                        _podcastDetailState.value.podcastUuid == podcastUuid
-                    ) {
-                        val currentNewestFirst = isPodcastNewestFirst(podcastUuid)
-                        val updatedNormalized = normalizePodcastDetailForUi(
-                            detail = updated,
-                            activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
-                            newestFirst = currentNewestFirst,
-                        )
-                        _podcastDetailState.update { st ->
-                            if (st.podcastUuid == podcastUuid) {
-                                st.copy(
-                                    detail = updatedNormalized,
-                                    isLoading = false,
-                                    isResolvingInitialDetail = false,
-                                    errorMessage = null,
-                                    newestFirst = currentNewestFirst,
-                                )
-                            } else {
-                                st
-                            }
-                        }
-                        _detailCacheNonce.update { it + 1L }
-                    }
-                    artworkDeferred.await()
-                }
-            } else {
-                _podcastDetailState.update { st ->
-                    if (st.podcastUuid == podcastUuid) {
-                        st.copy(
-                            isLoading = true,
-                            isResolvingInitialDetail = false,
-                            errorMessage = null,
-                        )
-                    } else {
-                        st
-                    }
-                }
-                val loaded = runCatchingNonCancellable {
-                    syncCoordinator.fetchPodcastDetail(podcastUuid, forceRefresh = false)
-                }.getOrNull()
-                publishLoadedPodcastDetail(podcastUuid, loaded, forceRefresh = false)
-            }
-        }
-    }
-
-    private fun publishLoadedPodcastDetail(
-        podcastUuid: String,
-        loaded: PodcastDetailData?,
-        forceRefresh: Boolean,
-    ) {
-        if (_podcastDetailState.value.podcastUuid != podcastUuid) return
-        val currentDetail = _podcastDetailState.value.detail
-        val hasExistingFullCatalog = currentDetail != null &&
-            !currentDetail.isFromOfflineFallback &&
-            currentDetail.episodes.isNotEmpty()
-        val newestFirst = isPodcastNewestFirst(podcastUuid)
-        if (loaded != null) {
-            if (loaded.isFromOfflineFallback && hasExistingFullCatalog) {
-                _podcastDetailState.update { st ->
-                    if (st.podcastUuid == podcastUuid) {
-                        st.copy(
-                            isLoading = false,
-                            isResolvingInitialDetail = false,
-                            errorMessage = null,
-                            newestFirst = newestFirst,
-                        )
-                    } else {
-                        st
-                    }
-                }
-                if (forceRefresh) {
-                    _actionToastEvents.tryEmit("Couldn't refresh episodes.")
-                }
-            } else {
-                val normalized = normalizePodcastDetailForUi(
-                    detail = loaded,
-                    activeNowPlayingUuid = syncCoordinator.nowPlayingFlow.value?.uuid,
-                    newestFirst = newestFirst,
-                )
-                val errorMsg = if (normalized.episodes.isEmpty() && loaded.isFromOfflineFallback) {
-                    "Unable to load podcast episodes.\nPull down to refresh."
-                } else {
-                    null
-                }
-                _podcastDetailState.value = PodcastDetailUiState(
-                    podcastUuid = podcastUuid,
-                    detail = normalized,
-                    isLoading = false,
-                    isResolvingInitialDetail = false,
-                    errorMessage = errorMsg,
-                    newestFirst = newestFirst,
-                )
-                _detailCacheNonce.update { it + 1L }
-            }
-        } else {
-            _podcastDetailState.update { st ->
-                if (st.podcastUuid == podcastUuid) {
-                    val hasEpisodes = st.detail?.episodes?.isNotEmpty() == true
-                    st.copy(
-                        isLoading = false,
-                        isResolvingInitialDetail = false,
-                        errorMessage = if (!hasEpisodes) {
-                            "Unable to load podcast episodes.\nPull down to refresh."
-                        } else {
-                            null
-                        },
-                        newestFirst = newestFirst,
-                    )
-                } else {
-                    st
-                }
-            }
-            if (forceRefresh && hasExistingFullCatalog) {
-                _actionToastEvents.tryEmit("Couldn't refresh episodes.")
-            }
-        }
-    }
-
-    private inline fun <T> runCatchingNonCancellable(block: () -> T): Result<T> =
-        try {
-            Result.success(block())
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            Result.failure(t)
-        }
 
     fun openEpisodeDetail(episode: QueuedEpisodeEntity) {
         openEpisodeDetail(
@@ -1601,77 +695,8 @@ class PodcastsViewModel(
             currentStack + targetRoute
         }
         _browseStack.value = nextStack
-        updateProtectedDetailTargetsFromStack(nextStack)
-
-        val resolvedEpochMs = publishedEpochMs.takeIf { it > 0L }
-            ?: parsePublishedEpochMs(candidate.publishedIso)
-        _episodeDetailTarget.value = EpisodeDetailTarget(
-            candidate = candidate,
-            publishedEpochMs = resolvedEpochMs,
-        )
-        loadEpisodeDetailNotesAndChapters(candidate.uuid, candidate.podcastUuid)
-    }
-
-    private fun loadEpisodeDetailNotesAndChapters(
-        episodeUuid: String,
-        podcastUuid: String,
-    ) {
-        episodeDetailNotesJob?.cancel()
-        episodeDetailChaptersJob?.cancel()
-
-        val previous = _episodeDetailNotes.value.takeIf { it.episodeUuid == episodeUuid }
-        _episodeDetailNotes.value = EpisodeDetailNotesState(
-            episodeUuid = episodeUuid,
-            isLoading = true,
-            hasTransientFailure = false,
-            showNotes = previous?.showNotes ?: ParsedShowNotes("", emptyList()),
-            chapters = previous?.chapters ?: emptyList(),
-        )
-
-        episodeDetailChaptersJob = viewModelScope.launch {
-            chapterExtractor.observeChapters(episodeUuid)
-                .catch { emit(emptyList()) }
-                .collect { liveChapters ->
-                    _episodeDetailNotes.update { st ->
-                        if (st.episodeUuid == episodeUuid) st.copy(chapters = liveChapters) else st
-                    }
-                }
-        }
-
-        episodeDetailNotesJob = viewModelScope.launch {
-            val localAudioPath = syncCoordinator.queueFlow.value
-                .firstOrNull { it.uuid == episodeUuid }
-                ?.localAudioPath
-            val loaded = runCatching {
-                chapterExtractor.loadNotesAndChapters(
-                    target = EpisodeNotesTarget(
-                        episodeUuid = episodeUuid,
-                        podcastUuid = podcastUuid,
-                        localAudioPath = localAudioPath,
-                    ),
-                    forceRefreshRemote = false,
-                )
-            }.getOrNull()
-            _episodeDetailNotes.update { st ->
-                if (st.episodeUuid == episodeUuid) {
-                    if (loaded != null) {
-                        st.copy(
-                            isLoading = false,
-                            hasTransientFailure = loaded.hasTransientFailure,
-                            showNotes = loaded.showNotes,
-                            chapters = loaded.chapters.ifEmpty { st.chapters },
-                        )
-                    } else {
-                        st.copy(
-                            isLoading = false,
-                            hasTransientFailure = true,
-                        )
-                    }
-                } else {
-                    st
-                }
-            }
-        }
+        detailController.updateProtectedDetailTargetsFromStack(nextStack)
+        detailController.onEpisodeDetailOpened(candidate, publishedEpochMs)
     }
 
     private fun returnToTarget(route: AppRoute): AppRoute = when (route) {
@@ -1792,41 +817,15 @@ class PodcastsViewModel(
                 if (stack.size > 1) {
                     val popped = stack.dropLast(1)
                     val newTop = popped.lastOrNull()
-                    val resolvedEpisodeCandidate = if (newTop is AppRoute.EpisodeDetail &&
-                        _episodeDetailTarget.value?.candidate?.uuid != newTop.episodeUuid
-                    ) {
-                        resolveCandidateForEpisode(newTop.episodeUuid, newTop.podcastUuid)
+                    val resolvedEpisodeCandidate = if (newTop is AppRoute.EpisodeDetail) {
+                        detailController.resolveCandidateForEpisodeIfNeeded(newTop.episodeUuid, newTop.podcastUuid)
                     } else {
                         null
                     }
                     _browseStack.value = popped
-                    updateProtectedDetailTargetsFromStack(popped)
-                    syncDetailStateWithBrowseStack(popped)
-                    when (newTop) {
-                        is AppRoute.PodcastDetail -> {
-                            if (hasLoadedFullPodcastDetail(newTop.podcastUuid)) {
-                                refreshPodcastDetailOverlaysOnly(newTop.podcastUuid)
-                            } else {
-                                loadPodcastDetail(
-                                    podcastUuid = newTop.podcastUuid,
-                                    forceRefresh = false,
-                                )
-                            }
-                        }
-                        is AppRoute.EpisodeDetail -> {
-                            if (_episodeDetailTarget.value?.candidate?.uuid != newTop.episodeUuid) {
-                                (resolvedEpisodeCandidate
-                                    ?: resolveCandidateForEpisode(newTop.episodeUuid, newTop.podcastUuid))?.let { cand ->
-                                    _episodeDetailTarget.value = EpisodeDetailTarget(
-                                        candidate = cand,
-                                        publishedEpochMs = parsePublishedEpochMs(cand.publishedIso),
-                                    )
-                                    loadEpisodeDetailNotesAndChapters(cand.uuid, cand.podcastUuid)
-                                }
-                            }
-                        }
-                        else -> Unit
-                    }
+                    detailController.updateProtectedDetailTargetsFromStack(popped)
+                    detailController.syncDetailStateWithBrowseStack(popped)
+                    detailController.onBackToBrowseTop(newTop, resolvedEpisodeCandidate)
                     true
                 } else {
                     false
@@ -1857,7 +856,7 @@ class PodcastsViewModel(
                 onSuccess = {
                     _loginState.value = LoginUiState(isSubmitting = false, errorMessage = null)
                     hasUserNavigated = true
-                    resetDetailStateOnAuthLoss()
+                    detailController.resetDetailStateOnAuthLoss()
                     val hasQueue = syncCoordinator.queueFlow.value.isNotEmpty() ||
                         withTimeoutOrNull(400L) {
                             syncCoordinator.queueFlow.first { it.isNotEmpty() }
@@ -1891,7 +890,7 @@ class PodcastsViewModel(
             chaptersObserverJob?.cancel()
             chaptersObserverJob = null
             _notesState.value = NotesChaptersUiState()
-            resetDetailStateOnAuthLoss()
+            detailController.resetDetailStateOnAuthLoss()
             syncCoordinator.signOut()
             _browseStack.value = listOf(AppRoute.Queue)
             _overlayRoute.value = null
@@ -2079,22 +1078,7 @@ class PodcastsViewModel(
         runQueueMutation("Marked as played") {
             val succeeded = playerController.markCandidatePlayed(candidate, autoPlayNext = autoPlayNext)
             if (succeeded) {
-                _episodeDetailTarget.update { current ->
-                    if (current != null && current.candidate.uuid == candidate.uuid) {
-                        val durSec = current.candidate.durationSec.takeIf { it > 0L }
-                            ?: candidate.durationSec.takeIf { it > 0L }
-                            ?: (current.candidate.playedUpToMs / 1000L)
-                        current.copy(
-                            candidate = current.candidate.copy(
-                                durationSec = durSec,
-                                playedUpToMs = durSec * 1000L,
-                                playingStatus = EpisodePlayingStatus.COMPLETED.code,
-                            ),
-                        )
-                    } else {
-                        current
-                    }
-                }
+                detailController.onMarkCandidatePlayedSucceeded(candidate)
             }
             succeeded
         }
@@ -2104,18 +1088,7 @@ class PodcastsViewModel(
         runQueueMutation("Marked as unplayed") {
             val succeeded = playerController.markCandidateUnplayed(candidate)
             if (succeeded) {
-                _episodeDetailTarget.update { current ->
-                    if (current != null && current.candidate.uuid == candidate.uuid) {
-                        current.copy(
-                            candidate = current.candidate.copy(
-                                playedUpToMs = 0L,
-                                playingStatus = EpisodePlayingStatus.NOT_PLAYED.code,
-                            ),
-                        )
-                    } else {
-                        current
-                    }
-                }
+                detailController.onMarkCandidateUnplayedSucceeded(candidate)
             }
             succeeded
         }
@@ -2293,138 +1266,6 @@ class PodcastsViewModel(
         }
     }
 
-    private fun resolveEpisodeDetailUiState(
-        target: EpisodeDetailTarget?,
-        notes: EpisodeDetailNotesState,
-        media: EpisodeDetailRawMedia,
-    ): EpisodeDetailUiState {
-        if (target == null) return EpisodeDetailUiState()
-        val base = target.candidate
-        val activeUuid = media.playbackState.episodeUuid ?: media.nowPlaying?.uuid
-        val isActiveEpisode = activeUuid == base.uuid
-        val rawQueuedMatch = media.queue.firstOrNull { it.uuid == base.uuid }
-        val rawFeedMatch = media.feed.firstOrNull { it.uuid == base.uuid }
-        val detailMatch = media.podcastDetail.detail
-            ?.takeIf { it.podcastUuid == base.podcastUuid }
-            ?.episodes
-            ?.firstOrNull { it.uuid == base.uuid }
-        val isQueued = rawQueuedMatch != null
-
-        val resolvedPodcastTitle = detailMatch?.podcastTitle?.takeIf { it.isNotBlank() }
-            ?: rawQueuedMatch?.podcastTitle?.takeIf { it.isNotBlank() }
-            ?: rawFeedMatch?.podcastTitle?.takeIf { it.isNotBlank() }
-            ?: base.podcastTitle
-        val resolvedTitle = detailMatch?.title?.takeIf { it.isNotBlank() }
-            ?: rawQueuedMatch?.title?.takeIf { it.isNotBlank() }
-            ?: rawFeedMatch?.title?.takeIf { it.isNotBlank() }
-            ?: base.title
-        val resolvedEnclosureUrl = detailMatch?.enclosureUrl?.takeIf { it.isNotBlank() }
-            ?: rawQueuedMatch?.enclosureUrl?.takeIf { it.isNotBlank() }
-            ?: rawFeedMatch?.enclosureUrl?.takeIf { it.isNotBlank() }
-            ?: base.enclosureUrl
-        val resolvedPublishedIso = detailMatch?.publishedIso?.takeIf { it.isNotBlank() }
-            ?: rawQueuedMatch?.publishedIso?.takeIf { it.isNotBlank() }
-            ?: rawFeedMatch?.publishedIso?.takeIf { it.isNotBlank() }
-            ?: base.publishedIso
-        val resolvedPublishedEpochMs = rawFeedMatch?.publishedEpochMs?.takeIf { it > 0L }
-            ?: detailMatch?.publishedEpochMs?.takeIf { it > 0L }
-            ?: target.publishedEpochMs.takeIf { it > 0L }
-            ?: parsePublishedEpochMs(resolvedPublishedIso)
-        val resolvedArtworkUrl = detailMatch?.artworkUrl
-            ?: rawQueuedMatch?.artworkUrl
-            ?: rawFeedMatch?.artworkUrl
-            ?: base.artworkUrl
-
-        val resolvedDurationSec = if (isActiveEpisode) {
-            if (media.playbackState.episodeUuid == base.uuid && media.playbackState.durationMs > 0L) {
-                media.playbackState.durationMs / 1000L
-            } else {
-                media.nowPlaying?.durationSec?.takeIf { it > 0L }
-                    ?: rawQueuedMatch?.durationSec?.takeIf { it > 0L }
-                    ?: rawFeedMatch?.durationSec?.takeIf { it > 0L }
-                    ?: detailMatch?.durationSec?.takeIf { it > 0L }
-                    ?: base.durationSec
-            }
-        } else {
-            rawQueuedMatch?.durationSec?.takeIf { it > 0L }
-                ?: rawFeedMatch?.durationSec?.takeIf { it > 0L }
-                ?: detailMatch?.durationSec?.takeIf { it > 0L }
-                ?: base.durationSec
-        }
-
-        val resolvedPlayedUpToMs = if (isActiveEpisode) {
-            if (media.playbackState.episodeUuid == base.uuid) {
-                media.playbackState.positionMs.coerceAtLeast(0L)
-            } else {
-                media.nowPlaying?.playedUpToMs
-                    ?: rawQueuedMatch?.playedUpToMs
-                    ?: rawFeedMatch?.playedUpToMs
-                    ?: detailMatch?.playedUpToMs
-                    ?: base.playedUpToMs
-            }
-        } else {
-            rawQueuedMatch?.playedUpToMs
-                ?: rawFeedMatch?.playedUpToMs
-                ?: detailMatch?.playedUpToMs
-                ?: base.playedUpToMs
-        }
-
-        val resolvedPlayingStatus = if (isActiveEpisode) {
-            media.nowPlaying?.takeIf { it.uuid == base.uuid }?.playingStatus
-                ?: rawQueuedMatch?.playingStatus
-                ?: rawFeedMatch?.playingStatus
-                ?: detailMatch?.playingStatus
-                ?: base.playingStatus
-        } else {
-            rawQueuedMatch?.playingStatus
-                ?: rawFeedMatch?.playingStatus
-                ?: detailMatch?.playingStatus
-                ?: base.playingStatus
-        }
-
-        val isPlaying = isActiveEpisode && (media.playbackState.isPlaying || media.playbackState.isBuffering)
-        val matchingNotes = notes.takeIf { it.episodeUuid == base.uuid }
-
-        return EpisodeDetailUiState(
-            episodeUuid = base.uuid,
-            podcastUuid = base.podcastUuid,
-            podcastTitle = resolvedPodcastTitle,
-            episodeTitle = resolvedTitle,
-            publishedIso = resolvedPublishedIso,
-            publishedEpochMs = resolvedPublishedEpochMs,
-            durationSec = resolvedDurationSec,
-            playedUpToMs = resolvedPlayedUpToMs,
-            playingStatus = resolvedPlayingStatus,
-            enclosureUrl = resolvedEnclosureUrl,
-            artworkUrl = resolvedArtworkUrl,
-            isQueued = isQueued,
-            isActiveEpisode = isActiveEpisode,
-            isPlaying = isPlaying,
-            isLoadingNotes = matchingNotes?.isLoading ?: false,
-            hasNotesTransientFailure = matchingNotes?.hasTransientFailure ?: false,
-            showNotes = matchingNotes?.showNotes ?: ParsedShowNotes("", emptyList()),
-            chapters = matchingNotes?.chapters ?: emptyList(),
-        )
-    }
-
-    private fun resolveCandidateForEpisode(episodeUuid: String, podcastUuid: String): QueueCandidate? {
-        syncCoordinator.queueFlow.value.firstOrNull { it.uuid == episodeUuid }?.let {
-            return it.toQueueCandidate()
-        }
-        syncCoordinator.feedFlow.value.firstOrNull { it.uuid == episodeUuid }?.let {
-            return it.toQueueCandidate()
-        }
-        syncCoordinator.feedBackfillStateFlow.value.revealedEpisodes.firstOrNull { it.uuid == episodeUuid }?.let {
-            return it.toQueueCandidate()
-        }
-        _podcastDetailState.value.detail
-            ?.takeIf { it.podcastUuid == podcastUuid }
-            ?.episodes
-            ?.firstOrNull { it.uuid == episodeUuid }
-            ?.let { return it.toQueueCandidate() }
-        return null
-    }
-
     private fun resolveEpisodeForUuid(targetUuid: String): QueuedEpisodeEntity? {
         return syncCoordinator.queueFlow.value.firstOrNull { it.uuid == targetUuid }
             ?: syncCoordinator.nowPlayingFlow.value?.takeIf { it.uuid == targetUuid }
@@ -2485,57 +1326,6 @@ class PodcastsViewModel(
             }
         }
         return if (changed) mapped else feed
-    }
-
-    private fun normalizePodcastDetailForUi(
-        detail: PodcastDetailData,
-        activeNowPlayingUuid: String?,
-        newestFirst: Boolean = isPodcastNewestFirst(detail.podcastUuid),
-    ): PodcastDetailData {
-        val targetSortOrder = if (newestFirst) {
-            PodcastEpisodesSortOrder.DATE_NEWEST
-        } else {
-            PodcastEpisodesSortOrder.DATE_OLDEST
-        }
-        val normalizedEpisodes = if (activeNowPlayingUuid != null && detail.episodes.isNotEmpty()) {
-            var changed = false
-            val mapped = detail.episodes.map { ep ->
-                if (ep.uuid == activeNowPlayingUuid && (ep.playedUpToMs != 0L || ep.playingStatus != 0)) {
-                    changed = true
-                    ep.copy(playedUpToMs = 0L, playingStatus = 0)
-                } else {
-                    ep
-                }
-            }
-            if (changed) mapped else detail.episodes
-        } else {
-            detail.episodes
-        }
-        val sortedEpisodes = if (normalizedEpisodes.size > 1) {
-            val comparator = if (newestFirst) {
-                PODCAST_DETAIL_NEWEST_FIRST_COMPARATOR
-            } else {
-                PODCAST_DETAIL_OLDEST_FIRST_COMPARATOR
-            }
-            normalizedEpisodes.sortedWith(comparator)
-        } else {
-            normalizedEpisodes
-        }
-        return if (sortedEpisodes != detail.episodes || detail.sortOrder != targetSortOrder) {
-            detail.copy(
-                sortOrder = targetSortOrder,
-                episodes = sortedEpisodes,
-            )
-        } else {
-            detail
-        }
-    }
-
-    companion object {
-        private val PODCAST_DETAIL_NEWEST_FIRST_COMPARATOR: Comparator<PodcastDetailEpisode> =
-            compareByDescending<PodcastDetailEpisode> { it.publishedEpochMs }.thenBy { it.uuid }
-        private val PODCAST_DETAIL_OLDEST_FIRST_COMPARATOR: Comparator<PodcastDetailEpisode> =
-            compareBy<PodcastDetailEpisode> { it.publishedEpochMs }.thenBy { it.uuid }
     }
 
     class Factory(

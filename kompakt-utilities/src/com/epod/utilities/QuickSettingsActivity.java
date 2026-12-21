@@ -49,14 +49,14 @@ public class QuickSettingsActivity extends Activity {
     private PresetSliderRow medRow;
     private PresetSliderRow highRow;
 
-    private QuickToggleController.WirelessAdbEndpointMonitor monitor;
-    private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
+    private WirelessAdbEndpointMonitor monitor;
+    private WirelessAdbEndpointMonitor.State latestState;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(buildUi());
-        monitor = new QuickToggleController.WirelessAdbEndpointMonitor(this, this::onMonitorStateChanged);
+        monitor = new WirelessAdbEndpointMonitor(this, this::onMonitorStateChanged);
     }
 
     @Override
@@ -245,7 +245,7 @@ public class QuickSettingsActivity extends Activity {
         }
     }
 
-    private void onMonitorStateChanged(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+    private void onMonitorStateChanged(WirelessAdbEndpointMonitor.State state) {
         latestState = state;
         updateStatusAndToggles(state);
     }
@@ -270,7 +270,7 @@ public class QuickSettingsActivity extends Activity {
         boolean wifi = QuickToggleController.isWifiConnected(this);
         boolean beamConfigured = Prefs.isAdbBeamConfigured(this);
         boolean autoBeamEnabled = Prefs.isAdbAutoBeamEnabled(this);
-        updateStatusAndToggles(new QuickToggleController.WirelessAdbEndpointMonitor.State(
+        updateStatusAndToggles(new WirelessAdbEndpointMonitor.State(
                 tsInstalled,
                 tsActive,
                 adbOn,
@@ -282,12 +282,12 @@ public class QuickSettingsActivity extends Activity {
                 autoBeamEnabled,
                 latestState != null
                         ? latestState.beamStatus
-                        : QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.IDLE,
+                        : WirelessAdbEndpointMonitor.BeamStatus.IDLE,
                 latestState != null ? latestState.beamMessage : "",
                 latestState != null ? latestState.lastBeamedEndpoint : null));
     }
 
-    private void updateStatusAndToggles(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+    private void updateStatusAndToggles(WirelessAdbEndpointMonitor.State state) {
         permSecureBtn.setVisibility(state.hasSecurePerm ? View.GONE : View.VISIBLE);
 
         if (!state.tailscaleInstalled) {

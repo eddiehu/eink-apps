@@ -212,7 +212,7 @@ final class UiKit {
         private final Runnable onInteraction;
         private final Runnable onBeamClick;
 
-        private QuickToggleController.WirelessAdbEndpointMonitor.State latestState;
+        private WirelessAdbEndpointMonitor.State latestState;
         private boolean copiedFlashActive = false;
         private String lastCopiedEndpoint = null;
 
@@ -288,7 +288,7 @@ final class UiKit {
                     dp(context, 52), ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        void bind(QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+        void bind(WirelessAdbEndpointMonitor.State state) {
             this.latestState = state;
             boolean copyable = isCopyableState(state);
             if (!copyable) {
@@ -356,43 +356,43 @@ final class UiKit {
         }
 
         private static boolean isCopyableState(
-                QuickToggleController.WirelessAdbEndpointMonitor.State state) {
+                WirelessAdbEndpointMonitor.State state) {
             return state != null
                     && state.adbEnabled
                     && WirelessAdbPolicy.isCopyableEndpoint(state.displayIp, state.port);
         }
 
         private static int resolveBeamIconRes(
-                QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                WirelessAdbEndpointMonitor.State state, String endpoint) {
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
                 return R.drawable.ic_beam_beaming;
             }
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMED
                     && endpoint.equals(state.lastBeamedEndpoint)) {
                 if ("Beamed (ADB off)".equals(state.beamMessage)) {
                     return R.drawable.ic_beam_error;
                 }
                 return R.drawable.ic_beam_beamed;
             }
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
                 return R.drawable.ic_beam_error;
             }
             return R.drawable.ic_beam_ready;
         }
 
         private static String resolveBeamContentDescription(
-                QuickToggleController.WirelessAdbEndpointMonitor.State state, String endpoint) {
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
+                WirelessAdbEndpointMonitor.State state, String endpoint) {
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMING) {
                 return "Beaming IP and port";
             }
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.BEAMED
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.BEAMED
                     && endpoint.equals(state.lastBeamedEndpoint)) {
                 if ("Beamed (ADB off)".equals(state.beamMessage)) {
                     return "Beamed, ADB auto-connect failed. Tap to retry";
                 }
                 return "Beamed. Tap to beam again";
             }
-            if (state.beamStatus == QuickToggleController.WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
+            if (state.beamStatus == WirelessAdbEndpointMonitor.BeamStatus.FAILED) {
                 return "Beam failed. Tap to retry";
             }
             return "Beam IP and port";
