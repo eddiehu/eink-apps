@@ -51,6 +51,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
@@ -180,6 +181,7 @@ abstract class ReaderViewModelTestBase {
         customFontStore: CustomFontStore? = null,
         faviconCacheRepository: FaviconCacheRepository? = null,
         documentDaoOverride: InMemoryReaderDocumentDao? = null,
+        xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
     ): Harness {
         val normalizedInitialDocs = initialDocs.map { doc ->
             val inferredTab = when {
@@ -231,6 +233,7 @@ abstract class ReaderViewModelTestBase {
             customFontStore = customFontStore,
             networkMonitor = syncHarness.networkMonitor,
             faviconCacheRepository = faviconCacheRepository,
+            xrayCredentialStoreProvider = xrayCredentialStoreProvider,
         )
         return Harness(
             viewModel = vm,

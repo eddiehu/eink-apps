@@ -86,6 +86,10 @@ internal data class ReaderDrawPaints(
     val tableFallbackCellPaint: TextPaint,
     val tableFallbackHeaderPaint: TextPaint,
     val tableFallbackCaptionPaint: TextPaint,
+    val scratchFillPath: Path = Path(),
+    val scratchStrokePath: Path = Path(),
+    val embedPrimaryPath: Path = Path(),
+    val embedSecondaryPath: Path = Path(),
 )
 
 @Composable
@@ -295,20 +299,6 @@ internal sealed interface PageTapHit {
         val blockIndex: Int,
     ) : PageTapHit
 }
-
-internal fun findPageLinkOrEmbedUrl(
-    page: RenderedPage,
-    tapX: Float,
-    tapY: Float,
-    horizontalSlopPx: Float = 0f,
-    verticalSlopPx: Float = 0f,
-): String? = findPageLinkOrEmbedHit(
-    page = page,
-    tapX = tapX,
-    tapY = tapY,
-    horizontalSlopPx = horizontalSlopPx,
-    verticalSlopPx = verticalSlopPx,
-)?.url
 
 internal fun findPageLinkOrEmbedHit(
     page: RenderedPage,
@@ -651,6 +641,77 @@ internal fun ReaderPageView(
             .ifBlank { "Empty page" }
     }
 
+    val density = LocalDensity.current
+    val imagePlaceholderLayouts = remember(page, decodedImages, paints.fallbackTextPaint, density.density) {
+        val padPx = with(density) { 8.dp.toPx().toInt() }
+        val lineHeight = (
+            paints.fallbackTextPaint.fontMetrics.descent -
+                paints.fallbackTextPaint.fontMetrics.ascent
+            ).coerceAtLeast(1f)
+        buildMap<Int, Pair<StaticLayout, Int>> {
+            page.items.forEachIndexed { index, slice ->
+                if (slice is PageSlice.ImageSlice &&
+                    (slice.localPath == null || decodedImages[slice.localPath] == null)
+                ) {
+                    val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
+                    val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
+                    if (availW >= 16 && availH >= 14) {
+                        val label = resolveImageAltDisplay(slice.alt, slice.title)?.primary
+                            ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
+                        val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
+                        val layout = StaticLayout.Builder
+                            .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
+                            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                            .setMaxLines(maxLines)
+                            .setEllipsize(TextUtils.TruncateAt.END)
+                            .build()
+                        put(index, layout to padPx)
+                    }
+                }
+            }
+        }
+    }
+    val embedCachedLayouts = remember(page, paints.embedTitlePaint, paints.embedBodyFallbackPaint) {
+        buildMap<Int, Pair<StaticLayout?, StaticLayout?>> {
+            page.items.forEachIndexed { index, slice ->
+                if (slice is PageSlice.EmbedSlice) {
+                    val textBandTop = slice.yPx + slice.thumbnailHeightPx
+                    val textBandBottom = slice.yPx + slice.heightPx
+                    if (textBandBottom > textBandTop) {
+                        val pad = slice.paddingPx.coerceAtLeast(1)
+                        val innerW = (slice.widthPx - pad * 2).coerceAtLeast(24)
+                        val titleText = slice.title?.trim()
+                        val measuredBody = slice.measuredBody
+                        val bodyPlainText = slice.bodyPlainText
+                        if (slice.bodyHeightPx > 0 && (measuredBody != null || !bodyPlainText.isNullOrEmpty())) {
+                            if ((measuredBody == null || measuredBody.renderHandle !is StaticLayout) &&
+                                !bodyPlainText.isNullOrEmpty()
+                            ) {
+                                val fallbackBodyLayout = StaticLayout.Builder
+                                    .obtain(bodyPlainText, 0, bodyPlainText.length, paints.embedBodyFallbackPaint, innerW)
+                                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                                    .setLineSpacing(0f, 1.25f)
+                                    .setIncludePad(false)
+                                    .setEllipsize(TextUtils.TruncateAt.END)
+                                    .build()
+                                put(index, null to fallbackBodyLayout)
+                            }
+                        } else if (!titleText.isNullOrEmpty() && slice.titleMaxLines > 0) {
+                            val titleLayout = StaticLayout.Builder
+                                .obtain(titleText, 0, titleText.length, paints.embedTitlePaint, innerW)
+                                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                                .setMaxLines(slice.titleMaxLines)
+                                .setEllipsize(TextUtils.TruncateAt.END)
+                                .setIncludePad(false)
+                                .build()
+                            put(index, titleLayout to null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Box(modifier = modifier) {
         Canvas(
             modifier = Modifier
@@ -667,7 +728,7 @@ internal fun ReaderPageView(
                     )
                 }
                 val nativeCanvas = drawContext.canvas.nativeCanvas
-                for (slice in page.items) {
+                page.items.forEachIndexed { sliceIndex, slice ->
                     when (slice) {
                         is PageSlice.TextSlice -> {
                             if (style.isTonal && slice.role == TextSliceRole.CODE_BLOCK) {
@@ -678,6 +739,8 @@ internal fun ReaderPageView(
                                     isScrollableMode = isScrollableMode,
                                     surfaceColor = colors.surfaceSubtle,
                                     strokeColor = colors.divider,
+                                    fillPath = paints.scratchFillPath,
+                                    strokePath = paints.scratchStrokePath,
                                 )
                             }
                             val textColorArgb = resolveTextSliceColorArgb(
@@ -768,23 +831,9 @@ internal fun ReaderPageView(
                                     size = Size(rectW, rectH),
                                     style = Stroke(width = strokePx),
                                 )
-                                val label = resolveImageAltDisplay(slice.alt, slice.title)?.primary
-                                    ?: if (slice.isAnimated) "GIF unavailable offline" else "Image unavailable offline"
-                                val padPx = 8.dp.toPx().toInt()
-                                val availW = (slice.widthPx - padPx * 2).coerceAtLeast(0)
-                                val availH = (slice.heightPx - padPx * 2).coerceAtLeast(0)
-                                if (availW >= 16 && availH >= 14) {
-                                    val lineHeight = (
-                                        paints.fallbackTextPaint.fontMetrics.descent -
-                                            paints.fallbackTextPaint.fontMetrics.ascent
-                                        ).coerceAtLeast(1f)
-                                    val maxLines = (availH / lineHeight).toInt().coerceIn(1, 4)
-                                    val layout = StaticLayout.Builder
-                                        .obtain(label, 0, label.length, paints.fallbackTextPaint, availW)
-                                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                                        .setMaxLines(maxLines)
-                                        .setEllipsize(TextUtils.TruncateAt.END)
-                                        .build()
+                                val cachedPlaceholder = imagePlaceholderLayouts[sliceIndex]
+                                if (cachedPlaceholder != null) {
+                                    val (layout, padPx) = cachedPlaceholder
                                     val textTop = slice.yPx + ((slice.heightPx - layout.height) * 0.5f)
                                         .coerceAtLeast(padPx.toFloat())
                                     nativeCanvas.save()
@@ -802,6 +851,7 @@ internal fun ReaderPageView(
                         }
 
                         is PageSlice.EmbedSlice -> {
+                            val cachedEmbed = embedCachedLayouts[sliceIndex]
                             drawEmbedSlice(
                                 slice = slice,
                                 thumbnail = slice.thumbnailLocalPath?.let { decodedImages[it] },
@@ -820,6 +870,10 @@ internal fun ReaderPageView(
                                 urlPaint = paints.embedUrlPaint,
                                 metaPaint = paints.embedMetaPaint,
                                 bodyFallbackPaint = paints.embedBodyFallbackPaint,
+                                primaryPath = paints.embedPrimaryPath,
+                                secondaryPath = paints.embedSecondaryPath,
+                                cachedTitleLayout = cachedEmbed?.first,
+                                cachedFallbackBodyLayout = cachedEmbed?.second,
                             )
                         }
 
@@ -1193,6 +1247,8 @@ private fun DrawScope.drawTonalCodeBlockBackground(
     isScrollableMode: Boolean,
     surfaceColor: Color,
     strokeColor: Color,
+    fillPath: Path,
+    strokePath: Path,
 ) {
     val hPad = 8.dp.toPx()
     val vPad = 4.dp.toPx()
@@ -1242,7 +1298,8 @@ private fun DrawScope.drawTonalCodeBlockBackground(
         drawLine(color = strokeColor, start = Offset(left, top), end = Offset(left, bottom), strokeWidth = strokePx)
         drawLine(color = strokeColor, start = Offset(right, top), end = Offset(right, bottom), strokeWidth = strokePx)
     } else if (!continuesAbove) {
-        val fillPath = Path().apply {
+        fillPath.rewind()
+        fillPath.apply {
             moveTo(left, bottom)
             lineTo(left, top + r)
             quadraticTo(left, top, left + r, top)
@@ -1251,7 +1308,8 @@ private fun DrawScope.drawTonalCodeBlockBackground(
             lineTo(right, bottom)
             close()
         }
-        val strokePath = Path().apply {
+        strokePath.rewind()
+        strokePath.apply {
             moveTo(left, bottom)
             lineTo(left, top + r)
             quadraticTo(left, top, left + r, top)
@@ -1262,7 +1320,8 @@ private fun DrawScope.drawTonalCodeBlockBackground(
         drawPath(path = fillPath, color = surfaceColor)
         drawPath(path = strokePath, color = strokeColor, style = Stroke(width = strokePx))
     } else {
-        val fillPath = Path().apply {
+        fillPath.rewind()
+        fillPath.apply {
             moveTo(left, top)
             lineTo(left, bottom - r)
             quadraticTo(left, bottom, left + r, bottom)
@@ -1271,7 +1330,8 @@ private fun DrawScope.drawTonalCodeBlockBackground(
             lineTo(right, top)
             close()
         }
-        val strokePath = Path().apply {
+        strokePath.rewind()
+        strokePath.apply {
             moveTo(left, top)
             lineTo(left, bottom - r)
             quadraticTo(left, bottom, left + r, bottom)

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -48,6 +49,7 @@ import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.LocalEInkRouteActive
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.VerticalChevronGlyph
 import com.epod.eink.ui.components.eInkPickerAnchor
 import com.epod.eink.ui.components.rememberEInkPickerState
@@ -65,7 +67,6 @@ import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayEntityTimelineEntry
 import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayRecapSnapshot
-import com.epod.reader.engine.XRaySessionRecapRange
 import com.epod.reader.ui.XRayTab
 import com.epod.reader.ui.XRayUiState
 
@@ -156,6 +157,7 @@ fun XRayScreen(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
     val ambientPickerState = LocalEInkPickerState.current
     val pickerState = ambientPickerState ?: rememberEInkPickerState()
     val isRouteActive = LocalEInkRouteActive.current
@@ -242,6 +244,7 @@ fun XRayScreen(
                     .fillMaxSize()
                     .then(sheetShadowModifier)
                     .background(sheetBg, sheetShape)
+                    .then(if (!isKompaktPreview) Modifier.navigationBarsPadding() else Modifier)
             } else {
                 Modifier.fillMaxSize()
             }
@@ -822,19 +825,6 @@ internal fun previewSampleXRayState(tab: XRayTab = XRayTab.CHAPTERS): XRayUiStat
             currentChapterTitle = "Chapter 3: City of Bells",
             lastCompletedBlockTitle = "Chapter 2: Honor Is Dead",
             isStale = false,
-            lastSession = XRaySessionRecapRange(
-                sessionId = 1L,
-                startTimeMs = 1_000L,
-                endTimeMs = 901_000L,
-                durationSeconds = 900,
-                startProgress = 0.08f,
-                endProgress = 0.17f,
-                startCharOffset = 12_000,
-                endCharOffset = 24_500,
-                startBlockIndex = 1,
-                endBlockIndexExclusive = 2,
-            ),
-            lastSessionSummaries = listOf(recentBlocks[1]),
             recentBlocks = recentBlocks,
             storySoFar = "Kaladin arrived at the Shattered Plains, survived his first bridge run, and began rallying Bridge Four.",
         ),

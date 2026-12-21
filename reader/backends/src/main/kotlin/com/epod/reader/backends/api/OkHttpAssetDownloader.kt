@@ -6,6 +6,7 @@ import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
+import com.epod.reader.backends.common.executeMapped
 import com.epod.reader.backends.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -330,23 +331,14 @@ class OkHttpAssetDownloader internal constructor(
         key: RateLimitKey?,
         buildRequest: () -> Request,
         onResponse: (Response) -> T,
-    ): T {
-        return try {
-            rateLimitExecutor.execute(
-                key = key,
-                buildRequest = buildRequest,
-                callFactory = callFactory,
-                onResponse = onResponse,
-            )
-        } catch (err: BackendException) {
-            throw err
-        } catch (err: ResponseTooLargeException) {
-            throw BackendException.PermanentProtocol(413, err.message ?: "Asset exceeds maximum allowed size")
-        } catch (err: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw BackendException.Network(err.message ?: "Network error while fetching asset", err)
-        }
-    }
+    ): T = rateLimitExecutor.executeMapped(
+        key = key,
+        buildRequest = buildRequest,
+        callFactory = callFactory,
+        tooLargeMessage = "Asset exceeds maximum allowed size",
+        networkErrorMessage = "Network error while fetching asset",
+        onResponse = onResponse,
+    )
 
     private fun baseOriginForAccount(account: AccountRecord): HttpUrl? =
         when (val creds = account.credentials) {

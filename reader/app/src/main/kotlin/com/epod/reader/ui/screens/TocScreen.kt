@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,6 +45,7 @@ import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkPagedContainer
 import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.EInkTopBar
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.components.paginateItemsByHeight
 import com.epod.eink.ui.components.rememberEInkSelectionRowColors
@@ -70,6 +72,7 @@ fun TocScreen(
     val colors = EInkTheme.colors
     val style = EInkTheme.style
     val density = LocalDensity.current
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
     val textMeasurer = rememberTextMeasurer(cacheSize = 256)
 
     val activeTocIndex = remember(toc, parsedDocument, currentCharOffset) {
@@ -121,6 +124,7 @@ fun TocScreen(
                 .fillMaxSize()
                 .then(sheetShadowModifier)
                 .background(sheetBg, sheetShape)
+                .then(if (!isKompaktPreview) Modifier.navigationBarsPadding() else Modifier)
         } else {
             Modifier.fillMaxSize()
         }

@@ -11,7 +11,6 @@ import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayLocalSearch
 import com.epod.reader.engine.XRayMentionExcerpt
 import com.epod.reader.engine.XRayRecapSnapshot
-import com.epod.reader.engine.XRaySessionRecapRange
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
@@ -585,20 +584,17 @@ class XRayIndexRepository internal constructor(
     suspend fun getBookXRayBundle(
         docId: String,
         leftPageStartCharOffset: Int,
-        totalDocChars: Int,
+        @Suppress("UNUSED_PARAMETER") totalDocChars: Int,
         isFinishedBook: Boolean,
         currentContentHash: String? = null,
     ): XRayBookQueryBundle = withContext(ioDispatcher) {
         val state = xrayDao.getBookState(docId)
         val blocks = xrayDao.getBlocks(docId).map { it.toSummary() }
-        val latestSession = sessionHistoryDao.getLatestForDoc(docId)
         val snapshot = XRayLocalSearch.buildRecapSnapshot(
             docId = docId,
             bookState = state?.toRecord(),
             blocks = blocks,
-            latestSession = latestSession?.toXRayRecord(),
             leftPageStartCharOffset = leftPageStartCharOffset,
-            totalDocChars = totalDocChars,
             isFinishedBook = isFinishedBook,
             currentContentHash = currentContentHash,
         )
@@ -621,28 +617,6 @@ class XRayIndexRepository internal constructor(
         XRayBookQueryBundle(
             recapSnapshot = snapshot,
             visibleEntities = visibleEntities,
-        )
-    }
-
-    suspend fun getRecapSnapshot(
-        docId: String,
-        leftPageStartCharOffset: Int,
-        totalDocChars: Int,
-        isFinishedBook: Boolean,
-        currentContentHash: String? = null,
-    ): XRayRecapSnapshot = withContext(ioDispatcher) {
-        val state = xrayDao.getBookState(docId)
-        val blocks = xrayDao.getBlocks(docId).map { it.toSummary() }
-        val latestSession = sessionHistoryDao.getLatestForDoc(docId)
-        XRayLocalSearch.buildRecapSnapshot(
-            docId = docId,
-            bookState = state?.toRecord(),
-            blocks = blocks,
-            latestSession = latestSession?.toXRayRecord(),
-            leftPageStartCharOffset = leftPageStartCharOffset,
-            totalDocChars = totalDocChars,
-            isFinishedBook = isFinishedBook,
-            currentContentHash = currentContentHash,
         )
     }
 
@@ -734,45 +708,6 @@ class XRayIndexRepository internal constructor(
             bookAuthor = doc.author.takeIf { it.isNotBlank() },
             priorStorySoFar = priorStorySoFar,
             excerptLabel = chapterTitle?.takeIf { it.isNotBlank() } ?: "Current chapter so far",
-            excerptText = excerpt,
-            thinkingLevel = effectiveThinking,
-        )
-    }
-
-    suspend fun refineExactSessionRecap(
-        doc: ReaderDocumentEntity,
-        parsedDoc: ParsedDocument,
-        session: XRaySessionRecapRange,
-        currentCharOffset: Int,
-        priorStorySoFar: String?,
-    ): Result<String> = runOnlineLlmCall(
-        fallbackErrorMessage = "Session refinement failed",
-    ) { apiKey, modelId ->
-        val rawStart = session.startCharOffset
-            ?: (session.startProgress.coerceIn(0f, 1f) * parsedDoc.totalChars).toInt()
-        val rawEnd = session.endCharOffset
-            ?: (session.endProgress.coerceIn(0f, 1f) * parsedDoc.totalChars).toInt()
-        val safeEnd = minOf(rawEnd, currentCharOffset).coerceIn(0, parsedDoc.totalChars)
-        val safeStart = rawStart.coerceIn(0, safeEnd)
-        val excerpt = XRayLocalSearch.extractTextRange(
-            parsedDoc = parsedDoc,
-            startGlobalCharOffset = safeStart,
-            endGlobalCharOffsetExclusive = safeEnd,
-        )
-        if (excerpt.isBlank()) {
-            throw XRayError.MalformedResponse("No readable excerpt for last session")
-        }
-        val effectiveThinking = XRayModelCatalog.effectiveThinkingLevel(
-            modelId = modelId,
-            preferred = preferences.xrayThinkingLevelFlow.value,
-        )
-        llmClient.refineRecap(
-            apiKey = apiKey,
-            modelId = modelId,
-            bookTitle = doc.title,
-            bookAuthor = doc.author.takeIf { it.isNotBlank() },
-            priorStorySoFar = priorStorySoFar,
-            excerptLabel = "Last reading session",
             excerptText = excerpt,
             thinkingLevel = effectiveThinking,
         )

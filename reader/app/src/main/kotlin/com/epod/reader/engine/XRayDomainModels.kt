@@ -103,19 +103,6 @@ data class XRayMentionExcerpt(
     val matchEndInSnippet: Int,
 )
 
-data class XRaySessionRecapRange(
-    val sessionId: Long,
-    val startTimeMs: Long,
-    val endTimeMs: Long,
-    val durationSeconds: Int,
-    val startProgress: Float,
-    val endProgress: Float,
-    val startCharOffset: Int?,
-    val endCharOffset: Int?,
-    val startBlockIndex: Int,
-    val endBlockIndexExclusive: Int,
-)
-
 data class XRayRecapSnapshot(
     val docId: String,
     val status: XRayBookIndexStatus,
@@ -126,8 +113,6 @@ data class XRayRecapSnapshot(
     val currentChapterTitle: String?,
     val lastCompletedBlockTitle: String?,
     val isStale: Boolean,
-    val lastSession: XRaySessionRecapRange?,
-    val lastSessionSummaries: List<XRayBlockSummary>,
     val recentBlocks: List<XRayBlockSummary>,
     val storySoFar: String?,
     val lastError: String? = null,
@@ -177,15 +162,4 @@ data class XRayAliasMergeRecord(
     val sourceEntityId: String,
     val targetEntityId: String,
     val revealedAtBlock: Int,
-)
-
-data class XRayReadingSessionRecord(
-    val sessionId: Long,
-    val startTimeMs: Long,
-    val endTimeMs: Long,
-    val durationSeconds: Int,
-    val startProgress: Float,
-    val endProgress: Float,
-    val startCharOffset: Int? = null,
-    val endCharOffset: Int? = null,
 )

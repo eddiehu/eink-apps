@@ -956,289 +956,201 @@ private fun NonEInkTableViewerBody(
                 val hasStickyHeader = gridModel.headerRows.isNotEmpty() && gridModel.headerHeightPx > 0
 
                 if (hasStickyHeader) {
-                    val hdrHeightDp = with(density) { gridModel.headerHeightPx.toDp() }
-                    if (effectivePin) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(hdrHeightDp),
-                        ) {
-                            Canvas(
-                                modifier = Modifier
-                                    .width(with(density) { pinnedWidthPx.toDp() })
-                                    .height(hdrHeightDp)
-                                    .clipToBounds()
-                                    .pointerInput(gridModel, includeExternalLinks) {
-                                        detectTapGestures { tap ->
-                                            dispatchGridTap(gridModel.headerRows, tap.x, tap.y)
-                                        }
-                                    },
-                            ) {
-                                drawTableGridRows(
-                                    originX = 0f,
-                                    originY = 0f,
-                                    virtualWidthPx = gridModel.virtualWidthPx,
-                                    ruleWidthPx = gridModel.ruleWidthPx,
-                                    rows = gridModel.headerRows,
-                                    isTonal = true,
-                                    surfaceSubtleColor = colors.surfaceSubtle,
-                                    borderColor = colors.border,
-                                    dividerColor = colors.divider,
-                                    inkArgb = paints.inkArgb,
-                                    linkColorArgb = paints.accentArgb,
-                                    footnotePillColors = paints.footnotePillColors,
-                                    fallbackCellPaint = paints.tableFallbackCellPaint,
-                                    fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                    visibleLeftPx = 0f,
-                                    visibleRightPx = pinnedWidthPx.toFloat(),
-                                )
-                                drawRect(
-                                    color = colors.border,
-                                    topLeft = Offset((pinnedWidthPx - gridModel.ruleWidthPx).toFloat(), 0f),
-                                    size = Size(gridModel.ruleWidthPx.toFloat(), size.height),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(hdrHeightDp)
-                                    .clipToBounds()
-                                    .pointerInput(gridModel, pinnedWidthPx, includeExternalLinks) {
-                                        detectTapGestures { tap ->
-                                            val gridX = pinnedWidthPx + horizState.value + tap.x
-                                            dispatchGridTap(gridModel.headerRows, gridX, tap.y)
-                                        }
-                                    },
-                            ) {
-                                val rightViewportW = (viewportWidthPx - pinnedWidthPx).coerceAtLeast(1)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .horizontalScroll(horizState),
-                                ) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .width(with(density) { rightVirtualWidthPx.coerceAtLeast(rightViewportW).toDp() })
-                                            .height(hdrHeightDp),
-                                    ) {
-                                        val visLeft = (pinnedWidthPx + horizState.value).toFloat()
-                                        val visRight = visLeft + rightViewportW
-                                        drawTableGridRows(
-                                            originX = -pinnedWidthPx.toFloat(),
-                                            originY = 0f,
-                                            virtualWidthPx = gridModel.virtualWidthPx,
-                                            ruleWidthPx = gridModel.ruleWidthPx,
-                                            rows = gridModel.headerRows,
-                                            isTonal = true,
-                                            surfaceSubtleColor = colors.surfaceSubtle,
-                                            borderColor = colors.border,
-                                            dividerColor = colors.divider,
-                                            inkArgb = paints.inkArgb,
-                                            linkColorArgb = paints.accentArgb,
-                                            footnotePillColors = paints.footnotePillColors,
-                                            fallbackCellPaint = paints.tableFallbackCellPaint,
-                                            fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                            visibleLeftPx = visLeft,
-                                            visibleRightPx = visRight,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(hdrHeightDp)
-                                .clipToBounds()
-                                .pointerInput(gridModel, includeExternalLinks) {
-                                    detectTapGestures { tap ->
-                                        dispatchGridTap(gridModel.headerRows, horizState.value + tap.x, tap.y)
-                                    }
-                                },
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .horizontalScroll(horizState),
-                            ) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .width(with(density) { gridModel.virtualWidthPx.coerceAtLeast(viewportWidthPx).toDp() })
-                                        .height(hdrHeightDp),
-                                ) {
-                                    val visLeft = horizState.value.toFloat()
-                                    val visRight = visLeft + viewportWidthPx
-                                    drawTableGridRows(
-                                        originX = 0f,
-                                        originY = 0f,
-                                        virtualWidthPx = gridModel.virtualWidthPx,
-                                        ruleWidthPx = gridModel.ruleWidthPx,
-                                        rows = gridModel.headerRows,
-                                        isTonal = true,
-                                        surfaceSubtleColor = colors.surfaceSubtle,
-                                        borderColor = colors.border,
-                                        dividerColor = colors.divider,
-                                        inkArgb = paints.inkArgb,
-                                        linkColorArgb = paints.accentArgb,
-                                        footnotePillColors = paints.footnotePillColors,
-                                        fallbackCellPaint = paints.tableFallbackCellPaint,
-                                        fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                        visibleLeftPx = visLeft,
-                                        visibleRightPx = visRight,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    NonEInkTableBand(
+                        rows = gridModel.headerRows,
+                        bandHeightPx = gridModel.headerHeightPx,
+                        gridModel = gridModel,
+                        viewportWidthPx = viewportWidthPx,
+                        effectivePin = effectivePin,
+                        pinnedWidthPx = pinnedWidthPx,
+                        rightVirtualWidthPx = rightVirtualWidthPx,
+                        skipTopRule = false,
+                        horizState = horizState,
+                        paints = paints,
+                        includeExternalLinks = includeExternalLinks,
+                        onDispatchTap = ::dispatchGridTap,
+                    )
                 }
 
                 if (gridModel.bodyRows.isNotEmpty() && gridModel.bodyHeightPx > 0) {
-                    val bodyHeightDp = with(density) { gridModel.bodyHeightPx.toDp() }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(vertState),
                     ) {
-                        if (effectivePin) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(bodyHeightDp),
-                            ) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .width(with(density) { pinnedWidthPx.toDp() })
-                                        .height(bodyHeightDp)
-                                        .clipToBounds()
-                                        .pointerInput(gridModel, includeExternalLinks) {
-                                            detectTapGestures { tap ->
-                                                dispatchGridTap(gridModel.bodyRows, tap.x, tap.y)
-                                            }
-                                        },
-                                ) {
-                                    drawTableGridRows(
-                                        originX = 0f,
-                                        originY = 0f,
-                                        virtualWidthPx = gridModel.virtualWidthPx,
-                                        ruleWidthPx = gridModel.ruleWidthPx,
-                                        rows = gridModel.bodyRows,
-                                        isTonal = true,
-                                        surfaceSubtleColor = colors.surfaceSubtle,
-                                        borderColor = colors.border,
-                                        dividerColor = colors.divider,
-                                        inkArgb = paints.inkArgb,
-                                        linkColorArgb = paints.accentArgb,
-                                        footnotePillColors = paints.footnotePillColors,
-                                        fallbackCellPaint = paints.tableFallbackCellPaint,
-                                        fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                        skipTopRule = hasStickyHeader,
-                                        visibleLeftPx = 0f,
-                                        visibleRightPx = pinnedWidthPx.toFloat(),
-                                    )
-                                    drawRect(
-                                        color = colors.border,
-                                        topLeft = Offset((pinnedWidthPx - gridModel.ruleWidthPx).toFloat(), 0f),
-                                        size = Size(gridModel.ruleWidthPx.toFloat(), size.height),
-                                    )
-                                }
-                                val rightViewportW = (viewportWidthPx - pinnedWidthPx).coerceAtLeast(1)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(bodyHeightDp)
-                                        .clipToBounds()
-                                        .pointerInput(gridModel, pinnedWidthPx, includeExternalLinks) {
-                                            detectTapGestures { tap ->
-                                                val gridX = pinnedWidthPx + horizState.value + tap.x
-                                                dispatchGridTap(gridModel.bodyRows, gridX, tap.y)
-                                            }
-                                        },
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .horizontalScroll(horizState),
-                                    ) {
-                                        Canvas(
-                                            modifier = Modifier
-                                                .width(with(density) { rightVirtualWidthPx.coerceAtLeast(rightViewportW).toDp() })
-                                                .height(bodyHeightDp),
-                                        ) {
-                                            val visLeft = (pinnedWidthPx + horizState.value).toFloat()
-                                            val visRight = visLeft + rightViewportW
-                                            drawTableGridRows(
-                                                originX = -pinnedWidthPx.toFloat(),
-                                                originY = 0f,
-                                                virtualWidthPx = gridModel.virtualWidthPx,
-                                                ruleWidthPx = gridModel.ruleWidthPx,
-                                                rows = gridModel.bodyRows,
-                                                isTonal = true,
-                                                surfaceSubtleColor = colors.surfaceSubtle,
-                                                borderColor = colors.border,
-                                                dividerColor = colors.divider,
-                                                inkArgb = paints.inkArgb,
-                                                linkColorArgb = paints.accentArgb,
-                                                footnotePillColors = paints.footnotePillColors,
-                                                fallbackCellPaint = paints.tableFallbackCellPaint,
-                                                fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                                skipTopRule = hasStickyHeader,
-                                                visibleLeftPx = visLeft,
-                                                visibleRightPx = visRight,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(bodyHeightDp)
-                                    .clipToBounds()
-                                    .pointerInput(gridModel, includeExternalLinks) {
-                                        detectTapGestures { tap ->
-                                            dispatchGridTap(gridModel.bodyRows, horizState.value + tap.x, tap.y)
-                                        }
-                                    },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .horizontalScroll(horizState),
-                                ) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .width(with(density) { gridModel.virtualWidthPx.coerceAtLeast(viewportWidthPx).toDp() })
-                                            .height(bodyHeightDp),
-                                    ) {
-                                        val visLeft = horizState.value.toFloat()
-                                        val visRight = visLeft + viewportWidthPx
-                                        drawTableGridRows(
-                                            originX = 0f,
-                                            originY = 0f,
-                                            virtualWidthPx = gridModel.virtualWidthPx,
-                                            ruleWidthPx = gridModel.ruleWidthPx,
-                                            rows = gridModel.bodyRows,
-                                            isTonal = true,
-                                            surfaceSubtleColor = colors.surfaceSubtle,
-                                            borderColor = colors.border,
-                                            dividerColor = colors.divider,
-                                            inkArgb = paints.inkArgb,
-                                            linkColorArgb = paints.accentArgb,
-                                            footnotePillColors = paints.footnotePillColors,
-                                            fallbackCellPaint = paints.tableFallbackCellPaint,
-                                            fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
-                                            skipTopRule = hasStickyHeader,
-                                            visibleLeftPx = visLeft,
-                                            visibleRightPx = visRight,
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        NonEInkTableBand(
+                            rows = gridModel.bodyRows,
+                            bandHeightPx = gridModel.bodyHeightPx,
+                            gridModel = gridModel,
+                            viewportWidthPx = viewportWidthPx,
+                            effectivePin = effectivePin,
+                            pinnedWidthPx = pinnedWidthPx,
+                            rightVirtualWidthPx = rightVirtualWidthPx,
+                            skipTopRule = hasStickyHeader,
+                            horizState = horizState,
+                            paints = paints,
+                            includeExternalLinks = includeExternalLinks,
+                            onDispatchTap = ::dispatchGridTap,
+                        )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NonEInkTableBand(
+    rows: List<com.epod.reader.engine.RenderedTableRow>,
+    bandHeightPx: Int,
+    gridModel: TableViewerGridModel,
+    viewportWidthPx: Int,
+    effectivePin: Boolean,
+    pinnedWidthPx: Int,
+    rightVirtualWidthPx: Int,
+    skipTopRule: Boolean,
+    horizState: androidx.compose.foundation.ScrollState,
+    paints: ReaderDrawPaints,
+    includeExternalLinks: Boolean,
+    onDispatchTap: (rows: List<com.epod.reader.engine.RenderedTableRow>, gridX: Float, gridY: Float) -> Unit,
+) {
+    val density = LocalDensity.current
+    val colors = EInkTheme.colors
+    val bandHeightDp = with(density) { bandHeightPx.toDp() }
+    if (effectivePin) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bandHeightDp),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .width(with(density) { pinnedWidthPx.toDp() })
+                    .height(bandHeightDp)
+                    .clipToBounds()
+                    .pointerInput(gridModel, rows, includeExternalLinks) {
+                        detectTapGestures { tap ->
+                            onDispatchTap(rows, tap.x, tap.y)
+                        }
+                    },
+            ) {
+                drawTableGridRows(
+                    originX = 0f,
+                    originY = 0f,
+                    virtualWidthPx = gridModel.virtualWidthPx,
+                    ruleWidthPx = gridModel.ruleWidthPx,
+                    rows = rows,
+                    isTonal = true,
+                    surfaceSubtleColor = colors.surfaceSubtle,
+                    borderColor = colors.border,
+                    dividerColor = colors.divider,
+                    inkArgb = paints.inkArgb,
+                    linkColorArgb = paints.accentArgb,
+                    footnotePillColors = paints.footnotePillColors,
+                    fallbackCellPaint = paints.tableFallbackCellPaint,
+                    fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
+                    skipTopRule = skipTopRule,
+                    visibleLeftPx = 0f,
+                    visibleRightPx = pinnedWidthPx.toFloat(),
+                )
+                drawRect(
+                    color = colors.border,
+                    topLeft = Offset((pinnedWidthPx - gridModel.ruleWidthPx).toFloat(), 0f),
+                    size = Size(gridModel.ruleWidthPx.toFloat(), size.height),
+                )
+            }
+            val rightViewportW = (viewportWidthPx - pinnedWidthPx).coerceAtLeast(1)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(bandHeightDp)
+                    .clipToBounds()
+                    .pointerInput(gridModel, rows, pinnedWidthPx, includeExternalLinks) {
+                        detectTapGestures { tap ->
+                            val gridX = pinnedWidthPx + horizState.value + tap.x
+                            onDispatchTap(rows, gridX, tap.y)
+                        }
+                    },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .horizontalScroll(horizState),
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .width(with(density) { rightVirtualWidthPx.coerceAtLeast(rightViewportW).toDp() })
+                            .height(bandHeightDp),
+                    ) {
+                        val visLeft = (pinnedWidthPx + horizState.value).toFloat()
+                        val visRight = visLeft + rightViewportW
+                        drawTableGridRows(
+                            originX = -pinnedWidthPx.toFloat(),
+                            originY = 0f,
+                            virtualWidthPx = gridModel.virtualWidthPx,
+                            ruleWidthPx = gridModel.ruleWidthPx,
+                            rows = rows,
+                            isTonal = true,
+                            surfaceSubtleColor = colors.surfaceSubtle,
+                            borderColor = colors.border,
+                            dividerColor = colors.divider,
+                            inkArgb = paints.inkArgb,
+                            linkColorArgb = paints.accentArgb,
+                            footnotePillColors = paints.footnotePillColors,
+                            fallbackCellPaint = paints.tableFallbackCellPaint,
+                            fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
+                            skipTopRule = skipTopRule,
+                            visibleLeftPx = visLeft,
+                            visibleRightPx = visRight,
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bandHeightDp)
+                .clipToBounds()
+                .pointerInput(gridModel, rows, includeExternalLinks) {
+                    detectTapGestures { tap ->
+                        onDispatchTap(rows, horizState.value + tap.x, tap.y)
+                    }
+                },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(horizState),
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .width(with(density) { gridModel.virtualWidthPx.coerceAtLeast(viewportWidthPx).toDp() })
+                        .height(bandHeightDp),
+                ) {
+                    val visLeft = horizState.value.toFloat()
+                    val visRight = visLeft + viewportWidthPx
+                    drawTableGridRows(
+                        originX = 0f,
+                        originY = 0f,
+                        virtualWidthPx = gridModel.virtualWidthPx,
+                        ruleWidthPx = gridModel.ruleWidthPx,
+                        rows = rows,
+                        isTonal = true,
+                        surfaceSubtleColor = colors.surfaceSubtle,
+                        borderColor = colors.border,
+                        dividerColor = colors.divider,
+                        inkArgb = paints.inkArgb,
+                        linkColorArgb = paints.accentArgb,
+                        footnotePillColors = paints.footnotePillColors,
+                        fallbackCellPaint = paints.tableFallbackCellPaint,
+                        fallbackHeaderPaint = paints.tableFallbackHeaderPaint,
+                        skipTopRule = skipTopRule,
+                        visibleLeftPx = visLeft,
+                        visibleRightPx = visRight,
+                    )
                 }
             }
         }

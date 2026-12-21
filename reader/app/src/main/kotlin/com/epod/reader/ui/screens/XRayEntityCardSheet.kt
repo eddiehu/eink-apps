@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -49,6 +50,7 @@ import com.epod.eink.ui.components.EInkButtonShape
 import com.epod.eink.ui.components.EInkDivider
 import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkSheetHandle
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
@@ -69,6 +71,7 @@ private fun XRayModalSheetContainer(
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     if (!hostedInSheet) {
         BackHandler(enabled = true) { latestOnDismiss() }
@@ -104,6 +107,7 @@ private fun XRayModalSheetContainer(
                 .heightIn(max = maxCardHeight)
                 .then(shadowModifier)
                 .background(sheetBg, shape)
+                .then(if (hostedInSheet && !isKompaktPreview) Modifier.navigationBarsPadding() else Modifier)
                 .then(
                     if (!hostedInSheet) {
                         Modifier.pointerInput(Unit) {

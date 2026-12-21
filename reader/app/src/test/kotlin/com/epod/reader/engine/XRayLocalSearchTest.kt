@@ -47,18 +47,7 @@ class XRayLocalSearchTest {
             docId = "b1",
             bookState = state,
             blocks = sampleBlocks,
-            latestSession = XRayReadingSessionRecord(
-                sessionId = 1L,
-                startTimeMs = 100L,
-                endTimeMs = 400L,
-                durationSeconds = 300,
-                startProgress = 0.0f,
-                endProgress = 0.5f,
-                startCharOffset = 0,
-                endCharOffset = 2_000,
-            ),
             leftPageStartCharOffset = 2_500,
-            totalDocChars = 4_000,
             isFinishedBook = false,
             currentContentHash = "hash_new",
         )
@@ -67,25 +56,13 @@ class XRayLocalSearchTest {
         assertEquals(0, staleSnapshot.effectiveCutoff)
         assertTrue(staleSnapshot.recentBlocks.isEmpty())
         assertNull(staleSnapshot.storySoFar)
-        assertNull(staleSnapshot.lastSession)
 
-        // Matching contentHash returns blocks 0..1 and last session mapping
+        // Matching contentHash returns blocks 0..1
         val freshSnapshot = XRayLocalSearch.buildRecapSnapshot(
             docId = "b1",
             bookState = state,
             blocks = sampleBlocks,
-            latestSession = XRayReadingSessionRecord(
-                sessionId = 1L,
-                startTimeMs = 100L,
-                endTimeMs = 400L,
-                durationSeconds = 300,
-                startProgress = 0.25f,
-                endProgress = 0.5f,
-                startCharOffset = 1_000,
-                endCharOffset = 2_000,
-            ),
             leftPageStartCharOffset = 2_500,
-            totalDocChars = 4_000,
             isFinishedBook = false,
             currentContentHash = "hash_old",
         )
@@ -93,8 +70,6 @@ class XRayLocalSearchTest {
         assertEquals(2, freshSnapshot.effectiveCutoff)
         assertEquals(listOf(0, 1), freshSnapshot.recentBlocks.map { it.blockIndex })
         assertEquals("Story through ch2", freshSnapshot.storySoFar)
-        assertNotNull(freshSnapshot.lastSession)
-        assertEquals(listOf(1), freshSnapshot.lastSessionSummaries.map { it.blockIndex })
     }
 
     @Test
@@ -372,9 +347,7 @@ class XRayLocalSearchTest {
             docId = "b_periodic",
             bookState = partialState,
             blocks = periodicBlocks,
-            latestSession = null,
             leftPageStartCharOffset = 2_000,
-            totalDocChars = 12_000,
             isFinishedBook = false,
         )
         assertEquals("Beat 0.\n\nBeat 1.", beforeRollup.storySoFar)
@@ -387,9 +360,7 @@ class XRayLocalSearchTest {
             docId = "b_periodic",
             bookState = partialState,
             blocks = periodicBlocks,
-            latestSession = null,
             leftPageStartCharOffset = 3_000,
-            totalDocChars = 12_000,
             isFinishedBook = false,
         )
         assertEquals("Rollup through ch 3.", atRollup.storySoFar)
@@ -399,9 +370,7 @@ class XRayLocalSearchTest {
             docId = "b_periodic",
             bookState = partialState,
             blocks = periodicBlocks,
-            latestSession = null,
             leftPageStartCharOffset = 5_000,
-            totalDocChars = 12_000,
             isFinishedBook = false,
         )
         assertEquals("Rollup through ch 3.\n\nBeat 3.\n\nBeat 4.", afterRollup.storySoFar)
@@ -412,9 +381,7 @@ class XRayLocalSearchTest {
             docId = "b_periodic",
             bookState = fullState,
             blocks = periodicBlocks,
-            latestSession = null,
             leftPageStartCharOffset = 5_000,
-            totalDocChars = 12_000,
             isFinishedBook = false,
         )
         assertTrue(fullSnap.isFullBookIndexed)

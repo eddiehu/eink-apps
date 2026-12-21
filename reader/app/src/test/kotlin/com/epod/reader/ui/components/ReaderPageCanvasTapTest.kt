@@ -23,8 +23,9 @@ import com.epod.reader.engine.PageSlice
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TextSliceRole
+import com.epod.reader.ui.screens.PaginatedLongPressHit
 import com.epod.reader.ui.screens.ReaderTapAction
-import com.epod.reader.ui.screens.resolvePaginatedReaderLongPressImageAlt
+import com.epod.reader.ui.screens.resolvePaginatedReaderLongPressHit
 import com.epod.reader.ui.screens.resolvePaginatedReaderTapDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,18 +98,18 @@ class ReaderPageCanvasTapTest {
 
         // Overlap at (50, 60) prefers EmbedSlice over TextSlice
         assertEquals(
-            "https://youtube.com/watch?v=abc",
-            findPageLinkOrEmbedUrl(page, tapX = 50f, tapY = 60f),
+            PageTapHit.ExternalLink("https://youtube.com/watch?v=abc"),
+            findPageTapHit(page, tapX = 50f, tapY = 60f, includeFootnotesAndBacklinks = false, includeTableViewer = false),
         )
 
         // Tap on blockLinkText below EmbedSlice hits blockLinkUrl
         assertEquals(
-            "https://example.com/heading",
-            findPageLinkOrEmbedUrl(page, tapX = 50f, tapY = 150f),
+            PageTapHit.ExternalLink("https://example.com/heading", isArticleTitleLink = true),
+            findPageTapHit(page, tapX = 50f, tapY = 150f, includeFootnotesAndBacklinks = false, includeTableViewer = false),
         )
 
         // Tap outside any slice returns null
-        assertNull(findPageLinkOrEmbedUrl(page, tapX = 5f, tapY = 5f))
+        assertNull(findPageTapHit(page, tapX = 5f, tapY = 5f, includeFootnotesAndBacklinks = false, includeTableViewer = false))
 
         // matchLinkUrlAtOffset exercises inline link boundary matching cleanly on JVM
         assertEquals(
@@ -212,11 +213,17 @@ class ReaderPageCanvasTapTest {
         )
 
         // Overlap at (50, 90) prefers EmbedSlice over ImageSlice
-        assertEquals("https://youtube.com/watch?v=embed1", findPageLinkOrEmbedUrl(page, 50f, 90f))
+        assertEquals(
+            PageTapHit.ExternalLink("https://youtube.com/watch?v=embed1"),
+            findPageTapHit(page, 50f, 90f, includeFootnotesAndBacklinks = false, includeTableViewer = false),
+        )
         // Non-overlapping portion of linkedImage hits its linkUrl
-        assertEquals("https://example.com/photo", findPageLinkOrEmbedUrl(page, 50f, 160f))
+        assertEquals(
+            PageTapHit.ExternalLink("https://example.com/photo"),
+            findPageTapHit(page, 50f, 160f, includeFootnotesAndBacklinks = false, includeTableViewer = false),
+        )
         // Plain image without linkUrl returns null
-        assertNull(findPageLinkOrEmbedUrl(page, 50f, 280f))
+        assertNull(findPageTapHit(page, 50f, 280f, includeFootnotesAndBacklinks = false, includeTableViewer = false))
     }
 
     @Test
@@ -323,20 +330,54 @@ class ReaderPageCanvasTapTest {
 
         // Tap inside exactSlice even though nearbySlice is within verticalSlopPx (10f) -> Pass-1 exact wins
         assertEquals(
-            "https://example.com/exact",
-            findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 48f, horizontalSlopPx = 12f, verticalSlopPx = 10f),
+            PageTapHit.ExternalLink("https://example.com/exact", isArticleTitleLink = true),
+            findPageTapHit(
+                page,
+                tapX = 100f,
+                tapY = 48f,
+                horizontalSlopPx = 12f,
+                verticalSlopPx = 10f,
+                includeFootnotesAndBacklinks = false,
+                includeTableViewer = false,
+            ),
         )
 
         // Tap 4px above exactSlice (tapY = 16f) misses without slop and hits in Pass-2 with verticalSlopPx = 6f
-        assertNull(findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 16f, horizontalSlopPx = 0f, verticalSlopPx = 0f))
+        assertNull(
+            findPageTapHit(
+                page,
+                tapX = 100f,
+                tapY = 16f,
+                horizontalSlopPx = 0f,
+                verticalSlopPx = 0f,
+                includeFootnotesAndBacklinks = false,
+                includeTableViewer = false,
+            ),
+        )
         assertEquals(
-            "https://example.com/exact",
-            findPageLinkOrEmbedUrl(page, tapX = 100f, tapY = 16f, horizontalSlopPx = 12f, verticalSlopPx = 6f),
+            PageTapHit.ExternalLink("https://example.com/exact", isArticleTitleLink = true),
+            findPageTapHit(
+                page,
+                tapX = 100f,
+                tapY = 16f,
+                horizontalSlopPx = 12f,
+                verticalSlopPx = 6f,
+                includeFootnotesAndBacklinks = false,
+                includeTableViewer = false,
+            ),
         )
 
         // Block heading links must not bleed into horizontal outer margins even when horizontalSlopPx is non-zero
         assertNull(
-            findPageLinkOrEmbedUrl(page, tapX = 12f, tapY = 35f, horizontalSlopPx = 12f, verticalSlopPx = 6f),
+            findPageTapHit(
+                page,
+                tapX = 12f,
+                tapY = 35f,
+                horizontalSlopPx = 12f,
+                verticalSlopPx = 6f,
+                includeFootnotesAndBacklinks = false,
+                includeTableViewer = false,
+            ),
         )
     }
 
@@ -1087,13 +1128,15 @@ class ReaderPageCanvasTapTest {
             paneWidthPx = 432,
         )
         assertEquals(
-            ImageAltText(primary = "Comic punchline", secondary = "Comic alt"),
-            resolvePaginatedReaderLongPressImageAlt(
+            PaginatedLongPressHit.ImageAlt(ImageAltText(primary = "Comic punchline", secondary = "Comic alt")),
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f,
                 tapY = 100f,
                 metrics = singleMetrics,
                 leftPage = leftPage,
                 rightPage = null,
+                parsedDoc = null,
+                isBook = false,
                 showOverlay = false,
             ),
         )
@@ -1122,74 +1165,80 @@ class ReaderPageCanvasTapTest {
             paneWidthPx = 440,
         )
         assertEquals(
-            ImageAltText(primary = "Comic punchline", secondary = "Comic alt"),
-            resolvePaginatedReaderLongPressImageAlt(
+            PaginatedLongPressHit.ImageAlt(ImageAltText(primary = "Comic punchline", secondary = "Comic alt")),
+            resolvePaginatedReaderLongPressHit(
                 tapX = 140f, // local X = 100
                 tapY = 100f,
                 metrics = dualMetrics,
                 leftPage = leftPage,
                 rightPage = rightPage,
+                parsedDoc = null,
+                isBook = false,
                 showOverlay = false,
             ),
         )
         assertEquals(
-            ImageAltText(primary = "Right pane alt", secondary = null),
-            resolvePaginatedReaderLongPressImageAlt(
+            PaginatedLongPressHit.ImageAlt(ImageAltText(primary = "Right pane alt", secondary = null)),
+            resolvePaginatedReaderLongPressHit(
                 tapX = 600f, // local X = 80
                 tapY = 120f,
                 metrics = dualMetrics,
                 leftPage = leftPage,
                 rightPage = rightPage,
+                parsedDoc = null,
+                isBook = false,
                 showOverlay = false,
             ),
         )
         // Center gutter returns null
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 500f,
                 tapY = 100f,
                 metrics = dualMetrics,
                 leftPage = leftPage,
                 rightPage = rightPage,
+                parsedDoc = null,
+                isBook = false,
                 showOverlay = false,
             ),
         )
 
         // Any open overlay/sheet/modal suppresses long-press
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = true,
+                parsedDoc = null, isBook = false, showOverlay = true,
             ),
         )
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = false, showFormattingSheet = true,
+                parsedDoc = null, isBook = false, showOverlay = false, showFormattingSheet = true,
             ),
         )
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = false, showLinkActionSheet = true,
+                parsedDoc = null, isBook = false, showOverlay = false, showLinkActionSheet = true,
             ),
         )
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = false, showFootnoteBox = true,
+                parsedDoc = null, isBook = false, showOverlay = false, showFootnoteBox = true,
             ),
         )
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = false, showTableViewer = true,
+                parsedDoc = null, isBook = false, showOverlay = false, showTableViewer = true,
             ),
         )
         assertNull(
-            resolvePaginatedReaderLongPressImageAlt(
+            resolvePaginatedReaderLongPressHit(
                 tapX = 100f, tapY = 100f, metrics = singleMetrics, leftPage = leftPage, rightPage = null,
-                showOverlay = false, showImageAltBox = true,
+                parsedDoc = null, isBook = false, showOverlay = false, showImageAltBox = true,
             ),
         )
     }

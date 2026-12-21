@@ -16,10 +16,12 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.junit.After
+import okhttp3.mockwebserver.QueueDispatcher
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,21 +29,54 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 
 class GeminiXRayLlmClientTest {
 
-    private lateinit var server: MockWebServer
+    private var serverRequestOffset = 0
 
     @Before
     fun setUp() {
-        server = MockWebServer()
-        server.start()
+        server.dispatcher = QueueDispatcher()
+        while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        serverRequestOffset = server.requestCount
+        activeObservedTags = null
     }
 
-    @After
-    fun tearDown() {
-        server.shutdown()
+    private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
+
+    companion object {
+        private lateinit var server: MockWebServer
+        private lateinit var sharedOkHttp: OkHttpClient
+        @Volatile
+        private var activeObservedTags: MutableList<SameOriginOnlyTag?>? = null
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            server = MockWebServer().apply { start() }
+            sharedOkHttp = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    activeObservedTags?.add(chain.request().tag(SameOriginOnlyTag::class.java))
+                    chain.proceed(chain.request())
+                }
+                .addNetworkInterceptor(
+                    StrictTransportGuardInterceptor(
+                        isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                        allowLoopbackHttpForTest = true,
+                    ),
+                )
+                .build()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownClass() {
+            server.shutdown()
+            sharedOkHttp.dispatcher.executorService.shutdown()
+            sharedOkHttp.connectionPool.evictAll()
+        }
     }
 
     private fun buildClient(
@@ -50,20 +85,9 @@ class GeminiXRayLlmClientTest {
         maxRetries: Int = 3,
         clockMs: () -> Long = { 1_760_000_000_000L },
     ): GeminiXRayLlmClient {
-        val baseOkHttp = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                observedTags.add(chain.request().tag(SameOriginOnlyTag::class.java))
-                chain.proceed(chain.request())
-            }
-            .addNetworkInterceptor(
-                StrictTransportGuardInterceptor(
-                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
-                    allowLoopbackHttpForTest = true,
-                ),
-            )
-            .build()
+        activeObservedTags = observedTags
         return GeminiXRayLlmClient(
-            baseHttpClient = baseOkHttp,
+            baseHttpClient = sharedOkHttp,
             retryExecutor = XRayRetryExecutor(
                 clockMs = clockMs,
                 sleepFn = { ms -> recordedSleeps.add(ms) },
@@ -183,7 +207,7 @@ class GeminiXRayLlmClientTest {
         } catch (err: XRayError.PermanentProtocol) {
             assertEquals(307, err.statusCode)
         }
-        assertEquals(1, server.requestCount - 1)
+        assertEquals(1, serverRequestCount() - 1)
     }
 
     @Test
@@ -204,7 +228,7 @@ class GeminiXRayLlmClientTest {
         val resolvedVersion = client.testConnection(secretKey, "gemini-2.5-flash")
         assertEquals("gemini-2.5-flash-001", resolvedVersion)
         assertEquals(listOf(4_000L, 2_000L), sleeps)
-        assertEquals(3, server.requestCount)
+        assertEquals(3, serverRequestCount())
 
         // 401 fails fast (0 retries, 0 extra sleeps) and redacts BOTH exact key and any AIza token + caps <= 256 chars
         sleeps.clear()
@@ -383,7 +407,7 @@ class GeminiXRayLlmClientTest {
                 assertNull(err.cause)
             }
         }
-        assertEquals("No HTTP request may be sent for invalid key", 0, server.requestCount)
+        assertEquals("No HTTP request may be sent for invalid key", 0, serverRequestCount())
 
         // OkHttp header error format ("x-goog-api-key value: secret123") is redacted even without apiKey arg
         val okHttpMsg = "Unexpected char 0x200b at 10 in x-goog-api-key value: secret123"
@@ -526,7 +550,7 @@ class GeminiXRayLlmClientTest {
             assertEquals(30_000L, err.retryAfterMs)
         }
         assertTrue("Must not sleep 30s in-process during background job", sleeps.isEmpty())
-        assertEquals(1, server.requestCount)
+        assertEquals(1, serverRequestCount())
 
         // 2. Retry-After: 5s exceeds remaining 3s deadline -> returns RateLimited immediately with 0 sleeps
         server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "5").setBody("quota"))
@@ -550,7 +574,7 @@ class GeminiXRayLlmClientTest {
             // Expected
         }
         assertTrue("Must not sleep past deadline", sleeps.isEmpty())
-        assertEquals(2, server.requestCount)
+        assertEquals(2, serverRequestCount())
     }
 
     @Test
@@ -708,7 +732,7 @@ class GeminiXRayLlmClientTest {
 
         val models = client.listModels(apiKey = key)
 
-        assertEquals(3, server.requestCount)
+        assertEquals(3, serverRequestCount())
         val req1 = server.takeRequest()
         assertEquals("GET", req1.method)
         assertEquals("/v1beta/models?pageSize=1000", req1.path)
@@ -757,7 +781,7 @@ class GeminiXRayLlmClientTest {
         } catch (_: XRayError.Unauthorized) {
             // Expected
         }
-        assertEquals(0, server.requestCount)
+        assertEquals(0, serverRequestCount())
 
         // 2. HTTP 401 echoes key -> redacted
         server.enqueue(
@@ -911,7 +935,7 @@ class GeminiXRayLlmClientTest {
             ),
         )
         assertEquals("Done.", res.blockSummary)
-        assertEquals(3, server.requestCount)
+        assertEquals(3, serverRequestCount())
 
         val req1Body = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         val genCfg1 = req1Body["generationConfig"]!!.jsonObject
@@ -949,7 +973,7 @@ class GeminiXRayLlmClientTest {
         } catch (err: XRayError.PermanentProtocol) {
             assertEquals(400, err.statusCode)
         }
-        assertEquals(5, server.requestCount)
+        assertEquals(5, serverRequestCount())
     }
 
     @Test
@@ -1239,9 +1263,7 @@ class GeminiXRayLlmClientTest {
                 XRayBlockSummary(4, "Ch 5", 400, 500, "Block 5 summary.", null, 0),
                 XRayBlockSummary(5, "Ch 6", 500, 600, resWithThrough.blockSummary, resWithThrough.storySoFar, 0),
             ),
-            latestSession = null,
             leftPageStartCharOffset = 600,
-            totalDocChars = 1_000,
             isFinishedBook = false,
         )
         assertEquals(
@@ -1374,7 +1396,7 @@ class GeminiXRayLlmClientTest {
             includeStorySoFar = true,
         )
 
-        assertEquals(3, server.requestCount)
+        assertEquals(3, serverRequestCount())
         val req1 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         val req2 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         val req3 = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject

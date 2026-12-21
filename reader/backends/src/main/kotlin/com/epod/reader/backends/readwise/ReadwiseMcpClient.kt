@@ -5,16 +5,14 @@ import com.epod.common.BoundedResponseReader
 import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
-import com.epod.reader.backends.common.sanitizeToken
+import com.epod.reader.backends.common.executeMapped
+import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
-import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BookSessionRecord
 import com.epod.reader.backends.model.ProviderType
-import java.io.IOException
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -74,7 +72,7 @@ internal class ReadwiseMcpClient(
         shelf: String? = null,
         updatedAfter: String? = null,
     ): List<ReadwiseBook> = withContext(ioDispatcher) {
-        val normalizedStatus = normalizeBookStatus(shelf, VALID_LIST_BOOK_STATUSES)
+        val normalizedStatus = normalizeBookStatus(shelf, VALID_BOOK_STATUSES)
         val cleanUpdatedAfter = updatedAfter?.trim()?.takeIf { it.isNotEmpty() }
         val allBooks = ArrayList<ReadwiseBook>()
         val seenIds = HashSet<String>()
@@ -165,7 +163,7 @@ internal class ReadwiseMcpClient(
                 422,
                 "books_update_books requires numeric book id, got '${bookId.trim()}'",
             )
-        val normalizedStatus = normalizeBookStatus(shelf, VALID_UPDATE_BOOK_STATUSES)
+        val normalizedStatus = normalizeBookStatus(shelf, VALID_BOOK_STATUSES)
         val cleanFinishedAt = finishedReadingAt?.trim()?.takeIf { it.isNotEmpty() }
         val validManualPages = pageCount?.takeIf { it > 0 }
 
@@ -280,7 +278,7 @@ internal class ReadwiseMcpClient(
         toolName: String,
         arguments: JsonObject = JsonObject(emptyMap()),
     ): JsonElement? {
-        val token = requireToken(account)
+        val token = requireReadwiseToken(account)
         val sessionState = sessionsByAccount.computeIfAbsent(account.id) { AccountSessionState() }
         ensureInitialized(account, sessionState, token)
 
@@ -437,7 +435,7 @@ internal class ReadwiseMcpClient(
             }
             if (!response.isSuccessful) {
                 val errorBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
+                throw mapStandardHttpError(
                     statusCode = response.code,
                     message = "MCP HTTP ${response.code}: ${errorBody.take(200)}",
                 )
@@ -470,31 +468,21 @@ internal class ReadwiseMcpClient(
         account: AccountRecord,
         buildRequest: () -> Request,
         onResponse: (okhttp3.Response) -> T,
-    ): T {
-        return try {
-            rateLimitExecutor.execute(
-                key = RateLimitKey.of(ProviderType.READWISE, endpointHost, account.id),
-                buildRequest = {
-                    buildRequest().newBuilder()
-                        .tag(
-                            SameOriginOnlyTag::class.java,
-                            SameOriginOnlyTag(endpointHttpUrl.scheme, endpointHttpUrl.host, endpointHttpUrl.port),
-                        )
-                        .build()
-                },
-                callFactory = callFactory,
-                onResponse = onResponse,
-            )
-        } catch (expired: McpSessionExpiredException) {
-            throw expired
-        } catch (err: BackendException) {
-            throw err
-        } catch (err: ResponseTooLargeException) {
-            throw BackendException.PermanentProtocol(413, err.message ?: "MCP response too large")
-        } catch (err: IOException) {
-            throw BackendException.Network(err.message ?: "Network error contacting Readwise MCP", err)
-        }
-    }
+    ): T = rateLimitExecutor.executeMapped(
+        key = RateLimitKey.of(ProviderType.READWISE, endpointHost, account.id),
+        buildRequest = {
+            buildRequest().newBuilder()
+                .tag(
+                    SameOriginOnlyTag::class.java,
+                    SameOriginOnlyTag(endpointHttpUrl.scheme, endpointHttpUrl.host, endpointHttpUrl.port),
+                )
+                .build()
+        },
+        callFactory = callFactory,
+        tooLargeMessage = "MCP response too large",
+        networkErrorMessage = "Network error contacting Readwise MCP",
+        onResponse = onResponse,
+    )
 
     private fun parseRpcEnvelope(
         rawBody: String,
@@ -660,22 +648,6 @@ internal class ReadwiseMcpClient(
     private fun normalizeStatusToken(raw: String?): String? =
         raw?.trim()?.lowercase()?.replace('-', '_')?.replace(' ', '_')?.takeIf { it.isNotEmpty() }
 
-    private fun requireToken(account: AccountRecord): String {
-        val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
-            ?.let(::sanitizeToken)
-            ?.takeIf { it.isNotBlank() }
-        return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
-    }
-
-    private fun mapHttpError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
-
     private class McpSessionExpiredException(message: String) : Exception(message)
 
     companion object {
@@ -690,14 +662,7 @@ internal class ReadwiseMcpClient(
         private const val MAX_LIST_BOOK_PAGES = 20
         private const val MAX_SESSION_SPAN_SECONDS = 86_400
 
-        private val VALID_LIST_BOOK_STATUSES = setOf(
-            "want_to_read",
-            "currently_reading",
-            "finished",
-            "did_not_finish",
-        )
-
-        private val VALID_UPDATE_BOOK_STATUSES = setOf(
+        private val VALID_BOOK_STATUSES = setOf(
             "want_to_read",
             "currently_reading",
             "finished",

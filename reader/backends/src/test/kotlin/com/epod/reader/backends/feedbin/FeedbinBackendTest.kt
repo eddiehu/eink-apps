@@ -1,10 +1,12 @@
 package com.epod.reader.backends.feedbin
 
+import com.epod.reader.backends.InMemoryAccountExtrasStore
+import com.epod.reader.backends.InMemoryCallFactory
 import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
 import com.epod.reader.backends.api.StrictTransportGuardInterceptor
-import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.RateLimitExecutor
+import com.epod.reader.backends.inMemoryJsonResponse
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
@@ -14,11 +16,12 @@ import com.epod.reader.backends.model.ProviderType
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.backends.model.TabSyncState
 import java.net.InetAddress
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.Dns
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -26,7 +29,6 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.RecordedRequest
-import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,18 +38,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
-
-private class InMemoryAccountExtrasStore : AccountExtrasReader {
-    val map = ConcurrentHashMap<AccountId, String>()
-    var writeCount = 0
-
-    override fun getAccountExtrasJson(accountId: AccountId): String = map[accountId] ?: "{}"
-
-    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
-        writeCount++
-        map[accountId] = extrasJson
-    }
-}
 
 class FeedbinBackendTest {
     private lateinit var extrasStore: InMemoryAccountExtrasStore
@@ -63,11 +53,6 @@ class FeedbinBackendTest {
         serverRequestOffset = server.requestCount
         offOriginRequestOffset = offOriginServer.requestCount
         extrasStore = InMemoryAccountExtrasStore()
-    }
-
-    @After
-    fun tearDown() {
-        okHttp.connectionPool.evictAll()
     }
 
     private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
@@ -535,15 +520,10 @@ class FeedbinBackendTest {
 
     @Test
     fun `syncLaterAndArchive preserves entryIds matching subscribed feedIds, marks LATER truncated past maxMissingUnreadIds, omits ARCHIVE htmlContent, coalesces cycle reads, and supports incremental sync`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":777,"is_authoritative":true}""")
         var fakeNow = 1_704_067_200_000L
-        val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
-            accountExtrasStore = extrasStore,
-            nowMs = { fakeNow },
-            maxMissingUnreadIds = 5,
-        )
 
         // 1. Cycle coalescing across syncFeed + syncLaterAndArchive shares 4 account-level calls
         val feedSubscribedEntryIds = (10_000L..10_004L).toList() // RSS unread IDs should be excluded or separated cleanly
@@ -555,67 +535,76 @@ class FeedbinBackendTest {
         var iconCalls = 0
         var unreadCalls = 0
         var starredCalls = 0
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val path = request.path.orEmpty()
-                return when {
-                    path == "/v2/subscriptions.json" -> {
-                        subCalls++
-                        MockResponse().setResponseCode(200).setBody(
-                            """[{"id":1,"feed_id":10,"title":"RSS Blog","feed_url":"https://rss.example/feed","site_url":"https://rss.example"}]""",
-                        )
-                    }
-                    path == "/v2/icons.json" -> {
-                        iconCalls++
-                        MockResponse().setResponseCode(200).setBody("[]")
-                    }
-                    path == "/v2/unread_entries.json" -> {
-                        unreadCalls++
-                        MockResponse().setResponseCode(200).setBody(allUnreadIds.joinToString(",", "[", "]"))
-                    }
-                    path == "/v2/starred_entries.json" -> {
-                        starredCalls++
-                        MockResponse().setResponseCode(200).setBody("[902]")
-                    }
-                    path.startsWith("/v2/feeds/777/entries.json") && !path.contains("since=") -> {
-                        val page = request.requestUrl?.queryParameter("page")?.toIntOrNull() ?: 1
-                        val body = if (page == 1) {
-                            """[
-                                {"id":901,"feed_id":777,"title":"Unread Page","content":"<p>Later HTML</p>","url":"https://site.test/later","published":"2024-01-01T00:00:00Z"},
-                                {"id":902,"feed_id":777,"title":"Archived Page","content":"<p>Archive HTML should be omitted</p>","url":"https://site.test/arch","published":"2024-01-01T00:00:00Z"}
-                            ]"""
-                        } else {
-                            "[]"
-                        }
-                        MockResponse()
-                            .setResponseCode(200)
-                            .addHeader("Link", """<${baseUrl()}/v2/feeds/777/entries.json?page=${page + 1}>; rel="next"""")
-                            .setBody(body)
-                    }
-                    path.startsWith("/v2/entries.json?ids=") -> {
-                        val idsParam = request.requestUrl!!.queryParameter("ids")!!
-                        val ids = idsParam.split(",").map { it.toLong() }
-                        val json = ids.joinToString(",", "[", "]") { id ->
-                            if (id in feedSubscribedEntryIds) {
-                                """{"id":$id,"feed_id":10,"title":"RSS $id"}"""
-                            } else {
-                                """{"id":$id,"feed_id":777,"title":"Page $id","content":"<p>Page $id</p>"}"""
-                            }
-                        }
-                        MockResponse().setResponseCode(200).setBody(json)
-                    }
-                    path.startsWith("/v2/entries.json?mode=extended&per_page=100&since=") -> {
-                        MockResponse().setResponseCode(200).setBody("[]")
-                    }
-                    path.startsWith("/v2/feeds/777/entries.json") && path.contains("since=") -> {
-                        MockResponse().setResponseCode(200).setBody(
-                            """[{"id":950,"feed_id":777,"title":"New Incremental Page","content":"<p>Delta body</p>","url":"https://site.test/delta","published":"2024-01-01T00:04:00Z"}]""",
-                        )
-                    }
-                    else -> MockResponse().setResponseCode(200).setBody("[]")
+        val recordedPaths = ArrayList<String>()
+        val callFactory = InMemoryCallFactory { req ->
+            val path = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            recordedPaths += path
+            when {
+                path == "/v2/subscriptions.json" -> {
+                    subCalls++
+                    inMemoryJsonResponse(
+                        req,
+                        body = """[{"id":1,"feed_id":10,"title":"RSS Blog","feed_url":"https://rss.example/feed","site_url":"https://rss.example"}]""",
+                    )
                 }
+                path == "/v2/icons.json" -> {
+                    iconCalls++
+                    inMemoryJsonResponse(req, body = "[]")
+                }
+                path == "/v2/unread_entries.json" -> {
+                    unreadCalls++
+                    inMemoryJsonResponse(req, body = allUnreadIds.joinToString(",", "[", "]"))
+                }
+                path == "/v2/starred_entries.json" -> {
+                    starredCalls++
+                    inMemoryJsonResponse(req, body = "[902]")
+                }
+                path.startsWith("/v2/feeds/777/entries.json") && !path.contains("since=") -> {
+                    val page = req.url.queryParameter("page")?.toIntOrNull() ?: 1
+                    val body = if (page == 1) {
+                        """[
+                            {"id":901,"feed_id":777,"title":"Unread Page","content":"<p>Later HTML</p>","url":"https://site.test/later","published":"2024-01-01T00:00:00Z"},
+                            {"id":902,"feed_id":777,"title":"Archived Page","content":"<p>Archive HTML should be omitted</p>","url":"https://site.test/arch","published":"2024-01-01T00:00:00Z"}
+                        ]"""
+                    } else {
+                        "[]"
+                    }
+                    inMemoryJsonResponse(
+                        req,
+                        body = body,
+                        headers = Headers.headersOf("Link", """<$inMemBase/v2/feeds/777/entries.json?page=${page + 1}>; rel="next""""),
+                    )
+                }
+                path.startsWith("/v2/entries.json?ids=") -> {
+                    val idsParam = req.url.queryParameter("ids")!!
+                    val ids = idsParam.split(",").map { it.toLong() }
+                    val json = ids.joinToString(",", "[", "]") { id ->
+                        if (id in feedSubscribedEntryIds) {
+                            """{"id":$id,"feed_id":10,"title":"RSS $id"}"""
+                        } else {
+                            """{"id":$id,"feed_id":777,"title":"Page $id","content":"<p>Page $id</p>"}"""
+                        }
+                    }
+                    inMemoryJsonResponse(req, body = json)
+                }
+                path.startsWith("/v2/entries.json?mode=extended&per_page=100&since=") -> {
+                    inMemoryJsonResponse(req, body = "[]")
+                }
+                path.startsWith("/v2/feeds/777/entries.json") && path.contains("since=") -> {
+                    inMemoryJsonResponse(
+                        req,
+                        body = """[{"id":950,"feed_id":777,"title":"New Incremental Page","content":"<p>Delta body</p>","url":"https://site.test/delta","published":"2024-01-01T00:04:00Z"}]""",
+                    )
+                }
+                else -> inMemoryJsonResponse(req, body = "[]")
             }
         }
+        val backend = FeedbinBackend(
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = StandardTestDispatcher(testScheduler)),
+            accountExtrasStore = extrasStore,
+            nowMs = { fakeNow },
+            maxMissingUnreadIds = 5,
+        )
 
         // First call syncFeed, then syncLaterAndArchive with SAME syncCycleId
         backend.asFeedBackend().syncFeed(
@@ -672,9 +661,7 @@ class FeedbinBackendTest {
             backfillCompleted = true,
             providerExtrasJson = pagesRes.updatedExtrasJson!!,
         )
-        // Drain recorded requests before incremental sync
-        val beforeCount = serverRequestCount()
-        repeat(beforeCount) { server.takeRequest() }
+        val beforeCount = recordedPaths.size
         val deltaLater = backend.asLaterBackend().syncLaterAndArchive(
             account = account,
             syncState = prevLaterState,
@@ -687,17 +674,23 @@ class FeedbinBackendTest {
         assertNotNull(deltaLater.authoritativeUnreadRemoteIds)
         assertNotNull(deltaLater.authoritativeStarredRemoteIds)
         assertEquals(listOf("950"), deltaLater.items.map { it.remoteId })
-        val afterCount = serverRequestCount() - beforeCount
-        val deltaSinceReq = (0 until afterCount).map { server.takeRequest().path!! }
+        val deltaSinceReq = recordedPaths.drop(beforeCount)
         assertTrue(deltaSinceReq.any { it.contains("/v2/feeds/777/entries.json") && it.contains("since=") })
     }
 
     @Test
     fun `unread and starred IDs past maxStoredExtraIds persist floor IDs and prevent incremental re-fetch loops`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
         var fakeNow = 1_704_067_200_000L
+        val responses = ArrayDeque<String>()
+        val recordedPaths = ArrayList<String>()
+        val callFactory = InMemoryCallFactory { req ->
+            recordedPaths += req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            inMemoryJsonResponse(req, body = responses.removeFirst())
+        }
         val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = StandardTestDispatcher(testScheduler)),
             accountExtrasStore = extrasStore,
             nowMs = { fakeNow },
             maxFeedUnreadIds = 20,
@@ -712,11 +705,11 @@ class FeedbinBackendTest {
             """{"id":$id,"feed_id":10,"title":"Entry $id","published":"2024-01-01T00:00:00Z"}"""
         }
 
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(unreadIds.joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(starredIds.joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(initialEntries))
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
+        responses += unreadIds.joinToString(",", "[", "]")
+        responses += starredIds.joinToString(",", "[", "]")
+        responses += initialEntries
 
         val initial = backend.syncFeed(
             account = account,
@@ -734,24 +727,17 @@ class FeedbinBackendTest {
         assertEquals(10, decodedExtras.lastUnreadIds.size)
         assertEquals(10, decodedExtras.lastStarredIds.size)
 
-        // Drain initial 5 requests
-        repeat(5) { server.takeRequest() }
-
         // Next incremental sync: same 1..5 are still unread (below floor!), plus 12000 is newly unread, and 32000 is newly starred
         fakeNow += 300_000L
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody((unreadIds + 12000L).joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody((starredIds + 32000L).joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """[
-                    {"id":12000,"feed_id":10,"title":"New Unread"},
-                    {"id":32000,"feed_id":10,"title":"New Starred"}
-                ]""",
-            ),
-        )
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
+        responses += (unreadIds + 12000L).joinToString(",", "[", "]")
+        responses += (starredIds + 32000L).joinToString(",", "[", "]")
+        responses += "[]" // entries?since=
+        responses += """[
+            {"id":12000,"feed_id":10,"title":"New Unread"},
+            {"id":32000,"feed_id":10,"title":"New Starred"}
+        ]"""
 
         val delta = backend.syncFeed(
             account = account,
@@ -766,8 +752,7 @@ class FeedbinBackendTest {
             knownLocalFeedRemoteIds = unreadIds.mapTo(HashSet()) { it.toString() },
         )
         assertEquals(setOf("12000", "32000"), delta.items.map { it.remoteId }.toSet())
-        val deltaReqCount = serverRequestCount() - 5
-        val paths = (0 until deltaReqCount).map { server.takeRequest().path!! }
+        val paths = recordedPaths.drop(5)
         val idsReq = paths.single { it.contains("ids=") }
         assertTrue(idsReq.contains("12000") && idsReq.contains("32000"))
         assertFalse("Old IDs below unreadFloorId must NOT be re-fetched", idsReq.contains("ids=1,"))
@@ -1020,38 +1005,39 @@ class FeedbinBackendTest {
         // Update unread to small set containing 10L so 10L isn't sliced off by cap -> verifies not dropped by feed_id collision
         assertTrue(delta.authoritativeUnreadRemoteIds!!.contains("10"))
 
-        val smallServer = MockWebServer()
-        smallServer.start()
-        try {
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Blog"}]"""))
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[10]"))
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-            smallServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"feed_id":777,"title":"Collision Page","content":"<p>Kept</p>"}]"""))
-            val collisionBackend = FeedbinBackend(
-                apiClient = FeedbinApiClient(okHttp, smallServer.url("").toString().trimEnd('/')),
-                accountExtrasStore = extrasStore,
-                nowMs = { 1_704_067_500_000L },
-            )
-            val incHit = collisionBackend.asLaterBackend().syncLaterAndArchive(
-                account = account,
-                syncState = incState,
-                forceFullSync = false,
-                includeHtmlContent = true,
-            )
-            assertEquals(listOf("10"), incHit.items.map { it.remoteId })
-            assertEquals(6, smallServer.requestCount)
-        } finally {
-            smallServer.shutdown()
-        }
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Blog"}]"""))
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("[10]"))
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        offOriginServer.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":10,"feed_id":777,"title":"Collision Page","content":"<p>Kept</p>"}]"""))
+        val collisionBackend = FeedbinBackend(
+            apiClient = FeedbinApiClient(okHttp, offOriginServer.url("").toString().trimEnd('/')),
+            accountExtrasStore = extrasStore,
+            nowMs = { 1_704_067_500_000L },
+        )
+        val incHit = collisionBackend.asLaterBackend().syncLaterAndArchive(
+            account = account,
+            syncState = incState,
+            forceFullSync = false,
+            includeHtmlContent = true,
+        )
+        assertEquals(listOf("10"), incHit.items.map { it.remoteId })
+        assertEquals(6, offOriginRequestCount())
     }
 
     @Test
     fun `syncFeed streams 100-item chunks via onHtmlChunk stripping returned htmlContent, respects knownLocalFeedRemoteIds, and fetchArticlesHtmlByIds batches by 100`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val responses = ArrayDeque<String>()
+        var capHandler: ((okhttp3.Request) -> okhttp3.Response)? = null
+        val callFactory = InMemoryCallFactory { req ->
+            capHandler?.invoke(req) ?: inMemoryJsonResponse(req, body = responses.removeFirst())
+        }
         val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = ioDispatcher),
             accountExtrasStore = extrasStore,
             nowMs = { 1_704_067_200_000L },
         )
@@ -1059,25 +1045,17 @@ class FeedbinBackendTest {
         val unreadIds = (101L..350L).toList() // 250 unread; 101..200 are already known locally -> 150 missing (2 chunks: 100 + 50)
         val knownLocal = (101L..200L).map { it.toString() }.toSet()
 
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(unreadIds.joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (201L..300L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
-                },
-            ),
-        )
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (301L..350L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
-                },
-            ),
-        )
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
+        responses += unreadIds.joinToString(",", "[", "]")
+        responses += "[]"
+        responses += "[]" // entries?since=
+        responses += (201L..300L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
+        }
+        responses += (301L..350L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Entry $id","content":"<p>Body $id</p>"}"""
+        }
 
         val streamedChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
         val result = backend.asFeedBackend().syncFeed(
@@ -1101,31 +1079,26 @@ class FeedbinBackendTest {
         assertEquals("350", result.items.last().remoteId)
 
         // fetchArticlesHtmlByIds fetches >=100 IDs in 100-item chunks
-        val reqCountBefore = serverRequestCount()
-        repeat(reqCountBefore) { server.takeRequest() }
         val fetchIds = (1L..105L).map { it.toString() }
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (1L..100L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
-                },
-            ),
-        )
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (101L..105L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
-                },
-            ),
-        )
+        var fetchCalls = 0
+        capHandler = { req ->
+            fetchCalls++
+            inMemoryJsonResponse(req, body = responses.removeFirst())
+        }
+        responses += (1L..100L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
+        }
+        responses += (101L..105L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"TopUp $id","content":"<p>Html $id</p>"}"""
+        }
         val fetched = backend.asFeedBackend().fetchArticlesHtmlByIds(account, fetchIds)
         assertEquals(105, fetched.size)
         assertTrue(fetched.all { !it.htmlContent.isNullOrBlank() })
-        assertEquals(reqCountBefore + 2, serverRequestCount())
+        assertEquals(2, fetchCalls)
 
         // Unread > maxFeedUnreadIds caps ascending and flags truncatedLocations = {FEED} on bootstrap
         val capBackend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = ioDispatcher),
             accountExtrasStore = extrasStore,
             nowMs = { 1_704_067_200_000L },
             maxFeedUnreadIds = 10,
@@ -1133,25 +1106,24 @@ class FeedbinBackendTest {
             maxStoredExtraIds = 10,
         )
         val overCapUnreadJson = (1L..15L).joinToString(",", "[", "]")
-        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
-                val p = request.path.orEmpty()
-                return when {
-                    p.startsWith("/v2/subscriptions.json") ->
-                        MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]""")
-                    p.startsWith("/v2/icons.json") -> MockResponse().setResponseCode(200).setBody("[]")
-                    p.startsWith("/v2/unread_entries.json") -> MockResponse().setResponseCode(200).setBody(overCapUnreadJson)
-                    p.startsWith("/v2/starred_entries.json") -> MockResponse().setResponseCode(200).setBody("[]")
-                    p.contains("ids=") -> {
-                        val ids = request.requestUrl!!.queryParameter("ids")!!.split(",")
-                        MockResponse().setResponseCode(200).setBody(
-                            ids.joinToString(",", "[", "]") { id ->
-                                """{"id":$id,"feed_id":10,"title":"E $id"}"""
-                            },
-                        )
-                    }
-                    else -> MockResponse().setResponseCode(200).setBody("[]")
+        capHandler = { req ->
+            val p = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            when {
+                p.startsWith("/v2/subscriptions.json") ->
+                    inMemoryJsonResponse(req, body = """[{"id":1,"feed_id":10,"title":"Feed"}]""")
+                p.startsWith("/v2/icons.json") -> inMemoryJsonResponse(req, body = "[]")
+                p.startsWith("/v2/unread_entries.json") -> inMemoryJsonResponse(req, body = overCapUnreadJson)
+                p.startsWith("/v2/starred_entries.json") -> inMemoryJsonResponse(req, body = "[]")
+                p.contains("ids=") -> {
+                    val ids = req.url.queryParameter("ids")!!.split(",")
+                    inMemoryJsonResponse(
+                        req,
+                        body = ids.joinToString(",", "[", "]") { id ->
+                            """{"id":$id,"feed_id":10,"title":"E $id"}"""
+                        },
+                    )
                 }
+                else -> inMemoryJsonResponse(req, body = "[]")
             }
         }
         val capChunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
@@ -1170,9 +1142,16 @@ class FeedbinBackendTest {
 
     @Test
     fun `incremental syncFeed skips unread Pages and unsubscribed IDs already in prevExtras lastUnreadIds`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
+        val responses = ArrayDeque<String>()
+        val recordedPaths = ArrayList<String>()
+        val callFactory = InMemoryCallFactory { req ->
+            recordedPaths += req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            inMemoryJsonResponse(req, body = responses.removeFirst())
+        }
         val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = StandardTestDispatcher(testScheduler)),
             accountExtrasStore = extrasStore,
             nowMs = { 1_704_067_500_000L },
         )
@@ -1185,17 +1164,13 @@ class FeedbinBackendTest {
                 lastStarredIds = emptySet(),
             ),
         )
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
         // 101 = unread Pages entry, 102 = unread from unsubscribed feed (both absent locally!), 103 = new unread
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[101,102,103]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """[{"id":103,"feed_id":10,"title":"Fresh Subscribed","content":"<p>103</p>"}]""",
-            ),
-        )
+        responses += "[101,102,103]"
+        responses += "[]"
+        responses += "[]" // entries?since=
+        responses += """[{"id":103,"feed_id":10,"title":"Fresh Subscribed","content":"<p>103</p>"}]"""
 
         val res = backend.asFeedBackend().syncFeed(
             account = account,
@@ -1211,8 +1186,7 @@ class FeedbinBackendTest {
         )
 
         assertEquals(listOf("103"), res.items.map { it.remoteId })
-        val reqs = List(serverRequestCount()) { server.takeRequest().path!! }
-        val idsReq = reqs.single { it.contains("ids=") }
+        val idsReq = recordedPaths.single { it.contains("ids=") }
         assertTrue(idsReq.contains("ids=103"))
         assertFalse(idsReq.contains("101"))
         assertFalse(idsReq.contains("102"))
@@ -1220,10 +1194,15 @@ class FeedbinBackendTest {
 
     @Test
     fun `syncFeed unreadFloorId and processedUnreadIds close middle gap without refetched old IDs below floor`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
         var fakeNow = 1_704_067_200_000L
+        val responses = ArrayDeque<String>()
+        val callFactory = InMemoryCallFactory { req ->
+            inMemoryJsonResponse(req, body = responses.removeFirst())
+        }
         val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = StandardTestDispatcher(testScheduler)),
             accountExtrasStore = extrasStore,
             nowMs = { fakeNow },
             maxFeedUnreadIds = 4,
@@ -1234,24 +1213,16 @@ class FeedbinBackendTest {
         // Bootstrap: unread IDs = 1..10; entries?since= returns 8..10 (newest 3), missingUnread fetches 1..4 (cap 4),
         // leaving middle gap 5, 6, 7 unfetched!
         val allUnread = (1L..10L).toList()
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(allUnread.joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (8L..10L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"Recent $id","content":"<p>$id</p>"}"""
-                },
-            ),
-        )
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (1L..4L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"Old $id","content":"<p>$id</p>"}"""
-                },
-            ),
-        )
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
+        responses += allUnread.joinToString(",", "[", "]")
+        responses += "[]"
+        responses += (8L..10L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Recent $id","content":"<p>$id</p>"}"""
+        }
+        responses += (1L..4L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Old $id","content":"<p>$id</p>"}"""
+        }
 
         val initial = backend.syncFeed(
             account = account,
@@ -1266,23 +1237,18 @@ class FeedbinBackendTest {
         // Processed unread = {1,2,3,4,8,9,10}; top 5 stored = {3,4,8,9,10} -> unreadFloorId = 3; gap 5,6,7 NOT recorded!
         assertEquals(3L, initialExtras.unreadFloorId)
         assertEquals(setOf(3L, 4L, 8L, 9L, 10L), initialExtras.lastUnreadIds)
-        repeat(6) { server.takeRequest() }
 
         // Next incremental sync: known local only has 3,4,8,9,10 (and 1,2 below floor are NOT even passed in knownLocal!)
         // Middle gap 5,6,7 ARE >= unreadFloorId(3) and not in lastUnreadIds -> must be fetched; 1,2 < unreadFloorId(3) -> skipped!
         fakeNow += 60_000L
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(allUnread.joinToString(",", "[", "]")))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]")) // entries?since=
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                (5L..7L).joinToString(",", "[", "]") { id ->
-                    """{"id":$id,"feed_id":10,"title":"Gap $id","content":"<p>$id</p>"}"""
-                },
-            ),
-        )
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]"""
+        responses += "[]"
+        responses += allUnread.joinToString(",", "[", "]")
+        responses += "[]"
+        responses += "[]" // entries?since=
+        responses += (5L..7L).joinToString(",", "[", "]") { id ->
+            """{"id":$id,"feed_id":10,"title":"Gap $id","content":"<p>$id</p>"}"""
+        }
 
         val delta = backend.syncFeed(
             account = account,
@@ -1307,33 +1273,29 @@ class FeedbinBackendTest {
 
     @Test
     fun `syncFeed streams paginated entries_since pages directly to onHtmlChunk before entries_ids`() = runTest {
-        val account = testAccount()
+        val inMemBase = "https://api.feedbin.example"
+        val account = testAccount().copy(serverHost = "api.feedbin.example")
+        val responses = ArrayDeque<Pair<String, Headers>>()
+        val recordedPaths = ArrayList<String>()
+        val callFactory = InMemoryCallFactory { req ->
+            recordedPaths += req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+            val (body, headers) = responses.removeFirst()
+            inMemoryJsonResponse(req, body = body, headers = headers)
+        }
         val backend = FeedbinBackend(
-            apiClient = FeedbinApiClient(okHttp, baseUrl()),
+            apiClient = FeedbinApiClient(callFactory, inMemBase, ioDispatcher = StandardTestDispatcher(testScheduler)),
             accountExtrasStore = extrasStore,
             nowMs = { 1_704_067_200_000L },
         )
 
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""[{"id":1,"feed_id":10,"title":"Feed"}]"""))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[1,2,3]"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .addHeader("Link", """<${baseUrl()}/v2/entries.json?page=2>; rel="next"""")
-                .setBody("""[{"id":1,"feed_id":10,"title":"P1","content":"<p>1</p>"}]"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""[{"id":2,"feed_id":10,"title":"P2","content":"<p>2</p>"}]"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""[{"id":3,"feed_id":10,"title":"Missing","content":"<p>3</p>"}]"""),
-        )
+        responses += """[{"id":1,"feed_id":10,"title":"Feed"}]""" to Headers.headersOf()
+        responses += "[]" to Headers.headersOf()
+        responses += "[1,2,3]" to Headers.headersOf()
+        responses += "[]" to Headers.headersOf()
+        responses += """[{"id":1,"feed_id":10,"title":"P1","content":"<p>1</p>"}]""" to
+            Headers.headersOf("Link", """<$inMemBase/v2/entries.json?page=2>; rel="next"""")
+        responses += """[{"id":2,"feed_id":10,"title":"P2","content":"<p>2</p>"}]""" to Headers.headersOf()
+        responses += """[{"id":3,"feed_id":10,"title":"Missing","content":"<p>3</p>"}]""" to Headers.headersOf()
 
         val chunks = ArrayList<List<com.epod.reader.backends.model.NormalizedDocument>>()
         val res = backend.asFeedBackend().syncFeed(
@@ -1346,33 +1308,25 @@ class FeedbinBackendTest {
 
         assertEquals(listOf(listOf("1"), listOf("2"), listOf("3")), chunks.map { c -> c.map { it.remoteId } })
         assertTrue(res.items.all { it.htmlContent == null })
-        val reqPaths = List(serverRequestCount()) { server.takeRequest().path!! }
-        val sinceIdx = reqPaths.indexOfFirst { it.contains("since=") }
-        val idsIdx = reqPaths.indexOfFirst { it.contains("ids=") }
+        val sinceIdx = recordedPaths.indexOfFirst { it.contains("since=") }
+        val idsIdx = recordedPaths.indexOfFirst { it.contains("ids=") }
         assertTrue(sinceIdx >= 0 && idsIdx > sinceIdx)
     }
 
     @Test
     fun `Feedbin createPage blocks off-origin 307 redirect and incremental truncation retains previous watermark`() = runTest {
-        val evilServer = MockWebServer()
-        evilServer.start()
-        try {
-            val api = FeedbinApiClient(okHttp, baseUrl())
-            val account = testAccount()
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(307)
-                    .addHeader("Location", evilServer.url("/steal-feedbin").toString()),
-            )
-            val err = runCatching { api.createPage(account, "https://example.com/article") }.exceptionOrNull()
-            assertNotNull(err)
-            assertEquals(0, evilServer.requestCount)
-        } finally {
-            evilServer.shutdown()
-        }
+        val api = FeedbinApiClient(okHttp, baseUrl())
+        val account = testAccount()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(307)
+                .addHeader("Location", offOriginServer.url("/steal-feedbin").toString()),
+        )
+        val err = runCatching { api.createPage(account, "https://example.com/article") }.exceptionOrNull()
+        assertNotNull(err)
+        assertEquals(0, offOriginRequestCount())
 
         // Incremental syncFeed with Link cycle -> truncatedLocations = {FEED} and retains previous watermark
-        val account = testAccount()
         val backend = FeedbinBackend(
             apiClient = FeedbinApiClient(okHttp, baseUrl()),
             accountExtrasStore = extrasStore,

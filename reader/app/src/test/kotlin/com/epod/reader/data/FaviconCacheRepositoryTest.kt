@@ -117,6 +117,7 @@ class FaviconCacheRepositoryTest {
     fun tier1ToTier2FallbackWithMockWebServer_ignoresBooksAndValidatesGoogleGlobeFilter() = runTest {
         val tempDir = Files.createTempDirectory("fav_mws").toFile()
         val server = MockWebServer()
+        var client: OkHttpClient? = null
         try {
             server.start()
             val googleGlobePng = makeDistinctPng(100)
@@ -170,7 +171,7 @@ class FaviconCacheRepositoryTest {
                 ),
             )
 
-            val client = OkHttpClient.Builder()
+            val okClient = OkHttpClient.Builder()
                 .addNetworkInterceptor(
                     StrictTransportGuardInterceptor(
                         isLocalCleartextOriginAllowed = accountStore::isLocalCleartextOriginAllowed,
@@ -178,8 +179,9 @@ class FaviconCacheRepositoryTest {
                     ),
                 )
                 .build()
+            client = okClient
             val downloader = OkHttpAssetDownloader(
-                callFactory = client,
+                callFactory = okClient,
                 ioDispatcher = Dispatchers.IO,
             )
             val prefs = InMemoryAppPreferences()
@@ -247,6 +249,8 @@ class FaviconCacheRepositoryTest {
             assertEquals(1, probeCalls.get())
             assertTrue(SafeKey.resolveChildFile(favDir, "gfav:missing-globe.com", ".fail").exists())
         } finally {
+            client?.dispatcher?.executorService?.shutdown()
+            client?.connectionPool?.evictAll()
             server.shutdown()
             tempDir.deleteRecursively()
         }

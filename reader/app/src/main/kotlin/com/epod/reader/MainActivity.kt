@@ -1012,11 +1012,6 @@ private fun ReaderAppShell(
                             EInkAnimatedBottomSheet(
                                 visible = state.nonEInkMode && state.route is AppRoute.Toc,
                                 onDismiss = viewModel::navigateBack,
-                                modifier = if (isKompaktPreviewActive) {
-                                    Modifier
-                                } else {
-                                    Modifier.navigationBarsPadding()
-                                },
                             ) {
                                 val currentCharOffset = resolveActiveReaderCharOffset(
                                     paginatedDocument = state.paginatedDocument,
@@ -1045,11 +1040,6 @@ private fun ReaderAppShell(
                                 swipeDismissEnabled = state.xrayState.selectedEntityCard == null &&
                                     state.xrayState.cellularConfirmDocId == null &&
                                     sheetPickerState.activePicker == null,
-                                modifier = if (isKompaktPreviewActive) {
-                                    Modifier
-                                } else {
-                                    Modifier.navigationBarsPadding()
-                                },
                             ) {
                                 val xrayDocId = (state.route as? AppRoute.XRay)?.docId
                                     ?: state.activeDoc?.id.orEmpty()
@@ -1078,11 +1068,6 @@ private fun ReaderAppShell(
                             EInkAnimatedBottomSheet(
                                 value = if (state.nonEInkMode && activeXRayRoute != null) state.xrayState.selectedEntityCard else null,
                                 onDismiss = viewModel::dismissXRayEntityCard,
-                                modifier = if (isKompaktPreviewActive) {
-                                    Modifier
-                                } else {
-                                    Modifier.navigationBarsPadding()
-                                },
                             ) { card ->
                                 XRayEntityCardSheet(
                                     card = card,
@@ -1165,6 +1150,7 @@ internal fun resolveReaderStatusBarVisible(
     pushNavRoute: AppRoute,
     readerTopBarVisible: Boolean,
 ): Boolean {
+    if (state.activeTableBlockIndex != null) return false
     val nonImmersiveRoute =
         state.route !is AppRoute.Reader &&
             !(state.nonEInkMode && (state.route is AppRoute.Toc || state.route is AppRoute.XRay))

@@ -2849,26 +2849,30 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertFalse(harness.viewModel.uiState.value.showOverlay)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
-        // 4. Volume Down while FormattingSheet or ConfirmAction is open turns page and clears all overlay chrome
+        // 4. Volume Down while FormattingSheet or ConfirmAction is open consumes event without turning page or clearing sheet
         harness.viewModel.toggleFormattingSheet()
         assertTrue(harness.viewModel.uiState.value.showOverlay)
         assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
-        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
-        assertFalse(harness.viewModel.uiState.value.showOverlay)
-        assertFalse(harness.viewModel.uiState.value.showFormattingSheet)
-        assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
-
-        harness.viewModel.toggleReaderOverlay()
-        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
         assertTrue(harness.viewModel.uiState.value.showOverlay)
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        harness.viewModel.toggleFormattingSheet()
+
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
         assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
-        assertEquals(3, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        harness.viewModel.cancelConfirmAction()
+
+        // Once sheet/confirm are dismissed, Volume Down resumes turning page and minimizing overlay chrome
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        advanceUntilIdle()
+        assertEquals(2, harness.viewModel.uiState.value.currentReaderPage)
         assertFalse(harness.viewModel.uiState.value.showOverlay)
-        assertEquals(ConfirmAction.NONE, harness.viewModel.uiState.value.confirmAction)
         assertFalse(harness.viewModel.uiState.value.isStatusBarVisible)
 
         // 5. Boundary Volume presses with overlay visible minimize overlay without navigating past ends
@@ -4401,5 +4405,64 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         harness.viewModel.closeReaderToHome()
         advanceUntilIdle()
         assertEquals(0.35f, harness.viewModel.uiState.value.laterArticles.single { it.id == doc.id }.readingProgress, 0.001f)
+    }
+
+    @Test
+    fun volumeKeys_doNotPageReaderWhenFormattingSheetOrConfirmActionOpen() = runTest(testDispatcher) {
+        val htmlFile = File(tempDir, "vol_reader_guard.html").apply {
+            parentFile?.mkdirs()
+            writeText((1..80).joinToString("") { "<p>Paragraph $it enough words to span multiple pages cleanly.</p>" })
+        }
+        val doc = ReaderDocumentEntity(
+            id = "vol_reader_guard",
+            tabSlot = TabSlot.LATER.name,
+            providerId = ProviderType.READWISE.id,
+            accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+            remoteId = "vol_reader_guard",
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.LATER,
+            title = "Volume Guard Article",
+            localContentPath = htmlFile.absolutePath,
+            isDownloaded = true,
+        )
+        val harness = createHarness(initialDocs = listOf(doc))
+        advanceUntilIdle()
+        harness.viewModel.openDocument(doc)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(
+            viewportWidthPx = 300,
+            viewportHeightPx = 360,
+            density = 1.5f,
+            scaledDensity = 1.5f,
+            footerReservePx = 40,
+        )
+        advanceUntilIdle()
+
+        assertTrue(harness.viewModel.uiState.value.paginatedDocument!!.pages.size >= 3)
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+
+        // Formatting sheet open -> Volume Down/Up consumed without turning page or closing sheet
+        harness.viewModel.toggleFormattingSheet()
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertTrue(harness.viewModel.uiState.value.showFormattingSheet)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.toggleFormattingSheet()
+
+        // Confirm action open -> Volume Down/Up consumed without turning page or cancelling confirm
+        harness.viewModel.requestConfirmAction(ConfirmAction.ARCHIVE_ARTICLE)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        assertEquals(ConfirmAction.ARCHIVE_ARTICLE, harness.viewModel.uiState.value.confirmAction)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.currentReaderPage)
+        harness.viewModel.cancelConfirmAction()
+
+        // Baseline: once overlays are dismissed, Volume Down advances page
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
     }
 }

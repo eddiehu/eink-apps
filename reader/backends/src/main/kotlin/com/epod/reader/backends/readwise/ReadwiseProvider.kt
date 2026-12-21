@@ -10,6 +10,7 @@ import com.epod.reader.backends.auth.AccountExtrasReader
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.common.sha256Hex
+import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.AuthSpec
 import com.epod.reader.backends.model.BackendDescriptor
@@ -131,6 +132,13 @@ internal fun createReadwiseProviderInternal(
 
 internal fun formatReadwiseAuthHeader(token: String): String =
     "Token ${sanitizeToken(token)}"
+
+internal fun requireReadwiseToken(account: AccountRecord): String {
+    val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
+        ?.let(::sanitizeToken)
+        ?.takeIf { it.isNotBlank() }
+    return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
+}
 
 fun maskReadwiseToken(token: String): String {
     val clean = sanitizeToken(token)

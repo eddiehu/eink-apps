@@ -6,11 +6,11 @@ import com.epod.reader.backends.common.IsoTimestamps
 import com.epod.reader.backends.common.PlainTextSanitizer
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
-import com.epod.common.ResponseTooLargeException
 import com.epod.reader.backends.common.SharedJson
+import com.epod.reader.backends.common.executeMapped
+import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.common.sanitizeToken
 import com.epod.reader.backends.model.AccountRecord
-import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException
 import com.epod.reader.backends.model.BulkMutationOutcome
 import com.epod.reader.backends.model.ProviderType
@@ -63,7 +63,7 @@ internal class ReadwiseReaderApiClient(
             when {
                 response.code == 204 || response.code == 200 -> true
                 response.code == 401 || response.code == 403 -> false
-                else -> throw mapHttpError(response.code, "Auth check failed with HTTP ${response.code}")
+                else -> throw mapStandardHttpError(response.code, "Auth check failed with HTTP ${response.code}")
             }
         }
     }
@@ -182,7 +182,7 @@ internal class ReadwiseReaderApiClient(
             return@withContext
         }
 
-        val token = requireToken(account)
+        val token = requireReadwiseToken(account)
         val payload = ReaderUpdateRequest(
             readingProgress = clampedProgress,
             location = normalizedLocation,
@@ -198,7 +198,7 @@ internal class ReadwiseReaderApiClient(
         executeJsonPatch(account, url, jsonBody, token) { response ->
             if (!response.isSuccessful) {
                 val body = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
+                throw mapStandardHttpError(
                     statusCode = response.code,
                     message = "Reader update failed (HTTP ${response.code}): ${body.take(200)}",
                 )
@@ -232,7 +232,7 @@ internal class ReadwiseReaderApiClient(
         val cleanHtml = metadata?.html
             ?.takeIf { it.isNotBlank() && it.length <= MAX_SAVE_HTML_CHARS }
         val shouldCleanHtml = if (cleanHtml != null && metadata?.shouldCleanHtml == true) true else null
-        val token = requireToken(account)
+        val token = requireReadwiseToken(account)
         val payload = ReaderSaveUrlRequest(
             url = cleanUrl,
             location = normalizedLocation,
@@ -249,7 +249,7 @@ internal class ReadwiseReaderApiClient(
         val (statusCode, saved) = executeJsonPost(account, saveUrl, jsonBody, token) { response ->
             if (!response.isSuccessful) {
                 val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
+                throw mapStandardHttpError(
                     statusCode = response.code,
                     message = "Reader save failed (HTTP ${response.code}): ${errBody.take(200)}",
                 )
@@ -284,7 +284,7 @@ internal class ReadwiseReaderApiClient(
         }
         if (sanitized.isEmpty()) return@withContext BulkMutationOutcome()
 
-        val token = requireToken(account)
+        val token = requireReadwiseToken(account)
         val url = "$normalizedBaseUrl/api/v3/bulk_update/".toHttpUrl()
         val succeededIds = LinkedHashSet<String>()
         val permanentFailedIds = LinkedHashSet<String>()
@@ -322,7 +322,7 @@ internal class ReadwiseReaderApiClient(
                             response.code == 422 -> true
                         else -> {
                             val body = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                            throw mapHttpError(
+                            throw mapStandardHttpError(
                                 statusCode = response.code,
                                 message = "Reader bulk_update failed (HTTP ${response.code}): ${body.take(200)}",
                             )
@@ -330,31 +330,13 @@ internal class ReadwiseReaderApiClient(
                     }
                 }
                 if (fallbackToSingleUpdates) {
-                    for (item in chunk) {
-                        if (item.id in succeededIds || item.id in permanentFailedIds) continue
-                        try {
-                            updateDocument(
-                                account = account,
-                                docId = item.id,
-                                readingProgress = item.readingProgress,
-                                location = item.location,
-                                seen = item.seen,
-                            )
-                            succeededIds.add(item.id)
-                        } catch (err: CancellationException) {
-                            throw err
-                        } catch (err: BackendException.Unauthorized) {
-                            throw err
-                        } catch (err: BackendException.RateLimited) {
-                            throw err
-                        } catch (err: BackendException.PermanentProtocol) {
-                            permanentFailedIds.add(item.id)
-                        } catch (_: BackendException) {
-                            transientFailedIds.add(item.id)
-                        } catch (_: IOException) {
-                            transientFailedIds.add(item.id)
-                        }
-                    }
+                    fallbackToSingleUpdates(
+                        account = account,
+                        chunk = chunk,
+                        succeededIds = succeededIds,
+                        permanentFailedIds = permanentFailedIds,
+                        transientFailedIds = transientFailedIds,
+                    )
                 }
             } catch (err: CancellationException) {
                 throw err
@@ -363,31 +345,13 @@ internal class ReadwiseReaderApiClient(
             } catch (err: BackendException.RateLimited) {
                 throw err
             } catch (_: BackendException.PermanentProtocol) {
-                for (item in chunk) {
-                    if (item.id in succeededIds || item.id in permanentFailedIds) continue
-                    try {
-                        updateDocument(
-                            account = account,
-                            docId = item.id,
-                            readingProgress = item.readingProgress,
-                            location = item.location,
-                            seen = item.seen,
-                        )
-                        succeededIds.add(item.id)
-                    } catch (err: CancellationException) {
-                        throw err
-                    } catch (err: BackendException.Unauthorized) {
-                        throw err
-                    } catch (err: BackendException.RateLimited) {
-                        throw err
-                    } catch (_: BackendException.PermanentProtocol) {
-                        permanentFailedIds.add(item.id)
-                    } catch (_: BackendException) {
-                        transientFailedIds.add(item.id)
-                    } catch (_: IOException) {
-                        transientFailedIds.add(item.id)
-                    }
-                }
+                fallbackToSingleUpdates(
+                    account = account,
+                    chunk = chunk,
+                    succeededIds = succeededIds,
+                    permanentFailedIds = permanentFailedIds,
+                    transientFailedIds = transientFailedIds,
+                )
             } catch (_: BackendException) {
                 for (id in chunkIds) {
                     if (id !in succeededIds && id !in permanentFailedIds) {
@@ -408,6 +372,40 @@ internal class ReadwiseReaderApiClient(
             permanentFailedRemoteIds = permanentFailedIds,
             transientFailedRemoteIds = transientFailedIds,
         )
+    }
+
+    private suspend fun fallbackToSingleUpdates(
+        account: AccountRecord,
+        chunk: List<ReaderBulkUpdateItem>,
+        succeededIds: MutableSet<String>,
+        permanentFailedIds: MutableSet<String>,
+        transientFailedIds: MutableSet<String>,
+    ) {
+        for (item in chunk) {
+            if (item.id in succeededIds || item.id in permanentFailedIds) continue
+            try {
+                updateDocument(
+                    account = account,
+                    docId = item.id,
+                    readingProgress = item.readingProgress,
+                    location = item.location,
+                    seen = item.seen,
+                )
+                succeededIds.add(item.id)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: BackendException.Unauthorized) {
+                throw err
+            } catch (err: BackendException.RateLimited) {
+                throw err
+            } catch (_: BackendException.PermanentProtocol) {
+                permanentFailedIds.add(item.id)
+            } catch (_: BackendException) {
+                transientFailedIds.add(item.id)
+            } catch (_: IOException) {
+                transientFailedIds.add(item.id)
+            }
+        }
     }
 
     private fun parseMultiStatusOutcome(
@@ -473,7 +471,7 @@ internal class ReadwiseReaderApiClient(
         opName: String,
         returnNullOn404: Boolean,
     ): ReaderListResponse? {
-        val token = requireToken(account)
+        val token = requireReadwiseToken(account)
         return executeApiRequest(
             key = rateLimitKeyFor(account),
             buildRequest = {
@@ -488,7 +486,7 @@ internal class ReadwiseReaderApiClient(
             if (returnNullOn404 && response.code == 404) return@executeApiRequest null
             if (!response.isSuccessful) {
                 val errBody = BoundedResponseReader.readTruncatedUtf8(response.body, MAX_ERROR_BODY_BYTES)
-                throw mapHttpError(
+                throw mapStandardHttpError(
                     statusCode = response.code,
                     message = "$opName failed (HTTP ${response.code}): ${errBody.take(200)}",
                 )
@@ -540,29 +538,21 @@ internal class ReadwiseReaderApiClient(
         key: RateLimitKey?,
         buildRequest: () -> Request,
         onResponse: (Response) -> T,
-    ): T {
-        return try {
-            rateLimitExecutor.execute(
-                key = key,
-                buildRequest = {
-                    buildRequest().newBuilder()
-                        .tag(
-                            SameOriginOnlyTag::class.java,
-                            SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
-                        )
-                        .build()
-                },
-                callFactory = callFactory,
-                onResponse = onResponse,
-            )
-        } catch (err: BackendException) {
-            throw err
-        } catch (err: ResponseTooLargeException) {
-            throw BackendException.PermanentProtocol(413, err.message ?: "Readwise response too large")
-        } catch (err: IOException) {
-            throw BackendException.Network(err.message ?: "Network error contacting Readwise", err)
-        }
-    }
+    ): T = rateLimitExecutor.executeMapped(
+        key = key,
+        buildRequest = {
+            buildRequest().newBuilder()
+                .tag(
+                    SameOriginOnlyTag::class.java,
+                    SameOriginOnlyTag(baseHttpUrl.scheme, baseHttpUrl.host, baseHttpUrl.port),
+                )
+                .build()
+        },
+        callFactory = callFactory,
+        tooLargeMessage = "Readwise response too large",
+        networkErrorMessage = "Network error contacting Readwise",
+        onResponse = onResponse,
+    )
 
     private fun rateLimitKeyFor(account: AccountRecord): RateLimitKey =
         RateLimitKey.of(
@@ -570,22 +560,6 @@ internal class ReadwiseReaderApiClient(
             serverHost = account.serverHost ?: baseHttpUrl.host,
             accountId = account.id,
         )
-
-    private fun requireToken(account: AccountRecord): String {
-        val raw = (account.credentials as? AuthCredentials.ReadwiseToken)?.token
-            ?.let(::sanitizeToken)
-            ?.takeIf { it.isNotBlank() }
-        return raw ?: throw BackendException.Unauthorized(401, "Missing Readwise access token")
-    }
-
-    private fun mapHttpError(statusCode: Int, message: String): BackendException =
-        when {
-            statusCode == 401 || statusCode == 403 -> BackendException.Unauthorized(statusCode, message)
-            statusCode == 429 -> BackendException.RateLimited(null, message)
-            statusCode in 400..499 -> BackendException.PermanentProtocol(statusCode, message)
-            statusCode >= 500 -> BackendException.TransientServer(statusCode, message)
-            else -> BackendException.PermanentProtocol(statusCode, message)
-        }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://readwise.io"

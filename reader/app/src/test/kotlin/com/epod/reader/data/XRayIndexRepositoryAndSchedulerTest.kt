@@ -13,7 +13,6 @@ import com.epod.reader.engine.RichText
 import com.epod.reader.engine.TocEntry
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayEntityCategory
-import com.epod.reader.engine.XRaySessionRecapRange
 import com.epod.reader.testutil.FakeBackendProvider
 import com.epod.reader.testutil.FakeBackendRegistry
 import com.epod.reader.testutil.FakeBooksBackend
@@ -28,6 +27,7 @@ import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.InMemoryReadingSessionHistoryDao
 import com.epod.reader.testutil.InMemoryXRayApiKeyStore
 import com.epod.reader.testutil.InMemoryXRayDao
+import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.RecordingXRaySchedulerPort
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.FileNotFoundException
@@ -429,7 +429,7 @@ class XRayIndexRepositoryAndSchedulerTest {
             // 1. Remove Download preserves X-Ray cache and session history!
             harness.syncCoordinator.removeBookDownload("book_1")
             assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_1")?.resolvedStatus)
-            assertNotNull(sessionHistoryDao.getLatestForDoc("book_1"))
+            assertNotNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
 
             // 2. Remote deleted book (404 Deleted on downloadDocumentNow) purges ONLY that book's X-Ray & history
             val deletedBook = docDao.getById("book_1")!!.copy(isDownloaded = false, localContentPath = null)
@@ -442,7 +442,7 @@ class XRayIndexRepositoryAndSchedulerTest {
             }
             assertTrue(sawDeleted)
             assertNull(xrayDao.getBookState("book_1"))
-            assertNull(sessionHistoryDao.getLatestForDoc("book_1"))
+            assertNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
             assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_2")?.resolvedStatus)
 
             // 3. Books tab disconnect cancels Job 4103 and wipes remaining X-Ray & history while preserving Gemini API key!
@@ -628,7 +628,7 @@ class XRayIndexRepositoryAndSchedulerTest {
             assertTrue(outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
 
             persistCompletedBookSessionHistory(sessionHistoryDao, closed)
-            val savedRow = sessionHistoryDao.getLatestForDoc("book_local_sess")
+            val savedRow = sessionHistoryDao.getRecentForDoc("book_local_sess", 1).firstOrNull()
             assertNotNull(savedRow)
             assertEquals(1_000, savedRow!!.startCharOffset)
             assertEquals(2_400, savedRow.endCharOffset)
@@ -986,31 +986,7 @@ class XRayIndexRepositoryAndSchedulerTest {
         )
         assertTrue(blankRefine.exceptionOrNull() is XRayError.MalformedResponse)
 
-        // 4. refineExactSessionRecap clamps end offset to currentCharOffset
-        val sessionRange = XRaySessionRecapRange(
-            sessionId = 7L,
-            startTimeMs = 1_000L,
-            endTimeMs = 2_000L,
-            durationSeconds = 180,
-            startProgress = 0f,
-            endProgress = 1f,
-            startCharOffset = 0,
-            endCharOffset = parsed.totalChars,
-            startBlockIndex = 0,
-            endBlockIndexExclusive = 1,
-        )
-        val sessRefineRes = repo.refineExactSessionRecap(
-            doc = book1,
-            parsedDoc = parsed,
-            session = sessionRange,
-            currentCharOffset = ch1End,
-            priorStorySoFar = null,
-        )
-        assertTrue(sessRefineRes.isSuccess)
-        assertEquals("Last reading session", capturedRefineLabel)
-        assertFalse("Must clamp to currentCharOffset and exclude Ch 2", capturedRefineExcerpt.contains("Chapter 2"))
-
-        // 5. explainTermOnline extracts prior mentions and redacts leaked key on errors
+        // 4. explainTermOnline extracts prior mentions and redacts leaked key on errors
         val explainRes = repo.explainTermOnline(
             doc = book1,
             parsedDoc = parsed,
@@ -1040,8 +1016,8 @@ class XRayIndexRepositoryAndSchedulerTest {
         repo.pruneOrphanedBooks(validBookIds = setOf("book_1"))
         assertNotNull(xrayDao.getBookState("book_1"))
         assertNull(xrayDao.getBookState("book_2"))
-        assertNotNull(sessionHistoryDao.getLatestForDoc("book_1"))
-        assertNull(sessionHistoryDao.getLatestForDoc("book_2"))
+        assertNotNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
+        assertNull(sessionHistoryDao.getRecentForDoc("book_2", 1).firstOrNull())
     }
 
     @Test
@@ -1670,5 +1646,75 @@ class XRayIndexRepositoryAndSchedulerTest {
             "At 60% of a 15-block book, curBlock + 8 >= 15 so targetBlocks must expand to null (full book)",
             (enq2 as XRayEnqueueResult.Queued).state.targetBlocks,
         )
+    }
+
+    @Test
+    fun productionContentDownloadManagerConstructor_resolvesBookEpubFileFallbackAndPausesWhenFileMissing() = runTest {
+        val tempDir = Files.createTempDirectory("xray_prod_cdm_test").toFile()
+        try {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = dispatcher,
+            )
+            val docIdFallback = "book_cdm_fallback"
+            val docFallback = sampleBookEntity(docIdFallback).copy(
+                localContentPath = null,
+                isDownloaded = true,
+            )
+            val docMissing = sampleBookEntity("book_cdm_missing").copy(
+                localContentPath = null,
+                isDownloaded = false,
+            )
+            harness.documentDao.upsert(docFallback)
+            harness.documentDao.upsert(docMissing)
+
+            val fallbackEpub = harness.downloadManager.bookEpubFile(docIdFallback)
+            fallbackEpub.parentFile?.mkdirs()
+            ReaderTestFixtures.writeMinimalEpub(
+                dest = fallbackEpub,
+                title = "Fallback EPUB Book",
+                chapters = listOf(
+                    "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>Fallback EPUB text for X-Ray.</p></body></html>",
+                ),
+            )
+
+            val xrayDao = InMemoryXRayDao()
+            val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+            val keyStore = InMemoryXRayApiKeyStore("AIzaSyProdCdmConstructorKey12345")
+            val prefs = InMemoryAppPreferences()
+            val llm = FakeXRayLlmClient()
+            val scheduler = RecordingXRaySchedulerPort()
+            val repo = XRayIndexRepository(
+                documentDao = harness.documentDao,
+                xrayDao = xrayDao,
+                sessionHistoryDao = sessionHistoryDao,
+                credentialStore = keyStore,
+                preferences = prefs,
+                llmClient = llm,
+                contentDownloadManager = harness.downloadManager,
+                networkMonitor = harness.networkMonitor,
+                scheduler = scheduler,
+                ioDispatcher = dispatcher,
+            )
+
+            // 1. localContentPath == null falls back cleanly to contentDownloadManager.bookEpubFile(doc.id)
+            val enqueued = repo.enqueueBookIndex(docIdFallback, allowCellular = false)
+            assertTrue(enqueued is XRayEnqueueResult.Queued)
+            repo.processPendingBooks()
+            val readyState = xrayDao.getBookState(docIdFallback)!!
+            assertEquals(XRayBookIndexStatus.READY, readyState.resolvedStatus)
+            assertEquals(1, readyState.completedBlocks)
+
+            // 2. Missing EPUB on disk transitions cleanly to PAUSED with ERROR_REDOWNLOAD_TO_RESUME
+            val missingEnqueued = repo.enqueueBookIndex(docMissing.id, allowCellular = false)
+            assertTrue(missingEnqueued is XRayEnqueueResult.Queued)
+            repo.processPendingBooks()
+            val pausedState = xrayDao.getBookState(docMissing.id)!!
+            assertEquals(XRayBookIndexStatus.PAUSED, pausedState.resolvedStatus)
+            assertEquals(XRayIndexRepository.ERROR_REDOWNLOAD_TO_RESUME, pausedState.lastError)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

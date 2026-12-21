@@ -1892,6 +1892,15 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
                 readerTopBarVisible = false,
             ),
         )
+        // Table viewer modal hides status bar even when continuous-scroll top bar was visible.
+        assertFalse(
+            resolveReaderStatusBarVisible(
+                state = ReaderUiState(route = readerRoute, showOverlay = false, activeTableBlockIndex = 0),
+                effectiveShowOverlay = false,
+                pushNavRoute = readerRoute,
+                readerTopBarVisible = true,
+            ),
+        )
     }
 
     @Test

@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -55,6 +57,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
 import com.epod.eink.ui.components.EInkToastHost
+import com.epod.eink.ui.components.LocalKompaktViewportSpec
 import com.epod.eink.ui.components.eInkHorizontalSwipe
 import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.font.EInkFontFamily
@@ -425,34 +428,6 @@ internal fun resolvePaginatedReaderLongPressHit(
     }
     return null
 }
-
-internal fun resolvePaginatedReaderLongPressImageAlt(
-    tapX: Float,
-    tapY: Float,
-    metrics: PageLayoutMetrics,
-    leftPage: RenderedPage,
-    rightPage: RenderedPage?,
-    showOverlay: Boolean,
-    showFormattingSheet: Boolean = false,
-    showLinkActionSheet: Boolean = false,
-    showFootnoteBox: Boolean = false,
-    showTableViewer: Boolean = false,
-    showImageAltBox: Boolean = false,
-): ImageAltText? = (resolvePaginatedReaderLongPressHit(
-    tapX = tapX,
-    tapY = tapY,
-    metrics = metrics,
-    leftPage = leftPage,
-    rightPage = rightPage,
-    parsedDoc = null,
-    isBook = false,
-    showOverlay = showOverlay,
-    showFormattingSheet = showFormattingSheet,
-    showLinkActionSheet = showLinkActionSheet,
-    showFootnoteBox = showFootnoteBox,
-    showTableViewer = showTableViewer,
-    showImageAltBox = showImageAltBox,
-) as? PaginatedLongPressHit.ImageAlt)?.imageAlt
 
 internal data class DualPaneTapTarget(
     val paneIndex: Int,
@@ -1574,6 +1549,16 @@ internal fun BoxScope.ReaderOverlaysHost(
     val activeTableModalPayload = activeTableBlock?.let { tableBlock ->
         (activeTableIdx ?: 0) to tableBlock
     }
+    val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
+    val liveStatusBarTopDp = if (isKompaktPreview) {
+        0.dp
+    } else {
+        with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    }
+    val tableTopInsetDp = maxOf(
+        with(density) { effectiveCutoutInsets.topPx.toDp() },
+        liveStatusBarTopDp,
+    )
     EInkAnimatedFullScreenModal(
         value = activeTableModalPayload,
         onDismiss = onDismissTableViewer,
@@ -1589,7 +1574,7 @@ internal fun BoxScope.ReaderOverlaysHost(
             formatting = formatting,
             userFonts = userFonts,
             horizontalCutoutInset = symHorizontalCutoutDp,
-            topCutoutInset = with(density) { effectiveCutoutInsets.topPx.toDp() },
+            topCutoutInset = tableTopInsetDp,
             bottomCutoutInset = with(density) { effectiveCutoutInsets.bottomPx.toDp() },
             canOpenExternalUrls = canOpenExternalUrls,
             allowLinkActionSheetWithoutBrowser = !nonEInkMode,

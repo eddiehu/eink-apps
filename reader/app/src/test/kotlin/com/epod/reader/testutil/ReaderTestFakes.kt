@@ -2150,9 +2150,6 @@ class InMemoryReadingSessionHistoryDao : ReadingSessionHistoryDao {
                 .take(limit)
         }
 
-    override suspend fun getLatestForDoc(docId: String): ReadingSessionHistoryEntity? =
-        getRecentForDoc(docId, 1).firstOrNull()
-
     override suspend fun getDistinctDocIds(): List<String> = synchronized(lock) {
         rows.map { it.docId }.distinct()
     }

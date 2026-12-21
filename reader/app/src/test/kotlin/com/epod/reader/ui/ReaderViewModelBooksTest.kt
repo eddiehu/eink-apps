@@ -48,6 +48,7 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
@@ -2118,5 +2119,66 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.uiState.value.selectedBookForDetails!!.isFavorite)
         assertTrue(harness.viewModel.uiState.value.books.single { it.id == book.id }.isFavorite)
         assertTrue(harness.documentDao.getById(book.id)!!.isFavorite)
+    }
+
+    @Test
+    fun volumeKeys_doNotPageHomeWhenBooksDetailsOrSortSheetOrCellularConfirmOpen() = runTest(testDispatcher) {
+        val books = (1..10).map { i ->
+            ReaderDocumentEntity(
+                id = "vol_book_$i",
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
+                remoteId = "vol_book_$i",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "want_to_read",
+                title = "Volume Guard Book $i",
+                addedAtMs = (100 - i).toLong(),
+                sortTimestampMs = (100 - i).toLong(),
+            )
+        }
+        val xrayCredStore = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }.apply {
+            setGeminiApiKey("AIzaSyTestKeyForVolumeGuard12345")
+        }
+        val harness = createHarness(
+            initialDocs = books,
+            xrayCredentialStoreProvider = { xrayCredStore },
+        )
+        advanceUntilIdle()
+        harness.viewModel.selectHomeTab(HomeTab.BOOKS)
+        advanceUntilIdle()
+
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+
+        // 1. BookDetailsSheet open -> Volume Down/Up consumed without paging
+        harness.viewModel.openBookDetails("vol_book_1")
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        harness.viewModel.closeBookDetails()
+
+        // 2. BooksSortAndViewSheet open -> Volume Down/Up consumed without paging
+        harness.viewModel.setBooksSortSheetVisible(true)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        harness.viewModel.setBooksSortSheetVisible(false)
+
+        // 3. Cellular confirm dialog open -> Volume Down/Up consumed without paging
+        harness.networkMonitor.setState(isConnected = true, isUnmeteredWifi = false)
+        harness.viewModel.prepareOrResumeXRay("vol_book_1")
+        assertEquals("vol_book_1", harness.viewModel.uiState.value.xrayState.cellularConfirmDocId)
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        assertTrue(harness.viewModel.onVolumeUpPressed())
+        assertEquals(0, harness.viewModel.uiState.value.booksPage)
+        harness.viewModel.dismissXRayCellularConfirm()
+
+        // Baseline: once sheets/dialogs are closed, Volume Down advances page
+        assertTrue(harness.viewModel.onVolumeDownPressed())
+        assertEquals(1, harness.viewModel.uiState.value.booksPage)
     }
 }

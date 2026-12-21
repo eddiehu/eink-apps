@@ -1,5 +1,6 @@
 package com.epod.reader.backends.readwise
 
+import com.epod.reader.backends.InMemoryAccountExtrasStore
 import com.epod.reader.backends.api.AccountCredentialsUpdater
 import com.epod.reader.backends.api.AuthSubmission
 import com.epod.reader.backends.api.AuthVerificationResult
@@ -60,45 +61,34 @@ private class NoopExtrasReader : AccountExtrasReader {
     override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) = Unit
 }
 
-private class InMemoryExtrasReader(
-    initialJson: Map<AccountId, String> = emptyMap(),
-) : AccountExtrasReader {
-    val store = java.util.concurrent.ConcurrentHashMap<AccountId, String>(initialJson)
-    val writeCount = AtomicInteger(0)
-
-    override fun getAccountExtrasJson(accountId: AccountId): String = store[accountId] ?: ""
-
-    override suspend fun setAccountExtrasJson(accountId: AccountId, extrasJson: String) {
-        writeCount.incrementAndGet()
-        store[accountId] = extrasJson
-    }
-}
-
 class ReadwiseBackendTest {
     private var serverRequestOffset = 0
+    private var offOriginRequestOffset = 0
 
     @Before
     fun setUp() {
         server.dispatcher = QueueDispatcher()
+        offOriginServer.dispatcher = QueueDispatcher()
         while (server.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
+        while (offOriginServer.takeRequest(0, TimeUnit.MILLISECONDS) != null) {}
         serverRequestOffset = server.requestCount
-    }
-
-    @After
-    fun tearDown() {
-        okHttp.connectionPool.evictAll()
+        offOriginRequestOffset = offOriginServer.requestCount
     }
 
     private fun serverRequestCount(): Int = server.requestCount - serverRequestOffset
 
+    private fun offOriginRequestCount(): Int = offOriginServer.requestCount - offOriginRequestOffset
+
     companion object {
         private lateinit var server: MockWebServer
+        private lateinit var offOriginServer: MockWebServer
         private lateinit var okHttp: OkHttpClient
 
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
             server = MockWebServer().apply { start() }
+            offOriginServer = MockWebServer().apply { start() }
             okHttp = OkHttpClient.Builder()
                 .dns(object : Dns {
                     override fun lookup(hostname: String): List<InetAddress> =
@@ -111,6 +101,7 @@ class ReadwiseBackendTest {
         @AfterClass
         fun tearDownClass() {
             server.shutdown()
+            offOriginServer.shutdown()
             okHttp.dispatcher.executorService.shutdown()
             okHttp.connectionPool.evictAll()
         }
@@ -1246,68 +1237,62 @@ class ReadwiseBackendTest {
 
     @Test
     fun `Readwise REST and MCP block off-origin 307 redirects, classify MCP RPC codes, and require exact docId`() = runTest {
-        val evilServer = MockWebServer()
-        evilServer.start()
-        try {
-            val guardedClient = okHttp.newBuilder()
-                .addNetworkInterceptor(
-                    com.epod.reader.backends.api.StrictTransportGuardInterceptor(
-                        isLocalCleartextOriginAllowed = { _, _, _ -> false },
-                        allowLoopbackHttpForTest = true,
-                    ),
-                )
-                .build()
-            val baseUrl = server.url("").toString().trimEnd('/')
-            val api = ReadwiseReaderApiClient(guardedClient, baseUrl = baseUrl)
-            val mcp = ReadwiseMcpClient(guardedClient, endpointUrl = "$baseUrl/mcp")
-            val account = testAccount()
-
-            // 1. REST saveDocumentUrl 307 off-origin redirect blocked before evilServer sees request
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(307)
-                    .addHeader("Location", evilServer.url("/steal-save").toString()),
+        val guardedClient = okHttp.newBuilder()
+            .addNetworkInterceptor(
+                com.epod.reader.backends.api.StrictTransportGuardInterceptor(
+                    isLocalCleartextOriginAllowed = { _, _, _ -> false },
+                    allowLoopbackHttpForTest = true,
+                ),
             )
-            val saveErr = runCatching { api.saveDocumentUrl(account, "https://example.com/a") }.exceptionOrNull()
-            assertNotNull(saveErr)
-            assertEquals(0, evilServer.requestCount)
+            .build()
+        val baseUrl = server.url("").toString().trimEnd('/')
+        val api = ReadwiseReaderApiClient(guardedClient, baseUrl = baseUrl)
+        val mcp = ReadwiseMcpClient(guardedClient, endpointUrl = "$baseUrl/mcp")
+        val account = testAccount()
 
-            // 2. MCP POST 307 off-origin redirect blocked before evilServer sees request
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(307)
-                    .addHeader("Location", evilServer.url("/steal-mcp").toString()),
-            )
-            val mcpRedirectErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
-            assertNotNull(mcpRedirectErr)
-            assertEquals(0, evilServer.requestCount)
+        // 1. REST saveDocumentUrl 307 off-origin redirect blocked before offOriginServer sees request
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(307)
+                .addHeader("Location", offOriginServer.url("/steal-save").toString()),
+        )
+        val saveErr = runCatching { api.saveDocumentUrl(account, "https://example.com/a") }.exceptionOrNull()
+        assertNotNull(saveErr)
+        assertEquals(0, offOriginRequestCount())
 
-            // 3. MCP JSON-RPC error classification: -32050 is TransientServer, -32602 is PermanentProtocol
-            server.enqueue(
-                MockResponse().setResponseCode(200)
-                    .setHeader("Content-Type", "application/json")
-                    .setBody("""{"jsonrpc":"2.0","id":2,"error":{"code":-32050,"message":"server busy"}}"""),
-            )
-            val transientErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
-            assertTrue("Expected TransientServer for -32050, got $transientErr", transientErr is BackendException.TransientServer)
+        // 2. MCP POST 307 off-origin redirect blocked before offOriginServer sees request
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(307)
+                .addHeader("Location", offOriginServer.url("/steal-mcp").toString()),
+        )
+        val mcpRedirectErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+        assertNotNull(mcpRedirectErr)
+        assertEquals(0, offOriginRequestCount())
 
-            server.enqueue(
-                MockResponse().setResponseCode(200)
-                    .setHeader("Content-Type", "application/json")
-                    .setBody("""{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"invalid params"}}"""),
-            )
-            val permErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
-            assertTrue("Expected PermanentProtocol for -32602, got $permErr", permErr is BackendException.PermanentProtocol)
+        // 3. MCP JSON-RPC error classification: -32050 is TransientServer, -32602 is PermanentProtocol
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"jsonrpc":"2.0","id":2,"error":{"code":-32050,"message":"server busy"}}"""),
+        )
+        val transientErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+        assertTrue("Expected TransientServer for -32050, got $transientErr", transientErr is BackendException.TransientServer)
 
-            // 4. fetchDocumentById returns null if API returns a different document ID
-            server.enqueue(
-                MockResponse().setResponseCode(200)
-                    .setBody("""{"count":1,"nextPageCursor":null,"results":[{"id":"wrong_id","url":"https://read.io/w"}]}"""),
-            )
-            assertNull(api.fetchDocumentById(account, "expected_id"))
-        } finally {
-            evilServer.shutdown()
-        }
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"invalid params"}}"""),
+        )
+        val permErr = runCatching { mcp.listBooks(account) }.exceptionOrNull()
+        assertTrue("Expected PermanentProtocol for -32602, got $permErr", permErr is BackendException.PermanentProtocol)
+
+        // 4. fetchDocumentById returns null if API returns a different document ID
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"count":1,"nextPageCursor":null,"results":[{"id":"wrong_id","url":"https://read.io/w"}]}"""),
+        )
+        assertNull(api.fetchDocumentById(account, "expected_id"))
     }
 
     @Test
@@ -1498,7 +1483,7 @@ class ReadwiseBackendTest {
         val baseUrl = server.url("").toString().trimEnd('/')
         val api = ReadwiseReaderApiClient(okHttp, baseUrl)
         val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp")
-        val extras = InMemoryExtrasReader(mapOf(AccountId("rw_corrupt") to "{not valid json"))
+        val extras = InMemoryAccountExtrasStore(mapOf(AccountId("rw_corrupt") to "{not valid json"), defaultJson = "")
         val backend = ReadwiseBackend(api, mcp, accountExtrasStore = extras, nowMs = { 1_760_000_500_000L })
         val account = testAccount(id = "rw_backfill")
 
@@ -1646,7 +1631,7 @@ class ReadwiseBackendTest {
         val mcp = ReadwiseMcpClient(okHttp, "$baseUrl/mcp", rateLimitExecutor = sharedExecutor)
 
         // 1. Truncated backfill (cursor cycle) does NOT mark done and does NOT fail main sync
-        val extrasTrunc = InMemoryExtrasReader()
+        val extrasTrunc = InMemoryAccountExtrasStore(defaultJson = "")
         val backendTrunc = ReadwiseBackend(api, mcp, accountExtrasStore = extrasTrunc, nowMs = { 1_760_000_500_000L })
         val accTrunc = testAccount(id = "rw_trunc", token = "tok_trunc")
         server.dispatcher = object : Dispatcher() {
@@ -1676,7 +1661,7 @@ class ReadwiseBackendTest {
         assertEquals(0, extrasTrunc.writeCount.get())
 
         // 2. 5xx error during backfill does NOT mark done, lets main sync proceed, and retries cleanly on next sync
-        val extrasErr = InMemoryExtrasReader(mapOf(AccountId("rw_err") to "corrupt-json"))
+        val extrasErr = InMemoryAccountExtrasStore(mapOf(AccountId("rw_err") to "corrupt-json"), defaultJson = "")
         val backendErr = ReadwiseBackend(api, mcp, accountExtrasStore = extrasErr, nowMs = { 1_760_000_500_000L })
         val accErr = testAccount(id = "rw_err", token = "tok_err")
         val errListCalls = AtomicInteger(0)
@@ -1716,7 +1701,7 @@ class ReadwiseBackendTest {
         assertEquals(1, extrasErr.writeCount.get())
 
         // 3. 429 during backfill does NOT mark done and does NOT throw out of ensureFavoriteTagBackfill
-        val extras429 = InMemoryExtrasReader()
+        val extras429 = InMemoryAccountExtrasStore(defaultJson = "")
         val backend429 = ReadwiseBackend(api, mcp, accountExtrasStore = extras429)
         val acc429 = testAccount(id = "rw_bf_429", token = "tok_bf_429")
         server.dispatcher = object : Dispatcher() {
@@ -1727,7 +1712,7 @@ class ReadwiseBackendTest {
         assertEquals(0, extras429.writeCount.get())
 
         // 4. 401 and 403 propagate BackendException.Unauthorized
-        val extrasAuth = InMemoryExtrasReader()
+        val extrasAuth = InMemoryAccountExtrasStore(defaultJson = "")
         val backendAuth = ReadwiseBackend(api, mcp, accountExtrasStore = extrasAuth)
         val acc401 = testAccount(id = "rw_bf_401", token = "tok_bf_401")
         server.dispatcher = object : Dispatcher() {

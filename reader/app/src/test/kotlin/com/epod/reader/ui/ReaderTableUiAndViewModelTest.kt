@@ -22,7 +22,6 @@ import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testNormalizedDocument
 import com.epod.reader.ui.components.PageTapHit
-import com.epod.reader.ui.components.findPageLinkOrEmbedUrl
 import com.epod.reader.ui.components.findPageTapHit
 import com.epod.reader.ui.screens.ReaderTapAction
 import com.epod.reader.ui.screens.computeContinuousScrollPageMetrics
@@ -127,8 +126,16 @@ class ReaderTableUiAndViewModelTest : ReaderViewModelTestBase() {
         assertEquals(ReaderTapAction.OPEN_TABLE_VIEWER, highDensityDecision.action)
         assertEquals(3, highDensityDecision.tableBlockIndex)
 
-        // findPageLinkOrEmbedUrl never intercepts table expand button
-        assertNull(findPageLinkOrEmbedUrl(page = page, tapX = 240f, tapY = 58f))
+        // ExternalLink tap never intercepts table expand button
+        assertNull(
+            findPageTapHit(
+                page = page,
+                tapX = 240f,
+                tapY = 58f,
+                includeFootnotesAndBacklinks = false,
+                includeTableViewer = false,
+            ),
+        )
 
         val decision = resolvePaginatedReaderTapDecision(
             tapX = 240f,

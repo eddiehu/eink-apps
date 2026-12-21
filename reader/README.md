@@ -36,8 +36,9 @@ reader/
 │   ├── api/                   # AssetDownloader, BackendInterfaces, DefaultBackendRegistry, OkHttpAssetDownloader,
 │   │                          # StrictTransportGuardInterceptor
 │   ├── auth/                  # AccountStoreContracts, DefaultAccountStore
-│   ├── common/                # BoundedResponseReader, ExternalHttpUrl, HashUtils, HtmlEntities, IsoTimestamps,
-│   │                          # PlainTextSanitizer, RateLimitExecutor, SharedJson, SyncCycleCache
+│   ├── common/                # ExternalHttpUrl, HashUtils, IsoTimestamps, PlainTextSanitizer,
+│   │                          # RateLimitExecutor, SharedJson, SyncCycleCache (:core-common hosts
+│   │                          # BoundedResponseReader, HostGuardUtils, HtmlEntities, UrlRedactor)
 │   ├── feedbin/               # FeedbinApiClient, FeedbinBackend, FeedbinLinkHeaderParser, FeedbinModels, FeedbinProvider
 │   ├── greader/               # GReaderApiClient, GReaderBackend, GReaderIdCodec, GReaderModels, GReaderProvider,
 │   │                          # GReaderUrlNormalizer
@@ -59,7 +60,7 @@ reader/
 │       │                      # IcoDecoder, FaviconImageTranscoder, FaviconCacheRepository,
 │       │                      # AppPreferences, FeedSyncJobService, OutboxFlushJobService,
 │       │                      # XRayModels, XRayCredentialStore, XRayRetryExecutor, XRayLlmClient,
-│       │                      # GeminiXRayLlmClient, XRayIndexRepository, XRayIndexJobService
+│       │                      # GeminiXRayLlmClient, XRayBookIndexer, XRayIndexRepository, XRayIndexJobService
 │       ├── engine/            # MarkupTokenizer, HtmlBlockParser, HtmlBlockParseSession,
 │       │                      # HtmlTableParser, HtmlFootnoteExtractor, HtmlCssCascadeTracker,
 │       │                      # HtmlSocialAndMediaEmbedParser, EmbedClassifier, GifFirstFrameExtractor,

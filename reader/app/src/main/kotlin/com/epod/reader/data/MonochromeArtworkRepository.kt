@@ -296,7 +296,6 @@ class MonochromeArtworkRepository(
         const val MAX_INLINE_HEIGHT_PX = 1620
         const val MAX_IMAGE_DOWNLOAD_BYTES = MonochromeArtworkCache.MAX_IMAGE_DOWNLOAD_BYTES
         private const val MAX_LOCAL_SOURCE_IMAGE_BYTES = 16L * 1024L * 1024L
-        const val PNG_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PNG_SUFFIX
         const val COLOR_PNG_SUFFIX = MonochromeLuminanceConverter.COLOR_PNG_SUFFIX
         const val MONOCHROME_PREVIEW_SUFFIX = MonochromeLuminanceConverter.MONOCHROME_PREVIEW_SUFFIX
         const val COLOR_PREVIEW_SUFFIX = MonochromeLuminanceConverter.COLOR_PREVIEW_SUFFIX

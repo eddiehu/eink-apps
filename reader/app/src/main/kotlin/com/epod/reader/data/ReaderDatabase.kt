@@ -26,7 +26,7 @@ import com.epod.reader.engine.XRayEntityAliasRecord
 import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayEntityDeltaRecord
 import com.epod.reader.engine.XRayEntityRecord
-import com.epod.reader.engine.XRayReadingSessionRecord
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.flow.Flow
 
 private const val SQLITE_BIND_CHUNK_SIZE = 500
@@ -296,6 +296,7 @@ interface ReaderDocumentDao {
     @Query("SELECT remoteId FROM reader_documents WHERE tabSlot = :tabSlot AND accountId = :accountId")
     suspend fun getRemoteIdsForTabAndAccount(tabSlot: String, accountId: String): List<String>
 
+    @VisibleForTesting
     @Query(
         """
         SELECT * FROM reader_documents
@@ -406,6 +407,7 @@ interface ReaderDocumentDao {
     @Query("SELECT id FROM reader_documents WHERE tabSlot = :tabSlot")
     suspend fun getIdsByTab(tabSlot: String): List<String>
 
+    @VisibleForTesting
     @Query("SELECT EXISTS(SELECT 1 FROM reader_documents LIMIT 1)")
     suspend fun hasAnyDocuments(): Boolean
 
@@ -743,9 +745,11 @@ interface OutboxDao {
     @Query("DELETE FROM sync_outbox WHERE docId = :docId AND mutationType IN (:types)")
     suspend fun deleteByDocAndTypes(docId: String, types: List<String>)
 
+    @VisibleForTesting
     @Query("DELETE FROM sync_outbox WHERE docId IN (:docIds) AND mutationType IN (:types)")
     suspend fun deleteByDocsAndTypesBatch(docIds: List<String>, types: List<String>)
 
+    @VisibleForTesting
     @Transaction
     suspend fun deleteByDocsAndTypes(docIds: List<String>, types: List<String>) {
         if (docIds.isEmpty() || types.isEmpty()) return
@@ -961,18 +965,7 @@ data class ReadingSessionHistoryEntity(
     val endProgress: Float,
     val startCharOffset: Int? = null,
     val endCharOffset: Int? = null,
-) {
-    fun toXRayRecord(): XRayReadingSessionRecord = XRayReadingSessionRecord(
-        sessionId = id,
-        startTimeMs = startTimeMs,
-        endTimeMs = endTimeMs,
-        durationSeconds = durationSeconds,
-        startProgress = startProgress,
-        endProgress = endProgress,
-        startCharOffset = startCharOffset,
-        endCharOffset = endCharOffset,
-    )
-}
+)
 
 @Dao
 interface XRayDao {
@@ -1054,6 +1047,7 @@ interface XRayDao {
         updatedAtMs: Long,
     )
 
+    @VisibleForTesting
     @Query(
         """
         UPDATE xray_book_state
@@ -1133,6 +1127,7 @@ interface XRayDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEntitiesIgnore(entities: List<XRayEntityRow>)
 
+    @VisibleForTesting
     @Query("SELECT * FROM xray_entity_aliases WHERE docId = :docId ORDER BY firstBlockIndex ASC, aliasLower ASC")
     suspend fun getAliases(docId: String): List<XRayEntityAliasRow>
 
@@ -1148,6 +1143,7 @@ interface XRayDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAliasesIgnore(aliases: List<XRayEntityAliasRow>)
 
+    @VisibleForTesting
     @Query("SELECT * FROM xray_entity_deltas WHERE docId = :docId ORDER BY blockIndex ASC, entityId ASC")
     suspend fun getDeltas(docId: String): List<XRayEntityDeltaRow>
 
@@ -1313,6 +1309,7 @@ interface ReadingSessionHistoryDao {
     @Insert
     suspend fun insert(session: ReadingSessionHistoryEntity): Long
 
+    @VisibleForTesting
     @Query(
         """
         SELECT * FROM reading_session_history
@@ -1322,16 +1319,6 @@ interface ReadingSessionHistoryDao {
         """,
     )
     suspend fun getRecentForDoc(docId: String, limit: Int = 20): List<ReadingSessionHistoryEntity>
-
-    @Query(
-        """
-        SELECT * FROM reading_session_history
-        WHERE docId = :docId
-        ORDER BY endTimeMs DESC, id DESC
-        LIMIT 1
-        """,
-    )
-    suspend fun getLatestForDoc(docId: String): ReadingSessionHistoryEntity?
 
     @Query("SELECT DISTINCT docId FROM reading_session_history")
     suspend fun getDistinctDocIds(): List<String>

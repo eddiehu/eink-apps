@@ -2292,10 +2292,11 @@ class ReaderViewModel(
     fun onVolumeUpPressed(): Boolean {
         val state = _uiState.value
         return when (state.route) {
-            AppRoute.Home -> {
-                if (!state.isTabConfigured(state.selectedTab.toTabSlot())) {
-                    false
-                } else {
+            AppRoute.Home -> when {
+                (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
+                    state.xrayState.cellularConfirmDocId != null -> true
+                !state.isTabConfigured(state.selectedTab.toTabSlot()) -> false
+                else -> {
                     stepActiveHomePage(-1)
                     true
                 }
@@ -2320,6 +2321,7 @@ class ReaderViewModel(
                                 setActiveTableColPage(state.activeTableColPage - 1)
                         }
                     }
+                    state.showFormattingSheet || state.confirmAction != ConfirmAction.NONE -> Unit
                     else -> prevReaderPage()
                 }
                 true
@@ -2356,10 +2358,11 @@ class ReaderViewModel(
     fun onVolumeDownPressed(): Boolean {
         val state = _uiState.value
         return when (state.route) {
-            AppRoute.Home -> {
-                if (!state.isTabConfigured(state.selectedTab.toTabSlot())) {
-                    false
-                } else {
+            AppRoute.Home -> when {
+                (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
+                    state.xrayState.cellularConfirmDocId != null -> true
+                !state.isTabConfigured(state.selectedTab.toTabSlot()) -> false
+                else -> {
                     stepActiveHomePage(+1)
                     true
                 }
@@ -2386,6 +2389,7 @@ class ReaderViewModel(
                             }
                         }
                     }
+                    state.showFormattingSheet || state.confirmAction != ConfirmAction.NONE -> Unit
                     else -> nextReaderPage()
                 }
                 true

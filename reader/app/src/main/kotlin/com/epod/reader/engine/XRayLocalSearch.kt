@@ -2,7 +2,6 @@ package com.epod.reader.engine
 
 import java.util.Locale
 import kotlin.math.ln
-import kotlin.math.roundToInt
 
 /**
  * Pure-Kotlin (<50 ms) offline X-Ray spoiler cutoff, causal entity graph resolver,
@@ -575,9 +574,7 @@ object XRayLocalSearch {
         docId: String,
         bookState: XRayBookStateRecord?,
         blocks: List<XRayBlockSummary>,
-        latestSession: XRayReadingSessionRecord?,
         leftPageStartCharOffset: Int,
-        totalDocChars: Int,
         isFinishedBook: Boolean,
         currentContentHash: String? = null,
     ): XRayRecapSnapshot {
@@ -617,25 +614,6 @@ object XRayLocalSearch {
         }
         val lastCompletedBlock = visibleCompletedBlocks.lastOrNull()
 
-        val lastSessionRange = if (!isStale && latestSession != null && effectiveCutoff > 0) {
-            mapSessionToBlockRange(
-                session = latestSession,
-                blocks = blocks,
-                effectiveCutoff = effectiveCutoff,
-                totalDocChars = totalDocChars,
-            )
-        } else {
-            null
-        }
-        val lastSessionSummaries = if (lastSessionRange != null) {
-            visibleCompletedBlocks.filter {
-                it.blockIndex >= lastSessionRange.startBlockIndex &&
-                    it.blockIndex < lastSessionRange.endBlockIndexExclusive
-            }
-        } else {
-            emptyList()
-        }
-
         val lastRolledUp = visibleCompletedBlocks.lastOrNull { !it.storySoFar.isNullOrBlank() }
         val trailingSummaries = visibleCompletedBlocks
             .filter { it.blockIndex > (lastRolledUp?.blockIndex ?: -1) && !it.blockSummary.isNullOrBlank() }
@@ -655,58 +633,12 @@ object XRayLocalSearch {
             currentChapterTitle = currentBlock?.title,
             lastCompletedBlockTitle = lastCompletedBlock?.title,
             isStale = isStale,
-            lastSession = lastSessionRange,
-            lastSessionSummaries = lastSessionSummaries,
             recentBlocks = visibleCompletedBlocks,
             storySoFar = composedStorySoFar,
             lastError = bookState?.lastError,
             currentChapterStartCharOffset = currentBlock?.startCharOffset,
             leftPageStartCharOffset = leftPageStartCharOffset.coerceAtLeast(0),
             targetBlocks = bookState?.targetBlocks,
-        )
-    }
-
-    private fun mapSessionToBlockRange(
-        session: XRayReadingSessionRecord,
-        blocks: List<XRayBlockSummary>,
-        effectiveCutoff: Int,
-        totalDocChars: Int,
-    ): XRaySessionRecapRange {
-        val denom = totalDocChars.coerceAtLeast(1)
-        val startOffset = session.startCharOffset
-            ?: (session.startProgress.coerceIn(0f, 1f) * denom).roundToInt()
-        val endOffset = session.endCharOffset
-            ?: (session.endProgress.coerceIn(0f, 1f) * denom).roundToInt()
-        val safeStart = minOf(startOffset, endOffset).coerceAtLeast(0)
-        val safeEnd = maxOf(startOffset, endOffset).coerceAtLeast(safeStart)
-
-        var startBlock = effectiveCutoff
-        var endBlockExcl = 0
-        for (blk in blocks) {
-            if (blk.blockIndex >= effectiveCutoff) break
-            val overlaps = blk.endCharOffset > safeStart && blk.startCharOffset < safeEnd
-            if (overlaps) {
-                startBlock = minOf(startBlock, blk.blockIndex)
-                endBlockExcl = maxOf(endBlockExcl, blk.blockIndex + 1)
-            }
-        }
-        if (endBlockExcl <= startBlock) {
-            // Fall back to the most recent completed block before cutoff
-            val fallbackIdx = (effectiveCutoff - 1).coerceAtLeast(0)
-            startBlock = fallbackIdx
-            endBlockExcl = (fallbackIdx + 1).coerceAtMost(effectiveCutoff)
-        }
-        return XRaySessionRecapRange(
-            sessionId = session.sessionId,
-            startTimeMs = session.startTimeMs,
-            endTimeMs = session.endTimeMs,
-            durationSeconds = session.durationSeconds,
-            startProgress = session.startProgress,
-            endProgress = session.endProgress,
-            startCharOffset = session.startCharOffset,
-            endCharOffset = session.endCharOffset,
-            startBlockIndex = startBlock,
-            endBlockIndexExclusive = endBlockExcl,
         )
     }
 

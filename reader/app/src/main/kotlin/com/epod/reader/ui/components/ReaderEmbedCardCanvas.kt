@@ -72,6 +72,10 @@ internal fun DrawScope.drawEmbedSlice(
     urlPaint: TextPaint,
     metaPaint: TextPaint,
     bodyFallbackPaint: TextPaint,
+    primaryPath: Path,
+    secondaryPath: Path,
+    cachedTitleLayout: StaticLayout? = null,
+    cachedFallbackBodyLayout: StaticLayout? = null,
 ) {
     val cardLeft = slice.xPx.toFloat()
     val cardTop = slice.yPx.toFloat()
@@ -135,13 +139,14 @@ internal fun DrawScope.drawEmbedSlice(
                 )
                 val triR = radiusPx * 0.44f
                 val shiftX = radiusPx * 0.08f
-                val playPath = Path().apply {
+                primaryPath.rewind()
+                primaryPath.apply {
                     moveTo(cx - triR * 0.65f + shiftX, cy - triR * 0.85f)
                     lineTo(cx + triR + shiftX, cy)
                     lineTo(cx - triR * 0.65f + shiftX, cy + triR * 0.85f)
                     close()
                 }
-                drawPath(path = playPath, color = inkColor)
+                drawPath(path = primaryPath, color = inkColor)
             }
         }
 
@@ -177,13 +182,14 @@ internal fun DrawScope.drawEmbedSlice(
                 val iconW = iconH * 0.85f
                 val halfH = iconH * 0.5f
                 val leftX = innerLeft.toFloat()
-                val iconPath = Path().apply {
+                primaryPath.rewind()
+                primaryPath.apply {
                     moveTo(leftX, row1MidY - halfH)
                     lineTo(leftX + iconW, row1MidY)
                     lineTo(leftX, row1MidY + halfH)
                     close()
                 }
-                drawPath(path = iconPath, color = inkColor)
+                drawPath(path = primaryPath, color = inkColor)
                 iconAdvance = iconW + 4.dp.toPx()
             }
 
@@ -213,28 +219,30 @@ internal fun DrawScope.drawEmbedSlice(
                 val leftX = innerLeft.toFloat()
                 val topY = row1MidY - iconH * 0.5f
                 val outlinePx = (iconH * 0.095f).coerceAtLeast(1.1.dp.toPx())
-                val slashPath = Path().apply {
+                primaryPath.rewind()
+                primaryPath.apply {
                     moveTo(leftX + iconW * 0.82f, topY)
                     lineTo(leftX + iconW * 0.96f, topY)
                     lineTo(leftX + iconW * 0.16f, topY + iconH)
                     lineTo(leftX + iconW * 0.02f, topY + iconH)
                     close()
                 }
-                drawPath(path = slashPath, color = inkColor)
+                drawPath(path = primaryPath, color = inkColor)
 
                 val halfStroke = outlinePx * 0.5f
                 val ribbonTop = topY + halfStroke
                 val ribbonBottom = topY + iconH - halfStroke
-                val ribbonPath = Path().apply {
+                secondaryPath.rewind()
+                secondaryPath.apply {
                     moveTo(leftX + halfStroke, ribbonTop)
                     lineTo(leftX + iconW * 0.34f, ribbonTop)
                     lineTo(leftX + iconW - halfStroke, ribbonBottom)
                     lineTo(leftX + iconW * 0.66f, ribbonBottom)
                     close()
                 }
-                drawPath(path = ribbonPath, color = surfaceColor)
+                drawPath(path = secondaryPath, color = surfaceColor)
                 drawPath(
-                    path = ribbonPath,
+                    path = secondaryPath,
                     color = inkColor,
                     style = Stroke(width = outlinePx, join = StrokeJoin.Miter),
                 )
@@ -347,7 +355,7 @@ internal fun DrawScope.drawEmbedSlice(
                     linkColorArgb = accentArgb,
                 )
             } else if (!bodyPlainText.isNullOrEmpty()) {
-                val fallbackBodyLayout = StaticLayout.Builder
+                val fallbackBodyLayout = cachedFallbackBodyLayout ?: StaticLayout.Builder
                     .obtain(bodyPlainText, 0, bodyPlainText.length, bodyFallbackPaint, innerW)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setLineSpacing(0f, 1.25f)
@@ -362,7 +370,7 @@ internal fun DrawScope.drawEmbedSlice(
             }
             rowY = bodyTopY + slice.bodyHeightPx + metrics.bodyGapPx
         } else if (!titleText.isNullOrEmpty() && slice.titleMaxLines > 0) {
-            val titleLayout = StaticLayout.Builder
+            val titleLayout = cachedTitleLayout ?: StaticLayout.Builder
                 .obtain(titleText, 0, titleText.length, titlePaint, innerW)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                 .setMaxLines(slice.titleMaxLines)
