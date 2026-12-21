@@ -136,6 +136,10 @@ private data class ReaderOverlayInputs(
     val activeTableColPage: Int,
     val activeTableRowPage: Int,
     val activeTablePinFirstColumn: Boolean,
+    val activeImageBlockIndex: Int?,
+    val activeImageTitle: String?,
+    val activeImageColPage: Int,
+    val activeImageRowPage: Int,
     val activeImageAlt: ImageAltText?,
     val wordLookupSheet: WordLookupSheetState?,
     val footnoteReturnAnchor: ReaderReturnAnchor?,
@@ -145,6 +149,8 @@ private data class ReaderOverlayInputs(
 private data class ReaderMediaAndChromeInputs(
     val peekInlineImageBitmap: (String) -> Bitmap?,
     val loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    val peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    val loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     val loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     val toastMessage: String?,
     val overlayTopInset: Dp,
@@ -186,6 +192,11 @@ private data class ReaderActionCallbacks(
     val onSetTableRowPage: (Int) -> Unit,
     val onToggleTablePinFirstColumn: () -> Unit,
     val onSetTableViewerPageBounds: (Int, Int) -> Unit,
+    val onOpenImageViewer: (Int) -> Unit,
+    val onDismissImageViewer: () -> Unit,
+    val onSetImageColPage: (Int) -> Unit,
+    val onSetImageRowPage: (Int) -> Unit,
+    val onSetImageViewerPageBounds: (Int, Int) -> Unit,
     val onOpenImageAlt: ((ImageAltText) -> Unit)?,
     val onDismissImageAlt: (() -> Unit)?,
     val onBookWordLongPressed: (PageWordHit) -> Unit,
@@ -239,6 +250,10 @@ fun ReaderScreen(
     activeTableColPage: Int = 0,
     activeTableRowPage: Int = 0,
     activeTablePinFirstColumn: Boolean = true,
+    activeImageBlockIndex: Int? = null,
+    activeImageTitle: String? = null,
+    activeImageColPage: Int = 0,
+    activeImageRowPage: Int = 0,
     activeImageAlt: ImageAltText? = null,
     wordLookupSheet: WordLookupSheetState? = null,
     footnoteReturnAnchor: ReaderReturnAnchor? = null,
@@ -279,6 +294,11 @@ fun ReaderScreen(
     onSetTableRowPage: (Int) -> Unit = {},
     onToggleTablePinFirstColumn: () -> Unit = {},
     onSetTableViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
+    onOpenImageViewer: (Int) -> Unit = {},
+    onDismissImageViewer: () -> Unit = {},
+    onSetImageColPage: (Int) -> Unit = {},
+    onSetImageRowPage: (Int) -> Unit = {},
+    onSetImageViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
     onOpenImageAlt: ((ImageAltText) -> Unit)? = null,
     onDismissImageAlt: (() -> Unit)? = null,
     onBookWordLongPressed: (PageWordHit) -> Unit = {},
@@ -320,6 +340,8 @@ fun ReaderScreen(
     onToggleCompactBookFooterShowClock: () -> Unit = {},
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File? = { _, _, _ -> null },
     showFetchFullArticle: Boolean = false,
     isFetchingFullArticle: Boolean = false,
@@ -386,6 +408,10 @@ fun ReaderScreen(
             activeTableColPage = activeTableColPage,
             activeTableRowPage = activeTableRowPage,
             activeTablePinFirstColumn = activeTablePinFirstColumn,
+            activeImageBlockIndex = activeImageBlockIndex,
+            activeImageTitle = activeImageTitle,
+            activeImageColPage = activeImageColPage,
+            activeImageRowPage = activeImageRowPage,
             activeImageAlt = activeImageAlt,
             wordLookupSheet = wordLookupSheet,
             footnoteReturnAnchor = footnoteReturnAnchor,
@@ -393,6 +419,8 @@ fun ReaderScreen(
         mediaInputs = ReaderMediaAndChromeInputs(
             peekInlineImageBitmap = peekInlineImageBitmap,
             loadInlineImageBitmap = loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
             toastMessage = toastMessage,
             overlayTopInset = overlayTopInset,
@@ -425,6 +453,11 @@ fun ReaderScreen(
             onSetTableRowPage = onSetTableRowPage,
             onToggleTablePinFirstColumn = onToggleTablePinFirstColumn,
             onSetTableViewerPageBounds = onSetTableViewerPageBounds,
+            onOpenImageViewer = onOpenImageViewer,
+            onDismissImageViewer = onDismissImageViewer,
+            onSetImageColPage = onSetImageColPage,
+            onSetImageRowPage = onSetImageRowPage,
+            onSetImageViewerPageBounds = onSetImageViewerPageBounds,
             onOpenImageAlt = onOpenImageAlt,
             onDismissImageAlt = onDismissImageAlt,
             onBookWordLongPressed = onBookWordLongPressed,
@@ -537,6 +570,9 @@ private fun ReaderScreenContent(
     LaunchedEffect(overlayInputs.activeTableBlockIndex) {
         pickerState.dismiss()
     }
+    LaunchedEffect(overlayInputs.activeImageBlockIndex) {
+        pickerState.dismiss()
+    }
     LaunchedEffect(overlayInputs.wordLookupSheet) {
         if (overlayInputs.wordLookupSheet != null) {
             pickerState.dismiss()
@@ -555,6 +591,7 @@ private fun ReaderScreenContent(
         overlayInputs.selectedLinkUrl,
         overlayInputs.activeFootnote?.id,
         overlayInputs.activeTableBlockIndex,
+        overlayInputs.activeImageBlockIndex,
     ) {
         if (latestOnOpenImageAlt == null) {
             localActiveImageAlt = null
@@ -804,11 +841,13 @@ private fun ReaderScreenContent(
         var isFormattingSheetMounted by remember { mutableStateOf(overlayInputs.showFormattingSheet) }
         var isFootnoteSheetMounted by remember { mutableStateOf(overlayInputs.activeFootnote != null) }
         var isTableModalMounted by remember { mutableStateOf(overlayInputs.activeTableBlockIndex != null) }
+        var isImageModalMounted by remember { mutableStateOf(overlayInputs.activeImageBlockIndex != null) }
         var isWordLookupSheetMounted by remember { mutableStateOf(overlayInputs.wordLookupSheet != null) }
         var canSwipeDismissFormatting by remember { mutableStateOf(true) }
         if (overlayInputs.showFormattingSheet) isFormattingSheetMounted = true
         if (overlayInputs.activeFootnote != null) isFootnoteSheetMounted = true
         if (overlayInputs.activeTableBlockIndex != null) isTableModalMounted = true
+        if (overlayInputs.activeImageBlockIndex != null) isImageModalMounted = true
         if (overlayInputs.wordLookupSheet != null) isWordLookupSheetMounted = true
 
         Box(
@@ -826,7 +865,7 @@ private fun ReaderScreenContent(
                     .fillMaxSize()
                     .background(colors.background)
                     .then(
-                        if (overlayInputs.activeTableBlockIndex != null) {
+                        if (overlayInputs.activeTableBlockIndex != null || overlayInputs.activeImageBlockIndex != null) {
                             Modifier.semantics { invisibleToUser() }
                         } else {
                             Modifier
@@ -1001,6 +1040,7 @@ private fun ReaderScreenContent(
                             selectedLinkUrl = overlayInputs.selectedLinkUrl,
                             activeFootnote = overlayInputs.activeFootnote,
                             activeTableBlockIndex = overlayInputs.activeTableBlockIndex,
+                            activeImageBlockIndex = overlayInputs.activeImageBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
                             wordLookupSheet = overlayInputs.wordLookupSheet,
                             linkHorizontalSlopPx = linkHorizontalSlopPx,
@@ -1021,12 +1061,16 @@ private fun ReaderScreenContent(
                             onJumpToBacklink = callbacks.onJumpToBacklink,
                             onOpenTableViewer = callbacks.onOpenTableViewer,
                             onDismissTableViewer = callbacks.onDismissTableViewer,
+                            onOpenImageViewer = callbacks.onOpenImageViewer,
+                            onDismissImageViewer = callbacks.onDismissImageViewer,
                             onOpenImageAlt = openImageAltHandler,
                             onDismissImageAlt = dismissImageAltHandler,
                             onBookWordLongPressed = callbacks.onBookWordLongPressed,
                             onDismissWordLookup = callbacks.onDismissWordLookup,
                             peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
                             loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                            peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+                            loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
                             loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
                             onConfirmPendingAction = callbacks.onConfirmPendingAction,
                             onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
@@ -1057,6 +1101,7 @@ private fun ReaderScreenContent(
                             selectedLinkUrl = overlayInputs.selectedLinkUrl,
                             activeFootnote = overlayInputs.activeFootnote,
                             activeTableBlockIndex = overlayInputs.activeTableBlockIndex,
+                            activeImageBlockIndex = overlayInputs.activeImageBlockIndex,
                             effectiveActiveImageAlt = effectiveActiveImageAlt,
                             wordLookupSheet = overlayInputs.wordLookupSheet,
                             isTopHeaderDocked = isTopHeaderDocked,
@@ -1077,6 +1122,7 @@ private fun ReaderScreenContent(
                             onOpenFootnote = callbacks.onOpenFootnote,
                             onJumpToBacklink = callbacks.onJumpToBacklink,
                             onOpenTableViewer = callbacks.onOpenTableViewer,
+                            onOpenImageViewer = callbacks.onOpenImageViewer,
                             onOpenImageAlt = openImageAltHandler,
                             onDismissImageAlt = dismissImageAltHandler,
                             onBookWordLongPressed = callbacks.onBookWordLongPressed,
@@ -1089,6 +1135,8 @@ private fun ReaderScreenContent(
                             onFetchFullArticle = callbacks.onFetchFullArticle,
                             peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
                             loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                            peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+                            loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
                             loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
                         )
                     }
@@ -1123,6 +1171,7 @@ private fun ReaderScreenContent(
                         confirmAction = overlayInputs.confirmAction,
                         isPaginated = isPaginated,
                         showTableViewer = overlayInputs.activeTableBlockIndex != null,
+                        showImageViewer = overlayInputs.activeImageBlockIndex != null,
                     )
                     run {
                         val latestOverlayDismiss by rememberUpdatedState(callbacks.onToggleOverlay)
@@ -1287,6 +1336,10 @@ private fun ReaderScreenContent(
             activeTableRowPage = overlayInputs.activeTableRowPage,
             activeTablePinFirstColumn = overlayInputs.activeTablePinFirstColumn,
             activeTableTitle = overlayInputs.activeTableTitle,
+            activeImageBlockIndex = overlayInputs.activeImageBlockIndex,
+            activeImageColPage = overlayInputs.activeImageColPage,
+            activeImageRowPage = overlayInputs.activeImageRowPage,
+            activeImageTitle = overlayInputs.activeImageTitle,
             selectedLinkUrl = overlayInputs.selectedLinkUrl,
             wordLookupSheet = overlayInputs.wordLookupSheet,
             toastMessage = mediaInputs.toastMessage,
@@ -1294,9 +1347,11 @@ private fun ReaderScreenContent(
             isFormattingSheetMounted = isFormattingSheetMounted,
             isFootnoteSheetMounted = isFootnoteSheetMounted,
             isTableModalMounted = isTableModalMounted,
+            isImageModalMounted = isImageModalMounted,
             isWordLookupSheetMounted = isWordLookupSheetMounted,
             onFootnoteSheetMountedChanged = { isFootnoteSheetMounted = it },
             onTableModalMountedChanged = { isTableModalMounted = it },
+            onImageModalMountedChanged = { isImageModalMounted = it },
             onWordLookupSheetMountedChanged = { isWordLookupSheetMounted = it },
             onReturnFromFootnoteJump = callbacks.onReturnFromFootnoteJump,
             onDismissFootnoteReturnAnchor = callbacks.onDismissFootnoteReturnAnchor,
@@ -1314,6 +1369,14 @@ private fun ReaderScreenContent(
             onToggleTablePinFirstColumn = callbacks.onToggleTablePinFirstColumn,
             onSetTableViewerPageBounds = callbacks.onSetTableViewerPageBounds,
             onDismissTableViewer = callbacks.onDismissTableViewer,
+            onSetImageColPage = callbacks.onSetImageColPage,
+            onSetImageRowPage = callbacks.onSetImageRowPage,
+            onSetImageViewerPageBounds = callbacks.onSetImageViewerPageBounds,
+            onDismissImageViewer = callbacks.onDismissImageViewer,
+            peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+            loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = mediaInputs.peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = mediaInputs.loadInlineImageRegionBitmap,
             onDismissImageAlt = dismissImageAltHandler,
             onExplainWordOnline = callbacks.onExplainWordOnline,
             onDismissWordLookup = callbacks.onDismissWordLookup,

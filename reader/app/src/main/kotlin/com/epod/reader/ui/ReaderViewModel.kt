@@ -1750,6 +1750,21 @@ class ReaderViewModel(
     fun toggleTablePinFirstColumn() =
         documentOpenHelper.toggleTablePinFirstColumn()
 
+    fun openImageViewer(blockIndex: Int) =
+        documentOpenHelper.openImageViewer(blockIndex)
+
+    fun dismissImageViewer() =
+        documentOpenHelper.dismissImageViewer()
+
+    fun setActiveImageColPage(page: Int) =
+        documentOpenHelper.setActiveImageColPage(page)
+
+    fun setActiveImageRowPage(page: Int) =
+        documentOpenHelper.setActiveImageRowPage(page)
+
+    fun setImageViewerPageBounds(totalColPages: Int, totalRowPages: Int) =
+        documentOpenHelper.setImageViewerPageBounds(totalColPages, totalRowPages)
+
     fun showHomeToast(
         message: String,
         durationMs: Long = HOME_TOAST_DURATION_MS,
@@ -2173,6 +2188,24 @@ class ReaderViewModel(
     fun peekLocalFileBitmap(filePath: String): Bitmap? =
         artworkRepository.peekLocalFileBitmap(filePath)
 
+    fun peekLocalFileRegionBitmap(
+        filePath: String,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+    ): Bitmap? = artworkRepository.peekLocalFileRegionBitmap(
+        filePath = filePath,
+        srcLeft = srcLeft,
+        srcTop = srcTop,
+        srcWidth = srcWidth,
+        srcHeight = srcHeight,
+        maxOutWidthPx = maxOutWidthPx,
+        maxOutHeightPx = maxOutHeightPx,
+    )
+
     suspend fun loadCoverBitmap(doc: ReaderDocumentEntity): Bitmap? =
         artworkRepository.getCoverBitmap(
             cacheKey = doc.id,
@@ -2182,6 +2215,24 @@ class ReaderViewModel(
 
     suspend fun loadInlineImageBitmap(localPath: String): Bitmap? =
         artworkRepository.decodeLocalFileBitmap(localPath)
+
+    suspend fun loadInlineImageRegionBitmap(
+        localPath: String,
+        srcLeft: Int,
+        srcTop: Int,
+        srcWidth: Int,
+        srcHeight: Int,
+        maxOutWidthPx: Int,
+        maxOutHeightPx: Int,
+    ): Bitmap? = artworkRepository.decodeLocalFileRegionBitmap(
+        filePath = localPath,
+        srcLeft = srcLeft,
+        srcTop = srcTop,
+        srcWidth = srcWidth,
+        srcHeight = srcHeight,
+        maxOutWidthPx = maxOutWidthPx,
+        maxOutHeightPx = maxOutHeightPx,
+    )
 
     suspend fun loadAnimatedMediaFile(
         src: String,

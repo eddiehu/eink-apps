@@ -650,7 +650,7 @@ private fun EInkTableViewerBody(
                                         hit.targetCharOffset,
                                     )
                                     is PageTapHit.ExternalLink -> onOpenLink(hit.url)
-                                    is PageTapHit.TableViewer, null -> Unit
+                                    is PageTapHit.TableViewer, is PageTapHit.ImageViewer, null -> Unit
                                 }
                             }
                         },
@@ -919,7 +919,7 @@ private fun NonEInkTableViewerBody(
                 is PageTapHit.Footnote -> onOpenFootnote(hit.footnoteId)
                 is PageTapHit.Backlink -> onJumpToBacklink(hit.targetBlockIndex, hit.targetCharOffset)
                 is PageTapHit.ExternalLink -> onOpenLink(hit.url)
-                is PageTapHit.TableViewer, null -> Unit
+                is PageTapHit.TableViewer, is PageTapHit.ImageViewer, null -> Unit
             }
         }
 

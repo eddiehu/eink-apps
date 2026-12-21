@@ -148,6 +148,7 @@ internal fun ReaderPaginatedViewport(
     selectedLinkUrl: String?,
     activeFootnote: FootnoteDefinition?,
     activeTableBlockIndex: Int?,
+    activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
     wordLookupSheet: WordLookupSheetState? = null,
     linkHorizontalSlopPx: Float,
@@ -168,12 +169,16 @@ internal fun ReaderPaginatedViewport(
     onJumpToBacklink: (Int, Int) -> Unit,
     onOpenTableViewer: (Int) -> Unit,
     onDismissTableViewer: () -> Unit,
+    onOpenImageViewer: (Int) -> Unit = {},
+    onDismissImageViewer: () -> Unit = {},
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
     onBookWordLongPressed: (PageWordHit) -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
@@ -218,6 +223,7 @@ internal fun ReaderPaginatedViewport(
         selectedLinkUrl = selectedLinkUrl,
         activeFootnote = activeFootnote,
         activeTableBlockIndex = activeTableBlockIndex,
+        activeImageBlockIndex = activeImageBlockIndex,
         activeImageAlt = effectiveActiveImageAlt,
         wordLookupSheet = wordLookupSheet,
         linkHorizontalSlopPx = linkHorizontalSlopPx,
@@ -237,6 +243,8 @@ internal fun ReaderPaginatedViewport(
         onJumpToBacklink = onJumpToBacklink,
         onOpenTableViewer = onOpenTableViewer,
         onDismissTableViewer = onDismissTableViewer,
+        onOpenImageViewer = onOpenImageViewer,
+        onDismissImageViewer = onDismissImageViewer,
         onOpenImageAlt = onOpenImageAlt,
         onDismissImageAlt = onDismissImageAlt,
         onBookWordLongPressed = onBookWordLongPressed,
@@ -257,6 +265,8 @@ internal fun ReaderPaginatedViewport(
             paints = paints,
             peekInlineImageBitmap = peekInlineImageBitmap,
             loadInlineImageBitmap = loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
             onConfirmPendingAction = onConfirmPendingAction,
             onMarkFeedUnseen = onMarkFeedUnseen,
@@ -288,6 +298,7 @@ internal fun ReaderPaginatedViewport(
                 showFormattingSheet ||
                 activeFootnote != null ||
                 activeTableBlockIndex != null ||
+                activeImageBlockIndex != null ||
                 selectedLinkUrl != null ||
                 effectiveActiveImageAlt != null ||
                 wordLookupSheet != null
@@ -562,6 +573,7 @@ private fun paginatedReaderInputModifier(
     selectedLinkUrl: String?,
     activeFootnote: FootnoteDefinition?,
     activeTableBlockIndex: Int?,
+    activeImageBlockIndex: Int?,
     activeImageAlt: ImageAltText?,
     wordLookupSheet: WordLookupSheetState?,
     linkHorizontalSlopPx: Float,
@@ -581,6 +593,8 @@ private fun paginatedReaderInputModifier(
     onJumpToBacklink: (Int, Int) -> Unit,
     onOpenTableViewer: (Int) -> Unit,
     onDismissTableViewer: () -> Unit,
+    onOpenImageViewer: (Int) -> Unit,
+    onDismissImageViewer: () -> Unit,
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
     onBookWordLongPressed: (PageWordHit) -> Unit,
@@ -602,6 +616,7 @@ private fun paginatedReaderInputModifier(
     val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
     val latestActiveFootnote by rememberUpdatedState(activeFootnote)
     val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
+    val latestActiveImageBlockIndex by rememberUpdatedState(activeImageBlockIndex)
     val latestActiveImageAlt by rememberUpdatedState(activeImageAlt)
     val latestWordLookupSheet by rememberUpdatedState(wordLookupSheet)
     val latestOnPrevPage by rememberUpdatedState(onPrevPage)
@@ -616,6 +631,8 @@ private fun paginatedReaderInputModifier(
     val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
     val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
     val latestOnDismissTableViewer by rememberUpdatedState(onDismissTableViewer)
+    val latestOnOpenImageViewer by rememberUpdatedState(onOpenImageViewer)
+    val latestOnDismissImageViewer by rememberUpdatedState(onDismissImageViewer)
     val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
     val latestOnBookWordLongPressed by rememberUpdatedState(onBookWordLongPressed)
@@ -646,6 +663,7 @@ private fun paginatedReaderInputModifier(
                         when {
                             latestActiveImageAlt != null -> latestOnDismissImageAlt()
                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                            latestActiveImageBlockIndex != null -> latestOnDismissImageViewer()
                             latestActiveFootnote != null -> latestOnDismissFootnote()
                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                             latestWordLookupSheet != null -> latestOnDismissWordLookup()
@@ -657,6 +675,7 @@ private fun paginatedReaderInputModifier(
                         when {
                             latestActiveImageAlt != null -> latestOnDismissImageAlt()
                             latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                            latestActiveImageBlockIndex != null -> latestOnDismissImageViewer()
                             latestActiveFootnote != null -> latestOnDismissFootnote()
                             latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                             latestWordLookupSheet != null -> latestOnDismissWordLookup()
@@ -675,6 +694,7 @@ private fun paginatedReaderInputModifier(
                 when {
                     latestActiveImageAlt != null -> latestOnDismissImageAlt()
                     latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                    latestActiveImageBlockIndex != null -> latestOnDismissImageViewer()
                     latestActiveFootnote != null -> latestOnDismissFootnote()
                     latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                     latestWordLookupSheet != null -> latestOnDismissWordLookup()
@@ -685,6 +705,7 @@ private fun paginatedReaderInputModifier(
                 when {
                     latestActiveImageAlt != null -> latestOnDismissImageAlt()
                     latestActiveTableBlockIndex != null -> latestOnDismissTableViewer()
+                    latestActiveImageBlockIndex != null -> latestOnDismissImageViewer()
                     latestActiveFootnote != null -> latestOnDismissFootnote()
                     latestSelectedLinkUrl != null -> latestOnDismissLinkActionSheet()
                     latestWordLookupSheet != null -> latestOnDismissWordLookup()
@@ -709,6 +730,7 @@ private fun paginatedReaderInputModifier(
                             showLinkActionSheet = latestSelectedLinkUrl != null,
                             showFootnoteBox = latestActiveFootnote != null,
                             showTableViewer = latestActiveTableBlockIndex != null,
+                            showImageViewer = latestActiveImageBlockIndex != null,
                             showImageAltBox = latestActiveImageAlt != null,
                             showWordLookupSheet = latestWordLookupSheet != null,
                         )
@@ -732,6 +754,7 @@ private fun paginatedReaderInputModifier(
                         showLinkActionSheet = latestSelectedLinkUrl != null,
                         showFootnoteBox = latestActiveFootnote != null,
                         showTableViewer = latestActiveTableBlockIndex != null,
+                        showImageViewer = latestActiveImageBlockIndex != null,
                         showImageAltBox = latestActiveImageAlt != null,
                         showWordLookupSheet = latestWordLookupSheet != null,
                         allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
@@ -747,6 +770,10 @@ private fun paginatedReaderInputModifier(
                     }
                     if (latestActiveTableBlockIndex != null) {
                         latestOnDismissTableViewer()
+                        return@detectTapGestures
+                    }
+                    if (latestActiveImageBlockIndex != null) {
+                        latestOnDismissImageViewer()
                         return@detectTapGestures
                     }
                     if (latestActiveFootnote != null) {
@@ -765,6 +792,12 @@ private fun paginatedReaderInputModifier(
                         decision.tableBlockIndex != null
                     ) {
                         latestOnOpenTableViewer(decision.tableBlockIndex)
+                        return@detectTapGestures
+                    }
+                    if (decision.action == ReaderTapAction.OPEN_IMAGE_VIEWER &&
+                        decision.imageBlockIndex != null
+                    ) {
+                        latestOnOpenImageViewer(decision.imageBlockIndex)
                         return@detectTapGestures
                     }
                     if (decision.action == ReaderTapAction.OPEN_FOOTNOTE &&
@@ -806,6 +839,7 @@ private fun paginatedReaderInputModifier(
                         ReaderTapAction.OPEN_FOOTNOTE,
                         ReaderTapAction.JUMP_BACKLINK,
                         ReaderTapAction.OPEN_TABLE_VIEWER,
+                        ReaderTapAction.OPEN_IMAGE_VIEWER,
                         -> latestOnToggleOverlay()
                     }
                 },
@@ -826,6 +860,8 @@ private fun ReaderPaginatedSpreadContent(
     paints: ReaderDrawPaints,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
@@ -854,6 +890,8 @@ private fun ReaderPaginatedSpreadContent(
                 paints = paints,
                 peekInlineImageBitmap = peekInlineImageBitmap,
                 loadInlineImageBitmap = loadInlineImageBitmap,
+                peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+                loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                 loadAnimatedMediaFile = loadAnimatedMediaFile,
                 onConfirmPendingAction = onConfirmPendingAction,
                 onMarkFeedUnseen = onMarkFeedUnseen,
@@ -882,6 +920,8 @@ private fun ReaderPaginatedSpreadContent(
                         paints = paints,
                         peekInlineImageBitmap = peekInlineImageBitmap,
                         loadInlineImageBitmap = loadInlineImageBitmap,
+                        peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+                        loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                         loadAnimatedMediaFile = loadAnimatedMediaFile,
                         onConfirmPendingAction = onConfirmPendingAction,
                         onMarkFeedUnseen = onMarkFeedUnseen,
@@ -905,6 +945,8 @@ private fun ReaderPaginatedSpreadContent(
             paints = paints,
             peekInlineImageBitmap = peekInlineImageBitmap,
             loadInlineImageBitmap = loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
             onConfirmPendingAction = onConfirmPendingAction,
             onMarkFeedUnseen = onMarkFeedUnseen,
@@ -928,6 +970,8 @@ private fun ReaderPaneSlot(
     paints: ReaderDrawPaints,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
     onConfirmPendingAction: () -> Unit,
     onMarkFeedUnseen: () -> Unit,
@@ -948,6 +992,8 @@ private fun ReaderPaneSlot(
             paints = paints,
             peekInlineImageBitmap = peekInlineImageBitmap,
             loadInlineImageBitmap = loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
             loadAnimatedMediaFile = loadAnimatedMediaFile,
             modifier = Modifier.fillMaxSize(),
         )

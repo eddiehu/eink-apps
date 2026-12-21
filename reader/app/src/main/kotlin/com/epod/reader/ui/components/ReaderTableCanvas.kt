@@ -1203,7 +1203,7 @@ internal fun WideTableHorizontalOverlay(
                                 )
                                 is PageTapHit.ExternalLink -> latestOnOpenLink(hit.url)
                                 is PageTapHit.TableViewer -> latestOnOpenTableViewer(hit.blockIndex)
-                                null -> latestOnToggleOverlay()
+                                is PageTapHit.ImageViewer, null -> latestOnToggleOverlay()
                             }
                         },
                     )

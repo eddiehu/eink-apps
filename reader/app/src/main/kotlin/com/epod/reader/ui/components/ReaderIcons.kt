@@ -767,3 +767,47 @@ fun XRayGlyph(
         drawPath(path = smallPath, color = color)
     }
 }
+
+@Composable
+fun RotateRightGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = if (modifier === Modifier) Modifier.size(16.dp) else modifier) {
+        val stroke = (size.minDimension * 0.12f).coerceAtLeast(1.4.dp.toPx())
+        val inset = stroke * 0.9f
+        val arcRect = Rect(
+            left = inset,
+            top = inset + size.height * 0.06f,
+            right = size.width - inset,
+            bottom = size.height - inset + size.height * 0.06f,
+        )
+        drawArc(
+            color = color,
+            startAngle = -145f,
+            sweepAngle = 250f,
+            useCenter = false,
+            topLeft = arcRect.topLeft,
+            size = arcRect.size,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        val tipAngleRad = (-145f + 250f) * (PI / 180.0)
+        val cx = arcRect.center.x
+        val cy = arcRect.center.y
+        val rx = arcRect.width * 0.5f
+        val ry = arcRect.height * 0.5f
+        val tipX = cx + rx * cos(tipAngleRad).toFloat()
+        val tipY = cy + ry * sin(tipAngleRad).toFloat()
+        val headSize = size.minDimension * 0.24f
+        val arrowPath = Path().apply {
+            moveTo(tipX - headSize * 0.15f, tipY - headSize * 0.95f)
+            lineTo(tipX + headSize * 0.15f, tipY + headSize * 0.05f)
+            lineTo(tipX + headSize * 0.95f, tipY - headSize * 0.25f)
+        }
+        drawPath(
+            path = arrowPath,
+            color = color,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}

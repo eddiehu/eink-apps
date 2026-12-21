@@ -79,6 +79,7 @@ internal fun ReaderContinuousViewport(
     selectedLinkUrl: String?,
     activeFootnote: FootnoteDefinition?,
     activeTableBlockIndex: Int?,
+    activeImageBlockIndex: Int? = null,
     effectiveActiveImageAlt: ImageAltText?,
     wordLookupSheet: WordLookupSheetState?,
     isTopHeaderDocked: Boolean,
@@ -99,6 +100,7 @@ internal fun ReaderContinuousViewport(
     onOpenFootnote: (String) -> Unit,
     onJumpToBacklink: (Int, Int) -> Unit,
     onOpenTableViewer: (Int) -> Unit,
+    onOpenImageViewer: (Int) -> Unit = {},
     onOpenImageAlt: (ImageAltText) -> Unit,
     onDismissImageAlt: () -> Unit,
     onBookWordLongPressed: (PageWordHit) -> Unit,
@@ -111,6 +113,8 @@ internal fun ReaderContinuousViewport(
     onFetchFullArticle: () -> Unit,
     peekInlineImageBitmap: (String) -> Bitmap?,
     loadInlineImageBitmap: suspend (String) -> Bitmap?,
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
     loadAnimatedMediaFile: suspend (String, String?, String?) -> File?,
 ) {
     val colors = EInkTheme.colors
@@ -159,6 +163,7 @@ internal fun ReaderContinuousViewport(
     val latestSelectedLinkUrl by rememberUpdatedState(selectedLinkUrl)
     val latestActiveFootnote by rememberUpdatedState(activeFootnote)
     val latestActiveTableBlockIndex by rememberUpdatedState(activeTableBlockIndex)
+    val latestActiveImageBlockIndex by rememberUpdatedState(activeImageBlockIndex)
     val latestActiveImageAlt by rememberUpdatedState(effectiveActiveImageAlt)
     val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
     val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
@@ -174,6 +179,7 @@ internal fun ReaderContinuousViewport(
     val latestOnOpenFootnote by rememberUpdatedState(onOpenFootnote)
     val latestOnJumpToBacklink by rememberUpdatedState(onJumpToBacklink)
     val latestOnOpenTableViewer by rememberUpdatedState(onOpenTableViewer)
+    val latestOnOpenImageViewer by rememberUpdatedState(onOpenImageViewer)
     val latestOnOpenImageAlt by rememberUpdatedState(onOpenImageAlt)
     val latestOnDismissImageAlt by rememberUpdatedState(onDismissImageAlt)
     val latestIsBook by rememberUpdatedState(doc?.isBook == true)
@@ -408,6 +414,7 @@ internal fun ReaderContinuousViewport(
                                                 latestSelectedLinkUrl == null &&
                                                 latestActiveFootnote == null &&
                                                 latestActiveTableBlockIndex == null &&
+                                                latestActiveImageBlockIndex == null &&
                                                 latestActiveImageAlt == null &&
                                                 latestWordLookupSheet == null
                                             ) {
@@ -450,11 +457,16 @@ internal fun ReaderContinuousViewport(
                                                     footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
                                                     footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                                                     includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
+                                                    includeImageViewer = true,
                                                     density = density.density,
                                                 )
                                                 when (hit) {
                                                     is PageTapHit.TableViewer -> {
                                                         latestOnOpenTableViewer(hit.blockIndex)
+                                                        return@detectTapGestures
+                                                    }
+                                                    is PageTapHit.ImageViewer -> {
+                                                        latestOnOpenImageViewer(hit.blockIndex)
                                                         return@detectTapGestures
                                                     }
                                                     is PageTapHit.Footnote -> {
@@ -494,6 +506,8 @@ internal fun ReaderContinuousViewport(
                                 paints = paints,
                                 peekInlineImageBitmap = peekInlineImageBitmap,
                                 loadInlineImageBitmap = loadInlineImageBitmap,
+                                peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+                                loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
                                 loadAnimatedMediaFile = loadAnimatedMediaFile,
                                 modifier = Modifier.fillMaxSize(),
                                 isScrollableMode = true,

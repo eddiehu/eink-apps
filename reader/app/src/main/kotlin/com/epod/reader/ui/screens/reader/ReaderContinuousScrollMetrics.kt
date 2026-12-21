@@ -459,7 +459,8 @@ internal fun shouldShowReaderOverlayDismissScrim(
     confirmAction: ConfirmAction,
     isPaginated: Boolean,
     showTableViewer: Boolean = false,
-): Boolean = !showTableViewer && (
+    showImageViewer: Boolean = false,
+): Boolean = !showTableViewer && !showImageViewer && (
     showFormattingSheet ||
         (showOverlay && (isPaginated || confirmAction != ConfirmAction.NONE))
 )

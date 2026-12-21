@@ -74,6 +74,7 @@ internal class ReaderHardwareKeyAndBackHandler(
                     state.activeFootnoteId != null -> openHelper.dismissFootnote()
                     state.selectedLinkUrl != null -> openHelper.dismissLinkActionSheet()
                     state.activeTableBlockIndex != null -> openHelper.dismissTableViewer()
+                    state.activeImageBlockIndex != null -> openHelper.dismissImageViewer()
                     state.wordLookupSheet != null -> xray.dismissWordLookupSheet()
                     state.confirmAction != ConfirmAction.NONE -> openHelper.cancelConfirmAction()
                     state.showFormattingSheet -> uiState.update { it.copy(showFormattingSheet = false) }
@@ -129,6 +130,25 @@ internal class ReaderHardwareKeyAndBackHandler(
                                 state.activeTableColPage + 1 < state.activeTableTotalColPages -> {
                                     openHelper.setActiveTableRowPage(0)
                                     openHelper.setActiveTableColPage(state.activeTableColPage + 1)
+                                }
+                            }
+                        }
+                    }
+                    state.activeImageBlockIndex != null -> {
+                        if (delta < 0) {
+                            when {
+                                state.activeImageRowPage > 0 ->
+                                    openHelper.setActiveImageRowPage(state.activeImageRowPage - 1)
+                                state.activeImageColPage > 0 ->
+                                    openHelper.setActiveImageColPage(state.activeImageColPage - 1)
+                            }
+                        } else {
+                            when {
+                                state.activeImageRowPage + 1 < state.activeImageTotalRowPages ->
+                                    openHelper.setActiveImageRowPage(state.activeImageRowPage + 1)
+                                state.activeImageColPage + 1 < state.activeImageTotalColPages -> {
+                                    openHelper.setActiveImageRowPage(0)
+                                    openHelper.setActiveImageColPage(state.activeImageColPage + 1)
                                 }
                             }
                         }

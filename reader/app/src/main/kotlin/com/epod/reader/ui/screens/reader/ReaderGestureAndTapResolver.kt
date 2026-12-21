@@ -17,6 +17,7 @@ internal enum class ReaderTapAction {
     JUMP_BACKLINK,
     OPEN_LINK_OR_EMBED,
     OPEN_TABLE_VIEWER,
+    OPEN_IMAGE_VIEWER,
     PREV_PAGE,
     NEXT_PAGE,
     TOGGLE_OVERLAY,
@@ -30,6 +31,7 @@ internal data class ReaderTapDecision(
     val backlinkBlockIndex: Int? = null,
     val backlinkCharOffset: Int = 0,
     val tableBlockIndex: Int? = null,
+    val imageBlockIndex: Int? = null,
 )
 
 internal fun resolveReaderTapZoneAction(
@@ -78,6 +80,7 @@ internal fun resolvePaginatedReaderTapDecision(
     showLinkActionSheet: Boolean = false,
     showFootnoteBox: Boolean = false,
     showTableViewer: Boolean = false,
+    showImageViewer: Boolean = false,
     showImageAltBox: Boolean = false,
     showWordLookupSheet: Boolean = false,
     allowLinkActionSheetWithoutBrowser: Boolean = false,
@@ -92,12 +95,14 @@ internal fun resolvePaginatedReaderTapDecision(
         showLinkActionSheet ||
         showFootnoteBox ||
         showTableViewer ||
+        showImageViewer ||
         showImageAltBox ||
         showWordLookupSheet
     ) {
         return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
     }
     val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
+    val allowImageViewer = resolveReaderTapZoneAction(tapX, viewportWidthPx) == ReaderTapAction.TOGGLE_OVERLAY
     val hit = if (metrics.dualPane) {
         val target = resolveDualPaneTapTarget(
             tapX = tapX,
@@ -115,6 +120,7 @@ internal fun resolvePaginatedReaderTapDecision(
                 footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                 includeFootnotesAndBacklinks = true,
                 includeExternalLinks = includeExternal,
+                includeImageViewer = allowImageViewer,
                 density = density,
             )
             1 -> rightPage?.let {
@@ -128,6 +134,7 @@ internal fun resolvePaginatedReaderTapDecision(
                     footnoteVerticalSlopPx = footnoteVerticalSlopPx,
                     includeFootnotesAndBacklinks = true,
                     includeExternalLinks = includeExternal,
+                    includeImageViewer = allowImageViewer,
                     density = density,
                 )
             }
@@ -144,6 +151,7 @@ internal fun resolvePaginatedReaderTapDecision(
             footnoteVerticalSlopPx = footnoteVerticalSlopPx,
             includeFootnotesAndBacklinks = true,
             includeExternalLinks = includeExternal,
+            includeImageViewer = allowImageViewer,
             density = density,
         )
     }
@@ -160,6 +168,10 @@ internal fun resolvePaginatedReaderTapDecision(
         is PageTapHit.TableViewer -> return ReaderTapDecision(
             action = ReaderTapAction.OPEN_TABLE_VIEWER,
             tableBlockIndex = hit.blockIndex,
+        )
+        is PageTapHit.ImageViewer -> return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_IMAGE_VIEWER,
+            imageBlockIndex = hit.blockIndex,
         )
         is PageTapHit.ExternalLink -> {
             if (!(hit.isArticleTitleLink && !canOpenExternalUrls)) {
@@ -193,6 +205,7 @@ internal fun resolvePaginatedReaderLongPressHit(
     showLinkActionSheet: Boolean = false,
     showFootnoteBox: Boolean = false,
     showTableViewer: Boolean = false,
+    showImageViewer: Boolean = false,
     showImageAltBox: Boolean = false,
     showWordLookupSheet: Boolean = false,
 ): PaginatedLongPressHit? {
@@ -201,6 +214,7 @@ internal fun resolvePaginatedReaderLongPressHit(
         showLinkActionSheet ||
         showFootnoteBox ||
         showTableViewer ||
+        showImageViewer ||
         showImageAltBox ||
         showWordLookupSheet
     ) {

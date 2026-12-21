@@ -1277,4 +1277,174 @@ class ReaderPageCanvasTapTest {
             ),
         )
     }
+
+    @Test
+    fun findPageTapHit_andResolvePaginatedDecision_routeImageViewerWithCenterThirdAndPriorityRules() {
+        val nonLinkedImage = PageSlice.ImageSlice(
+            blockIndex = 4,
+            xPx = 20,
+            yPx = 80,
+            widthPx = 440,
+            heightPx = 300,
+            src = "https://img.example.com/comic.png",
+            localPath = "/tmp/comic.png",
+            alt = "Comic strip",
+            intrinsicWidthPx = 440,
+            intrinsicHeightPx = 900,
+        )
+        val linkedImage = PageSlice.ImageSlice(
+            blockIndex = 5,
+            xPx = 20,
+            yPx = 400,
+            widthPx = 440,
+            heightPx = 120,
+            src = "https://img.example.com/linked.png",
+            localPath = "/tmp/linked.png",
+            alt = "Linked",
+            linkUrl = "https://example.com/linked",
+            intrinsicWidthPx = 440,
+            intrinsicHeightPx = 120,
+        )
+        val tinyGlyphImage = PageSlice.ImageSlice(
+            blockIndex = 6,
+            xPx = 200,
+            yPx = 540,
+            widthPx = 24,
+            heightPx = 24,
+            src = "https://img.example.com/emoji.png",
+            localPath = "/tmp/emoji.png",
+            alt = null,
+            intrinsicWidthPx = 24,
+            intrinsicHeightPx = 24,
+        )
+        val page = RenderedPage(
+            pageIndex = 0,
+            items = listOf(nonLinkedImage, linkedImage, tinyGlyphImage),
+            startCharOffset = 0,
+            endCharOffset = 10,
+            activeChapterTitle = null,
+            isFinalPage = false,
+            contentBottomPx = 580,
+        )
+
+        // Continuous mode (includeImageViewer = true): any tap on eligible non-linked image opens viewer
+        assertEquals(
+            PageTapHit.ImageViewer(blockIndex = 4),
+            findPageTapHit(
+                page = page,
+                tapX = 60f,
+                tapY = 150f,
+                includeExternalLinks = true,
+                includeImageViewer = true,
+            ),
+        )
+        // Linked image prioritizes ExternalLink over ImageViewer
+        assertEquals(
+            PageTapHit.ExternalLink(url = "https://example.com/linked", isArticleTitleLink = false),
+            findPageTapHit(
+                page = page,
+                tapX = 240f,
+                tapY = 450f,
+                includeExternalLinks = true,
+                includeImageViewer = true,
+            ),
+        )
+        // Tiny glyph (< 48px) is ignored
+        assertNull(
+            findPageTapHit(
+                page = page,
+                tapX = 212f,
+                tapY = 552f,
+                includeExternalLinks = true,
+                includeImageViewer = true,
+            ),
+        )
+
+        val metrics = PageLayoutMetrics(
+            dualPane = false,
+            outerHorizontalMarginPx = 20,
+            outerVerticalMarginPx = 20,
+            centerGutterPx = 0,
+            paneWidthPx = 440,
+        )
+        // Paginated center-third tap (x=240 in 480px viewport) opens ImageViewer
+        val centerDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 150f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.OPEN_IMAGE_VIEWER, centerDecision.action)
+        assertEquals(4, centerDecision.imageBlockIndex)
+
+        // Paginated left-third tap (x=60) on the same image still turns PREV_PAGE
+        val leftDecision = resolvePaginatedReaderTapDecision(
+            tapX = 60f,
+            tapY = 150f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.PREV_PAGE, leftDecision.action)
+
+        // Paginated right-third tap (x=420) on the same image still turns NEXT_PAGE
+        val rightDecision = resolvePaginatedReaderTapDecision(
+            tapX = 420f,
+            tapY = 150f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.NEXT_PAGE, rightDecision.action)
+
+        // Center-third tap outside image still toggles overlay
+        val outsideDecision = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 20f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+        )
+        assertEquals(ReaderTapAction.TOGGLE_OVERLAY, outsideDecision.action)
+
+        // Open image viewer modal blocks both tap and long-press on underlying page
+        val blockedTap = resolvePaginatedReaderTapDecision(
+            tapX = 240f,
+            tapY = 150f,
+            viewportWidthPx = 480,
+            metrics = metrics,
+            leftPage = page,
+            rightPage = null,
+            showOverlay = false,
+            canOpenExternalUrls = true,
+            showImageViewer = true,
+        )
+        assertEquals(ReaderTapAction.TOGGLE_OVERLAY, blockedTap.action)
+        assertNull(
+            resolvePaginatedReaderLongPressHit(
+                tapX = 240f,
+                tapY = 150f,
+                metrics = metrics,
+                leftPage = page,
+                rightPage = null,
+                parsedDoc = null,
+                isBook = false,
+                showOverlay = false,
+                showImageViewer = true,
+            ),
+        )
+    }
 }

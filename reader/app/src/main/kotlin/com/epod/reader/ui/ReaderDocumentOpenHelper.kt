@@ -23,6 +23,7 @@ import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.TocEntry
+import com.epod.reader.engine.resolveImageAltDisplay
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -346,6 +347,12 @@ internal class ReaderDocumentOpenHelper(
                             activeTableRowPage = 0,
                             activeTableTotalRowPages = 1,
                             activeTableTitle = null,
+                            activeImageBlockIndex = null,
+                            activeImageColPage = 0,
+                            activeImageTotalColPages = 1,
+                            activeImageRowPage = 0,
+                            activeImageTotalRowPages = 1,
+                            activeImageTitle = null,
                         )
                     }
                 }
@@ -1099,6 +1106,72 @@ internal class ReaderDocumentOpenHelper(
         }
     }
 
+    fun openImageViewer(blockIndex: Int) {
+        val parsed = uiState.value.parsedDocument ?: return
+        val image = parsed.blocks.getOrNull(blockIndex) as? DocBlock.ImageBlock ?: return
+        val altDisplay = resolveImageAltDisplay(image.alt, image.title)
+        val resolvedTitle = altDisplay?.primary ?: altDisplay?.secondary ?: "Image"
+        uiState.update {
+            it.clearReaderOverlays().copy(
+                activeImageBlockIndex = blockIndex,
+                activeImageTitle = resolvedTitle,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun dismissImageViewer() {
+        if (uiState.value.activeImageBlockIndex == null) return
+        uiState.update {
+            it.copy(
+                activeImageBlockIndex = null,
+                activeImageColPage = 0,
+                activeImageTotalColPages = 1,
+                activeImageRowPage = 0,
+                activeImageTotalRowPages = 1,
+                activeImageTitle = null,
+            )
+        }
+        sessionController.notifyReaderVisibilityChanged(uiState.value)
+    }
+
+    fun setActiveImageColPage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.activeImageTotalColPages - 1).coerceAtLeast(0)
+            cur.copy(activeImageColPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setActiveImageRowPage(page: Int) {
+        uiState.update { cur ->
+            val maxPage = (cur.activeImageTotalRowPages - 1).coerceAtLeast(0)
+            cur.copy(activeImageRowPage = page.coerceIn(0, maxPage))
+        }
+    }
+
+    fun setImageViewerPageBounds(totalColPages: Int, totalRowPages: Int) {
+        val safeCols = totalColPages.coerceAtLeast(1)
+        val safeRows = totalRowPages.coerceAtLeast(1)
+        uiState.update { cur ->
+            val nextCol = cur.activeImageColPage.coerceIn(0, safeCols - 1)
+            val nextRow = cur.activeImageRowPage.coerceIn(0, safeRows - 1)
+            if (cur.activeImageTotalColPages == safeCols &&
+                cur.activeImageTotalRowPages == safeRows &&
+                cur.activeImageColPage == nextCol &&
+                cur.activeImageRowPage == nextRow
+            ) {
+                cur
+            } else {
+                cur.copy(
+                    activeImageTotalColPages = safeCols,
+                    activeImageColPage = nextCol,
+                    activeImageTotalRowPages = safeRows,
+                    activeImageRowPage = nextRow,
+                )
+            }
+        }
+    }
+
     fun setActiveFootnotePage(page: Int) {
         uiState.update { cur ->
             val maxPage = (cur.activeFootnoteTotalPages - 1).coerceAtLeast(0)
@@ -1155,6 +1228,12 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageBlockIndex = null,
+                activeImageColPage = 0,
+                activeImageTotalColPages = 1,
+                activeImageRowPage = 0,
+                activeImageTotalRowPages = 1,
+                activeImageTitle = null,
                 activeImageAlt = null,
                 footnoteReturnAnchor = anchor,
                 readerJumpSeq = it.readerJumpSeq + 1L,
@@ -1193,6 +1272,12 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageBlockIndex = null,
+                activeImageColPage = 0,
+                activeImageTotalColPages = 1,
+                activeImageRowPage = 0,
+                activeImageTotalRowPages = 1,
+                activeImageTitle = null,
                 activeImageAlt = null,
                 wordLookupSheet = null,
                 footnoteReturnAnchor = null,
@@ -1254,6 +1339,12 @@ internal class ReaderDocumentOpenHelper(
                 activeTableRowPage = 0,
                 activeTableTotalRowPages = 1,
                 activeTableTitle = null,
+                activeImageBlockIndex = null,
+                activeImageColPage = 0,
+                activeImageTotalColPages = 1,
+                activeImageRowPage = 0,
+                activeImageTotalRowPages = 1,
+                activeImageTitle = null,
                 activeImageAlt = null,
                 wordLookupSheet = null,
                 footnoteReturnAnchor = null,
@@ -1621,6 +1712,12 @@ internal class ReaderDocumentOpenHelper(
                                     activeTableRowPage = 0,
                                     activeTableTotalRowPages = 1,
                                     activeTableTitle = null,
+                                    activeImageBlockIndex = null,
+                                    activeImageColPage = 0,
+                                    activeImageTotalColPages = 1,
+                                    activeImageRowPage = 0,
+                                    activeImageTotalRowPages = 1,
+                                    activeImageTitle = null,
                                     activeImageAlt = null,
                                     footnoteReturnAnchor = null,
                                 )

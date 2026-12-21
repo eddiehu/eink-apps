@@ -236,6 +236,7 @@ private fun ReaderAppShell(
         selectedLinkUrl = state.selectedLinkUrl,
         activeFootnote = state.activeFootnote,
         activeTableBlockIndex = state.activeTableBlockIndex,
+        activeImageBlockIndex = state.activeImageBlockIndex,
         activeImageAlt = state.activeImageAlt,
         wordLookupSheet = state.wordLookupSheet,
         hasAnyOverlay = desiredHasOverlay,
@@ -734,6 +735,10 @@ private fun ReaderAppShell(
                             activeTableColPage = state.activeTableColPage,
                             activeTableRowPage = state.activeTableRowPage,
                             activeTablePinFirstColumn = state.activeTablePinFirstColumn,
+                            activeImageBlockIndex = effectiveOverlaySnapshot.activeImageBlockIndex,
+                            activeImageTitle = state.activeImageTitle,
+                            activeImageColPage = state.activeImageColPage,
+                            activeImageRowPage = state.activeImageRowPage,
                             activeImageAlt = effectiveOverlaySnapshot.activeImageAlt,
                             wordLookupSheet = effectiveOverlaySnapshot.wordLookupSheet,
                             footnoteReturnAnchor = state.footnoteReturnAnchor,
@@ -767,6 +772,11 @@ private fun ReaderAppShell(
                             onSetTableRowPage = viewModel::setActiveTableRowPage,
                             onToggleTablePinFirstColumn = viewModel::toggleTablePinFirstColumn,
                             onSetTableViewerPageBounds = viewModel::setTableViewerPageBounds,
+                            onOpenImageViewer = viewModel::openImageViewer,
+                            onDismissImageViewer = viewModel::dismissImageViewer,
+                            onSetImageColPage = viewModel::setActiveImageColPage,
+                            onSetImageRowPage = viewModel::setActiveImageRowPage,
+                            onSetImageViewerPageBounds = viewModel::setImageViewerPageBounds,
                             onOpenImageAlt = viewModel::openImageAlt,
                             onDismissImageAlt = viewModel::dismissImageAlt,
                             onBookWordLongPressed = viewModel::onBookWordLongPressed,
@@ -813,6 +823,8 @@ private fun ReaderAppShell(
                             onToggleCompactBookFooterShowClock = viewModel::toggleCompactBookFooterShowClock,
                             peekInlineImageBitmap = viewModel::peekLocalFileBitmap,
                             loadInlineImageBitmap = viewModel::loadInlineImageBitmap,
+                            peekInlineImageRegionBitmap = viewModel::peekLocalFileRegionBitmap,
+                            loadInlineImageRegionBitmap = viewModel::loadInlineImageRegionBitmap,
                             loadAnimatedMediaFile = viewModel::loadAnimatedMediaFile,
                             showFetchFullArticle = state.activeDoc?.let { active ->
                                 shouldShowFetchFullArticle(
@@ -1069,6 +1081,7 @@ private data class ReaderOverlayRenderSnapshot(
     val selectedLinkUrl: String? = null,
     val activeFootnote: FootnoteDefinition? = null,
     val activeTableBlockIndex: Int? = null,
+    val activeImageBlockIndex: Int? = null,
     val activeImageAlt: ImageAltText? = null,
     val wordLookupSheet: WordLookupSheetState? = null,
     val hasAnyOverlay: Boolean = false,
@@ -1089,6 +1102,7 @@ internal fun hasActiveReaderOverlay(state: ReaderUiState): Boolean =
             state.selectedLinkUrl != null ||
             state.activeFootnoteId != null ||
             state.activeTableBlockIndex != null ||
+            state.activeImageBlockIndex != null ||
             state.activeImageAlt != null ||
             state.wordLookupSheet != null
         )
@@ -1103,6 +1117,7 @@ internal fun isReaderSwipeBackEnabled(
         state.activeFootnoteId == null &&
         state.selectedLinkUrl == null &&
         state.activeTableBlockIndex == null &&
+        state.activeImageBlockIndex == null &&
         state.activeImageAlt == null &&
         state.wordLookupSheet == null &&
         state.confirmAction == ConfirmAction.NONE &&
@@ -1117,7 +1132,7 @@ internal fun resolveReaderStatusBarVisible(
     pushNavRoute: AppRoute,
     readerTopBarVisible: Boolean,
 ): Boolean {
-    if (state.activeTableBlockIndex != null) return false
+    if (state.activeTableBlockIndex != null || state.activeImageBlockIndex != null) return false
     val nonImmersiveRoute =
         state.route !is AppRoute.Reader &&
             !(state.nonEInkMode && (state.route is AppRoute.Toc || state.route is AppRoute.XRay))

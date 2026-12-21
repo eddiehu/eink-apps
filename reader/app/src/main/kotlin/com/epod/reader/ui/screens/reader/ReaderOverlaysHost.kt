@@ -1,6 +1,7 @@
 package com.epod.reader.ui.screens
 
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
@@ -53,6 +54,10 @@ internal fun BoxScope.ReaderOverlaysHost(
     activeTableRowPage: Int,
     activeTablePinFirstColumn: Boolean,
     activeTableTitle: String?,
+    activeImageBlockIndex: Int? = null,
+    activeImageColPage: Int = 0,
+    activeImageRowPage: Int = 0,
+    activeImageTitle: String? = null,
     selectedLinkUrl: String?,
     wordLookupSheet: WordLookupSheetState? = null,
     toastMessage: String?,
@@ -60,9 +65,11 @@ internal fun BoxScope.ReaderOverlaysHost(
     isFormattingSheetMounted: Boolean,
     isFootnoteSheetMounted: Boolean,
     isTableModalMounted: Boolean,
+    isImageModalMounted: Boolean = false,
     isWordLookupSheetMounted: Boolean = false,
     onFootnoteSheetMountedChanged: (Boolean) -> Unit,
     onTableModalMountedChanged: (Boolean) -> Unit,
+    onImageModalMountedChanged: (Boolean) -> Unit = {},
     onWordLookupSheetMountedChanged: (Boolean) -> Unit = {},
     onReturnFromFootnoteJump: () -> Unit,
     onDismissFootnoteReturnAnchor: () -> Unit,
@@ -80,6 +87,14 @@ internal fun BoxScope.ReaderOverlaysHost(
     onToggleTablePinFirstColumn: () -> Unit,
     onSetTableViewerPageBounds: (Int, Int) -> Unit,
     onDismissTableViewer: () -> Unit,
+    onSetImageColPage: (Int) -> Unit = {},
+    onSetImageRowPage: (Int) -> Unit = {},
+    onSetImageViewerPageBounds: (Int, Int) -> Unit = { _, _ -> },
+    onDismissImageViewer: () -> Unit = {},
+    peekInlineImageBitmap: (String) -> Bitmap? = { null },
+    loadInlineImageBitmap: suspend (String) -> Bitmap? = { null },
+    peekInlineImageRegionBitmap: (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
+    loadInlineImageRegionBitmap: suspend (String, Int, Int, Int, Int, Int, Int) -> Bitmap? = { _, _, _, _, _, _, _ -> null },
     onDismissImageAlt: () -> Unit,
     onExplainWordOnline: () -> Unit = {},
     onDismissWordLookup: () -> Unit = {},
@@ -90,6 +105,8 @@ internal fun BoxScope.ReaderOverlaysHost(
         !isFootnoteSheetMounted &&
         activeTableBlockIndex == null &&
         !isTableModalMounted &&
+        activeImageBlockIndex == null &&
+        !isImageModalMounted &&
         selectedLinkUrl == null &&
         effectiveActiveImageAlt == null &&
         wordLookupSheet == null &&
@@ -207,6 +224,42 @@ internal fun BoxScope.ReaderOverlaysHost(
             },
             onDismiss = onDismissTableViewer,
             hostedInModal = true,
+        )
+    }
+
+    val activeImageIdx = activeImageBlockIndex
+    val activeImageBlock = activeImageIdx?.let { idx ->
+        parsedDocument?.blocks?.getOrNull(idx) as? DocBlock.ImageBlock
+    }
+    val activeImageModalPayload = activeImageBlock?.let { imageBlock ->
+        (activeImageIdx ?: 0) to imageBlock
+    }
+    EInkAnimatedFullScreenModal(
+        value = activeImageModalPayload,
+        onDismiss = onDismissImageViewer,
+        onMountedChanged = onImageModalMountedChanged,
+    ) { (_, imageBlock) ->
+        ReaderImageViewerSheet(
+            image = imageBlock,
+            titleLabel = activeImageTitle,
+            colPage = activeImageColPage,
+            rowPage = activeImageRowPage,
+            nonEInkMode = nonEInkMode,
+            horizontalCutoutInset = symHorizontalCutoutDp,
+            topCutoutInset = tableTopInsetDp,
+            bottomCutoutInset = with(density) { effectiveCutoutInsets.bottomPx.toDp() },
+            onColPageChange = onSetImageColPage,
+            onRowPageChange = onSetImageRowPage,
+            onReportPageBounds = onSetImageViewerPageBounds,
+            peekInlineImageBitmap = peekInlineImageBitmap,
+            loadInlineImageBitmap = loadInlineImageBitmap,
+            peekInlineImageRegionBitmap = peekInlineImageRegionBitmap,
+            loadInlineImageRegionBitmap = loadInlineImageRegionBitmap,
+            onDismiss = onDismissImageViewer,
+            hostedInModal = true,
+            formatting = formatting,
+            readingFontSelection = readingFontSelection,
+            userFonts = userFonts,
         )
     }
 

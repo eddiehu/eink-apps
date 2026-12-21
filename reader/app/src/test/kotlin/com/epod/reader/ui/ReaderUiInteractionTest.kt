@@ -428,7 +428,7 @@ class ReaderUiInteractionTest {
     }
 
     @Test
-    fun `ReaderScreen long-press on image opens alt text popup while single-tap does not, and closes on Close or Back`() {
+    fun `ReaderScreen long-press on image opens alt text popup while single-tap opens image viewer, and closes on Close or Back`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val engine = PageLayoutEngine(AndroidStaticLayoutMeasurer(context))
         val docEntity = ReaderDocumentEntity(
@@ -454,6 +454,7 @@ class ReaderUiInteractionTest {
         )
         var paginated by mutableStateOf<PaginatedDocument?>(null)
         var overlayToggleCount = 0
+        var openedImageBlockIndex by mutableStateOf<Int?>(null)
         var nonEInkMode by mutableStateOf(false)
         val formatting = ReaderFormatting(fontSizeSp = 18)
 
@@ -491,6 +492,7 @@ class ReaderUiInteractionTest {
                     onPrevPage = {},
                     onNextPage = {},
                     onToggleOverlay = { overlayToggleCount++ },
+                    onOpenImageViewer = { openedImageBlockIndex = it },
                     onBack = {},
                     onOpenToc = {},
                     onToggleFormattingSheet = {},
@@ -516,13 +518,21 @@ class ReaderUiInteractionTest {
         val imgCenterX = slice.xPx + slice.widthPx * 0.5f
         val imgCenterY = slice.yPx + slice.heightPx * 0.5f
 
-        // 1. Single-tap on center of image toggles overlay (does NOT open alt text popup)
+        // 1. Single-tap on center of image opens image viewer (does NOT open alt text popup),
+        // while single-tap outside the image in the center third toggles overlay.
         composeRule.onRoot().performTouchInput {
             click(androidx.compose.ui.geometry.Offset(imgCenterX, imgCenterY))
         }
         composeRule.waitForIdle()
-        assertEquals(1, overlayToggleCount)
+        assertEquals(0, openedImageBlockIndex)
+        assertEquals(0, overlayToggleCount)
         composeRule.onNodeWithText("Alt text").assertDoesNotExist()
+
+        composeRule.onRoot().performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(imgCenterX, (slice.yPx + slice.heightPx + 24f)))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, overlayToggleCount)
 
         // 2. Long-press on image opens alt text popup with primary (title) and secondary (alt)
         composeRule.onRoot().performTouchInput {
