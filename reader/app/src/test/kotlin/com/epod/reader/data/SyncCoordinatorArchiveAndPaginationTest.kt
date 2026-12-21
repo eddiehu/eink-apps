@@ -1259,4 +1259,122 @@ class SyncCoordinatorArchiveAndPaginationTest {
         assertFalse(prefs.get(TabSlot.LATER)!!.historyExhausted)
         assertEquals("cursor_after_ex_arch_2", prefs.get(TabSlot.LATER)!!.historyCursor)
     }
+
+    @Test
+    fun loadMoreArchivePage_liveAccountHttp400StaleCursor_resetsCursorAndPreservesBinding() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = tempFolder.newFolder("archive_stale_cursor_400")
+        val now = 1_700_800_000_000L
+        val accId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value
+        val archDocs = (1..5).map { i ->
+            testNormalizedDocument(
+                remoteId = "arch_$i",
+                tabSlot = TabSlot.LATER,
+                location = NormalizedArticleLocation.ARCHIVE,
+                title = "Archive $i",
+            )
+        }
+        val laterBackend = FakeLaterBackend(
+            archiveDocs = archDocs,
+            archivePageSize = 2,
+        )
+        val prefs = InMemoryAppPreferences(wifiOnlyDownloads = false)
+        val docDao = InMemoryReaderDocumentDao()
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = InMemoryAccountStore.singleAccount(InMemoryAccountStore.readwiseLegacyRecord(), TabSlot.LATER),
+            documentDao = docDao,
+            preferences = prefs,
+            laterBackend = laterBackend,
+            nowMs = { now },
+        )
+
+        assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER, forceFullSync = true))
+        assertEquals(2, docDao.getByTab(TabSlot.LATER.name).size)
+        assertEquals("cursor_after_arch_2", prefs.get(TabSlot.LATER)?.historyCursor)
+        assertTrue(harness.syncCoordinator.canLoadMoreArchiveFlow.value)
+
+        // Load page 2 lazily
+        assertEquals(2, harness.syncCoordinator.loadMoreArchivePage())
+        assertEquals(4, docDao.getByTab(TabSlot.LATER.name).size)
+
+        // Stale cursor (400) returns 0, resets historyCursor, and preserves tab binding
+        laterBackend.invalidCursors["cursor_after_arch_4"] = 400
+        assertEquals(0, harness.syncCoordinator.loadMoreArchivePage())
+        assertNull(prefs.get(TabSlot.LATER)?.historyCursor)
+        assertEquals(accId, harness.accountStore.bindingFor(TabSlot.LATER)?.value)
+    }
+
+    @Test
+    fun syncAll_partialAuthoritative24hSweep_prunesMissingLaterAndPreservesPagedArchiveAndCursor() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = tempFolder.newFolder("routine_24h_partial_authoritative")
+        val now = IsoTimestamps.parseEpochMs("2026-10-01T12:00:00Z")
+        val dayMs = 24L * 3_600_000L
+        val accId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value
+        val prefs = InMemoryAppPreferences(
+            wifiOnlyDownloads = false,
+            tabSyncStates = mapOf(
+                TabSlot.FEED to TabSyncState(
+                    accountId = accId,
+                    lastFullSyncEpochMs = now - 25L * 3_600_000L,
+                    lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 4L * 3_600_000L),
+                    historyPaginationInitialized = true,
+                    historyExhausted = false,
+                ),
+                TabSlot.LATER to TabSyncState(
+                    accountId = accId,
+                    lastFullSyncEpochMs = now - 25L * 3_600_000L,
+                    lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 4L * 3_600_000L),
+                    historyCursor = "cursor_keep_archive",
+                    historyPaginationInitialized = true,
+                    historyExhausted = false,
+                ),
+                TabSlot.BOOKS to TabSyncState(
+                    accountId = accId,
+                    lastFullSyncEpochMs = now - 25L * 3_600_000L,
+                    lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 4L * 3_600_000L),
+                ),
+            ),
+        )
+        val docDao = InMemoryReaderDocumentDao(
+            listOf(
+                ReaderDocumentEntity(id = "later_keep", tabSlot = TabSlot.LATER.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.LATER, title = "Keep Later"),
+                ReaderDocumentEntity(id = "later_hard_deleted", tabSlot = TabSlot.LATER.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.LATER, title = "Deleted Later"),
+                ReaderDocumentEntity(id = "arch_old_paged", tabSlot = TabSlot.LATER.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.ARCHIVE, title = "Old Paged Arch"),
+                ReaderDocumentEntity(id = "feed_recent_keep", tabSlot = TabSlot.FEED.name, accountId = accId, kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED, title = "Recent Feed", feedPublishedAtMs = now - 5L * dayMs, addedAtMs = now - 5L * dayMs),
+                ReaderDocumentEntity(id = "book_keep", tabSlot = TabSlot.BOOKS.name, accountId = accId, kind = DocumentKinds.BOOK, location = DocumentLocations.LATER, title = "Keep Book"),
+                ReaderDocumentEntity(id = "book_hard_deleted", tabSlot = TabSlot.BOOKS.name, accountId = accId, kind = DocumentKinds.BOOK, location = DocumentLocations.LATER, title = "Deleted Book"),
+            ),
+        )
+        val feedBackend = FakeFeedBackend(authoritativeFeedInResult = false)
+        val laterBackend = FakeLaterBackend(
+            laterDocs = listOf(testNormalizedDocument("later_keep", TabSlot.LATER, NormalizedArticleLocation.LATER, remoteUpdatedAtMs = now)),
+            authoritativeLocationsOverride = setOf(NormalizedArticleLocation.LATER),
+        )
+        val booksBackend = FakeBooksBackend(
+            books = listOf(testNormalizedBook("book_keep")),
+            isAuthoritativeOverride = true,
+        )
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            documentDao = docDao,
+            preferences = prefs,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            nowMs = { now },
+        )
+
+        assertTrue(harness.syncCoordinator.syncAll(forceFullSync = false))
+        assertNotNull(docDao.getById("later_keep"))
+        assertNull("Authoritative LATER pruned missing later_hard_deleted", docDao.getById("later_hard_deleted"))
+        assertNotNull("Incremental ARCHIVE preserved arch_old_paged", docDao.getById("arch_old_paged"))
+        assertNotNull("Incremental FEED preserved feed_recent_keep", docDao.getById("feed_recent_keep"))
+        assertNotNull(docDao.getById("book_keep"))
+        assertNull("Authoritative BOOKS pruned book_hard_deleted", docDao.getById("book_hard_deleted"))
+        assertEquals("cursor_keep_archive", prefs.get(TabSlot.LATER)?.historyCursor)
+    }
 }

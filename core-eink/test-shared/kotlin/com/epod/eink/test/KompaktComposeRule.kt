@@ -31,20 +31,18 @@ class KompaktComposeTestRule(
             override fun evaluate() {
                 val previousLocale = if (fixedLocaleUtc) Locale.getDefault() else null
                 val previousTimeZone = if (fixedLocaleUtc) TimeZone.getDefault() else null
-                if (fixedLocaleUtc) {
-                    Locale.setDefault(Locale.US)
-                    TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-                }
-                if (prewarmFonts) {
-                    prewarmBundledEInkFontsOnce()
-                }
                 try {
+                    if (fixedLocaleUtc) {
+                        Locale.setDefault(Locale.US)
+                        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+                    }
+                    if (prewarmFonts) {
+                        prewarmBundledEInkFontsOnce()
+                    }
                     wrapped.evaluate()
                 } finally {
-                    if (fixedLocaleUtc) {
-                        Locale.setDefault(previousLocale!!)
-                        TimeZone.setDefault(previousTimeZone!!)
-                    }
+                    previousLocale?.let(Locale::setDefault)
+                    previousTimeZone?.let(TimeZone::setDefault)
                 }
             }
         }

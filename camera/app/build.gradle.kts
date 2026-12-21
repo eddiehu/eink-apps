@@ -286,13 +286,15 @@ afterEvaluate {
         )
     }
 
-    tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileDebugUnitTestKotlin").configure {
-        dependsOn(compileToolsKotlin)
-        libraries.from(toolsClassesDir)
-        friendPaths.from(toolsClassesDir)
-    }
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>()
+        .matching { it.name.endsWith("UnitTestKotlin") }
+        .configureEach {
+            dependsOn(compileToolsKotlin)
+            libraries.from(toolsClassesDir)
+            friendPaths.from(toolsClassesDir)
+        }
 
-    tasks.named<Test>("testDebugUnitTest").configure {
+    tasks.withType<Test>().configureEach {
         dependsOn(compileToolsKotlin)
         classpath += files(toolsClassesDir)
     }
