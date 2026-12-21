@@ -55,6 +55,7 @@ import com.epod.reader.ui.screens.WordLookupPageItem
 import com.epod.reader.ui.screens.WordLookupSheet
 import com.epod.reader.ui.screens.XRayEntityCardSheet
 import com.epod.reader.ui.screens.paginateEntityCardContent
+import com.epod.reader.ui.screens.paginateMatchPillPages
 import com.epod.reader.ui.screens.paginateRecapItems
 import com.epod.reader.ui.screens.paginateWordLookupContent
 import org.junit.Assert.assertEquals
@@ -912,5 +913,63 @@ class XRayPaginationTest {
             "Expected page 1 bio bottom (${bioBounds.bottom}) above pager bar top (${pagerBounds.top * 1.5f})",
             bioBounds.bottom <= pagerBounds.top.value * 1.5f + 1f,
         )
+    }
+
+    @Test
+    fun `paginateMatchPillPages fits single row without chevrons when narrow and packs multi-page chevrons plus oversized labels`() {
+        val env = captureMeasureEnv()
+        val tm = env.textMeasurer
+        val captionBold = env.typography.caption.copy(fontWeight = FontWeight.Bold)
+        val densityScale = env.densityScale
+        val availWidthPx = (292f * densityScale).toInt()
+        val chevronReservePx = (68f * densityScale).toInt()
+        val padPx = (20f * densityScale).toInt()
+        val gapPx = (6f * densityScale).toInt()
+
+        // 1. Short labels fit in availableWidthPx on 1 page without chevrons
+        val fitPages = paginateMatchPillPages(
+            labels = listOf("Jari", "Pavitar"),
+            availableWidthPx = availWidthPx,
+            chevronReservePx = chevronReservePx,
+            pillHorizontalPadPx = padPx,
+            pillGapPx = gapPx,
+            textStyle = captionBold,
+            textMeasurer = tm,
+        )
+        assertEquals(listOf(listOf(0, 1)), fitPages)
+
+        // 2. Many names overflow availableWidthPx and pack into multiple pages within chevron budget
+        val overflowPages = paginateMatchPillPages(
+            labels = listOf(
+                "Dalinar Kholin",
+                "Adolin Kholin",
+                "Jasnah Kholin",
+                "Navani Kholin",
+                "Renarin Kholin",
+            ),
+            availableWidthPx = availWidthPx,
+            chevronReservePx = chevronReservePx,
+            pillHorizontalPadPx = padPx,
+            pillGapPx = gapPx,
+            textStyle = captionBold,
+            textMeasurer = tm,
+        )
+        assertTrue("Expected >= 2 pill pages, got $overflowPages", overflowPages.size >= 2)
+        assertEquals((0..4).toList(), overflowPages.flatten())
+
+        // 3. Single oversized label exceeding budget still places 1 pill per page without looping
+        val oversizedPages = paginateMatchPillPages(
+            labels = listOf(
+                "VeryLongSupercalifragilisticCharacterNameThatExceedsWidth",
+                "Short",
+            ),
+            availableWidthPx = availWidthPx,
+            chevronReservePx = chevronReservePx,
+            pillHorizontalPadPx = padPx,
+            pillGapPx = gapPx,
+            textStyle = captionBold,
+            textMeasurer = tm,
+        )
+        assertEquals(listOf(listOf(0), listOf(1)), oversizedPages)
     }
 }

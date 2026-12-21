@@ -1438,4 +1438,89 @@ class XRayUiInteractionTest {
             kotlin.math.abs(leftGap.value - rightGap.value) <= 2f,
         )
     }
+
+    @Test
+    fun `WordLookupSheet multi-entity pill switcher switches cards and steps overflowing pill pages in E-Ink mode`() {
+        val matches = listOf(
+            XRayEntityCard(
+                entityId = "dalinar",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Dalinar Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 0,
+                latestBio = "Highprince DalinarBioText leading the coalition.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+            XRayEntityCard(
+                entityId = "adolin",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Adolin Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 0,
+                latestBio = "Duelist AdolinBioText.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+            XRayEntityCard(
+                entityId = "jasnah",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Jasnah Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 0,
+                latestBio = "Scholar JasnahBioText.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+            XRayEntityCard(
+                entityId = "navani",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Navani Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 0,
+                latestBio = "Artifabrian NavaniBioText.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+        )
+        val sheetState = WordLookupSheetState(
+            docId = "book_1",
+            tappedWord = "Kholin",
+            expandedPhrase = "Highprince Kholin",
+            globalCharOffset = 1500,
+            matchedEntity = matches.first(),
+            matchedEntities = matches,
+        )
+
+        composeRule.setContent {
+            EInkTheme(nightMode = false, nonEInkMode = false) {
+                WordLookupSheet(
+                    state = sheetState,
+                    onExplainOnline = {},
+                    onDismiss = {},
+                    nonEInkMode = false,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Initially displays first card and overflowing pill chevrons ("Previous matches" disabled, "Next matches" enabled)
+        composeRule.onNodeWithText("Highprince DalinarBioText leading the coalition.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Previous matches").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("Next matches").assertIsEnabled()
+
+        // Clicking visible second pill switches displayed card
+        composeRule.onNodeWithText("Adolin Kholin").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Duelist AdolinBioText.").assertIsDisplayed()
+
+        // Step to next pill page via > chevron and select a pill on page 2
+        composeRule.onNodeWithContentDescription("Next matches").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Previous matches").assertIsEnabled()
+        val lastCardName = matches.last().canonicalName
+        composeRule.onNodeWithText(lastCardName).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Artifabrian NavaniBioText.").assertIsDisplayed()
+    }
 }

@@ -874,6 +874,16 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
+    fun xrayEntityCardSheetMultiMatch_einkDay() = captureFullScreen {
+        RenderXRayEntityCardMultiMatchSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
+    }
+
+    @Test
+    fun xrayEntityCardSheetMultiMatch_140Scale_einkDay() = captureFullScreen {
+        RenderXRayEntityCardMultiMatchSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
+    }
+
+    @Test
     fun wordLookupSheet_140Scale_einkDay() = captureFullScreen {
         RenderWordLookupSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
     }
@@ -1050,6 +1060,83 @@ class ReaderKompaktScreenshotTest {
                         ),
                         lastSeenBlockIndex = 4,
                     ),
+                    onDismiss = {},
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderXRayEntityCardMultiMatchSample(
+        nightMode: Boolean,
+        nonEInkMode: Boolean,
+        uiFontScalePercent: Int,
+    ) {
+        val matches = listOf(
+            XRayEntityCard(
+                entityId = "dalinar",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Dalinar Kholin",
+                aliases = listOf("Blackthorn"),
+                firstBlockIndex = 1,
+                latestBio = "Highprince of Alethkar leading the Alethi warcamp coalition on the Shattered Plains.",
+                timeline = listOf(
+                    XRayEntityTimelineEntry(
+                        blockIndex = 3,
+                        blockTitle = "Chapter 3: Highprince of War",
+                        bioSnapshot = "",
+                        eventInBlock = "Proposed a unified assault on the chasmfiend plateau.",
+                    ),
+                ),
+                lastSeenBlockIndex = 3,
+            ),
+            XRayEntityCard(
+                entityId = "adolin",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Adolin Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 2,
+                latestBio = "Eldest son of Dalinar and renowned Shardbearer.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+            XRayEntityCard(
+                entityId = "jasnah",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Jasnah Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 1,
+                latestBio = "Royal scholar researching the Voidbringers.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 2,
+            ),
+            XRayEntityCard(
+                entityId = "navani",
+                category = XRayEntityCategory.CHARACTER,
+                canonicalName = "Navani Kholin",
+                aliases = emptyList(),
+                firstBlockIndex = 2,
+                latestBio = "Royal artifabrian overseeing fabrial engineering.",
+                timeline = emptyList(),
+                lastSeenBlockIndex = 3,
+            ),
+        )
+        EInkTheme(
+            nightMode = nightMode,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = LightColorTheme.SEPIA,
+            darkColorTheme = DarkColorTheme.NAVY,
+            uiFontScalePercent = uiFontScalePercent,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(EInkTheme.colors.background),
+            ) {
+                XRayEntityCardSheet(
+                    card = matches.first(),
+                    matchedEntities = matches,
+                    selectedMatchIndex = 0,
                     onDismiss = {},
                 )
             }

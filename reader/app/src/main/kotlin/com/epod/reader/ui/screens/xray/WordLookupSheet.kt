@@ -92,15 +92,24 @@ internal fun WordLookupSheet(
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    val matched = state.matchedEntity
-    if (matched != null) {
+    val allMatches = remember(state.matchedEntities, state.matchedEntity) {
+        state.matchedEntities.ifEmpty { listOfNotNull(state.matchedEntity) }
+    }
+    if (allMatches.isNotEmpty()) {
+        var selectedMatchIndex by remember(state.globalCharOffset, state.expandedPhrase, allMatches) {
+            mutableIntStateOf(0)
+        }
+        val safeIdx = selectedMatchIndex.coerceIn(0, allMatches.lastIndex)
         XRayEntityCardSheet(
-            card = matched,
+            card = allMatches[safeIdx],
             onDismiss = latestOnDismiss,
             modifier = modifier,
             horizontalCutoutInset = horizontalCutoutInset,
             hostedInSheet = hostedInSheet,
             nonEInkMode = nonEInkMode,
+            matchedEntities = allMatches,
+            selectedMatchIndex = safeIdx,
+            onSelectMatchIndex = { selectedMatchIndex = it },
         )
         return
     }

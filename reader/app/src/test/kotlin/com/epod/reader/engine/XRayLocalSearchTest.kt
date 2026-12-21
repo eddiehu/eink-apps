@@ -823,4 +823,145 @@ class XRayLocalSearchTest {
         )
         assertEquals(listOf("stormlight"), orResults.map { it.entityId })
     }
+
+    @Test
+    fun findEntityMatchesForPhrase_collectsMultiEntityMatchesAcrossTiersAndCapsAndPreservesNegativeGuards() {
+        val jariConcept = testCard(
+            entityId = "jari_concept",
+            category = XRayEntityCategory.CONCEPT,
+            canonicalName = "Jari",
+            latestBio = "A court priest who enforces oaths.",
+            lastSeenBlockIndex = 5,
+        )
+        val thaleWithBio = testCard(
+            entityId = "thale_pavitar",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Thale Pavitar",
+            aliases = listOf("Pavitar"),
+            latestBio = "Serves as the jari of the court of Yarrow.",
+            lastSeenBlockIndex = 5,
+        )
+        val thaleWithoutJariInBio = testCard(
+            entityId = "thale_pavitar",
+            category = XRayEntityCategory.CHARACTER,
+            canonicalName = "Thale Pavitar",
+            aliases = listOf("Pavitar"),
+            latestBio = "A priest of the court of Yarrow who enforces oaths.",
+            lastSeenBlockIndex = 5,
+        )
+        val snippet = "The purple-faced man, Pavitar, is the jari of the court."
+        val jariStart = snippet.indexOf("jari")
+        val priorJariMention = XRayMentionExcerpt(
+            blockIndex = 1,
+            globalCharOffset = 200,
+            chapterTitle = "Chapter 20",
+            snippet = snippet,
+            matchStartInSnippet = jariStart,
+            matchEndInSnippet = jariStart + 4,
+        )
+
+        // 1. "Jari Pavitar" returns BOTH Jari (Concept) and Thale Pavitar (Character) via bio
+        assertEquals(
+            listOf("jari_concept", "thale_pavitar"),
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithBio, jariConcept),
+            ).map { it.entityId },
+        )
+
+        // 2. "Jari Pavitar" returns BOTH even when "jari" is omitted from Pavitar's bio if priorMentions attests it
+        assertEquals(
+            listOf("jari_concept"),
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithoutJariInBio, jariConcept),
+            ).map { it.entityId },
+        )
+        assertEquals(
+            listOf("jari_concept", "thale_pavitar"),
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Jari",
+                expandedPhrase = "Jari Pavitar",
+                visibleEntities = listOf(thaleWithoutJariInBio, jariConcept),
+                priorMentionsForTappedWord = listOf(priorJariMention),
+            ).map { it.entityId },
+        )
+
+        // 3. Shared surname "Kholin" orders title-attested card first, then remaining in visibleEntities order, capped by maxMatches
+        val adolin = testCard(
+            entityId = "adolin_kholin",
+            canonicalName = "Adolin Kholin",
+            latestBio = "Skilled duelist.",
+            lastSeenBlockIndex = 8,
+        )
+        val dalinar = testCard(
+            entityId = "dalinar_kholin",
+            canonicalName = "Dalinar Kholin",
+            latestBio = "Highprince of Alethkar.",
+            lastSeenBlockIndex = 6,
+        )
+        val jasnah = testCard(
+            entityId = "jasnah_kholin",
+            canonicalName = "Jasnah Kholin",
+            latestBio = "Scholar and radiant.",
+            lastSeenBlockIndex = 4,
+        )
+        val kholinCards = listOf(adolin, dalinar, jasnah)
+        assertEquals(
+            listOf("dalinar_kholin", "adolin_kholin", "jasnah_kholin"),
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Kholin",
+                expandedPhrase = "Highprince Kholin",
+                visibleEntities = kholinCards,
+                maxMatches = 6,
+            ).map { it.entityId },
+        )
+        assertEquals(
+            listOf("dalinar_kholin", "adolin_kholin"),
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Kholin",
+                expandedPhrase = "Highprince Kholin",
+                visibleEntities = kholinCards,
+                maxMatches = 2,
+            ).map { it.entityId },
+        )
+
+        // 4. Negative guards return empty list
+        val alethkar = testCard(
+            entityId = "alethkar",
+            category = XRayEntityCategory.PLACE,
+            canonicalName = "Alethkar",
+            latestBio = "Eastern kingdom.",
+        )
+        assertTrue(
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Adolin",
+                expandedPhrase = "Adolin Kholin",
+                visibleEntities = listOf(dalinar),
+            ).isEmpty(),
+        )
+        assertTrue(
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Suddenly",
+                expandedPhrase = "Suddenly Thale Pavitar",
+                visibleEntities = listOf(thaleWithBio),
+            ).isEmpty(),
+        )
+        assertTrue(
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "King",
+                expandedPhrase = "King of Alethkar",
+                visibleEntities = listOf(alethkar, dalinar),
+            ).isEmpty(),
+        )
+        assertTrue(
+            XRayLocalSearch.findEntityMatchesForPhrase(
+                tappedWord = "Son",
+                expandedPhrase = "Son of Dalinar",
+                visibleEntities = listOf(dalinar),
+            ).isEmpty(),
+        )
+    }
 }

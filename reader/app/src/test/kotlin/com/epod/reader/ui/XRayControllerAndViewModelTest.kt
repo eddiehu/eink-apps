@@ -1433,22 +1433,36 @@ class XRayControllerAndViewModelTest {
                 }
                 val prefs = InMemoryAppPreferences()
                 val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+                var includeJariConcept = false
                 val llm = FakeXRayLlmClient(
                     onIndexBlock = { blockIdx, _, _, _, _, _ ->
                         XRayLlmBlockResult(
                             blockSummary = "Summary $blockIdx.",
                             storySoFar = null,
                             entityDeltas = if (blockIdx == 0) {
-                                listOf(
-                                    XRayLlmEntityDelta(
-                                        entityId = "thale_pavitar",
-                                        name = "Thale Pavitar",
-                                        category = XRayEntityCategory.CHARACTER,
-                                        aliases = listOf("Pavitar"),
-                                        bioSnapshot = "Priest of the court of Yarrow.",
-                                        eventInBlock = "Meets Kol at court.",
-                                    ),
-                                )
+                                buildList {
+                                    if (includeJariConcept) {
+                                        add(
+                                            XRayLlmEntityDelta(
+                                                entityId = "jari_concept",
+                                                name = "Jari",
+                                                category = XRayEntityCategory.CONCEPT,
+                                                bioSnapshot = "Court priest role in Yarrow.",
+                                                eventInBlock = "Mentioned as court office.",
+                                            ),
+                                        )
+                                    }
+                                    add(
+                                        XRayLlmEntityDelta(
+                                            entityId = "thale_pavitar",
+                                            name = "Thale Pavitar",
+                                            category = XRayEntityCategory.CHARACTER,
+                                            aliases = listOf("Pavitar"),
+                                            bioSnapshot = "Priest of the court of Yarrow.",
+                                            eventInBlock = "Meets Kol at court.",
+                                        ),
+                                    )
+                                }
                             } else {
                                 emptyList()
                             },
@@ -1508,6 +1522,20 @@ class XRayControllerAndViewModelTest {
                 assertNotNull(sheet)
                 assertEquals("thale_pavitar", sheet!!.matchedEntity?.entityId)
                 assertEquals("Thale Pavitar", sheet.matchedEntity?.canonicalName)
+                assertEquals(listOf("thale_pavitar"), sheet.matchedEntities.map { it.entityId })
+
+                // When both Jari (Concept) and Thale Pavitar (without "jari" in bio) exist, both populate matchedEntities
+                includeJariConcept = true
+                repo.enqueueBookIndex(doc.id, allowCellular = true, forceReindex = true, targetBlocks = 1)
+                repo.processPendingBooks()
+                controller.onBookWordLongPressed(
+                    PageWordHit("Jari", "Jari Pavitar", 3, jariLocalStart, jariLocalStart + 4, jariGlobalOffset),
+                )
+                advanceUntilIdle()
+                val multiSheet = state.wordLookupSheet
+                assertNotNull(multiSheet)
+                assertEquals("jari_concept", multiSheet!!.matchedEntity?.entityId)
+                assertEquals(listOf("jari_concept", "thale_pavitar"), multiSheet.matchedEntities.map { it.entityId })
             } finally {
                 controllerScope.cancel()
             }

@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +42,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -52,6 +55,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.epod.eink.ui.components.ChevronGlyph
 import com.epod.eink.ui.components.CloseCrossGlyph
 import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkButtonShape
@@ -203,6 +207,9 @@ internal fun XRayEntityCardSheet(
     horizontalCutoutInset: Dp = 0.dp,
     hostedInSheet: Boolean = false,
     nonEInkMode: Boolean = EInkTheme.style.isTonal,
+    matchedEntities: List<XRayEntityCard> = emptyList(),
+    selectedMatchIndex: Int = 0,
+    onSelectMatchIndex: (Int) -> Unit = {},
 ) {
     val colors = EInkTheme.colors
     val style = EInkTheme.style
@@ -214,6 +221,12 @@ internal fun XRayEntityCardSheet(
     var currentPage by remember(card.entityId) { mutableIntStateOf(0) }
     LaunchedEffect(card.entityId) {
         scrollState.scrollTo(0)
+    }
+
+    val hasMultipleMatches = matchedEntities.size > 1
+    val safeSelectedMatchIndex = selectedMatchIndex.coerceIn(0, (matchedEntities.size - 1).coerceAtLeast(0))
+    val pillLabels = remember(matchedEntities) {
+        matchedEntities.map { it.canonicalName }
     }
 
     XRayModalSheetBackdrop(
@@ -240,6 +253,34 @@ internal fun XRayEntityCardSheet(
         val dividerPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1)
         val pagerBarReservePx = with(density) { computePagerBarReserveDp(density.fontScale).dp.roundToPx() }
 
+        val pillGapPx = with(density) { 6.dp.roundToPx() }
+        val pillHorizontalPadPx = with(density) { 20.dp.roundToPx() }
+        val chevronReservePx = with(density) { (28.dp * 2 + 6.dp * 2).roundToPx() }
+        val pillPages = if (!nonEInkMode && hasMultipleMatches) {
+            remember(
+                pillLabels,
+                innerWidthPx,
+                chevronReservePx,
+                pillHorizontalPadPx,
+                pillGapPx,
+                captionBoldStyle,
+                density.density,
+                density.fontScale,
+            ) {
+                paginateMatchPillPages(
+                    labels = pillLabels,
+                    availableWidthPx = innerWidthPx,
+                    chevronReservePx = chevronReservePx,
+                    pillHorizontalPadPx = pillHorizontalPadPx,
+                    pillGapPx = pillGapPx,
+                    textStyle = captionBoldStyle,
+                    textMeasurer = textMeasurer,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         val cardPages = if (nonEInkMode) {
             null
         } else {
@@ -251,6 +292,22 @@ internal fun XRayEntityCardSheet(
             val bodyPadVPx = with(density) { 20.dp.roundToPx() }
             val closeBtnPx = with(density) { 34.dp.roundToPx() }
             val safetyMarginPx = with(density) { 4.dp.roundToPx() }
+
+            val pillBarChromePx = if (hasMultipleMatches) {
+                val pillTextH = measureCeilHeight(
+                    textMeasurer = textMeasurer,
+                    text = "Ag",
+                    style = captionBoldStyle,
+                    maxWidthPx = innerWidthPx,
+                    maxLines = 1,
+                )
+                val pillMinHPx = with(density) { 28.dp.roundToPx() }
+                val pillPadVPx = with(density) { 8.dp.roundToPx() }
+                val pillRowPadVPx = with(density) { 16.dp.roundToPx() }
+                pillRowPadVPx + maxOf(pillMinHPx, pillTextH + pillPadVPx) + dividerPx
+            } else {
+                0
+            }
 
             val badgeTextH = measureCeilHeight(
                 textMeasurer = textMeasurer,
@@ -293,7 +350,7 @@ internal fun XRayEntityCardSheet(
             }
             val headerLeftH = badgeRowH + headingGapPx + nameH + aliasesH
             val headerRowH = maxOf(closeBtnPx, headerLeftH) + headerPadVPx
-            val headerChromePx = topChromePx + headerRowH + dividerPx + bodyPadVPx + safetyMarginPx
+            val headerChromePx = topChromePx + headerRowH + dividerPx + pillBarChromePx + bodyPadVPx + safetyMarginPx
             val isKompaktPreview = LocalKompaktViewportSpec.current?.isActive == true
             val navBarBottomInsetPx = if (hostedInSheet && !isKompaktPreview) {
                 WindowInsets.navigationBars.getBottom(density)
@@ -424,6 +481,99 @@ internal fun XRayEntityCardSheet(
             }
 
             EInkDivider(thickness = 1.dp)
+
+            if (hasMultipleMatches) {
+                if (nonEInkMode) {
+                    val pillScrollState = rememberScrollState()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(pillScrollState)
+                            .padding(horizontal = hPadDp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        matchedEntities.forEachIndexed { idx, entity ->
+                            val isSelected = idx == safeSelectedMatchIndex
+                            MatchEntityPill(
+                                label = entity.canonicalName,
+                                selected = isSelected,
+                                onClick = { onSelectMatchIndex(idx) },
+                            )
+                        }
+                    }
+                } else {
+                    var pillPage by remember(matchedEntities) { mutableIntStateOf(0) }
+                    LaunchedEffect(safeSelectedMatchIndex, pillPages) {
+                        val targetPage = pillPages.indexOfFirst { safeSelectedMatchIndex in it }
+                        if (targetPage >= 0 && targetPage != pillPage) {
+                            pillPage = targetPage
+                        }
+                    }
+                    val safePillPage = if (pillPages.isEmpty()) 0 else pillPage.coerceIn(0, pillPages.lastIndex)
+                    val visibleIndices = pillPages.getOrNull(safePillPage).orEmpty()
+                    val showChevrons = pillPages.size > 1
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = hPadDp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showChevrons) {
+                            EInkIconButton(
+                                contentDescription = "Previous matches",
+                                onClick = { pillPage = (safePillPage - 1).coerceAtLeast(0) },
+                                enabled = safePillPage > 0,
+                                buttonSize = 28.dp,
+                                modifier = Modifier.size(28.dp),
+                            ) { fgColor ->
+                                ChevronGlyph(
+                                    color = fgColor,
+                                    directionLeft = true,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            visibleIndices.forEach { entityIdx ->
+                                val entity = matchedEntities[entityIdx]
+                                val isSelected = entityIdx == safeSelectedMatchIndex
+                                MatchEntityPill(
+                                    label = entity.canonicalName,
+                                    selected = isSelected,
+                                    onClick = { onSelectMatchIndex(entityIdx) },
+                                    modifier = if (visibleIndices.size == 1) {
+                                        Modifier.weight(1f, fill = false)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                            }
+                        }
+                        if (showChevrons) {
+                            EInkIconButton(
+                                contentDescription = "Next matches",
+                                onClick = { pillPage = (safePillPage + 1).coerceAtMost(pillPages.lastIndex) },
+                                enabled = safePillPage < pillPages.lastIndex,
+                                buttonSize = 28.dp,
+                                modifier = Modifier.size(28.dp),
+                            ) { fgColor ->
+                                ChevronGlyph(
+                                    color = fgColor,
+                                    directionLeft = false,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                EInkDivider(thickness = 1.dp)
+            }
 
             if (nonEInkMode) {
                 Column(
@@ -580,6 +730,79 @@ internal fun XRayEntityCardSheet(
             }
         }
     }
+}
+
+@Composable
+private fun MatchEntityPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    EInkButton(
+        text = label,
+        onClick = onClick,
+        filled = selected,
+        minHeight = 28.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        textStyle = EInkTypography.caption.copy(
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        ),
+        modifier = modifier.semantics { this.selected = selected },
+    )
+}
+
+internal fun paginateMatchPillPages(
+    labels: List<String>,
+    availableWidthPx: Int,
+    chevronReservePx: Int,
+    pillHorizontalPadPx: Int,
+    pillGapPx: Int,
+    textStyle: TextStyle,
+    textMeasurer: TextMeasurer,
+): List<List<Int>> {
+    if (labels.isEmpty()) return emptyList()
+    val safeAvail = availableWidthPx.coerceAtLeast(1)
+    val safePad = pillHorizontalPadPx.coerceAtLeast(0)
+    val safeGap = pillGapPx.coerceAtLeast(0)
+    val pillWidths = labels.map { label ->
+        val textW = ceil(
+            textMeasurer.measure(
+                text = AnnotatedString(label),
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false,
+            ).size.width.toFloat(),
+        ).toInt()
+        textW + safePad
+    }
+    val totalNoChevronWidth = pillWidths.sum() + safeGap * (pillWidths.size - 1).coerceAtLeast(0)
+    if (totalNoChevronWidth <= safeAvail) {
+        return listOf(labels.indices.toList())
+    }
+    val pagedBudget = (safeAvail - chevronReservePx.coerceAtLeast(0)).coerceAtLeast(48)
+    val pages = ArrayList<List<Int>>()
+    var currentPage = ArrayList<Int>()
+    var currentWidth = 0
+    for (i in pillWidths.indices) {
+        val w = pillWidths[i]
+        if (currentPage.isEmpty()) {
+            currentPage.add(i)
+            currentWidth = w
+        } else if (currentWidth + safeGap + w <= pagedBudget) {
+            currentPage.add(i)
+            currentWidth += safeGap + w
+        } else {
+            pages.add(currentPage)
+            currentPage = ArrayList()
+            currentPage.add(i)
+            currentWidth = w
+        }
+    }
+    if (currentPage.isNotEmpty()) {
+        pages.add(currentPage)
+    }
+    return pages
 }
 
 internal fun measureCeilHeight(

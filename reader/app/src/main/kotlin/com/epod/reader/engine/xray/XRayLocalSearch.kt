@@ -397,47 +397,83 @@ object XRayLocalSearch {
     /**
      * Finds the best matching visible entity card for a long-pressed word/phrase.
      *
-     * Resolution order:
-     * 1. Exact canonical/alias match on [expandedPhrase].
-     * 2. Exact canonical/alias match on [tappedWord] (preserves standalone Lore/Concept cards).
-     * 3. Multi-word entity token match on [tappedWord] (disambiguating shared surnames using
-     *    adjacent role/title tokens in [expandedPhrase] when attested in a candidate's card).
-     * 4. Multi-word phrase fallback when [tappedWord] is an unindexed title/honorific paired with
-     *    a known entity in [expandedPhrase] (e.g., `"Jari Pavitar"` -> `"Thale Pavitar"`,
-     *    `"Captain Vance"` -> `"Elena Vance"`, `"Jari Thale Pavitar"` -> `"Thale Pavitar"`),
-     *    requiring either a contiguous multi-word exact sub-phrase match or positive title
-     *    evidence (card bio/timeline attestation, [priorMentionsForTappedWord] co-occurrence, or
-     *    standard honorifics) so unindexed relatives like `"Adolin Kholin"` never falsely match.
+     * Delegates to [findEntityMatchesForPhrase] with `maxMatches = 1`.
      */
     fun findBestEntityMatchForPhrase(
         tappedWord: String,
         expandedPhrase: String,
         visibleEntities: List<XRayEntityCard>,
         priorMentionsForTappedWord: List<XRayMentionExcerpt> = emptyList(),
-    ): XRayEntityCard? {
-        if (visibleEntities.isEmpty()) return null
+    ): XRayEntityCard? = findEntityMatchesForPhrase(
+        tappedWord = tappedWord,
+        expandedPhrase = expandedPhrase,
+        visibleEntities = visibleEntities,
+        priorMentionsForTappedWord = priorMentionsForTappedWord,
+        maxMatches = 1,
+    ).firstOrNull()
+
+    /**
+     * Finds all matching visible entity cards for a long-pressed word/phrase across all resolution
+     * tiers, deduplicated by `entityId` in priority order and capped at [maxMatches].
+     *
+     * Resolution order:
+     * 1. Exact canonical/alias matches on [expandedPhrase].
+     * 2. Exact canonical/alias matches on [tappedWord] (preserves standalone Lore/Concept cards).
+     * 3. Multi-word entity token matches on [tappedWord] (card-attested context tokens first, then
+     *    first-canonical-token matches, then remaining matches in [visibleEntities] order).
+     * 4. Multi-word phrase matches when [tappedWord] is an unindexed title/honorific paired with
+     *    a known entity in [expandedPhrase] (4A contiguous multi-word exact sub-phrase matches,
+     *    4B title/honorific + CHARACTER name token matches via card bio/timeline attestation,
+     *    [priorMentionsForTappedWord] co-occurrence, or standard honorifics), preserving negative
+     *    guards so unindexed relatives like `"Adolin Kholin"` or genitive `"of"` phrases never match.
+     */
+    fun findEntityMatchesForPhrase(
+        tappedWord: String,
+        expandedPhrase: String,
+        visibleEntities: List<XRayEntityCard>,
+        priorMentionsForTappedWord: List<XRayMentionExcerpt> = emptyList(),
+        maxMatches: Int = 6,
+    ): List<XRayEntityCard> {
+        if (visibleEntities.isEmpty()) return emptyList()
         val normPhrase = normalizeTerm(expandedPhrase)
         val normWord = normalizeTerm(tappedWord)
-        if (normPhrase.isEmpty() && normWord.isEmpty()) return null
+        if (normPhrase.isEmpty() && normWord.isEmpty()) return emptyList()
         val phraseTokens = tokenizeNormalizedPhrase(expandedPhrase)
+        val limit = maxMatches.coerceAtLeast(1)
+        val results = ArrayList<XRayEntityCard>(minOf(limit, visibleEntities.size))
+        val seenIds = HashSet<String>(minOf(limit, visibleEntities.size))
 
-        // 1. Exact canonical or alias match on expanded phrase
+        fun addMatch(card: XRayEntityCard): Boolean {
+            if (results.size >= limit) return false
+            if (seenIds.add(card.entityId)) {
+                results.add(card)
+            }
+            return results.size < limit
+        }
+
+        // 1. Exact canonical or alias matches on expanded phrase
         if (normPhrase.isNotEmpty()) {
-            visibleEntities.firstOrNull { card ->
-                normalizeTerm(card.canonicalName) == normPhrase ||
+            for (card in visibleEntities) {
+                if (normalizeTerm(card.canonicalName) == normPhrase ||
                     card.aliases.any { normalizeTerm(it) == normPhrase }
-            }?.let { return it }
+                ) {
+                    if (!addMatch(card)) return results
+                }
+            }
         }
 
-        // 2. Exact canonical or alias match on single tapped word
+        // 2. Exact canonical or alias matches on single tapped word
         if (normWord.isNotEmpty() && normWord != normPhrase) {
-            visibleEntities.firstOrNull { card ->
-                normalizeTerm(card.canonicalName) == normWord ||
+            for (card in visibleEntities) {
+                if (normalizeTerm(card.canonicalName) == normWord ||
                     card.aliases.any { normalizeTerm(it) == normWord }
-            }?.let { return it }
+                ) {
+                    if (!addMatch(card)) return results
+                }
+            }
         }
 
-        // 3. Multi-word entity token match (e.g., tapping "Kholin" matches "Dalinar Kholin")
+        // 3. Multi-word entity token matches (e.g., tapping "Kholin" matches "Dalinar Kholin")
         if (normWord.length >= 3) {
             val tokenMatches = visibleEntities.filter { card ->
                 val names = listOf(card.canonicalName) + card.aliases
@@ -454,29 +490,36 @@ object XRayLocalSearch {
                             tok !in NON_TITLE_STOPWORDS
                     }
                     if (contextTokens.isNotEmpty()) {
-                        tokenMatches.firstOrNull { card ->
-                            contextTokens.any { isTitleAttestedInCard(card, it) }
-                        }?.let { return it }
+                        for (card in tokenMatches) {
+                            if (contextTokens.any { isTitleAttestedInCard(card, it) }) {
+                                if (!addMatch(card)) return results
+                            }
+                        }
                     }
                 }
-                return tokenMatches.firstOrNull { card ->
-                    tokenizeNormalizedPhrase(card.canonicalName).firstOrNull() == normWord
-                } ?: tokenMatches.first()
+                for (card in tokenMatches) {
+                    if (tokenizeNormalizedPhrase(card.canonicalName).firstOrNull() == normWord) {
+                        if (!addMatch(card)) return results
+                    }
+                }
+                for (card in tokenMatches) {
+                    if (!addMatch(card)) return results
+                }
             }
         }
 
-        // 4. Multi-word phrase fallback when tappedWord is an unindexed title/honorific
+        // 4. Multi-word phrase matches when tappedWord is an unindexed title/honorific
         if (phraseTokens.size < 2 ||
             normWord.isEmpty() ||
             normWord in NON_TITLE_STOPWORDS ||
             normWord in PHRASE_CONNECTORS
         ) {
-            return null
+            return results
         }
         val tappedIdx = phraseTokens.indexOf(normWord)
-        if (tappedIdx < 0) return null
+        if (tappedIdx < 0) return results
 
-        // 4A. Contiguous multi-word exact sub-phrase match (e.g., "Jari Thale Pavitar" -> "Thale Pavitar")
+        // 4A. Contiguous multi-word exact sub-phrase matches (e.g., "Jari Thale Pavitar" -> "Thale Pavitar")
         if (phraseTokens.size >= 3) {
             for (len in (phraseTokens.size - 1) downTo 2) {
                 for (start in 0..(phraseTokens.size - len)) {
@@ -485,10 +528,13 @@ object XRayLocalSearch {
                         continue
                     }
                     val subPhrase = phraseTokens.subList(start, endExclusive).joinToString(" ")
-                    visibleEntities.firstOrNull { card ->
-                        normalizeTerm(card.canonicalName) == subPhrase ||
+                    for (card in visibleEntities) {
+                        if (normalizeTerm(card.canonicalName) == subPhrase ||
                             card.aliases.any { normalizeTerm(it) == subPhrase }
-                    }?.let { return it }
+                        ) {
+                            if (!addMatch(card)) return results
+                        }
+                    }
                 }
             }
         }
@@ -502,7 +548,7 @@ object XRayLocalSearch {
             if (hasGenitiveConnectorBetween(phraseTokens, tappedIdx, idx, idx + 1)) continue
             otherNameTokens.add(tok)
         }
-        if (otherNameTokens.isEmpty()) return null
+        if (otherNameTokens.isEmpty()) return results
 
         val characterCandidates = ArrayList<Pair<XRayEntityCard, Boolean>>()
         for (card in visibleEntities) {
@@ -527,17 +573,22 @@ object XRayLocalSearch {
                 characterCandidates.add(card to false)
             }
         }
-        if (characterCandidates.isEmpty()) return null
+        if (characterCandidates.isEmpty()) return results
 
-        fun pickBest(matched: List<Pair<XRayEntityCard, Boolean>>): XRayEntityCard =
-            matched.firstOrNull { it.second }?.first ?: matched.first().first
+        fun addOrdered(matched: List<Pair<XRayEntityCard, Boolean>>): Boolean {
+            for ((card, isExact) in matched) {
+                if (isExact && !addMatch(card)) return false
+            }
+            for ((card, isExact) in matched) {
+                if (!isExact && !addMatch(card)) return false
+            }
+            return true
+        }
 
         // Tier 1: Card bio/timeline explicitly attests tappedWord as a role/title for the character
         if (normWord.length >= 3) {
             val bioMatched = characterCandidates.filter { isTitleAttestedInCard(it.first, normWord) }
-            if (bioMatched.isNotEmpty()) {
-                return pickBest(bioMatched)
-            }
+            if (bioMatched.isNotEmpty() && !addOrdered(bioMatched)) return results
         }
 
         // Tier 2: Earlier book mentions associate lowercase/article-introduced tappedWord with the character
@@ -545,17 +596,15 @@ object XRayLocalSearch {
             val mentionMatched = characterCandidates.filter {
                 isTitleAttestedInPriorMentions(it.first, normWord, priorMentionsForTappedWord)
             }
-            if (mentionMatched.isNotEmpty()) {
-                return pickBest(mentionMatched)
-            }
+            if (mentionMatched.isNotEmpty() && !addOrdered(mentionMatched)) return results
         }
 
         // Tier 3: Standard honorific/title preceding a known character name (e.g. "Captain Vance")
         if (normWord in COMMON_HONORIFICS_AND_TITLES) {
-            return pickBest(characterCandidates)
+            if (!addOrdered(characterCandidates)) return results
         }
 
-        return null
+        return results
     }
 
     private fun tokenizeNormalizedPhrase(raw: String): List<String> =

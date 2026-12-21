@@ -10,6 +10,7 @@ import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayChunker
 import com.epod.reader.engine.XRayEntityCard
+import com.epod.reader.engine.XRayEntityCategory
 import com.epod.reader.engine.XRayIndexingEstimate
 import com.epod.reader.engine.XRayLocalSearch
 import com.epod.reader.ui.screens.resolveStatusStripPageIndex
@@ -598,46 +599,54 @@ internal class XRayReaderController(
                 currentContentHash = currentContentHash,
             ).orEmpty()
 
-            val (matchedEntity, excerpts) = withContext(defaultDispatcher) {
-                var match = XRayLocalSearch.findBestEntityMatchForPhrase(
+            val (matchedEntities, excerpts) = withContext(defaultDispatcher) {
+                var matches = XRayLocalSearch.findEntityMatchesForPhrase(
                     tappedWord = hit.tappedWord,
                     expandedPhrase = hit.expandedPhrase,
                     visibleEntities = visibleEntities,
                 )
-                val prior = if (match == null) {
+                val needsPriorForCharacterMatch = hit.expandedPhrase != hit.tappedWord &&
+                    visibleEntities.isNotEmpty() &&
+                    (matches.isEmpty() || matches.none { it.category == XRayEntityCategory.CHARACTER })
+                var tappedMentions = if (needsPriorForCharacterMatch) {
+                    XRayLocalSearch.extractPriorMentions(
+                        parsedDoc = parsed,
+                        query = hit.tappedWord,
+                        anchorGlobalCharOffset = hit.globalCharOffset,
+                    )
+                } else {
+                    emptyList()
+                }
+                if (tappedMentions.isNotEmpty()) {
+                    matches = XRayLocalSearch.findEntityMatchesForPhrase(
+                        tappedWord = hit.tappedWord,
+                        expandedPhrase = hit.expandedPhrase,
+                        visibleEntities = visibleEntities,
+                        priorMentionsForTappedWord = tappedMentions,
+                    )
+                }
+                val prior = if (matches.isEmpty()) {
                     val primary = XRayLocalSearch.extractPriorMentions(
                         parsedDoc = parsed,
                         query = hit.expandedPhrase,
                         anchorGlobalCharOffset = hit.globalCharOffset,
                     )
-                    val tappedMentions = if (hit.expandedPhrase != hit.tappedWord &&
-                        (primary.isEmpty() || visibleEntities.isNotEmpty())
-                    ) {
-                        XRayLocalSearch.extractPriorMentions(
-                            parsedDoc = parsed,
-                            query = hit.tappedWord,
-                            anchorGlobalCharOffset = hit.globalCharOffset,
-                        )
+                    if (primary.isNotEmpty() || hit.expandedPhrase == hit.tappedWord) {
+                        primary
                     } else {
-                        emptyList()
-                    }
-                    if (tappedMentions.isNotEmpty() && visibleEntities.isNotEmpty()) {
-                        match = XRayLocalSearch.findBestEntityMatchForPhrase(
-                            tappedWord = hit.tappedWord,
-                            expandedPhrase = hit.expandedPhrase,
-                            visibleEntities = visibleEntities,
-                            priorMentionsForTappedWord = tappedMentions,
-                        )
-                    }
-                    when {
-                        match != null -> emptyList()
-                        primary.isNotEmpty() || hit.expandedPhrase == hit.tappedWord -> primary
-                        else -> tappedMentions
+                        if (!needsPriorForCharacterMatch) {
+                            tappedMentions = XRayLocalSearch.extractPriorMentions(
+                                parsedDoc = parsed,
+                                query = hit.tappedWord,
+                                anchorGlobalCharOffset = hit.globalCharOffset,
+                            )
+                        }
+                        tappedMentions
                     }
                 } else {
                     emptyList()
                 }
-                match to prior
+                matches to prior
             }
 
             updateState { cur ->
@@ -650,7 +659,8 @@ internal class XRayReaderController(
                             tappedWord = hit.tappedWord,
                             expandedPhrase = hit.expandedPhrase,
                             globalCharOffset = hit.globalCharOffset,
-                            matchedEntity = matchedEntity,
+                            matchedEntity = matchedEntities.firstOrNull(),
+                            matchedEntities = matchedEntities,
                             priorExcerpts = excerpts,
                             hasApiKey = cur.xrayState.hasApiKey,
                             isOnline = isNetworkOnline(),

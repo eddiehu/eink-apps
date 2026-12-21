@@ -143,6 +143,7 @@ data class WordLookupSheetState(
     val expandedPhrase: String,
     val globalCharOffset: Int,
     val matchedEntity: XRayEntityCard? = null,
+    val matchedEntities: List<XRayEntityCard> = listOfNotNull(matchedEntity),
     val priorExcerpts: List<XRayMentionExcerpt> = emptyList(),
     val onlineExplanation: String? = null,
     val isExplainingOnline: Boolean = false,
