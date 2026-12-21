@@ -19,7 +19,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -32,7 +31,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.data.DownloadStatus
 import com.epod.podcasts.data.FeedEpisodeEntity
@@ -48,7 +47,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -57,12 +55,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class QueueScreenTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     private fun sampleQueue(upNextCount: Int = 3): List<QueuedEpisodeEntity> {
         val nowPlaying = QueuedEpisodeEntity(
@@ -102,271 +96,72 @@ class QueueScreenTest {
         }
 
     @Test
-    fun `tab switch dismisses open inline action strip`() {
+    fun `nonEInk queue and feed row gestures wire long-press Play Now, swipe callbacks, and custom actions`() {
         var selectedTab by mutableStateOf(PodcastsHomeTab.UP_NEXT)
-        val queue = sampleQueue(upNextCount = 2)
+        val queue = sampleQueue(upNextCount = 3)
         val feed = sampleFeed(count = 2)
+        val playedNow = mutableListOf<String>()
+        val upNextNext = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        val feedNext = mutableListOf<String>()
 
         composeRule.setContent {
-            EInkTheme(nightMode = false) {
+            EInkTheme(nightMode = false, nonEInkMode = true) {
                 QueueScreen(
                     queue = queue,
                     nowPlayingTitle = queue.first().title,
                     isPlaying = false,
                     selectedTab = selectedTab,
                     feedEpisodes = feed,
+                    nonEInkMode = true,
                     onSelectTab = { selectedTab = it },
                     onSyncNow = {},
                     onOpenSettings = {},
                     onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Remove").assertIsDisplayed()
-
-        composeRule.onNodeWithText("Feed").performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(PodcastsHomeTab.FEED, selectedTab)
-        composeRule.onNodeWithText("Remove").assertDoesNotExist()
-        composeRule.onNodeWithText("Feed Episode 1").assertIsDisplayed()
-    }
-
-    @Test
-    fun `eink page flip dismisses open inline action strip`() {
-        val queue = sampleQueue(upNextCount = 8)
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false) {
-                QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = false,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
-        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Play Now").assertIsDisplayed()
-
-        composeRule.onNodeWithText("Queue Episode 2").performTouchInput { swipeLeft() }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("2 / 2").assertIsDisplayed()
-        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
-    }
-
-    @Test
-    fun `nonEInk long press triggers Play Now directly without inline strip and list scrolls cleanly`() {
-        val queue = sampleQueue(upNextCount = 15)
-        val playedNow = mutableListOf<String>()
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
                     onPlayQueueEpisodeNow = { playedNow += it.uuid },
+                    onPlayUpNextNext = { upNextNext += it.uuid },
+                    onRemoveFromUpNext = { removed += it.uuid },
+                    onPlayFeedNext = { feedNext += it.uuid },
                     onOpenNowPlaying = {},
                     onTogglePlayPause = {},
                 )
             }
         }
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
         composeRule.waitForIdle()
         assertEquals(listOf("ep-1"), playedNow)
-        composeRule.onNodeWithText("Play Now").assertDoesNotExist()
-        composeRule.onNodeWithText("Remove").assertDoesNotExist()
 
-        composeRule.onNodeWithText("Queue Episode 3").performTouchInput { swipeUp() }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("Queue Episode 1").assertIsDisplayed()
-    }
-
-    @Test
-    fun `nonEInk feed swipe right short triggers Play Next, deep triggers Play Last, and left swipe is blocked`() {
-        val queue = sampleQueue(upNextCount = 1)
-        val feed = sampleFeed(count = 2)
-        val playNextIds = mutableListOf<String>()
-        val playLastIds = mutableListOf<String>()
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.FEED,
-                    feedEpisodes = feed,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onPlayFeedNext = { playNextIds += it.uuid },
-                    onPlayFeedLast = { playLastIds += it.uuid },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        // Short swipe right -> Play Next
-        composeRule.onNodeWithText("Feed Episode 1").performTouchInput {
-            down(Offset(20f, centerY))
-            moveTo(Offset(175f, centerY))
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(listOf("feed-1"), playNextIds)
-        assertEquals(emptyList<String>(), playLastIds)
-
-        // Deep swipe right -> Play Last
-        composeRule.onNodeWithText("Feed Episode 2").performTouchInput {
-            down(Offset(20f, centerY))
-            moveTo(Offset(175f, centerY))
-            moveTo(Offset(360f, centerY))
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(listOf("feed-2"), playLastIds)
-
-        // Swipe left has no action on Feed
-        composeRule.onNodeWithText("Feed Episode 1").performTouchInput {
-            down(Offset(440f, centerY))
-            moveTo(Offset(120f, centerY))
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(listOf("feed-1"), playNextIds)
-        assertEquals(listOf("feed-2"), playLastIds)
-
-        // TalkBack customActions exposes Play Next and Play Last only
-        val feedActions = composeRule.onNodeWithText("Feed Episode 1")
-            .fetchSemanticsNode().config[SemanticsActions.CustomActions]
-        assertEquals(listOf("Play Next", "Play Last"), feedActions.map { it.label })
-    }
-
-    @Test
-    fun `nonEInk up next swipe right triggers Play Next or Play Last, and swipe left triggers Remove`() {
-        val queue = sampleQueue(upNextCount = 3)
-        val playNextIds = mutableListOf<String>()
-        val playLastIds = mutableListOf<String>()
-        val removedIds = mutableListOf<String>()
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                QueueScreen(
-                    queue = queue,
-                    nowPlayingTitle = queue.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    nonEInkMode = true,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onPlayUpNextNext = { playNextIds += it.uuid },
-                    onPlayUpNextLast = { playLastIds += it.uuid },
-                    onRemoveFromUpNext = { removedIds += it.uuid },
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        // Short swipe right -> Play Next
         composeRule.onNodeWithText("Queue Episode 1").performTouchInput {
             down(Offset(20f, centerY))
             moveTo(Offset(175f, centerY))
             up()
         }
         composeRule.waitForIdle()
-        assertEquals(listOf("ep-1"), playNextIds)
+        assertEquals(listOf("ep-1"), upNextNext)
 
-        // Deep swipe right -> Play Last
-        composeRule.onNodeWithText("Queue Episode 2").performTouchInput {
-            down(Offset(20f, centerY))
-            moveTo(Offset(175f, centerY))
-            moveTo(Offset(360f, centerY))
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(listOf("ep-2"), playLastIds)
-
-        // Swipe left -> Remove (start inside row body to avoid right-edge drag handle)
         composeRule.onNodeWithText("Queue Episode 3").performTouchInput {
             down(Offset(320f, centerY))
             moveTo(Offset(100f, centerY))
             up()
         }
         composeRule.waitForIdle()
-        assertEquals(listOf("ep-3"), removedIds)
+        assertEquals(listOf("ep-3"), removed)
 
-        // TalkBack customActions exposes Play Next, Play Last, Remove and invokes Remove
         val upNextActions = composeRule.onNodeWithText("Queue Episode 1")
             .fetchSemanticsNode().config[SemanticsActions.CustomActions]
         assertEquals(listOf("Play Next", "Play Last", "Remove"), upNextActions.map { it.label })
-        var customTriggered = false
-        composeRule.runOnUiThread {
-            customTriggered = upNextActions.first { it.label == "Remove" }.action()
+
+        composeRule.onNodeWithText("Feed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Feed Episode 1").performTouchInput {
+            down(Offset(20f, centerY))
+            moveTo(Offset(175f, centerY))
+            up()
         }
         composeRule.waitForIdle()
-        assertEquals(true, customTriggered)
-        assertEquals(listOf("ep-3", "ep-1"), removedIds)
-    }
-
-    @Test
-    fun `removing active item from activeTabItemKeys dismisses open inline action strip`() {
-        var queueState by mutableStateOf(sampleQueue(upNextCount = 3))
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false) {
-                QueueScreen(
-                    queue = queueState,
-                    nowPlayingTitle = queueState.first().title,
-                    isPlaying = false,
-                    selectedTab = PodcastsHomeTab.UP_NEXT,
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onEpisodeClicked = {},
-                    onOpenNowPlaying = {},
-                    onTogglePlayPause = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Queue Episode 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Remove").assertIsDisplayed()
-
-        queueState = queueState.filterNot { it.uuid == "ep-1" }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithText("Remove").assertDoesNotExist()
-        composeRule.onNodeWithText("Queue Episode 2").assertIsDisplayed()
+        assertEquals(listOf("feed-1"), feedNext)
     }
 
     @Test

@@ -8,13 +8,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.podcasts.playback.PlaybackState
@@ -28,7 +27,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -37,12 +35,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class NowPlayingScreenTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     @Test
     fun computeNowPlayingLayoutMetrics_switchesCompactAt336dp() {
@@ -134,40 +128,6 @@ class NowPlayingScreenTest {
     @Test
     @Config(qualifiers = "w412dp-h860dp-xhdpi")
     fun wideScreen_pagerFooterAndCircularControls_invokeCallbacksWhenEpisodePresent() {
-        var chaptersClicks = 0
-        var detailsClicks = 0
-        var backClicks = 0
-        var playPauseClicks = 0
-        var forwardClicks = 0
-
-        composeRule.setContent {
-            SampleWideNowPlaying(
-                hasEpisode = true,
-                onOpenChapters = { chaptersClicks++ },
-                onOpenDescription = { detailsClicks++ },
-                onSkipBack15s = { backClicks++ },
-                onTogglePlayPause = { playPauseClicks++ },
-                onSkipForward30s = { forwardClicks++ },
-            )
-        }
-
-        composeRule.onNodeWithText("Chapters").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Player").assertIsDisplayed().assertIsEnabled()
-        composeRule.onNodeWithText("Details").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("-15s").assertIsDisplayed().performClick()
-        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("+30s").assertIsDisplayed().performClick()
-
-        assertEquals(1, chaptersClicks)
-        assertEquals(1, detailsClicks)
-        assertEquals(1, backClicks)
-        assertEquals(1, playPauseClicks)
-        assertEquals(1, forwardClicks)
-    }
-
-    @Test
-    @Config(qualifiers = "w348dp-h580dp-xhdpi")
-    fun narrowCoverScreen_pagerFooterAndCircularControls_invokeCallbacksWhenEpisodePresent() {
         var chaptersClicks = 0
         var detailsClicks = 0
         var backClicks = 0

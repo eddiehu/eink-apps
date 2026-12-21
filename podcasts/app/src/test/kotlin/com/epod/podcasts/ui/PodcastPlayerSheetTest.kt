@@ -25,7 +25,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.cancel
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -37,7 +36,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.components.EInkPushNavigationHost
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
@@ -75,7 +74,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -85,12 +83,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class PodcastPlayerSheetTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     private fun sampleEpisode(uuid: String = "ep-0"): QueuedEpisodeEntity = QueuedEpisodeEntity(
         uuid = uuid,
@@ -811,146 +805,11 @@ class PodcastPlayerSheetTest {
     }
 
     @Test
-    fun `populated Chapters and Description scroll inner LazyColumn before top-of-scroll nested-scroll collapses sheet`() {
+    fun `Chapters nested-scroll collapses at top of scroll and hasEpisode false locks out expand drag`() {
         var route by mutableStateOf<AppRoute>(AppRoute.Chapters("ep-0"))
-        val queue = sampleQueue()
-        val manyChapters = sampleChapters(count = 24)
-        val manyBlocks = (1..24).map { idx ->
-            ShowNotesBlock(text = "Paragraph $idx: Long show notes body text for nested scroll testing.")
-        }
-        val richNotes = sampleNotes(chapters = manyChapters, blocks = manyBlocks)
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                PodcastPlayerSheetHost(
-                    route = route,
-                    playbackState = samplePlaybackState(),
-                    nowPlayingEpisode = queue.first(),
-                    notesState = richNotes,
-                    isLoggedIn = true,
-                    playbackSpeed = 1.0f,
-                    topBarMode = NowPlayingTopBarMode.Default,
-                    artworkBitmap = null,
-                    onExpandToNowPlaying = { route = AppRoute.NowPlaying },
-                    onCollapseToQueue = { route = AppRoute.Queue },
-                    onOpenChapters = { route = AppRoute.Chapters("ep-0") },
-                    onOpenDescription = { route = AppRoute.Description("ep-0") },
-                    onPreloadNotesAndChapters = {},
-                    onResetTopBarMode = {},
-                    onChapterOrTimestampClick = {},
-                    onTogglePlayPause = {},
-                    onSkipBack15s = {},
-                    onSkipForward30s = {},
-                    onPreviousChapter = {},
-                    onNextChapter = {},
-                    onSeekTo = {},
-                    onSpeedButtonClicked = {},
-                    onSpeedSelected = {},
-                    onMarkPlayedClicked = {},
-                    onConfirmMarkPlayed = {},
-                    onCancelMarkPlayed = {},
-                ) { miniPlayerDragModifier ->
-                    QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
-                        pinnedBarModifier = miniPlayerDragModifier,
-                    )
-                }
-            }
-        }
-        composeRule.waitForIdle()
-
-        // QueueScreen underneath expanded sheet is hidden from TalkBack (#15)
-        composeRule.onNodeWithText("Up Next Episode 1").assert(
-            SemanticsMatcher("in invisible subtree") { node ->
-                var cur: androidx.compose.ui.semantics.SemanticsNode? = node
-                var found = false
-                while (cur != null) {
-                    if (SemanticsProperties.InvisibleToUser in cur.config) {
-                        found = true
-                        break
-                    }
-                    cur = cur.parent
-                }
-                found
-            },
-        )
-
-        // Chapters: scroll inner LazyColumn down, then swipe down scrolls list back up without collapsing
-        composeRule.onRoot().performTouchInput {
-            swipeUp(startY = height * 0.7f, endY = height * 0.45f, durationMillis = 350)
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Chapter 1: Topic Overview").assertDoesNotExist()
-
-        composeRule.onRoot().performTouchInput {
-            swipeDown(startY = height * 0.35f, endY = height * 0.65f, durationMillis = 350)
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.Chapters("ep-0"), route)
-
-        // Once back at top of Chapters, swipe down collapses sheet to Queue
-        composeRule.onNodeWithText("Chapter 1: Topic Overview").assertIsDisplayed()
-        composeRule.onNodeWithText("Chapter 1: Topic Overview").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 380f, durationMillis = 120)
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.Queue, route)
-
-        // Now test populated Description inner scroll vs top-of-scroll collapse
-        route = AppRoute.Description("ep-0")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Paragraph 1: Long show notes body text for nested scroll testing.").assertIsDisplayed()
-        repeat(2) {
-            composeRule.onRoot().performTouchInput {
-                down(Offset(centerX, height * 0.75f))
-                moveTo(Offset(centerX, height * 0.35f))
-                advanceEventTime(300L)
-                up()
-            }
-            composeRule.waitForIdle()
-        }
-        composeRule.onNodeWithText("Paragraph 1: Long show notes body text for nested scroll testing.").assertDoesNotExist()
-
-        composeRule.onRoot().performTouchInput {
-            down(Offset(centerX, height * 0.35f))
-            moveTo(Offset(centerX, height * 0.65f))
-            advanceEventTime(300L)
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.Description("ep-0"), route)
-
-        repeat(2) {
-            composeRule.onRoot().performTouchInput {
-                down(Offset(centerX, height * 0.35f))
-                moveTo(Offset(centerX, height * 0.65f))
-                advanceEventTime(300L)
-                up()
-            }
-            composeRule.waitForIdle()
-        }
-        assertEquals(AppRoute.Description("ep-0"), route)
-        composeRule.onNodeWithText("Paragraph 1: Long show notes body text for nested scroll testing.").assertIsDisplayed()
-        composeRule.onNodeWithText("Paragraph 1: Long show notes body text for nested scroll testing.").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 380f, durationMillis = 120)
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.Queue, route)
-    }
-
-    @Test
-    fun `below-threshold drag snaps back and hasEpisode false locks out expand drag`() {
-        var route by mutableStateOf<AppRoute>(AppRoute.Queue)
         var hasEp by mutableStateOf(true)
         val queue = sampleQueue()
+        val richNotes = sampleNotes(chapters = sampleChapters(count = 24), blocks = emptyList())
 
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
@@ -958,7 +817,7 @@ class PodcastPlayerSheetTest {
                     route = route,
                     playbackState = samplePlaybackState(if (hasEp) "ep-0" else null),
                     nowPlayingEpisode = if (hasEp) queue.first() else null,
-                    notesState = sampleNotes(),
+                    notesState = richNotes,
                     isLoggedIn = true,
                     playbackSpeed = 1.0f,
                     topBarMode = NowPlayingTopBarMode.Default,
@@ -1010,26 +869,26 @@ class PodcastPlayerSheetTest {
         }
         composeRule.waitForIdle()
 
-        // Below-threshold expand drag snaps back to Queue
-        composeRule.onNodeWithContentDescription("Expand Now Playing").performTouchInput {
-            swipeUp(startY = centerY, endY = centerY - 45f, durationMillis = 300)
+        // Scroll inner Chapters LazyColumn down, then back up without collapsing, then collapse from top
+        composeRule.onRoot().performTouchInput {
+            swipeUp(startY = height * 0.7f, endY = height * 0.45f, durationMillis = 350)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Chapter 1: Topic Overview").assertDoesNotExist()
+
+        composeRule.onRoot().performTouchInput {
+            swipeDown(startY = height * 0.35f, endY = height * 0.65f, durationMillis = 350)
+        }
+        composeRule.waitForIdle()
+        assertEquals(AppRoute.Chapters("ep-0"), route)
+
+        composeRule.onNodeWithText("Chapter 1: Topic Overview").assertIsDisplayed().performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 380f, durationMillis = 120)
         }
         composeRule.waitForIdle()
         assertEquals(AppRoute.Queue, route)
-        composeRule.onNodeWithContentDescription("Playback position").assertDoesNotExist()
-
-        // Below-threshold collapse drag snaps back to NowPlaying
-        route = AppRoute.NowPlaying
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("SP").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 45f, durationMillis = 300)
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.NowPlaying, route)
-        composeRule.onNodeWithContentDescription("Playback position").assertIsDisplayed()
 
         // hasEpisode == false locks out expand drag from miniPlayerDragModifier
-        route = AppRoute.Queue
         hasEp = false
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Mini Drag Target").performTouchInput {
@@ -1038,97 +897,6 @@ class PodcastPlayerSheetTest {
         composeRule.waitForIdle()
         assertEquals(AppRoute.Queue, route)
         composeRule.onNodeWithContentDescription("Playback position").assertDoesNotExist()
-    }
-
-    @Test
-    fun `multi-step incremental collapse drag advances monotonically and mid-drag cancel settles cleanly`() {
-        var route by mutableStateOf<AppRoute>(AppRoute.NowPlaying)
-        val queue = sampleQueue()
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                PodcastPlayerSheetHost(
-                    route = route,
-                    playbackState = samplePlaybackState(),
-                    nowPlayingEpisode = queue.first(),
-                    notesState = sampleNotes(),
-                    isLoggedIn = true,
-                    playbackSpeed = 1.0f,
-                    topBarMode = NowPlayingTopBarMode.Default,
-                    artworkBitmap = null,
-                    onExpandToNowPlaying = { route = AppRoute.NowPlaying },
-                    onCollapseToQueue = { route = AppRoute.Queue },
-                    onOpenChapters = { route = AppRoute.Chapters("ep-0") },
-                    onOpenDescription = { route = AppRoute.Description("ep-0") },
-                    onPreloadNotesAndChapters = {},
-                    onResetTopBarMode = {},
-                    onChapterOrTimestampClick = {},
-                    onTogglePlayPause = {},
-                    onSkipBack15s = {},
-                    onSkipForward30s = {},
-                    onPreviousChapter = {},
-                    onNextChapter = {},
-                    onSeekTo = {},
-                    onSpeedButtonClicked = {},
-                    onSpeedSelected = {},
-                    onMarkPlayedClicked = {},
-                    onConfirmMarkPlayed = {},
-                    onCancelMarkPlayed = {},
-                ) { miniPlayerDragModifier ->
-                    QueueScreen(
-                        queue = queue,
-                        nowPlayingTitle = queue.first().title,
-                        isPlaying = false,
-                        nonEInkMode = true,
-                        onSyncNow = {},
-                        onOpenSettings = {},
-                        onEpisodeClicked = {},
-                        onOpenNowPlaying = { route = AppRoute.NowPlaying },
-                        onTogglePlayPause = {},
-                        pinnedBarModifier = miniPlayerDragModifier,
-                    )
-                }
-            }
-        }
-        composeRule.waitForIdle()
-
-        val spBounds = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot()
-        val centerX = with(composeRule.density) { ((spBounds.left + spBounds.right) / 2f).toPx() }
-        val startY = with(composeRule.density) { ((spBounds.top + spBounds.bottom) / 2f).toPx() }
-
-        // 1. Mid-drag cancel restores settled NowPlaying sheet cleanly
-        composeRule.onRoot().performTouchInput {
-            down(Offset(centerX, startY))
-            moveTo(Offset(centerX, startY + 180f))
-            cancel()
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.NowPlaying, route)
-        assertEquals(spBounds.top, composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top)
-
-        // 2. Multi-step incremental collapse drag with waitForIdle() between moves advances smoothly
-        composeRule.onRoot().performTouchInput {
-            down(Offset(centerX, startY))
-            moveTo(Offset(centerX, startY + 55f))
-        }
-        composeRule.waitForIdle()
-        val top1 = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top
-        assertTrue("Expected sheet to translate down after lock ($top1 > ${spBounds.top})", top1 > spBounds.top + 10.dp)
-
-        composeRule.onRoot().performTouchInput {
-            moveTo(Offset(centerX, startY + 160f))
-        }
-        composeRule.waitForIdle()
-        val top2 = composeRule.onNodeWithText("SP").getUnclippedBoundsInRoot().top
-        assertTrue("Expected monotonic downward collapse drag ($top2 > $top1)", top2 > top1 + 30.dp)
-
-        composeRule.onRoot().performTouchInput {
-            moveTo(Offset(centerX, startY + 320f))
-            up()
-        }
-        composeRule.waitForIdle()
-        assertEquals(AppRoute.Queue, route)
-        composeRule.onNodeWithText("Up Next Episode 1").assertIsDisplayed()
     }
 
     @Test

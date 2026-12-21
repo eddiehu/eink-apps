@@ -24,18 +24,12 @@ import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.test.core.app.ApplicationProvider
-import com.epod.eink.system.NetworkState
 import com.epod.podcasts.api.AuthSession
 import com.epod.podcasts.api.AuthStore
 import com.epod.podcasts.data.MonochromeArtworkRepository
-import com.epod.podcasts.data.SyncCoordinator
-import com.epod.podcasts.testutil.FakeEpisodeDownloadController
 import com.epod.podcasts.testutil.FakeMediaPlayerAdapter
-import com.epod.eink.testutil.FakeNetworkMonitor
-import com.epod.podcasts.testutil.FakePocketCastsApi
-import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
-import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
+import com.epod.podcasts.testutil.createSyncCoordinatorHarness
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import com.google.common.collect.ImmutableList
@@ -43,7 +37,6 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import java.lang.reflect.Proxy
-import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -61,7 +54,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -74,18 +69,20 @@ import org.robolectric.shadows.ShadowLooper
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackServiceTest {
 
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private val myAppUid = 10188
     private lateinit var tempDir: File
 
     @Before
     fun setUp() {
-        tempDir = Files.createTempDirectory("epod-playback-service-test").toFile()
+        tempDir = tempFolder.newFolder("epod-playback-service-test")
     }
 
     @After
     fun tearDown() {
         PlaybackService.testDependenciesProvider = null
-        tempDir.deleteRecursively()
     }
 
     @Test
@@ -673,47 +670,31 @@ class PlaybackServiceTest {
     @Test
     fun `SkipToSeekForwardingPlayer wired to AudioPlayerController seeks -15s and +30s instead of switching episodes`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val localStore = InMemoryPodcastLocalStore()
+            val h = createSyncCoordinatorHarness(attachBridge = false)
             val ep1 = makeQueuedEpisode("ep-1", 0, durationSec = 1800L, playedUpToMs = 120_000L)
             val ep2 = makeQueuedEpisode("ep-2", 1, durationSec = 1800L, playedUpToMs = 0L)
-            localStore.replaceQueue(listOf(ep1, ep2))
-            val prefs = InMemoryAppPreferences()
-            val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            h.localStore.replaceQueue(listOf(ep1, ep2))
             val artworkRepo = MonochromeArtworkRepository(
                 artworkDir = File(tempDir, "artwork"),
-                api = api,
-                ioDispatcher = dispatcher,
+                api = h.api,
+                ioDispatcher = h.dispatcher,
                 imageTranscoder = { it },
-            )
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                artworkRepository = artworkRepo,
-                ioDispatcher = dispatcher,
             )
             val adapter = FakeMediaPlayerAdapter()
             val controller = AudioPlayerController(
                 appContext = null,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
+                localStore = h.localStore,
+                appPreferences = h.prefs,
+                downloadController = h.downloads,
                 artworkRepository = artworkRepo,
-                syncCoordinator = syncCoordinator,
+                syncCoordinator = h.coordinator,
                 appScope = backgroundScope,
-                mainDispatcher = dispatcher,
-                ioDispatcher = dispatcher,
+                mainDispatcher = h.dispatcher,
+                ioDispatcher = h.dispatcher,
                 playerFactory = { adapter },
                 serviceStarter = {},
             )
+            val localStore = h.localStore
             drainTasks()
 
             controller.play()
@@ -769,29 +750,12 @@ class PlaybackServiceTest {
     @OptIn(UnstableApi::class)
     fun `resolvePlaybackResumptionTarget populates file and https MediaItem URIs under Robolectric`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val localStore = InMemoryPodcastLocalStore()
-            val prefs = InMemoryAppPreferences()
-            val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+            val h = createSyncCoordinatorHarness(attachBridge = false)
             val artworkRepo = MonochromeArtworkRepository(
                 artworkDir = File(tempDir, "resumption-art"),
-                api = api,
-                ioDispatcher = dispatcher,
+                api = h.api,
+                ioDispatcher = h.dispatcher,
                 imageTranscoder = { it },
-            )
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                artworkRepository = artworkRepo,
-                ioDispatcher = dispatcher,
             )
             val ep = makeQueuedEpisode(
                 uuid = "ep-robo-1",
@@ -801,20 +765,20 @@ class PlaybackServiceTest {
                 durationSec = 1200L,
                 playedUpToMs = 90_000L,
             )
-            localStore.replaceQueue(listOf(ep))
+            h.localStore.replaceQueue(listOf(ep))
             val localFile = File(tempDir, "ep-robo-1.audio").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-            downloads.localFilesByUuid["ep-robo-1"] = localFile
+            h.downloads.localFilesByUuid["ep-robo-1"] = localFile
 
             val controller = AudioPlayerController(
                 appContext = null,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
+                localStore = h.localStore,
+                appPreferences = h.prefs,
+                downloadController = h.downloads,
                 artworkRepository = artworkRepo,
-                syncCoordinator = syncCoordinator,
+                syncCoordinator = h.coordinator,
                 appScope = backgroundScope,
-                mainDispatcher = dispatcher,
-                ioDispatcher = dispatcher,
+                mainDispatcher = h.dispatcher,
+                ioDispatcher = h.dispatcher,
                 playerFactory = { FakeMediaPlayerAdapter() },
                 serviceStarter = {},
             )
@@ -826,7 +790,7 @@ class PlaybackServiceTest {
             assertTrue("Expected file URI, got $localUri", localUri?.startsWith("file:") == true)
             assertEquals(90_000L, localResumption?.startPositionMs)
 
-            downloads.localFilesByUuid.clear()
+            h.downloads.localFilesByUuid.clear()
             val remoteResumption = controller.resolvePlaybackResumptionTarget()
             drainTasks()
             assertEquals(

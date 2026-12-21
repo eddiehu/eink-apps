@@ -3,9 +3,10 @@ package com.epod.podcasts.testutil
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearancePreferences
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
-import com.epod.eink.ui.font.EInkFontCatalog
+import com.epod.eink.test.InMemoryAppearancePrefs
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkUiFontScale
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -547,114 +548,82 @@ class InMemoryAuthStore(initial: AuthSession? = null) : AuthStore {
     }
 }
 
-class InMemoryAppPreferences(
-    nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
-    darkAppIcon: Boolean = false,
-    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
-    nonEInkMode: Boolean = false,
-    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
-    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
-    uiFontSelection: EInkFontSelection = EInkFontSelection(),
-    uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
-    wifiOnlyDownloads: Boolean = true,
-    playbackSpeed: Float = 1.0f,
-    override var upNextServerModified: Long = 0L,
-    override var lastLocalInteractionEpochMs: Long = 0L,
-    lastSyncEpochMs: Long? = null,
-    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    muditaKompaktMode: Boolean = false,
-    muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
-    podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
-    podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
-    podcastsShowTitles: Boolean = true,
-    sessionOwnerUserUuid: String? = null,
-) : AppPreferences {
+class InMemoryAppPreferences private constructor(
+    private val appearance: InMemoryAppearancePrefs,
+    playbackSpeed: Float,
+    override var upNextServerModified: Long,
+    override var lastLocalInteractionEpochMs: Long,
+    lastSyncEpochMs: Long?,
+    podcastsLayoutMode: PodcastsLayoutMode,
+    podcastsSortOrder: PodcastsSortOrder,
+    podcastsShowTitles: Boolean,
+    sessionOwnerUserUuid: String?,
+) : AppPreferences, EInkAppearancePreferences by appearance {
+    constructor(
+        nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
+        darkAppIcon: Boolean = false,
+        launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+        nonEInkMode: Boolean = false,
+        lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+        darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+        uiFontSelection: EInkFontSelection = EInkFontSelection(),
+        uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
+        wifiOnlyDownloads: Boolean = true,
+        playbackSpeed: Float = 1.0f,
+        upNextServerModified: Long = 0L,
+        lastLocalInteractionEpochMs: Long = 0L,
+        lastSyncEpochMs: Long? = null,
+        kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+        muditaKompaktMode: Boolean = false,
+        muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+        podcastsLayoutMode: PodcastsLayoutMode = PodcastsLayoutMode.GRID_3,
+        podcastsSortOrder: PodcastsSortOrder = PodcastsSortOrder.ALPHABETICAL,
+        podcastsShowTitles: Boolean = true,
+        sessionOwnerUserUuid: String? = null,
+    ) : this(
+        appearance = InMemoryAppearancePrefs(
+            nightModeSetting = nightModeSetting,
+            darkAppIcon = darkAppIcon,
+            launcherIconStyle = launcherIconStyle,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+            uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
+            wifiOnlyDownloads = wifiOnlyDownloads,
+            kompaktPreviewMode = kompaktPreviewMode,
+            muditaDisplayMode = muditaDisplayMode,
+            muditaKompaktMode = muditaKompaktMode,
+        ),
+        playbackSpeed = playbackSpeed,
+        upNextServerModified = upNextServerModified,
+        lastLocalInteractionEpochMs = lastLocalInteractionEpochMs,
+        lastSyncEpochMs = lastSyncEpochMs,
+        podcastsLayoutMode = podcastsLayoutMode,
+        podcastsSortOrder = podcastsSortOrder,
+        podcastsShowTitles = podcastsShowTitles,
+        sessionOwnerUserUuid = sessionOwnerUserUuid,
+    )
+
     @Volatile
     private var sessionOwnerUuid: String? = sessionOwnerUserUuid?.takeIf { it.isNotBlank() }
 
-    private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
-    private val _launcherIconStyleFlow = MutableStateFlow(launcherIconStyle)
-    private val _darkAppIconFlow = MutableStateFlow(launcherIconStyle == LauncherIconStyle.BLACK)
-    private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
-    private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
-    private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
-    private val _uiFontSelectionFlow = MutableStateFlow(uiFontSelection)
-    private val _uiFontScalePercentFlow = MutableStateFlow(EInkUiFontScale.normalizePercent(uiFontScalePercent))
-    private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _playbackSpeedFlow = MutableStateFlow(playbackSpeed.coerceIn(0.5f, 3.0f))
     private val _lastSyncEpochMsFlow = MutableStateFlow(lastSyncEpochMs)
-    private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
-    private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
-    private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
     private val _podcastsLayoutModeFlow = MutableStateFlow(podcastsLayoutMode)
     private val _podcastsSortOrderFlow = MutableStateFlow(podcastsSortOrder)
     private val _podcastsShowTitlesFlow = MutableStateFlow(podcastsShowTitles)
 
-    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
-    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
-    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
-    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
-    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
-    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
-    override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
-    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
-    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val playbackSpeedFlow: StateFlow<Float> = _playbackSpeedFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
-    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> =
-        _kompaktPreviewModeFlow.asStateFlow()
-    override val muditaKompaktModeFlow: StateFlow<Boolean> =
-        _muditaKompaktModeFlow.asStateFlow()
-    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> =
-        _muditaDisplayModeFlow.asStateFlow()
-    override val podcastsLayoutModeFlow: StateFlow<PodcastsLayoutMode> =
-        _podcastsLayoutModeFlow.asStateFlow()
-    override val podcastsSortOrderFlow: StateFlow<PodcastsSortOrder> =
-        _podcastsSortOrderFlow.asStateFlow()
-    override val podcastsShowTitlesFlow: StateFlow<Boolean> =
-        _podcastsShowTitlesFlow.asStateFlow()
+    override val podcastsLayoutModeFlow: StateFlow<PodcastsLayoutMode> = _podcastsLayoutModeFlow.asStateFlow()
+    override val podcastsSortOrderFlow: StateFlow<PodcastsSortOrder> = _podcastsSortOrderFlow.asStateFlow()
+    override val podcastsShowTitlesFlow: StateFlow<Boolean> = _podcastsShowTitlesFlow.asStateFlow()
 
     override fun getSessionOwnerUserUuid(): String? = sessionOwnerUuid
 
     override fun setSessionOwnerUserUuid(uuid: String?) {
         sessionOwnerUuid = uuid?.takeIf { it.isNotBlank() }
-    }
-
-    override fun setNightModeSetting(setting: NightModeSetting) {
-        _nightModeSettingFlow.value = setting
-    }
-
-    override fun setDarkAppIcon(darkIcon: Boolean) {
-        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
-    }
-
-    override fun setLauncherIconStyle(style: LauncherIconStyle) {
-        _launcherIconStyleFlow.value = style
-        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
-    }
-
-    override fun setNonEInkMode(enabled: Boolean) {
-        _nonEInkModeFlow.value = enabled
-    }
-
-    override fun setLightColorTheme(theme: LightColorTheme) {
-        _lightColorThemeFlow.value = theme
-    }
-
-    override fun setDarkColorTheme(theme: DarkColorTheme) {
-        _darkColorThemeFlow.value = theme
-    }
-
-    override fun setUiFontSelection(selection: EInkFontSelection) {
-        _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
-    }
-
-    override fun setUiFontScalePercent(percent: Int) {
-        _uiFontScalePercentFlow.value = EInkUiFontScale.normalizePercent(percent)
-    }
-
-    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
-        _wifiOnlyDownloadsFlow.value = wifiOnly
     }
 
     override fun setPlaybackSpeed(speed: Float) {
@@ -663,18 +632,6 @@ class InMemoryAppPreferences(
 
     override fun setLastSyncEpochMs(epochMs: Long?) {
         _lastSyncEpochMsFlow.value = epochMs
-    }
-
-    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
-        _kompaktPreviewModeFlow.value = mode
-    }
-
-    override fun setMuditaKompaktMode(enabled: Boolean) {
-        _muditaKompaktModeFlow.value = enabled
-    }
-
-    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
-        _muditaDisplayModeFlow.value = mode
     }
 
     override fun setPodcastsLayoutMode(mode: PodcastsLayoutMode) {
@@ -1253,12 +1210,4 @@ class InMemoryPodcastLocalStore : PodcastLocalStore {
     override suspend fun clearArtworkCacheMeta() = mutex.withLock {
         artworkCacheMetaMap.clear()
     }
-}
-
-internal fun allocateTestBitmap(): android.graphics.Bitmap {
-    val unsafeClass = Class.forName("sun.misc.Unsafe")
-    val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-    val unsafe = unsafeField.get(null)
-    val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
-    return allocateInstance.invoke(unsafe, android.graphics.Bitmap::class.java) as android.graphics.Bitmap
 }

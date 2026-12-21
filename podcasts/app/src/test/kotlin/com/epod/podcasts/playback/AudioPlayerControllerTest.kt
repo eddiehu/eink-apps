@@ -13,10 +13,10 @@ import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
+import com.epod.podcasts.testutil.createSyncCoordinatorHarness
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeQueuedEpisode
 import java.io.File
-import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -25,7 +25,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,21 +32,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AudioPlayerControllerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private lateinit var tempDir: File
 
     @Before
     fun setUp() {
-        tempDir = Files.createTempDirectory("epod-player-test").toFile()
-    }
-
-    @After
-    fun tearDown() {
-        tempDir.deleteRecursively()
+        tempDir = tempFolder.newFolder("epod-player-test")
     }
 
     private inner class PlayerHarness(
@@ -74,10 +73,7 @@ class AudioPlayerControllerTest {
         if (initialQueue.isNotEmpty()) {
             localStore.replaceQueue(initialQueue)
         }
-        val prefs = InMemoryAppPreferences()
         val api = FakePocketCastsApi(authStore)
-        val downloads = FakeEpisodeDownloadController()
-        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
         val artworkDir = File(tempDir, "artwork").apply { mkdirs() }
         val artworkRepo = MonochromeArtworkRepository(
             artworkDir = artworkDir,
@@ -86,16 +82,13 @@ class AudioPlayerControllerTest {
             imageTranscoder = { it },
         )
         var clock = initialClockMs
-        val syncCoordinator = SyncCoordinator(
-            api = api,
+        val syncHarness = createSyncCoordinatorHarness(
             authStore = authStore,
+            api = api,
             localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
-            networkMonitor = network,
-            scope = backgroundScope,
             artworkRepository = artworkRepo,
-            ioDispatcher = dispatcher,
+            dispatcher = dispatcher,
+            attachBridge = false,
             clockMs = { clock },
         )
         val adapter = FakeMediaPlayerAdapter()
@@ -103,10 +96,10 @@ class AudioPlayerControllerTest {
         val controller = AudioPlayerController(
             appContext = null,
             localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
+            appPreferences = syncHarness.prefs,
+            downloadController = syncHarness.downloads,
             artworkRepository = artworkRepo,
-            syncCoordinator = syncCoordinator,
+            syncCoordinator = syncHarness.coordinator,
             appScope = backgroundScope,
             mainDispatcher = dispatcher,
             ioDispatcher = dispatcher,
@@ -119,10 +112,10 @@ class AudioPlayerControllerTest {
             adapter = adapter,
             api = api,
             localStore = localStore,
-            prefs = prefs,
-            downloads = downloads,
+            prefs = syncHarness.prefs,
+            downloads = syncHarness.downloads,
             artworkRepo = artworkRepo,
-            syncCoordinator = syncCoordinator,
+            syncCoordinator = syncHarness.coordinator,
             nowMs = initialClockMs,
         )
         return harness
@@ -481,23 +474,18 @@ class AudioPlayerControllerTest {
                     }
                 }
             }
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val localStore = InMemoryPodcastLocalStore()
+            val h = createSyncCoordinatorHarness(
+                attachBridge = false,
+                dispatcher = dispatcher,
+            )
+            val authStore = h.authStore
+            val localStore = h.localStore
             val ep = makeQueuedEpisode("ep-race", 0, durationSec = 1800L, playedUpToMs = 30_000L)
             localStore.replaceQueue(listOf(ep))
-            val prefs = InMemoryAppPreferences()
-            val api = FakePocketCastsApi(authStore)
-            val baseDownloads = FakeEpisodeDownloadController()
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = baseDownloads,
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+            val prefs = h.prefs
+            val api = h.api
+            val baseDownloads = h.downloads
+            val syncCoordinator = h.coordinator
             val adapter = FakeMediaPlayerAdapter()
             var isLoggedIn = false
 
@@ -619,21 +607,15 @@ class AudioPlayerControllerTest {
 
             val epA = makeQueuedEpisode("ep-up-a", 0, durationSec = 1800L, playedUpToMs = 10_000L)
             val epB = makeQueuedEpisode("ep-up-b", 1, durationSec = 1800L, playedUpToMs = 250_000L)
-            val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(epA, epB)) }
-            val prefs = InMemoryAppPreferences()
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-                scope = backgroundScope,
-                ioDispatcher = mainDispatcher,
+            val h = createSyncCoordinatorHarness(
+                attachBridge = false,
+                dispatcher = mainDispatcher,
             )
+            val localStore = h.localStore.apply { replaceQueue(listOf(epA, epB)) }
+            val prefs = h.prefs
+            val api = h.api
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
             val adapter = FakeMediaPlayerAdapter()
             var isLoggedIn = true
             val controller = AudioPlayerController(
@@ -691,23 +673,14 @@ class AudioPlayerControllerTest {
 
     @Test
     fun `oversized artworkBytes is omitted from MediaMetadata request`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
         val ep = makeQueuedEpisode("ep-art-cap", 0, podcastUuid = "pod-art-cap")
-        val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
-        val prefs = InMemoryAppPreferences()
-        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-        val api = FakePocketCastsApi(authStore)
-        val downloads = FakeEpisodeDownloadController()
-        val syncCoordinator = SyncCoordinator(
-            api = api,
-            authStore = authStore,
-            localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
-            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
-        )
+        val h = createSyncCoordinatorHarness(attachBridge = false)
+        val localStore = h.localStore.apply { replaceQueue(listOf(ep)) }
+        val prefs = h.prefs
+        val api = h.api
+        val downloads = h.downloads
+        val dispatcher = h.dispatcher
+        val syncCoordinator = h.coordinator
         val artDir = File(tempDir, "art-cap")
         val artRepo = MonochromeArtworkRepository(
             artworkDir = artDir,
@@ -751,27 +724,17 @@ class AudioPlayerControllerTest {
     @Test
     fun `release, markCurrentPlayed, blank URL error, seekTo local upgrade, and seekRelative during prepare`() =
         runTest {
-            val dispatcher = StandardTestDispatcher(testScheduler)
+            val h = createSyncCoordinatorHarness(attachBridge = false)
+            val dispatcher = h.dispatcher
             val epBlank = makeQueuedEpisode("ep-blank", 0, enclosureUrl = "")
             val epRemote = makeQueuedEpisode("ep-remote", 0, enclosureUrl = "https://cdn.example.com/ep-remote.mp3")
-            val localStore = InMemoryPodcastLocalStore()
-            val prefs = InMemoryAppPreferences()
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val api = FakePocketCastsApi(authStore).apply {
+            val localStore = h.localStore
+            val prefs = h.prefs
+            val api = h.api.apply {
                 onSyncUpNext = { UpNextSyncResult.NotModified }
             }
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
             val artRepo = MonochromeArtworkRepository(
                 artworkDir = File(tempDir, "art-ctrl"),
                 api = api,
@@ -934,7 +897,6 @@ class AudioPlayerControllerTest {
     fun `play and seekTo handle concurrent prepare completion, pause cancellation, and failed prepare safely`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
-            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
             val backingStore = InMemoryPodcastLocalStore()
             var queueReadGate: CompletableDeferred<Unit>? = null
             val gatedStore = object : com.epod.podcasts.data.PodcastLocalStore by backingStore {
@@ -943,10 +905,8 @@ class AudioPlayerControllerTest {
                     return backingStore.getQueue()
                 }
             }
-            val prefs = InMemoryAppPreferences()
+            val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
             val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val artworkDir = File(tempDir, "artwork-race").apply { mkdirs() }
             val artworkRepo = MonochromeArtworkRepository(
                 artworkDir = artworkDir,
@@ -954,17 +914,18 @@ class AudioPlayerControllerTest {
                 ioDispatcher = dispatcher,
                 imageTranscoder = { it },
             )
-            val syncCoordinator = SyncCoordinator(
-                api = api,
+            val h = createSyncCoordinatorHarness(
                 authStore = authStore,
-                localStore = gatedStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
+                api = api,
+                localStore = backingStore,
+                localStoreForCoordinator = gatedStore,
                 artworkRepository = artworkRepo,
-                ioDispatcher = dispatcher,
+                dispatcher = dispatcher,
+                attachBridge = false,
             )
+            val prefs = h.prefs
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
             val adapter = FakeMediaPlayerAdapter()
             var startEpisodeSetCount = 0
             val trackingAdapter = object : MediaPlayerAdapter by adapter {
@@ -1071,23 +1032,14 @@ class AudioPlayerControllerTest {
 
     @Test
     fun `onActiveEpisodeChanged ignores non-null episode when logged out while null teardown still runs`() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
         val ep = makeQueuedEpisode("ep-auth", 0, durationSec = 1800L, playedUpToMs = 30_000L)
-        val localStore = InMemoryPodcastLocalStore().apply { replaceQueue(listOf(ep)) }
-        val prefs = InMemoryAppPreferences()
-        val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-        val api = FakePocketCastsApi(authStore)
-        val downloads = FakeEpisodeDownloadController()
-        val syncCoordinator = SyncCoordinator(
-            api = api,
-            authStore = authStore,
-            localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
-            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
-        )
+        val h = createSyncCoordinatorHarness(attachBridge = false)
+        val dispatcher = h.dispatcher
+        val localStore = h.localStore.apply { replaceQueue(listOf(ep)) }
+        val prefs = h.prefs
+        val api = h.api
+        val downloads = h.downloads
+        val syncCoordinator = h.coordinator
         val adapter = FakeMediaPlayerAdapter()
         var isLoggedIn = false
         var serviceStarts = 0
@@ -1166,18 +1118,17 @@ class AudioPlayerControllerTest {
             }
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
             val api = FakePocketCastsApi(authStore)
-            val prefs = InMemoryAppPreferences()
-            val downloads = FakeEpisodeDownloadController()
-            val syncCoordinator = SyncCoordinator(
-                api = api,
+            val h = createSyncCoordinatorHarness(
                 authStore = authStore,
-                localStore = recordingStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                api = api,
+                localStore = backingStore,
+                localStoreForCoordinator = recordingStore,
+                dispatcher = dispatcher,
+                attachBridge = false,
             )
+            val prefs = h.prefs
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
             val adapter = FakeMediaPlayerAdapter()
             val controller = AudioPlayerController(
                 appContext = null,
@@ -1248,11 +1199,7 @@ class AudioPlayerControllerTest {
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val localStore = InMemoryPodcastLocalStore()
-            val prefs = InMemoryAppPreferences()
             val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val artworkDir = File(tempDir, "resumption-art").apply { mkdirs() }
             val artworkRepo = MonochromeArtworkRepository(
                 artworkDir = artworkDir,
@@ -1260,17 +1207,17 @@ class AudioPlayerControllerTest {
                 ioDispatcher = dispatcher,
                 imageTranscoder = { it },
             )
-            val syncCoordinator = SyncCoordinator(
-                api = api,
+            val h = createSyncCoordinatorHarness(
                 authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
+                api = api,
                 artworkRepository = artworkRepo,
-                ioDispatcher = dispatcher,
+                dispatcher = dispatcher,
+                attachBridge = false,
             )
+            val localStore = h.localStore
+            val prefs = h.prefs
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
 
             // Gate ioDispatcher to verify racing cold-start prepareJob cancellation
             val pendingIo = ArrayDeque<Runnable>()
@@ -1380,28 +1327,24 @@ class AudioPlayerControllerTest {
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val authStore = InMemoryAuthStore(AuthSession("tok", "ref", "u@epod.dev", "user-1"))
-            val localStore = InMemoryPodcastLocalStore()
-            val prefs = InMemoryAppPreferences()
             val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
             val artworkRepo = MonochromeArtworkRepository(
                 artworkDir = File(tempDir, "race-resumption-art").apply { mkdirs() },
                 api = api,
                 ioDispatcher = dispatcher,
                 imageTranscoder = { it },
             )
-            val syncCoordinator = SyncCoordinator(
-                api = api,
+            val h = createSyncCoordinatorHarness(
                 authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
+                api = api,
                 artworkRepository = artworkRepo,
-                ioDispatcher = dispatcher,
+                dispatcher = dispatcher,
+                attachBridge = false,
             )
+            val localStore = h.localStore
+            val prefs = h.prefs
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
 
             val pendingIo = ArrayDeque<Runnable>()
             var gateIo = false
@@ -1644,21 +1587,16 @@ class AudioPlayerControllerTest {
     fun `launchPersistProgress with unconfined dispatcher when isLoggedInProvider returns false does not throw UninitializedPropertyAccessException or leak jobs`() =
         runTest {
             val unconfined = kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)
-            val authStore = InMemoryAuthStore(initial = null)
-            val localStore = InMemoryPodcastLocalStore()
-            val prefs = InMemoryAppPreferences()
-            val api = FakePocketCastsApi(authStore)
-            val downloads = FakeEpisodeDownloadController()
-            val syncCoordinator = SyncCoordinator(
-                api = api,
-                authStore = authStore,
-                localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-                scope = backgroundScope,
-                ioDispatcher = unconfined,
+            val h = createSyncCoordinatorHarness(
+                session = null,
+                dispatcher = unconfined,
+                attachBridge = false,
             )
+            val localStore = h.localStore
+            val prefs = h.prefs
+            val api = h.api
+            val downloads = h.downloads
+            val syncCoordinator = h.coordinator
             val adapter = FakeMediaPlayerAdapter()
             var loggedIn = false
             val controller = AudioPlayerController(
