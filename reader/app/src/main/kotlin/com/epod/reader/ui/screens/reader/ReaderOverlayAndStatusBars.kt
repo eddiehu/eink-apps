@@ -1,11 +1,11 @@
 package com.epod.reader.ui.screens
 
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,22 +21,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +50,10 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.epod.eink.ui.components.BackArrowGlyph
 import com.epod.eink.ui.components.CheckmarkGlyph
 import com.epod.eink.ui.components.EInkActivePicker
@@ -59,7 +63,6 @@ import com.epod.eink.ui.components.EInkIconButton
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.components.EInkPickerItem
 import com.epod.eink.ui.components.EInkSelectButton
-import com.epod.eink.ui.components.EInkSheetHandle
 import com.epod.eink.ui.components.LocalEInkPickerState
 import com.epod.eink.ui.components.eInkClickable
 import com.epod.eink.ui.theme.EInkTheme
@@ -1336,118 +1339,110 @@ internal fun ReaderTopOverlayBarConfirmKompaktPreview() {
 }
 
 @Composable
-internal fun ReaderLinkActionSheet(
-    url: String,
-    horizontalCutoutInset: Dp = 0.dp,
-    browserErrorMessage: String? = null,
-    onSaveToLater: () -> Unit,
-    onOpenInBrowser: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = EInkTheme.colors
-    val style = EInkTheme.style
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
-    BackHandler(enabled = true) { latestOnDismiss() }
+internal fun rememberIsLifecycleResumed(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY,
+                -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return isLifecycleResumed
+}
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.scrim)
-            .pointerInput(Unit) {
-                detectTapGestures { latestOnDismiss() }
-            },
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        val sheetShape = if (style.isTonal) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else RectangleShape
-        val sheetBg = if (style.isTonal) colors.surfaceElevated else colors.surface
-        val shadowTint = colors.shadowTint()
-        val sheetShadowModifier = if (style.overlayShadowElevation > 0.dp) {
-            Modifier.shadow(
-                elevation = style.overlayShadowElevation,
-                shape = sheetShape,
-                clip = false,
-                ambientColor = shadowTint,
-                spotColor = shadowTint,
-            )
-        } else {
-            Modifier
+internal data class ReaderStatusClockBatterySnapshot(
+    val nowEpochMs: Long,
+    val batteryPercent: Int?,
+)
+
+internal fun readStickyBatteryPercent(context: Context): Int? {
+    val stickyBattery = runCatching {
+        ContextCompat.registerReceiver(
+            context,
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }.getOrNull()
+    return extractBatteryPercent(stickyBattery)
+}
+
+internal class ReaderStatusClockBatteryState(
+    private val nowMsProvider: () -> Long = System::currentTimeMillis,
+    private val batteryPercentProvider: () -> Int?,
+) {
+    private var lastSampleKey: Triple<String?, Int, Long>? = null
+    private var lastCompactBookFooterShowClock: Boolean = false
+    private var lastSnapshot: ReaderStatusClockBatterySnapshot? = null
+
+    fun sampleIfNeeded(
+        isActive: Boolean,
+        docId: String?,
+        pageIndex: Int,
+        jumpSeq: Long,
+        compactBookFooterShowClock: Boolean = false,
+    ): ReaderStatusClockBatterySnapshot {
+        if (!isActive) {
+            lastSampleKey = null
+            lastCompactBookFooterShowClock = compactBookFooterShowClock
+            return lastSnapshot ?: ReaderStatusClockBatterySnapshot(
+                nowEpochMs = nowMsProvider(),
+                batteryPercent = null,
+            ).also { lastSnapshot = it }
         }
-        Column(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .then(sheetShadowModifier)
-                .background(sheetBg, sheetShape)
-                .pointerInput(Unit) {
-                    detectTapGestures { /* Consume taps inside sheet */ }
-                },
-        ) {
-            if (style.isTonal) {
-                EInkSheetHandle()
-            } else {
-                EInkDivider(thickness = style.barDividerWidth)
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp + horizontalCutoutInset, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BasicText(
-                    text = "Link",
-                    style = EInkTypography.headerTitle.copy(color = colors.ink),
-                    maxLines = 1,
-                )
-                BasicText(
-                    text = url,
-                    style = EInkTypography.caption.copy(color = colors.inkSecondary),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                browserErrorMessage?.takeIf { it.isNotBlank() }?.let { error ->
-                    BasicText(
-                        text = error,
-                        style = EInkTypography.caption.copy(
-                            color = colors.danger,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    )
-                }
-                EInkButton(
-                    text = "Save",
-                    onClick = onSaveToLater,
-                    filled = true,
-                    minHeight = 42.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                EInkButton(
-                    text = "Open in Browser",
-                    onClick = onOpenInBrowser,
-                    filled = false,
-                    minHeight = 42.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+        val revealedClock = compactBookFooterShowClock && !lastCompactBookFooterShowClock
+        val key = Triple(docId, pageIndex, jumpSeq)
+        val existing = lastSnapshot
+        if (existing != null && lastSampleKey == key && !revealedClock) {
+            lastCompactBookFooterShowClock = compactBookFooterShowClock
+            return existing
         }
+        val sampled = ReaderStatusClockBatterySnapshot(
+            nowEpochMs = nowMsProvider(),
+            batteryPercent = batteryPercentProvider() ?: existing?.batteryPercent,
+        )
+        lastSampleKey = key
+        lastCompactBookFooterShowClock = compactBookFooterShowClock
+        lastSnapshot = sampled
+        return sampled
     }
 }
 
-@Preview(name = "Link Sheet · Mudita Kompakt", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
-internal fun ReaderLinkActionSheetKompaktPreview() {
-    EInkTheme(nightModeSetting = NightModeSetting.OFF) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(EInkTheme.colors.background),
-        ) {
-            ReaderLinkActionSheet(
-                url = "https://example.com/posts/deep-reading-on-eink-devices",
-                onSaveToLater = {},
-                onOpenInBrowser = {},
-                onDismiss = {},
-            )
-        }
+internal fun rememberReaderStatusClockBatteryLabel(
+    isLifecycleResumed: Boolean,
+    isScreenInteractive: Boolean,
+    docId: String?,
+    pageIndex: Int,
+    jumpSeq: Long,
+    compactBookFooterShowClock: Boolean = false,
+): String {
+    val context = LocalContext.current
+    val state = remember(context) {
+        ReaderStatusClockBatteryState(
+            batteryPercentProvider = { readStickyBatteryPercent(context) },
+        )
     }
+    val snapshot = state.sampleIfNeeded(
+        isActive = isLifecycleResumed && isScreenInteractive,
+        docId = docId,
+        pageIndex = pageIndex,
+        jumpSeq = jumpSeq,
+        compactBookFooterShowClock = compactBookFooterShowClock,
+    )
+    return EInkFormatters.formatStatusClockAndBattery(
+        nowEpochMs = snapshot.nowEpochMs,
+        batteryPercent = snapshot.batteryPercent,
+    )
 }

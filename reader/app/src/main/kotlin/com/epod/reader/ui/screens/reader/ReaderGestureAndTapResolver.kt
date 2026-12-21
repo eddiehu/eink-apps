@@ -1,0 +1,292 @@
+package com.epod.reader.ui.screens
+
+import com.epod.reader.engine.ImageAltText
+import com.epod.reader.engine.PageLayoutMetrics
+import com.epod.reader.engine.PageWordHit
+import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
+import com.epod.reader.engine.ReaderFormatting
+import com.epod.reader.engine.RenderedPage
+import com.epod.reader.engine.XRayWordHitTester
+import com.epod.reader.ui.components.PageTapHit
+import com.epod.reader.ui.components.findPageImageAltAt
+import com.epod.reader.ui.components.findPageTapHit
+
+internal enum class ReaderTapAction {
+    OPEN_FOOTNOTE,
+    JUMP_BACKLINK,
+    OPEN_LINK_OR_EMBED,
+    OPEN_TABLE_VIEWER,
+    PREV_PAGE,
+    NEXT_PAGE,
+    TOGGLE_OVERLAY,
+}
+
+internal data class ReaderTapDecision(
+    val action: ReaderTapAction,
+    val hitUrl: String? = null,
+    val isArticleTitleLink: Boolean = false,
+    val hitFootnoteId: String? = null,
+    val backlinkBlockIndex: Int? = null,
+    val backlinkCharOffset: Int = 0,
+    val tableBlockIndex: Int? = null,
+)
+
+internal fun resolveReaderTapZoneAction(
+    tapX: Float,
+    viewportWidthPx: Int,
+): ReaderTapAction {
+    if (viewportWidthPx <= 0 || !tapX.isFinite()) return ReaderTapAction.TOGGLE_OVERLAY
+    val third = viewportWidthPx / 3f
+    return when {
+        tapX < third -> ReaderTapAction.PREV_PAGE
+        tapX > third * 2f -> ReaderTapAction.NEXT_PAGE
+        else -> ReaderTapAction.TOGGLE_OVERLAY
+    }
+}
+
+internal const val MIN_EXPOSED_READING_LINES = 5.5f
+
+internal fun computeMinExposedReadingTextHeightDp(
+    availableMiddleHeightDp: Float,
+    fontSizeSp: Int,
+    lineHeightMultiplier: Float,
+    verticalMarginDp: Int,
+    fontScale: Float = 1f,
+): Float {
+    val safeMiddle = (availableMiddleHeightDp.takeIf { it.isFinite() } ?: 320f).coerceAtLeast(160f)
+    val safeFontSp = fontSizeSp.coerceIn(ReaderFormatting.MIN_FONT_SIZE_SP, ReaderFormatting.MAX_FONT_SIZE_SP)
+    val safeLineHeight = (lineHeightMultiplier.takeIf { it.isFinite() } ?: 1.2f)
+        .coerceIn(ReaderFormatting.MIN_LINE_HEIGHT, ReaderFormatting.MAX_LINE_HEIGHT)
+    val safeScale = (fontScale.takeIf { it.isFinite() } ?: 1f).coerceIn(0.85f, 1.5f)
+    val topMarginReserve = verticalMarginDp.coerceIn(8, 24).toFloat()
+    val rawTargetDp = (safeFontSp * safeScale * safeLineHeight * MIN_EXPOSED_READING_LINES) + topMarginReserve
+    val maxAllowedExposedDp = (safeMiddle - 160f).coerceAtLeast(56f)
+    return rawTargetDp.coerceIn(minOf(96f, maxAllowedExposedDp), maxAllowedExposedDp)
+}
+
+internal fun resolvePaginatedReaderTapDecision(
+    tapX: Float,
+    tapY: Float,
+    viewportWidthPx: Int,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    showOverlay: Boolean,
+    canOpenExternalUrls: Boolean,
+    showFormattingSheet: Boolean = false,
+    showLinkActionSheet: Boolean = false,
+    showFootnoteBox: Boolean = false,
+    showTableViewer: Boolean = false,
+    showImageAltBox: Boolean = false,
+    showWordLookupSheet: Boolean = false,
+    allowLinkActionSheetWithoutBrowser: Boolean = false,
+    horizontalSlopPx: Float = 0f,
+    verticalSlopPx: Float = 0f,
+    footnoteHorizontalSlopPx: Float = horizontalSlopPx,
+    footnoteVerticalSlopPx: Float = verticalSlopPx,
+    density: Float = 1.5f,
+): ReaderTapDecision {
+    if (showOverlay ||
+        showFormattingSheet ||
+        showLinkActionSheet ||
+        showFootnoteBox ||
+        showTableViewer ||
+        showImageAltBox ||
+        showWordLookupSheet
+    ) {
+        return ReaderTapDecision(action = ReaderTapAction.TOGGLE_OVERLAY)
+    }
+    val includeExternal = canOpenExternalUrls || allowLinkActionSheetWithoutBrowser
+    val hit = if (metrics.dualPane) {
+        val target = resolveDualPaneTapTarget(
+            tapX = tapX,
+            metrics = metrics,
+            hasRightPage = rightPage != null,
+        )
+        when (target?.paneIndex) {
+            0 -> findPageTapHit(
+                page = leftPage,
+                tapX = target.localTapX,
+                tapY = tapY,
+                horizontalSlopPx = horizontalSlopPx,
+                verticalSlopPx = verticalSlopPx,
+                footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                includeFootnotesAndBacklinks = true,
+                includeExternalLinks = includeExternal,
+                density = density,
+            )
+            1 -> rightPage?.let {
+                findPageTapHit(
+                    page = it,
+                    tapX = target.localTapX,
+                    tapY = tapY,
+                    horizontalSlopPx = horizontalSlopPx,
+                    verticalSlopPx = verticalSlopPx,
+                    footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                    footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                    includeFootnotesAndBacklinks = true,
+                    includeExternalLinks = includeExternal,
+                    density = density,
+                )
+            }
+            else -> null
+        }
+    } else {
+        findPageTapHit(
+            page = leftPage,
+            tapX = tapX,
+            tapY = tapY,
+            horizontalSlopPx = horizontalSlopPx,
+            verticalSlopPx = verticalSlopPx,
+            footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+            footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+            includeFootnotesAndBacklinks = true,
+            includeExternalLinks = includeExternal,
+            density = density,
+        )
+    }
+    when (hit) {
+        is PageTapHit.Footnote -> return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_FOOTNOTE,
+            hitFootnoteId = hit.footnoteId,
+        )
+        is PageTapHit.Backlink -> return ReaderTapDecision(
+            action = ReaderTapAction.JUMP_BACKLINK,
+            backlinkBlockIndex = hit.targetBlockIndex,
+            backlinkCharOffset = hit.targetCharOffset,
+        )
+        is PageTapHit.TableViewer -> return ReaderTapDecision(
+            action = ReaderTapAction.OPEN_TABLE_VIEWER,
+            tableBlockIndex = hit.blockIndex,
+        )
+        is PageTapHit.ExternalLink -> {
+            if (!(hit.isArticleTitleLink && !canOpenExternalUrls)) {
+                return ReaderTapDecision(
+                    action = ReaderTapAction.OPEN_LINK_OR_EMBED,
+                    hitUrl = hit.url,
+                    isArticleTitleLink = hit.isArticleTitleLink,
+                )
+            }
+        }
+        null -> Unit
+    }
+    return ReaderTapDecision(action = resolveReaderTapZoneAction(tapX, viewportWidthPx))
+}
+
+internal sealed interface PaginatedLongPressHit {
+    data class ImageAlt(val imageAlt: ImageAltText) : PaginatedLongPressHit
+    data class BookWord(val wordHit: PageWordHit) : PaginatedLongPressHit
+}
+
+internal fun resolvePaginatedReaderLongPressHit(
+    tapX: Float,
+    tapY: Float,
+    metrics: PageLayoutMetrics,
+    leftPage: RenderedPage,
+    rightPage: RenderedPage?,
+    parsedDoc: ParsedDocument?,
+    isBook: Boolean,
+    showOverlay: Boolean,
+    showFormattingSheet: Boolean = false,
+    showLinkActionSheet: Boolean = false,
+    showFootnoteBox: Boolean = false,
+    showTableViewer: Boolean = false,
+    showImageAltBox: Boolean = false,
+    showWordLookupSheet: Boolean = false,
+): PaginatedLongPressHit? {
+    if (showOverlay ||
+        showFormattingSheet ||
+        showLinkActionSheet ||
+        showFootnoteBox ||
+        showTableViewer ||
+        showImageAltBox ||
+        showWordLookupSheet
+    ) {
+        return null
+    }
+    val (targetPage, localTapX) = if (metrics.dualPane) {
+        val target = resolveDualPaneTapTarget(
+            tapX = tapX,
+            metrics = metrics,
+            hasRightPage = rightPage != null,
+        ) ?: return null
+        val page = when (target.paneIndex) {
+            0 -> leftPage
+            1 -> rightPage ?: return null
+            else -> return null
+        }
+        page to target.localTapX
+    } else {
+        leftPage to tapX
+    }
+    findPageImageAltAt(
+        page = targetPage,
+        tapX = localTapX,
+        tapY = tapY,
+    )?.let { return PaginatedLongPressHit.ImageAlt(it) }
+
+    if (isBook && parsedDoc != null) {
+        XRayWordHitTester.findPageWordAt(
+            page = targetPage,
+            parsedDoc = parsedDoc,
+            pageTapX = localTapX,
+            pageTapY = tapY,
+        )?.let { return PaginatedLongPressHit.BookWord(it) }
+    }
+    return null
+}
+
+internal data class DualPaneTapTarget(
+    val paneIndex: Int,
+    val localTapX: Float,
+)
+
+internal fun resolveDualPaneTapTarget(
+    tapX: Float,
+    metrics: PageLayoutMetrics,
+    hasRightPage: Boolean,
+): DualPaneTapTarget? {
+    if (!metrics.dualPane || !tapX.isFinite()) return null
+    val leftStart = metrics.outerHorizontalMarginPx.toFloat()
+    val leftEnd = leftStart + metrics.paneWidthPx.toFloat()
+    if (tapX in leftStart..leftEnd) {
+        return DualPaneTapTarget(paneIndex = 0, localTapX = tapX - leftStart)
+    }
+    if (!hasRightPage) return null
+    val rightStart = leftEnd + metrics.centerGutterPx.toFloat()
+    val rightEnd = rightStart + metrics.paneWidthPx.toFloat()
+    if (tapX in rightStart..rightEnd) {
+        return DualPaneTapTarget(paneIndex = 1, localTapX = tapX - rightStart)
+    }
+    return null
+}
+
+internal fun resolveStatusStripPageIndex(
+    currentPage: Int,
+    pageCount: Int,
+    dualPane: Boolean,
+): Int {
+    if (pageCount <= 0) return 0
+    val lastIdx = pageCount - 1
+    if (!dualPane) return currentPage.coerceIn(0, lastIdx)
+    val spreadStart = (currentPage.coerceIn(0, lastIdx)).let { it - (it % 2) }
+    return minOf(spreadStart + 1, lastIdx)
+}
+
+internal fun resolveActiveReaderCharOffset(
+    paginatedDocument: PaginatedDocument?,
+    currentPage: Int,
+    dualPane: Boolean,
+): Int {
+    val pages = paginatedDocument?.pages ?: return 0
+    if (pages.isEmpty()) return 0
+    val effectiveIdx = resolveStatusStripPageIndex(
+        currentPage = currentPage,
+        pageCount = pages.size,
+        dualPane = dualPane,
+    )
+    val pageObj = pages.getOrNull(effectiveIdx) ?: return 0
+    return (pageObj.endCharOffset - 1).coerceAtLeast(pageObj.startCharOffset)
+}

@@ -63,10 +63,7 @@ import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.engine.AndroidStaticLayoutMeasurer
-import com.epod.reader.engine.BlockTextStyle
 import com.epod.reader.engine.DocBlock
-import com.epod.reader.engine.MeasureRequest
-import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.ParagraphMeasurer
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RichText
@@ -1178,41 +1175,6 @@ internal fun formatViewerColumnLabel(
     }
 }
 
-private class PreviewViewerMeasuredParagraph(
-    private val textLength: Int,
-    private val lineCountValue: Int = 1,
-    private val lineHeightPx: Int = 18,
-) : MeasuredParagraph {
-    override val lineCount: Int = lineCountValue.coerceAtLeast(1)
-    override val totalHeightPx: Int = lineCount * lineHeightPx
-    override val lastLineTrailingExtraPx: Int = 0
-    override val renderHandle: Any? = null
-
-    override fun getLineTop(line: Int): Int = line * lineHeightPx
-    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeightPx
-    override fun getLineCharStart(line: Int): Int = 0
-    override fun getLineCharEnd(line: Int): Int = textLength
-}
-
-private class PreviewViewerMeasurer(
-    density: Float,
-) : ParagraphMeasurer {
-    private val charW = (6.2f * density).coerceAtLeast(4f)
-    private val lineH = (15f * density).roundToInt().coerceAtLeast(14)
-
-    override fun measure(request: MeasureRequest): MeasuredParagraph {
-        val avail = request.maxWidthPx.coerceAtLeast(16)
-        val cpl = (avail / charW).toInt().coerceAtLeast(4)
-        val lines = request.text.plainText.split('\n').sumOf { part ->
-            ((part.length.coerceAtLeast(1) + cpl - 1) / cpl).coerceAtLeast(1)
-        }
-        return PreviewViewerMeasuredParagraph(request.text.plainText.length, lines.coerceAtLeast(1), lineH)
-    }
-
-    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
-        (text.plainText.length * charW).roundToInt().coerceAtLeast(8)
-}
-
 private fun buildPreviewWideTable(): DocBlock.TableBlock = DocBlock.TableBlock(
     caption = RichText.plain("E-Ink Benchmark Matrix"),
     columnCount = 6,
@@ -1276,7 +1238,7 @@ internal fun ReaderTableViewerDayEInkPreview() {
                 onJumpToBacklink = { _, _ -> },
                 onOpenLink = {},
                 onDismiss = {},
-                measurerOverride = PreviewViewerMeasurer(density.density),
+                measurerOverride = PreviewParagraphMeasurer(density.density),
             )
         }
     }
@@ -1314,7 +1276,7 @@ internal fun ReaderTableViewerNonEInkDarkPreview() {
                 onJumpToBacklink = { _, _ -> },
                 onOpenLink = {},
                 onDismiss = {},
-                measurerOverride = PreviewViewerMeasurer(density.density),
+                measurerOverride = PreviewParagraphMeasurer(density.density),
             )
         }
     }

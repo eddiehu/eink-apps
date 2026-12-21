@@ -68,7 +68,6 @@ import com.epod.reader.engine.MeasureRequest
 import com.epod.reader.engine.MeasuredParagraph
 import com.epod.reader.engine.PageBuilder
 import com.epod.reader.engine.PageSlice
-import com.epod.reader.engine.ParagraphMeasurer
 import com.epod.reader.engine.ReaderFormatting
 import com.epod.reader.engine.RelativeRectPx
 import com.epod.reader.engine.RenderedPage
@@ -81,9 +80,8 @@ import com.epod.reader.engine.TableLayoutEngine
 import com.epod.reader.engine.TableRenderMode
 import com.epod.reader.engine.TableRow
 import com.epod.reader.engine.charLength
+import com.epod.reader.ui.screens.PreviewParagraphMeasurer
 import kotlin.math.roundToInt
-
-private const val DEFAULT_PREVIEW_LINE_PX = 18
 
 internal data class RichTextSpansBundle(
     val links: List<InlineLinkSpan>,
@@ -1276,49 +1274,6 @@ internal fun WideTableHorizontalOverlay(
     }
 }
 
-private class PreviewSimpleMeasuredParagraph(
-    private val textLength: Int,
-    private val lineCountValue: Int = 1,
-    private val lineHeightPx: Int = DEFAULT_PREVIEW_LINE_PX,
-) : MeasuredParagraph {
-    override val lineCount: Int = lineCountValue.coerceAtLeast(1)
-    override val totalHeightPx: Int = lineCount * lineHeightPx
-    override val lastLineTrailingExtraPx: Int = 0
-    override val renderHandle: Any? = null
-
-    override fun getLineTop(line: Int): Int = line * lineHeightPx
-    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeightPx
-    override fun getLineCharStart(line: Int): Int = 0
-    override fun getLineCharEnd(line: Int): Int = textLength
-}
-
-private class PreviewTableMeasurer(
-    private val density: Float,
-) : ParagraphMeasurer {
-    private val charWidthPx: Float = (6.2f * density).coerceAtLeast(4f)
-    private val lineHeightPx: Int = (15f * density).roundToInt().coerceAtLeast(14)
-
-    override fun measure(request: MeasureRequest): MeasuredParagraph {
-        val text = request.text.plainText
-        val availW = request.maxWidthPx.coerceAtLeast(16)
-        val charsPerLine = (availW / charWidthPx).toInt().coerceAtLeast(4)
-        val rawLines = text.split('\n').sumOf { part ->
-            val len = part.length.coerceAtLeast(1)
-            ((len + charsPerLine - 1) / charsPerLine).coerceAtLeast(1)
-        }
-        return PreviewSimpleMeasuredParagraph(
-            textLength = text.length,
-            lineCountValue = rawLines.coerceAtLeast(1),
-            lineHeightPx = lineHeightPx,
-        )
-    }
-
-    override fun measureIntrinsicWidthPx(
-        text: RichText,
-        style: com.epod.reader.engine.BlockTextStyle,
-    ): Int = (text.plainText.length * charWidthPx).roundToInt().coerceAtLeast(8)
-}
-
 @Preview(name = "Inline Table · Mudita Kompakt Day", widthDp = 320, heightDp = 533, showBackground = true)
 @Composable
 internal fun ReaderInlineTableKompaktPreview() {
@@ -1338,7 +1293,7 @@ internal fun ReaderInlineTableKompaktPreview() {
                 accentArgb = EInkTheme.colors.accent.toArgb(),
                 formatting = formatting,
             )
-            val measurer = PreviewTableMeasurer(density.density)
+            val measurer = PreviewParagraphMeasurer(density.density)
             val contentLeft = with(density) { 14.dp.roundToPx() }
             val contentWidth = with(density) { 292.dp.roundToPx() }
             val contentTop = with(density) { 16.dp.roundToPx() }

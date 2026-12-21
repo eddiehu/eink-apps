@@ -73,7 +73,6 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -245,12 +244,9 @@ class ReaderViewModel(
 
     @Volatile
     private var deferredLibrarySnapshot: LibrarySnapshot? = null
-    private val homeScrollPositions = mutableMapOf<HomeSlice, HomeScrollPosition>()
-    private val homeScrollGenerations = mutableMapOf<HomeSlice, Int>()
+    private val homeScrollStore = HomeScrollPositionStore()
     private var homeToastJob: Job? = null
     private var readerToastJob: Job? = null
-    private val laterArchiveJobLock = Any()
-    private val pendingLaterArchiveJobs = mutableMapOf<String, Job>()
     private var archiveLoadMoreJob: Deferred<Int>? = null
     private var feedLoadMoreJob: Deferred<Int>? = null
     private var lastForegroundSyncAttemptMs: Long = 0L
@@ -291,9 +287,51 @@ class ReaderViewModel(
             resolveReaderModes = { it.withResolvedReaderModes() },
             showReaderToast = ::showReaderToast,
             evictDeletedBookFromUiState = { homeBooksStateHelper.evictDeletedBookFromUiState(it) },
-            evictDeletedLaterArticleFromUiState = ::evictDeletedLaterArticleFromUiState,
+            evictDeletedLaterArticleFromUiState = { homeArticleMutationDelegate.evictDeletedLaterArticleFromUiState(it) },
             refreshStorageStatsIfSettingsOpen = ::refreshStorageStatsIfSettingsOpen,
             cancelActiveBookXRayJobs = { xrayController.cancelActiveBookJobs() },
+        )
+    }
+
+    private val homeArticleMutationDelegate: HomeArticleMutationDelegate by lazy {
+        HomeArticleMutationDelegate(
+            scope = viewModelScope,
+            appScope = appScope,
+            accountStore = accountStore,
+            backendRegistry = backendRegistry,
+            preferences = preferences,
+            documentDao = documentDao,
+            syncCoordinator = syncCoordinator,
+            feedSeenController = feedSeenController,
+            favoriteMutationQueue = favoriteMutationQueue,
+            ioDispatcher = ioDispatcher,
+            nowMs = nowMs,
+            uiState = _uiState,
+            mergeLoadedActiveDoc = { active, latest -> documentOpenHelper.mergeLoadedActiveDoc(active, latest) },
+            removeLaterArticleFromDeferredSnapshot = { docId ->
+                deferredLibrarySnapshot?.let { snap ->
+                    deferredLibrarySnapshot = snap.copy(
+                        later = snap.later.filterNot { it.id == docId },
+                        archive = snap.archive.filterNot { it.id == docId },
+                        downloads = snap.downloads - docId,
+                    )
+                }
+            },
+            showHomeToast = ::showHomeToast,
+            dismissHomeToast = ::dismissHomeToast,
+            refreshStorageStatsIfSettingsOpen = ::refreshStorageStatsIfSettingsOpen,
+        )
+    }
+
+    private val hardwareKeyAndBackHandler: ReaderHardwareKeyAndBackHandler by lazy {
+        ReaderHardwareKeyAndBackHandler(
+            uiState = _uiState,
+            xrayController = { xrayController },
+            accountController = { accountController },
+            sessionController = sessionController,
+            documentOpenHelper = { documentOpenHelper },
+            homeBooksStateHelper = { homeBooksStateHelper },
+            stepActiveHomePage = ::stepActiveHomePage,
         )
     }
 
@@ -306,9 +344,9 @@ class ReaderViewModel(
             nowMs = nowMs,
             uiState = _uiState,
             mergeLoadedActiveDoc = { active, latest -> documentOpenHelper.mergeLoadedActiveDoc(active, latest) },
-            resetHomeScrollPosition = ::resetHomeScrollPosition,
-            resetSeriesScrollIfOpen = ::resetSeriesScrollIfOpen,
-            zeroScrollOffsetKeepingIndex = ::zeroScrollOffsetKeepingIndex,
+            resetHomeScrollPosition = homeScrollStore::reset,
+            resetSeriesScrollIfOpen = homeScrollStore::resetSeriesIfOpen,
+            zeroScrollOffsetKeepingIndex = homeScrollStore::zeroOffsetKeepingIndex,
             cancelReaderJobsAndCaches = { documentOpenHelper.cancelReaderJobsAndCaches() },
             resetReaderToHomeState = { transform -> documentOpenHelper.resetReaderToHomeState(transform) },
             restartActiveFinishedBook = { documentOpenHelper.restartActiveFinishedBook(it) },
@@ -887,7 +925,7 @@ class ReaderViewModel(
             }.collect { bookPrefs ->
                 val curSnapshot = _uiState.value
                 val seriesGen = if (!bookPrefs.stackSeries) {
-                    resetSeriesScrollIfOpen(curSnapshot.openedSeriesKey, curSnapshot.seriesBooksScrollResetGeneration)
+                    homeScrollStore.resetSeriesIfOpen(curSnapshot.openedSeriesKey, curSnapshot.seriesBooksScrollResetGeneration)
                 } else {
                     curSnapshot.seriesBooksScrollResetGeneration
                 }
@@ -1031,34 +1069,14 @@ class ReaderViewModel(
             feedSeenController.cancelAndClearOnSignOut()
             feedLoadMoreJob?.cancel()
             feedLoadMoreJob = null
-            homeScrollPositions.remove(HomeSlice.FEED_UNSEEN)
-            homeScrollPositions.remove(HomeSlice.FEED_SEEN)
-            homeScrollGenerations[HomeSlice.FEED_UNSEEN] =
-                (homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0) + 1
-            homeScrollGenerations[HomeSlice.FEED_SEEN] =
-                (homeScrollGenerations[HomeSlice.FEED_SEEN] ?: 0) + 1
         } else if (tab == TabSlot.LATER) {
-            val jobsToCancel = synchronized(laterArchiveJobLock) {
-                pendingLaterArchiveJobs.values.toList().also { pendingLaterArchiveJobs.clear() }
-            }
-            jobsToCancel.forEach { it.cancel() }
+            homeArticleMutationDelegate.cancelLaterArchiveJobs()
             archiveLoadMoreJob?.cancel()
             archiveLoadMoreJob = null
-            homeScrollPositions.remove(HomeSlice.LATER)
-            homeScrollPositions.remove(HomeSlice.ARCHIVE)
-            homeScrollGenerations[HomeSlice.LATER] =
-                (homeScrollGenerations[HomeSlice.LATER] ?: 0) + 1
-            homeScrollGenerations[HomeSlice.ARCHIVE] =
-                (homeScrollGenerations[HomeSlice.ARCHIVE] ?: 0) + 1
         } else {
             xrayController.onBooksTabDisconnected()
-            homeScrollPositions.remove(HomeSlice.BOOKS)
-            homeScrollPositions.remove(HomeSlice.BOOKS_SERIES)
-            homeScrollGenerations[HomeSlice.BOOKS] =
-                (homeScrollGenerations[HomeSlice.BOOKS] ?: 0) + 1
-            homeScrollGenerations[HomeSlice.BOOKS_SERIES] =
-                (homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0) + 1
         }
+        homeScrollStore.clearForTabDisconnect(tab)
 
         val currentState = _uiState.value
         val activeDoc = currentState.activeDoc
@@ -1095,7 +1113,7 @@ class ReaderViewModel(
         TabSlot.FEED -> state.copy(
             feedUnseenPage = 0,
             feedSeenPage = 0,
-            feedUnseenScrollResetGeneration = homeScrollGenerations[HomeSlice.FEED_UNSEEN] ?: 0,
+            feedUnseenScrollResetGeneration = homeScrollStore.getGeneration(HomeSlice.FEED_UNSEEN),
             sessionSeenIds = emptySet(),
             isLoadingMoreFeed = false,
         )
@@ -1109,8 +1127,8 @@ class ReaderViewModel(
         TabSlot.BOOKS -> state.copy(
             booksPage = 0,
             seriesBooksPage = 0,
-            booksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS] ?: 0,
-            seriesBooksScrollResetGeneration = homeScrollGenerations[HomeSlice.BOOKS_SERIES] ?: 0,
+            booksScrollResetGeneration = homeScrollStore.getGeneration(HomeSlice.BOOKS),
+            seriesBooksScrollResetGeneration = homeScrollStore.getGeneration(HomeSlice.BOOKS_SERIES),
             openedSeriesKey = null,
             openedSeriesBooks = emptyList(),
             selectedBookForDetails = null,
@@ -1271,7 +1289,7 @@ class ReaderViewModel(
             prevFeedUnseen = prevState.feedUnseenArticles,
             prevFeedUnseenPage = prevState.feedUnseenPage,
             onOptimisticClear = { remainingUnseen ->
-                val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+                val nextGen = homeScrollStore.reset(HomeSlice.FEED_UNSEEN)
                 _uiState.update {
                     it.copy(
                         feedUnseenArticles = remainingUnseen,
@@ -1363,39 +1381,6 @@ class ReaderViewModel(
     fun toggleBookFavorite(docId: String) =
         homeBooksStateHelper.toggleBookFavorite(docId)
 
-    private fun evictDeletedLaterArticleFromUiState(docId: String) {
-        if (preferences.lastReadLaterArticleIdFlow.value == docId) {
-            preferences.setLastReadLaterArticleId(null)
-        }
-        deferredLibrarySnapshot?.let { snap ->
-            deferredLibrarySnapshot = snap.copy(
-                later = snap.later.filterNot { it.id == docId },
-                archive = snap.archive.filterNot { it.id == docId },
-                downloads = snap.downloads - docId,
-            )
-        }
-        _uiState.update { cur ->
-            val updatedLater = cur.laterArticles.filterNot { it.id == docId }
-            val updatedArchive = cur.archiveArticles.filterNot { it.id == docId }
-            val nextLastReadLaterId = if (cur.lastReadLaterArticleId == docId) null else cur.lastReadLaterArticleId
-            val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                laterArticles = updatedLater,
-                lastReadLaterArticleId = nextLastReadLaterId,
-            )
-            val orderedLater = HomePaginationHelper.orderLaterArticles(updatedLater, nextContinueLater)
-            val articlePageSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-            cur.copy(
-                laterArticles = orderedLater,
-                archiveArticles = updatedArchive,
-                activeDownloads = cur.activeDownloads - docId,
-                lastReadLaterArticleId = nextLastReadLaterId,
-                continueReadingLaterArticle = nextContinueLater,
-                laterPage = HomePaginationHelper.clampPage(cur.laterPage, orderedLater.size, articlePageSize),
-                archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, articlePageSize),
-            )
-        }
-    }
-
     fun resetCurrentHomePageToZero() {
         val slice = HomePaginationHelper.activeSlice(_uiState.value)
         when (slice) {
@@ -1404,7 +1389,7 @@ class ReaderViewModel(
                 setHomeSlicePage(slice, 0)
             }
             HomeSlice.BOOKS -> {
-                val nextGen = resetHomeScrollPosition(HomeSlice.BOOKS)
+                val nextGen = homeScrollStore.reset(HomeSlice.BOOKS)
                 _uiState.update { cur ->
                     HomePaginationHelper.withSlicePage(cur, HomeSlice.BOOKS, 0).copy(
                         booksScrollResetGeneration = nextGen,
@@ -1412,7 +1397,7 @@ class ReaderViewModel(
                 }
             }
             HomeSlice.BOOKS_SERIES -> {
-                val nextGen = resetHomeScrollPosition(HomeSlice.BOOKS_SERIES)
+                val nextGen = homeScrollStore.reset(HomeSlice.BOOKS_SERIES)
                 _uiState.update { cur ->
                     HomePaginationHelper.withSlicePage(cur, HomeSlice.BOOKS_SERIES, 0).copy(
                         seriesBooksScrollResetGeneration = nextGen,
@@ -1566,7 +1551,7 @@ class ReaderViewModel(
 
     private fun resetFeedSeenForSync() {
         feedSeenController.resetForSyncNow {
-            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+            val nextGen = homeScrollStore.reset(HomeSlice.FEED_UNSEEN)
             _uiState.update {
                 it.copy(
                     feedUnseenPage = 0,
@@ -1830,265 +1815,20 @@ class ReaderViewModel(
     fun markActiveFeedArticleUnseen() =
         documentOpenHelper.markActiveFeedArticleUnseen()
 
-    fun toggleFeedArticleSeen(doc: ReaderDocumentEntity) {
-        if (!doc.isFeed) return
-        if (accountStore.bindingFor(TabSlot.FEED) == null) return
-        dismissHomeToast()
-        val curState = _uiState.value
-        val currentDoc = curState.feedUnseenArticles.firstOrNull { it.id == doc.id }
-            ?: curState.feedSeenArticles.firstOrNull { it.id == doc.id }
-            ?: return
-        val currentlySeen = currentDoc.isSeen || currentDoc.id in curState.sessionSeenIds
-        if (!currentlySeen) {
-            val sessionSeen = feedSeenController.markSingleArticleSeen(currentDoc.id)
-            _uiState.update { it.copy(sessionSeenIds = sessionSeen) }
-            showHomeToast("Marked seen")
-        } else {
-            val sessionSeen = feedSeenController.markSingleArticleUnseen(
-                docId = currentDoc.id,
-                flushImmediately = false,
-            )
-            _uiState.update { cur ->
-                val unseenCopy = currentDoc.copy(isSeen = false, readingProgress = 0f)
-                val updatedUnseen = if (cur.feedUnseenArticles.any { it.id == currentDoc.id }) {
-                    cur.feedUnseenArticles.map {
-                        if (it.id == currentDoc.id) it.copy(isSeen = false, readingProgress = 0f) else it
-                    }
-                } else {
-                    (cur.feedUnseenArticles + unseenCopy)
-                        .sortedWith(compareBy<ReaderDocumentEntity> { it.feedPublishedAtMs }.thenBy { it.id })
-                }
-                val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
-                val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-                cur.copy(
-                    feedUnseenArticles = updatedUnseen,
-                    feedSeenArticles = updatedSeen,
-                    sessionSeenIds = sessionSeen,
-                    feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
-                    feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
-                )
-            }
-            showHomeToast("Marked unseen")
-        }
-    }
+    fun toggleFeedArticleSeen(doc: ReaderDocumentEntity) =
+        homeArticleMutationDelegate.toggleFeedArticleSeen(doc)
 
     fun currentTabSyncProgress(slot: TabSlot): SyncProgress =
         syncCoordinator.tabStatusFlow.value[slot]?.syncProgress ?: SyncProgress()
 
-    fun saveFeedArticleToLater(doc: ReaderDocumentEntity) {
-        if (!doc.isFeed) return
-        dismissHomeToast()
-        val curState = _uiState.value
-        val currentDoc = curState.feedUnseenArticles.firstOrNull { it.id == doc.id }
-            ?: curState.feedSeenArticles.firstOrNull { it.id == doc.id }
-            ?: return
-        when (val plan = resolveFeedToLaterPlan(currentDoc, accountStore, backendRegistry)) {
-            FeedToLaterPlan.UnconfiguredLater -> {
-                showHomeToast(UNCONFIGURED_LATER_TOAST, READER_TOAST_DURATION_MS)
-            }
-            is FeedToLaterPlan.SameAccountInPlace -> {
-                val sessionSeen = feedSeenController.removeFromSessionSeen(currentDoc.id, alsoUnsuppress = true)
-                _uiState.update { cur ->
-                    val updatedUnseen = cur.feedUnseenArticles.filterNot { it.id == currentDoc.id }
-                    val updatedSeen = cur.feedSeenArticles.filterNot { it.id == currentDoc.id }
-                    val feedPageSize = cur.feedArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-                    cur.copy(
-                        feedUnseenArticles = updatedUnseen,
-                        feedSeenArticles = updatedSeen,
-                        sessionSeenIds = sessionSeen,
-                        feedUnseenPage = HomePaginationHelper.clampPage(cur.feedUnseenPage, updatedUnseen.size, feedPageSize),
-                        feedSeenPage = HomePaginationHelper.clampPage(cur.feedSeenPage, updatedSeen.size, feedPageSize),
-                    )
-                }
-                showHomeToast("Saved")
-                (appScope ?: viewModelScope).launch {
-                    syncCoordinator.moveArticleToLater(currentDoc.id)
-                }
-            }
-            is FeedToLaterPlan.UnsupportedSaveUrl -> {
-                showHomeToast("${plan.providerDisplayName} does not support saving URLs.", READER_TOAST_DURATION_MS)
-            }
-            FeedToLaterPlan.MissingSourceUrl -> {
-                showHomeToast("No article URL available to save.", READER_TOAST_DURATION_MS)
-            }
-            is FeedToLaterPlan.SaveExternalUrl -> {
-                val alreadySessionSeen = currentDoc.id in feedSeenController.sessionSeenIdsFlow.value
-                val markedSessionSeen = if (!currentDoc.isSeen && !alreadySessionSeen) {
-                    feedSeenController.markSingleArticleSeen(currentDoc.id)
-                } else {
-                    null
-                }
-                _uiState.update { cur ->
-                    cur.copy(
-                        sessionSeenIds = markedSessionSeen ?: cur.sessionSeenIds,
-                        feedUnseenArticles = cur.feedUnseenArticles.map { item ->
-                            if (item.id == currentDoc.id) item.copy(isSavedToLater = true) else item
-                        },
-                        feedSeenArticles = cur.feedSeenArticles.map { item ->
-                            if (item.id == currentDoc.id) item.copy(isSavedToLater = true) else item
-                        },
-                    )
-                }
-                showHomeToast("Saved")
-                (appScope ?: viewModelScope).launch {
-                    withContext(ioDispatcher) {
-                        documentDao.updateSavedToLater(currentDoc.id, true)
-                    }
-                    syncCoordinator.saveExternalUrlToLater(plan.targetUrl, sourceDoc = currentDoc)
-                }
-            }
-        }
-    }
+    fun saveFeedArticleToLater(doc: ReaderDocumentEntity) =
+        homeArticleMutationDelegate.saveFeedArticleToLater(doc)
 
-    fun toggleLaterArticleArchive(doc: ReaderDocumentEntity) {
-        if (doc.isBook || doc.isFeed) return
-        dismissHomeToast()
-        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return
-        val laterAccount = accountStore.accountFor(laterAccountId) ?: return
-        if (!backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER).supportsArchive) return
+    fun toggleLaterArticleArchive(doc: ReaderDocumentEntity) =
+        homeArticleMutationDelegate.toggleLaterArticleArchive(doc)
 
-        val curState = _uiState.value
-        val currentDoc = curState.laterArticles.firstOrNull { it.id == doc.id }
-            ?: curState.archiveArticles.firstOrNull { it.id == doc.id }
-            ?: return
-        val archive = !currentDoc.isArchived
-        val now = nowMs()
-
-        if (archive && preferences.lastReadLaterArticleIdFlow.value == currentDoc.id) {
-            preferences.setLastReadLaterArticleId(null)
-        }
-
-        _uiState.update { cur ->
-            val nextLastReadLaterId = preferences.lastReadLaterArticleIdFlow.value
-            val rawUpdatedLater = if (archive) {
-                cur.laterArticles.filterNot { it.id == currentDoc.id }
-            } else {
-                val movedDoc = currentDoc.copy(
-                    location = DocumentLocations.LATER,
-                    sortTimestampMs = maxOf(now, currentDoc.addedAtMs),
-                )
-                cur.laterArticles.filterNot { it.id == currentDoc.id } + movedDoc
-            }
-            val nextContinueLater = HomePaginationHelper.resolveContinueReadingLaterArticle(
-                laterArticles = rawUpdatedLater,
-                lastReadLaterArticleId = nextLastReadLaterId,
-            )
-            val orderedLater = HomePaginationHelper.orderLaterArticles(rawUpdatedLater, nextContinueLater)
-            val updatedArchive = if (archive) {
-                val archivedDoc = currentDoc.copy(
-                    location = DocumentLocations.ARCHIVE,
-                    readingProgress = 1f,
-                    isSeen = true,
-                    isDownloaded = false,
-                    localContentPath = null,
-                    lastReadAtMs = now,
-                    sortTimestampMs = maxOf(now, currentDoc.addedAtMs),
-                )
-                (cur.archiveArticles.filterNot { it.id == currentDoc.id } + archivedDoc)
-                    .sortedWith(
-                        compareByDescending<ReaderDocumentEntity> { it.sortTimestampMs }
-                            .thenBy { it.id },
-                    )
-            } else {
-                cur.archiveArticles.filterNot { it.id == currentDoc.id }
-            }
-            val pageSize = cur.laterArticlesPerPage.coerceAtLeast(MIN_ARTICLES_PER_PAGE)
-            cur.copy(
-                laterArticles = orderedLater,
-                archiveArticles = updatedArchive,
-                lastReadLaterArticleId = nextLastReadLaterId,
-                continueReadingLaterArticle = nextContinueLater,
-                laterPage = HomePaginationHelper.clampPage(cur.laterPage, orderedLater.size, pageSize),
-                archivePage = HomePaginationHelper.clampPage(cur.archivePage, updatedArchive.size, pageSize),
-            )
-        }
-        showHomeToast(if (archive) "Archived" else "Moved to Saved")
-
-        val docId = currentDoc.id
-        synchronized(laterArchiveJobLock) {
-            val previousJob = pendingLaterArchiveJobs[docId]
-            val nextJob = (appScope ?: viewModelScope).launch(start = CoroutineStart.LAZY) {
-                previousJob?.join()
-                if (archive) {
-                    syncCoordinator.archiveArticle(docId)
-                } else {
-                    syncCoordinator.moveArticleToLater(docId)
-                }
-                refreshStorageStatsIfSettingsOpen()
-            }
-            pendingLaterArchiveJobs[docId] = nextJob
-            nextJob.start()
-            nextJob.invokeOnCompletion {
-                synchronized(laterArchiveJobLock) {
-                    if (pendingLaterArchiveJobs[docId] === nextJob) {
-                        pendingLaterArchiveJobs.remove(docId)
-                    }
-                }
-            }
-        }
-    }
-
-    fun toggleLaterArticleFavorite(doc: ReaderDocumentEntity) {
-        if (doc.isBook || doc.isFeed) return
-        dismissHomeToast()
-        val laterAccountId = accountStore.bindingFor(TabSlot.LATER) ?: return
-        val laterAccount = accountStore.accountFor(laterAccountId) ?: return
-        if (!backendRegistry.capabilitiesFor(laterAccount, TabSlot.LATER).supportsFavorites) return
-
-        val curState = _uiState.value
-        val currentDoc = curState.laterArticles.firstOrNull { it.id == doc.id }
-            ?: curState.archiveArticles.firstOrNull { it.id == doc.id }
-            ?: return
-        val nextFavorite = favoriteMutationQueue.enqueueToggle(currentDoc) { docId, latestDoc ->
-            _uiState.update { cur ->
-                val updatedActive = cur.activeDoc?.let { active ->
-                    if (active.id == docId) documentOpenHelper.mergeLoadedActiveDoc(active, latestDoc) else active
-                }
-                val updatedLater = cur.laterArticles.map { existing ->
-                    if (existing.id == docId) {
-                        existing.copy(isFavorite = latestDoc.isFavorite, tagsJson = latestDoc.tagsJson)
-                    } else {
-                        existing
-                    }
-                }
-                val updatedArchive = cur.archiveArticles.map { existing ->
-                    if (existing.id == docId) {
-                        existing.copy(isFavorite = latestDoc.isFavorite, tagsJson = latestDoc.tagsJson)
-                    } else {
-                        existing
-                    }
-                }
-                val updatedContinue = if (cur.continueReadingLaterArticle?.id == docId) {
-                    cur.continueReadingLaterArticle.copy(
-                        isFavorite = latestDoc.isFavorite,
-                        tagsJson = latestDoc.tagsJson,
-                    )
-                } else {
-                    cur.continueReadingLaterArticle
-                }
-                cur.copy(
-                    activeDoc = updatedActive,
-                    laterArticles = updatedLater,
-                    archiveArticles = updatedArchive,
-                    continueReadingLaterArticle = updatedContinue,
-                )
-            }
-        }
-        _uiState.update { cur ->
-            cur.copy(
-                laterArticles = cur.laterArticles.map { existing ->
-                    if (existing.id == currentDoc.id) existing.copy(isFavorite = nextFavorite) else existing
-                },
-                archiveArticles = cur.archiveArticles.map { existing ->
-                    if (existing.id == currentDoc.id) existing.copy(isFavorite = nextFavorite) else existing
-                },
-                continueReadingLaterArticle = cur.continueReadingLaterArticle?.let { cont ->
-                    if (cont.id == currentDoc.id) cont.copy(isFavorite = nextFavorite) else cont
-                },
-            )
-        }
-        showHomeToast(if (nextFavorite) "Favorited" else "Removed from favorites")
-    }
+    fun toggleLaterArticleFavorite(doc: ReaderDocumentEntity) =
+        homeArticleMutationDelegate.toggleLaterArticleFavorite(doc)
 
     fun closeReaderToHome() =
         documentOpenHelper.closeReaderToHome()
@@ -2224,204 +1964,11 @@ class ReaderViewModel(
     fun dismissWordLookupSheet() =
         xrayController.dismissWordLookupSheet()
 
-    fun navigateBack() {
-        val state = _uiState.value
-        when (val r = state.route) {
-            AppRoute.Home -> when {
-                state.xrayState.cellularConfirmDocId != null -> xrayController.dismissCellularConfirm()
-                state.selectedBookForDetails != null -> closeBookDetails()
-                state.showBooksSortSheet -> setBooksSortSheetVisible(false)
-                state.selectedTab == HomeTab.BOOKS && state.openedSeriesKey != null -> closeSeriesStack()
-                else -> Unit
-            }
-            AppRoute.Settings -> _uiState.update { it.copy(route = AppRoute.Home) }
-            is AppRoute.XRayConfig -> {
-                xrayController.navigateBackFromXRayConfig()
-                if (_uiState.value.route.isDocumentSessionRoute()) {
-                    sessionController.ensureBookSessionActive(_uiState.value)
-                    sessionController.notifyReaderVisibilityChanged(_uiState.value)
-                }
-            }
-            AppRoute.Accounts -> accountController.navigateBackFromAccounts()
-            is AppRoute.ConnectSource -> accountController.navigateBackFromConnectSource(r.returnToAccounts)
-            AppRoute.AppearanceSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
-            AppRoute.UiFontPicker -> _uiState.update { it.copy(route = AppRoute.Settings) }
-            AppRoute.DevSettings -> _uiState.update { it.copy(route = AppRoute.Settings) }
-            is AppRoute.Toc -> {
-                _uiState.update {
-                    it.copy(
-                        route = AppRoute.Reader(r.docId),
-                        showOverlay = false,
-                        showFormattingSheet = false,
-                    )
-                }
-                sessionController.ensureBookSessionActive(_uiState.value)
-                sessionController.notifyReaderVisibilityChanged(_uiState.value)
-            }
-            is AppRoute.XRay -> when {
-                state.xrayState.cellularConfirmDocId != null -> xrayController.dismissCellularConfirm()
-                state.xrayState.selectedEntityCard != null -> xrayController.dismissEntityCard()
-                else -> {
-                    _uiState.update {
-                        it.copy(
-                            route = AppRoute.Reader(r.docId),
-                            showOverlay = false,
-                            showFormattingSheet = false,
-                        )
-                    }
-                    sessionController.ensureBookSessionActive(_uiState.value)
-                    sessionController.notifyReaderVisibilityChanged(_uiState.value)
-                }
-            }
-            is AppRoute.Reader -> {
-                when {
-                    state.activeImageAlt != null -> dismissImageAlt()
-                    state.activeFootnoteId != null -> dismissFootnote()
-                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
-                    state.activeTableBlockIndex != null -> dismissTableViewer()
-                    state.wordLookupSheet != null -> dismissWordLookupSheet()
-                    state.confirmAction != ConfirmAction.NONE -> cancelConfirmAction()
-                    state.showFormattingSheet -> _uiState.update { it.copy(showFormattingSheet = false) }
-                    state.footnoteReturnAnchor != null -> returnFromFootnoteJump()
-                    else -> closeReaderToHome()
-                }
-            }
-        }
-    }
+    fun navigateBack() = hardwareKeyAndBackHandler.navigateBack()
 
-    fun onVolumeUpPressed(): Boolean {
-        val state = _uiState.value
-        return when (state.route) {
-            AppRoute.Home -> when {
-                (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
-                    state.xrayState.cellularConfirmDocId != null -> true
-                !state.isTabConfigured(state.selectedTab.toTabSlot()) -> false
-                else -> {
-                    stepActiveHomePage(-1)
-                    true
-                }
-            }
-            is AppRoute.Reader -> {
-                when {
-                    state.activeImageAlt != null -> dismissImageAlt()
-                    state.activeFootnoteId != null -> {
-                        if (state.activeFootnoteTotalPages > 1) {
-                            setActiveFootnotePage(state.activeFootnotePage - 1)
-                        } else {
-                            dismissFootnote()
-                        }
-                    }
-                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
-                    state.wordLookupSheet != null -> dismissWordLookupSheet()
-                    state.activeTableBlockIndex != null -> {
-                        when {
-                            state.activeTableRowPage > 0 ->
-                                setActiveTableRowPage(state.activeTableRowPage - 1)
-                            state.activeTableColPage > 0 ->
-                                setActiveTableColPage(state.activeTableColPage - 1)
-                        }
-                    }
-                    state.showFormattingSheet || state.confirmAction != ConfirmAction.NONE -> Unit
-                    else -> prevReaderPage()
-                }
-                true
-            }
-            is AppRoute.Toc -> {
-                if (state.nonEInkMode) {
-                    false
-                } else {
-                    setTocPage(state.tocPage - 1)
-                    true
-                }
-            }
-            is AppRoute.XRay -> {
-                if (state.nonEInkMode) {
-                    false
-                } else if (state.xrayState.selectedEntityCard != null ||
-                    state.xrayState.cellularConfirmDocId != null
-                ) {
-                    true
-                } else {
-                    when (state.xrayState.activeTab) {
-                        XRayTab.CHAPTERS,
-                        XRayTab.RECAP,
-                        -> setXRayRecapPage(state.xrayState.recapPage - 1)
-                        XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage - 1)
-                    }
-                    true
-                }
-            }
-            else -> false
-        }
-    }
+    fun onVolumeUpPressed(): Boolean = hardwareKeyAndBackHandler.onVolumeUpPressed()
 
-    fun onVolumeDownPressed(): Boolean {
-        val state = _uiState.value
-        return when (state.route) {
-            AppRoute.Home -> when {
-                (state.selectedTab == HomeTab.BOOKS && (state.selectedBookForDetails != null || state.showBooksSortSheet)) ||
-                    state.xrayState.cellularConfirmDocId != null -> true
-                !state.isTabConfigured(state.selectedTab.toTabSlot()) -> false
-                else -> {
-                    stepActiveHomePage(+1)
-                    true
-                }
-            }
-            is AppRoute.Reader -> {
-                when {
-                    state.activeImageAlt != null -> dismissImageAlt()
-                    state.activeFootnoteId != null -> {
-                        if (state.activeFootnoteTotalPages > 1) {
-                            setActiveFootnotePage(state.activeFootnotePage + 1)
-                        } else {
-                            dismissFootnote()
-                        }
-                    }
-                    state.selectedLinkUrl != null -> dismissLinkActionSheet()
-                    state.wordLookupSheet != null -> dismissWordLookupSheet()
-                    state.activeTableBlockIndex != null -> {
-                        when {
-                            state.activeTableRowPage + 1 < state.activeTableTotalRowPages ->
-                                setActiveTableRowPage(state.activeTableRowPage + 1)
-                            state.activeTableColPage + 1 < state.activeTableTotalColPages -> {
-                                setActiveTableRowPage(0)
-                                setActiveTableColPage(state.activeTableColPage + 1)
-                            }
-                        }
-                    }
-                    state.showFormattingSheet || state.confirmAction != ConfirmAction.NONE -> Unit
-                    else -> nextReaderPage()
-                }
-                true
-            }
-            is AppRoute.Toc -> {
-                if (state.nonEInkMode) {
-                    false
-                } else {
-                    setTocPage(state.tocPage + 1)
-                    true
-                }
-            }
-            is AppRoute.XRay -> {
-                if (state.nonEInkMode) {
-                    false
-                } else if (state.xrayState.selectedEntityCard != null ||
-                    state.xrayState.cellularConfirmDocId != null
-                ) {
-                    true
-                } else {
-                    when (state.xrayState.activeTab) {
-                        XRayTab.CHAPTERS,
-                        XRayTab.RECAP,
-                        -> setXRayRecapPage(state.xrayState.recapPage + 1)
-                        XRayTab.INDEX -> setXRayIndexPage(state.xrayState.indexPage + 1)
-                    }
-                    true
-                }
-            }
-            else -> false
-        }
-    }
+    fun onVolumeDownPressed(): Boolean = hardwareKeyAndBackHandler.onVolumeDownPressed()
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
         _uiState.update { it.copy(isScreenInteractive = interactive) }
@@ -2662,46 +2209,26 @@ class ReaderViewModel(
     )
 
     fun getHomeScrollPosition(slice: HomeSlice): HomeScrollPosition =
-        homeScrollPositions[slice] ?: HomeScrollPosition.ZERO
+        homeScrollStore.get(slice)
 
     fun getHomeScrollGeneration(slice: HomeSlice): Int =
-        homeScrollGenerations[slice] ?: 0
+        homeScrollStore.getGeneration(slice)
 
     fun saveHomeScrollPosition(
         slice: HomeSlice,
         firstVisibleItemIndex: Int,
         firstVisibleItemScrollOffset: Int,
         generation: Int,
-    ) {
-        val currentGen = homeScrollGenerations[slice] ?: 0
-        if (generation != currentGen) return
-        homeScrollPositions[slice] = HomeScrollPosition(
-            firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
-            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0),
-        )
-    }
-
-    private fun resetHomeScrollPosition(slice: HomeSlice): Int {
-        homeScrollPositions.remove(slice)
-        val nextGen = (homeScrollGenerations[slice] ?: 0) + 1
-        homeScrollGenerations[slice] = nextGen
-        return nextGen
-    }
-
-    private fun resetSeriesScrollIfOpen(openedSeriesKey: String?, fallbackGen: Int): Int =
-        if (openedSeriesKey != null) resetHomeScrollPosition(HomeSlice.BOOKS_SERIES) else fallbackGen
-
-    private fun zeroScrollOffsetKeepingIndex(slice: HomeSlice): Int? {
-        val existing = homeScrollPositions[slice] ?: return null
-        homeScrollPositions[slice] = existing.copy(firstVisibleItemScrollOffset = 0)
-        val nextGen = (homeScrollGenerations[slice] ?: 0) + 1
-        homeScrollGenerations[slice] = nextGen
-        return nextGen
-    }
+    ) = homeScrollStore.save(
+        slice = slice,
+        firstVisibleItemIndex = firstVisibleItemIndex,
+        firstVisibleItemScrollOffset = firstVisibleItemScrollOffset,
+        generation = generation,
+    )
 
     private fun clearFeedSessionSeenAndFlush(flushOutbox: Boolean = true) {
         feedSeenController.clearSessionSeenAndFlush(flushOutbox = flushOutbox) {
-            val nextGen = resetHomeScrollPosition(HomeSlice.FEED_UNSEEN)
+            val nextGen = homeScrollStore.reset(HomeSlice.FEED_UNSEEN)
             _uiState.update {
                 it.copy(
                     feedUnseenPage = 0,
@@ -2755,8 +2282,8 @@ class ReaderViewModel(
             FeedSeenController.DEFAULT_FLUSH_DEBOUNCE_MS
         private const val FOREGROUND_SYNC_COOLDOWN_MS = 5 * 60_000L
         internal const val RECONNECT_SYNC_DEBOUNCE_MS = 1_500L
-        private const val HOME_TOAST_DURATION_MS = 1_800L
-        private const val READER_TOAST_DURATION_MS = 2_500L
+        internal const val HOME_TOAST_DURATION_MS = 1_800L
+        internal const val READER_TOAST_DURATION_MS = 2_500L
         internal const val UNCONFIGURED_LATER_TOAST =
             "Connect a Saved source in the Saved tab to save articles."
 

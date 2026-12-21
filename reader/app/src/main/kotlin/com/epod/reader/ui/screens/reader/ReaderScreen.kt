@@ -9,23 +9,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,89 +26,56 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
-import com.epod.eink.ui.components.EInkAnimatedFullScreenModal
-import com.epod.eink.ui.components.EInkButton
 import com.epod.eink.ui.components.EInkCollapsibleChromeLayout
 import com.epod.eink.ui.components.EInkPickerHost
-import com.epod.eink.ui.components.EInkToastHost
 import com.epod.eink.ui.components.LocalKompaktViewportSpec
-import com.epod.eink.ui.components.eInkClickable
-import com.epod.eink.ui.components.eInkHorizontalSwipe
-import com.epod.eink.ui.components.eInkVerticalSwipe
 import com.epod.eink.ui.components.rememberEInkPickerState
 import com.epod.eink.ui.components.rememberEInkScrollBarCollapseState
 import com.epod.eink.ui.font.EInkFontFamily
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.theme.EInkTheme
-import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LocalEInkAnimationsEnabled
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.data.BookStatus
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.data.ReadingPaceTracker
 import com.epod.reader.engine.DisplayCutoutInsets
-import com.epod.reader.engine.DocBlock
 import com.epod.reader.engine.FootnoteDefinition
 import com.epod.reader.engine.ImageAltText
 import com.epod.reader.engine.PARAGRAPH_GAP_EM
-import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.PublisherStyleOptions
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
-import com.epod.reader.engine.RenderedPage
-import com.epod.reader.engine.XRayWordHitTester
 import com.epod.reader.ui.ConfirmAction
 import com.epod.reader.ui.ReaderReturnAnchor
 import com.epod.reader.ui.WordLookupSheetState
-import com.epod.reader.ui.components.PageTapHit
-import com.epod.reader.ui.components.ReaderDrawPaints
-import com.epod.reader.ui.components.ReaderPageView
 import com.epod.reader.ui.components.canResolveHttpViewIntent
-import com.epod.reader.ui.components.findPageImageAltAt
-import com.epod.reader.ui.components.findPageTapHit
-import com.epod.reader.ui.components.rememberReaderDrawPaints
-import com.epod.reader.ui.components.tryOpenExternalUrl
 import com.epod.reader.ui.components.tryShareArticleUrl
 import java.io.File
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 
 @Immutable
 private data class ReaderDocumentInputs(
@@ -1078,465 +1036,61 @@ private fun ReaderScreenContent(
                     }
 
                     else -> {
-                        val activePaginated = checkNotNull(activeContinuousPaginated)
-                        val listState = checkNotNull(continuousListState)
-                        var activeScrollAnchor by remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                            isPaginated,
-                        ) {
-                            mutableStateOf<ContinuousScrollAnchor?>(null)
-                        }
-                        var suppressAnchorCapture by remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                            isPaginated,
-                        ) {
-                            mutableStateOf(false)
-                        }
-                        var hasUserScrolledSinceRestore by remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                            isPaginated,
-                        ) {
-                            mutableStateOf(false)
-                        }
-                        var lastReportedScrollPage by remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                            isPaginated,
-                        ) {
-                            mutableIntStateOf(-1)
-                        }
-                        var lastHandledJumpSeq by remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                            isPaginated,
-                        ) {
-                            mutableLongStateOf(docInputs.readerJumpSeq)
-                        }
-                        val latestCurrentPage by rememberUpdatedState(docInputs.currentPage)
-                        val latestParsedDocument by rememberUpdatedState(docInputs.parsedDocument)
-                        val latestContinuousPageMetrics by rememberUpdatedState(continuousPageMetrics)
-                        val latestReaderJumpSeq by rememberUpdatedState(docInputs.readerJumpSeq)
-                        val latestOnScrollPageChanged by rememberUpdatedState(callbacks.onScrollPageChanged)
-                        val latestShowOverlay by rememberUpdatedState(overlayInputs.showOverlay)
-                        val latestShowFormattingSheet by rememberUpdatedState(overlayInputs.showFormattingSheet)
-                        val latestSelectedLinkUrl by rememberUpdatedState(overlayInputs.selectedLinkUrl)
-                        val latestActiveFootnote by rememberUpdatedState(overlayInputs.activeFootnote)
-                        val latestActiveTableBlockIndex by rememberUpdatedState(overlayInputs.activeTableBlockIndex)
-                        val latestIsTopHeaderDocked by rememberUpdatedState(isTopHeaderDocked)
-                        val latestLockOverlayExpanded by rememberUpdatedState(lockOverlayExpanded)
-                        val latestNonEInkMode by rememberUpdatedState(formattingInputs.nonEInkMode)
-                        val latestCanOpenExternalUrls by rememberUpdatedState(canOpenExternalUrls)
-                        val latestOnToggleOverlay by rememberUpdatedState(callbacks.onToggleOverlay)
-                        val toggleOverlayUnlessDockedCollapsed = {
-                            if (!latestIsTopHeaderDocked || latestShowOverlay || latestLockOverlayExpanded) {
-                                latestOnToggleOverlay()
-                            }
-                        }
-                        val latestOnOpenLinkActionSheet by rememberUpdatedState(callbacks.onOpenLinkActionSheet)
-                        val latestOnOpenFootnote by rememberUpdatedState(callbacks.onOpenFootnote)
-                        val latestOnJumpToBacklink by rememberUpdatedState(callbacks.onJumpToBacklink)
-                        val latestOnOpenTableViewer by rememberUpdatedState(callbacks.onOpenTableViewer)
-                        val latestIsBook by rememberUpdatedState(docInputs.doc?.isBook == true)
-                        val latestWordLookupSheet by rememberUpdatedState(overlayInputs.wordLookupSheet)
-                        val latestOnBookWordLongPressed by rememberUpdatedState(callbacks.onBookWordLongPressed)
-                        val latestOnDismissWordLookup by rememberUpdatedState(callbacks.onDismissWordLookup)
-                        val wideTableScrollOffsets = remember(
-                            activePaginated.docId,
-                            activePaginated.contentStamp,
-                        ) {
-                            mutableStateMapOf<Int, Int>()
-                        }
-                        val paints = rememberReaderDrawPaints(
-                            inkArgb = colors.ink.toArgb(),
-                            secondaryInkArgb = colors.inkSecondary.toArgb(),
-                            accentArgb = colors.accent.toArgb(),
+                        ReaderContinuousViewport(
+                            context = context,
+                            density = density,
+                            activePaginated = checkNotNull(activeContinuousPaginated),
+                            listState = checkNotNull(continuousListState),
+                            continuousPageMetrics = continuousPageMetrics,
+                            continuousPageIndexOffset = continuousPageIndexOffset,
+                            isPaginated = isPaginated,
+                            currentPage = docInputs.currentPage,
+                            readerJumpSeq = docInputs.readerJumpSeq,
+                            doc = docInputs.doc,
+                            parsedDocument = docInputs.parsedDocument,
                             formatting = formattingInputs.formatting,
+                            nonEInkMode = formattingInputs.nonEInkMode,
+                            shouldPlayAnimation = shouldPlayAnimation,
+                            canOpenExternalUrls = canOpenExternalUrls,
+                            showOverlay = overlayInputs.showOverlay,
+                            showFormattingSheet = overlayInputs.showFormattingSheet,
+                            selectedLinkUrl = overlayInputs.selectedLinkUrl,
+                            activeFootnote = overlayInputs.activeFootnote,
+                            activeTableBlockIndex = overlayInputs.activeTableBlockIndex,
+                            effectiveActiveImageAlt = effectiveActiveImageAlt,
+                            wordLookupSheet = overlayInputs.wordLookupSheet,
+                            isTopHeaderDocked = isTopHeaderDocked,
+                            lockOverlayExpanded = lockOverlayExpanded,
+                            showIncompletePrevChapterButton = showIncompletePrevChapterButton,
+                            showIncompleteNextChapterButton = showIncompleteNextChapterButton,
+                            showFinalFetchFullArticle = showFinalFetchFullArticle,
+                            isFetchingFullArticle = docInputs.isFetchingFullArticle,
+                            linkHorizontalSlopPx = linkHorizontalSlopPx,
+                            linkVerticalSlopPx = linkVerticalSlopPx,
+                            footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
+                            footnoteVerticalSlopPx = footnoteVerticalSlopPx,
+                            chromePadding = chromePadding,
+                            symHorizontalCutoutDp = symHorizontalCutoutDp,
+                            onScrollPageChanged = callbacks.onScrollPageChanged,
+                            onToggleOverlay = callbacks.onToggleOverlay,
+                            onOpenLinkActionSheet = callbacks.onOpenLinkActionSheet,
+                            onOpenFootnote = callbacks.onOpenFootnote,
+                            onJumpToBacklink = callbacks.onJumpToBacklink,
+                            onOpenTableViewer = callbacks.onOpenTableViewer,
+                            onOpenImageAlt = openImageAltHandler,
+                            onDismissImageAlt = dismissImageAltHandler,
+                            onBookWordLongPressed = callbacks.onBookWordLongPressed,
+                            onDismissWordLookup = callbacks.onDismissWordLookup,
+                            onPrevChapter = callbacks.onPrevChapter,
+                            onNextChapter = callbacks.onNextChapter,
+                            onConfirmPendingAction = callbacks.onConfirmPendingAction,
+                            onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
+                            onToggleFavorite = callbacks.onToggleFavorite,
+                            onFetchFullArticle = callbacks.onFetchFullArticle,
+                            peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
+                            loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
+                            loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
                         )
-                        val scrollBottomPadDp = maxOf(
-                            16.dp,
-                            with(density) { activePaginated.layoutMetrics.outerBottomMarginPx.toDp() },
-                        )
-                        val scrollHorizPadDp = maxOf(
-                            12.dp,
-                            with(density) { activePaginated.layoutMetrics.outerHorizontalMarginPx.toDp() },
-                            symHorizontalCutoutDp,
-                        )
-
-                        LaunchedEffect(activePaginated, isPaginated) {
-                            val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
-                            if (latestReaderJumpSeq != lastHandledJumpSeq) {
-                                activeScrollAnchor = null
-                                lastHandledJumpSeq = latestReaderJumpSeq
-                            }
-                            lastReportedScrollPage = latestCurrentPage.coerceIn(0, maxIdx)
-                            val anchor = activeScrollAnchor
-                            val parsed = latestParsedDocument
-                            val target = if (anchor != null && parsed != null) {
-                                resolveContinuousScrollTarget(
-                                    parsed = parsed,
-                                    paginated = activePaginated,
-                                    pageMetrics = latestContinuousPageMetrics,
-                                    anchor = anchor,
-                                )
-                            } else {
-                                ContinuousScrollTarget(
-                                    pageIndex = latestCurrentPage.coerceIn(0, maxIdx),
-                                    scrollOffsetPx = 0,
-                                )
-                            }
-                            val targetItemIndex = if (target.pageIndex == 0 && target.scrollOffsetPx == 0) {
-                                0
-                            } else {
-                                target.pageIndex + continuousPageIndexOffset
-                            }
-                            suppressAnchorCapture = true
-                            try {
-                                if (listState.firstVisibleItemIndex != targetItemIndex ||
-                                    listState.firstVisibleItemScrollOffset != target.scrollOffsetPx
-                                ) {
-                                    listState.scrollToItem(targetItemIndex, target.scrollOffsetPx)
-                                    withFrameNanos { }
-                                }
-                            } finally {
-                                suppressAnchorCapture = false
-                            }
-                            hasUserScrolledSinceRestore = false
-                            snapshotFlow {
-                                val suppressed = suppressAnchorCapture
-                                val visiblePage = if (suppressed) {
-                                    null
-                                } else {
-                                    computeVisibleReaderPageIndex(
-                                        visibleItems = listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
-                                            val pageIdx = item.index - continuousPageIndexOffset
-                                            if (pageIdx in 0 until activePaginated.pageCount) {
-                                                VisiblePageItemBounds(index = pageIdx, offset = item.offset, size = item.size)
-                                            } else {
-                                                null
-                                            }
-                                        },
-                                        viewportStartOffset = listState.layoutInfo.viewportStartOffset,
-                                        viewportEndOffset = listState.layoutInfo.viewportEndOffset,
-                                        canScrollForward = listState.canScrollForward,
-                                        pageCount = activePaginated.pageCount,
-                                    )
-                                }
-                                Triple(
-                                    suppressed to (listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset),
-                                    listState.isScrollInProgress,
-                                    visiblePage,
-                                )
-                            }
-                                .distinctUntilChanged()
-                                .collect { (suppressedAndPos, isScrolling, visiblePage) ->
-                                    val (suppressed, scrollPos) = suppressedAndPos
-                                    if (suppressed) return@collect
-                                    if (isScrolling) {
-                                        hasUserScrolledSinceRestore = true
-                                    }
-                                    if (hasUserScrolledSinceRestore) {
-                                        latestParsedDocument?.let { curParsed ->
-                                            val adjustedPageIdx = (scrollPos.first - continuousPageIndexOffset)
-                                                .coerceAtLeast(0)
-                                            val adjustedOffsetPx = if (scrollPos.first < continuousPageIndexOffset) {
-                                                0
-                                            } else {
-                                                scrollPos.second
-                                            }
-                                            activeScrollAnchor = captureContinuousScrollAnchor(
-                                                parsed = curParsed,
-                                                paginated = activePaginated,
-                                                pageMetrics = latestContinuousPageMetrics,
-                                                firstVisibleItemIndex = adjustedPageIdx,
-                                                firstVisibleItemScrollOffsetPx = adjustedOffsetPx,
-                                            )
-                                        }
-                                    }
-                                    if (visiblePage != null && visiblePage != latestCurrentPage && visiblePage != lastReportedScrollPage) {
-                                        lastReportedScrollPage = visiblePage
-                                        latestOnScrollPageChanged(visiblePage)
-                                    }
-                                }
-                        }
-
-                        LaunchedEffect(docInputs.currentPage, docInputs.readerJumpSeq, activePaginated, isPaginated) {
-                            val maxIdx = (activePaginated.pageCount - 1).coerceAtLeast(0)
-                            val target = docInputs.currentPage.coerceIn(0, maxIdx)
-                            val targetItemIndex = if (target == 0) 0 else target + continuousPageIndexOffset
-                            val jumpTriggered = docInputs.readerJumpSeq != lastHandledJumpSeq
-                            if ((target != lastReportedScrollPage || jumpTriggered) &&
-                                (!listState.isScrollInProgress || jumpTriggered)
-                            ) {
-                                activeScrollAnchor = null
-                                hasUserScrolledSinceRestore = false
-                                lastReportedScrollPage = target
-                                lastHandledJumpSeq = docInputs.readerJumpSeq
-                                suppressAnchorCapture = true
-                                try {
-                                    listState.scrollToItem(targetItemIndex)
-                                    withFrameNanos { }
-                                } finally {
-                                    suppressAnchorCapture = false
-                                }
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    detectTapGestures {
-                                        if (latestActiveImageAlt != null) {
-                                            dismissImageAltHandler()
-                                        } else if (latestWordLookupSheet != null) {
-                                            latestOnDismissWordLookup()
-                                        } else {
-                                            toggleOverlayUnlessDockedCollapsed()
-                                        }
-                                    }
-                                },
-                        ) {
-                            LazyColumn(
-                                state = listState,
-                                contentPadding = PaddingValues(top = chromePadding.calculateTopPadding()),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                if (showIncompletePrevChapterButton) {
-                                    item(key = "prev_chapter_button") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(
-                                                    start = scrollHorizPadDp,
-                                                    end = scrollHorizPadDp,
-                                                    top = 8.dp,
-                                                    bottom = 4.dp,
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            EInkButton(
-                                                text = "Previous chapter",
-                                                contentDescription = "Previous chapter",
-                                                onClick = callbacks.onPrevChapter,
-                                                filled = false,
-                                                minHeight = 40.dp,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                                modifier = Modifier
-                                                    .widthIn(max = 360.dp)
-                                                    .fillMaxWidth(),
-                                            )
-                                        }
-                                    }
-                                }
-                                itemsIndexed(
-                                    items = activePaginated.pages,
-                                    key = { index, _ -> "page_$index" },
-                                ) { index, page ->
-                                    if (page.items.isEmpty() && index > 0) {
-                                        Spacer(modifier = Modifier.height(0.dp))
-                                    } else {
-                                        val pageMetrics = continuousPageMetrics[index]
-                                        val trimTopPx = pageMetrics.trimTopPx
-                                        val topGapPx = pageMetrics.topGapPx
-                                        val pageContentHeightPx = pageMetrics.contentHeightPx
-                                        Column(modifier = Modifier.fillMaxWidth()) {
-                                            if (topGapPx > 0) {
-                                                Spacer(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(with(density) { topGapPx.toDp() }),
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(with(density) { pageContentHeightPx.toDp() })
-                                                    .clipToBounds()
-                                                    .pointerInput(
-                                                        page,
-                                                        trimTopPx,
-                                                        linkHorizontalSlopPx,
-                                                        linkVerticalSlopPx,
-                                                        footnoteHorizontalSlopPx,
-                                                        footnoteVerticalSlopPx,
-                                                    ) {
-                                                        detectTapGestures(
-                                                            onLongPress = { offset ->
-                                                                if (!latestShowOverlay &&
-                                                                    !latestShowFormattingSheet &&
-                                                                    latestSelectedLinkUrl == null &&
-                                                                    latestActiveFootnote == null &&
-                                                                    latestActiveTableBlockIndex == null &&
-                                                                    latestActiveImageAlt == null &&
-                                                                    latestWordLookupSheet == null
-                                                                ) {
-                                                                    val pageTapY = offset.y + trimTopPx
-                                                                    val imageAlt = findPageImageAltAt(
-                                                                        page = page,
-                                                                        tapX = offset.x,
-                                                                        tapY = pageTapY,
-                                                                    )
-                                                                    if (imageAlt != null) {
-                                                                        openImageAltHandler(imageAlt)
-                                                                    } else if (latestIsBook) {
-                                                                        latestParsedDocument?.let { parsed ->
-                                                                            XRayWordHitTester.findPageWordAt(
-                                                                                page = page,
-                                                                                parsedDoc = parsed,
-                                                                                pageTapX = offset.x,
-                                                                                pageTapY = pageTapY,
-                                                                            )?.let(latestOnBookWordLongPressed)
-                                                                        }
-                                                                    }
-                                                                }
-                                                            },
-                                                            onTap = { offset ->
-                                                                if (latestActiveImageAlt != null) {
-                                                                    dismissImageAltHandler()
-                                                                    return@detectTapGestures
-                                                                }
-                                                                if (latestWordLookupSheet != null) {
-                                                                    latestOnDismissWordLookup()
-                                                                    return@detectTapGestures
-                                                                }
-                                                                if (!latestShowOverlay) {
-                                                                    val hit = findPageTapHit(
-                                                                        page = page,
-                                                                        tapX = offset.x,
-                                                                        tapY = offset.y + trimTopPx,
-                                                                        horizontalSlopPx = linkHorizontalSlopPx,
-                                                                        verticalSlopPx = linkVerticalSlopPx,
-                                                                        footnoteHorizontalSlopPx = footnoteHorizontalSlopPx,
-                                                                        footnoteVerticalSlopPx = footnoteVerticalSlopPx,
-                                                                        includeExternalLinks = latestCanOpenExternalUrls || !latestNonEInkMode,
-                                                                        density = density.density,
-                                                                    )
-                                                                    when (hit) {
-                                                                        is PageTapHit.TableViewer -> {
-                                                                            latestOnOpenTableViewer(hit.blockIndex)
-                                                                            return@detectTapGestures
-                                                                        }
-                                                                        is PageTapHit.Footnote -> {
-                                                                            latestOnOpenFootnote(hit.footnoteId)
-                                                                            return@detectTapGestures
-                                                                        }
-                                                                        is PageTapHit.Backlink -> {
-                                                                            latestOnJumpToBacklink(
-                                                                                hit.targetBlockIndex,
-                                                                                hit.targetCharOffset,
-                                                                            )
-                                                                            return@detectTapGestures
-                                                                        }
-                                                                        is PageTapHit.ExternalLink -> {
-                                                                            if (!latestNonEInkMode && !hit.isArticleTitleLink) {
-                                                                                latestOnOpenLinkActionSheet(hit.url)
-                                                                                return@detectTapGestures
-                                                                            }
-                                                                            if (tryOpenExternalUrl(context, hit.url)) {
-                                                                                return@detectTapGestures
-                                                                            }
-                                                                        }
-                                                                        null -> Unit
-                                                                    }
-                                                                }
-                                                                toggleOverlayUnlessDockedCollapsed()
-                                                            },
-                                                        )
-                                                    },
-                                            ) {
-                                                ReaderPageView(
-                                                    page = page,
-                                                    trimTopPx = trimTopPx,
-                                                    nonEInkMode = formattingInputs.nonEInkMode,
-                                                    shouldPlayAnimation = shouldPlayAnimation,
-                                                    canOpenExternalUrls = canOpenExternalUrls,
-                                                    paints = paints,
-                                                    peekInlineImageBitmap = mediaInputs.peekInlineImageBitmap,
-                                                    loadInlineImageBitmap = mediaInputs.loadInlineImageBitmap,
-                                                    loadAnimatedMediaFile = mediaInputs.loadAnimatedMediaFile,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    isScrollableMode = true,
-                                                    wideTableScrollOffsets = wideTableScrollOffsets,
-                                                    showOverlay = latestShowOverlay,
-                                                    allowLinkActionSheetWithoutBrowser = !latestNonEInkMode,
-                                                    onToggleOverlay = toggleOverlayUnlessDockedCollapsed,
-                                                    onOpenTableViewer = latestOnOpenTableViewer,
-                                                    onOpenFootnote = latestOnOpenFootnote,
-                                                    onJumpToBacklink = latestOnJumpToBacklink,
-                                                    onOpenLink = { url ->
-                                                        if (!latestNonEInkMode) {
-                                                            latestOnOpenLinkActionSheet(url)
-                                                        } else {
-                                                            tryOpenExternalUrl(context, url)
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (docInputs.doc != null && activePaginated.pages.lastOrNull()?.isFinalPage == true) {
-                                    item(key = "final_action_bar") {
-                                        FinalPageInlineActionBar(
-                                            doc = docInputs.doc,
-                                            onCompleteAction = callbacks.onConfirmPendingAction,
-                                            onMarkFeedUnseen = callbacks.onMarkFeedUnseen,
-                                            onToggleFavorite = callbacks.onToggleFavorite,
-                                            showFetchFullArticle = showFinalFetchFullArticle,
-                                            isFetchingFullArticle = docInputs.isFetchingFullArticle,
-                                            onFetchFullArticle = callbacks.onFetchFullArticle,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(
-                                                    start = scrollHorizPadDp,
-                                                    end = scrollHorizPadDp,
-                                                    top = 16.dp,
-                                                    bottom = scrollBottomPadDp,
-                                                ),
-                                        )
-                                    }
-                                } else if (showIncompleteNextChapterButton) {
-                                    item(key = "next_chapter_button") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(
-                                                    start = scrollHorizPadDp,
-                                                    end = scrollHorizPadDp,
-                                                    top = 12.dp,
-                                                    bottom = scrollBottomPadDp,
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            EInkButton(
-                                                text = "Next chapter",
-                                                contentDescription = "Next chapter",
-                                                onClick = callbacks.onNextChapter,
-                                                filled = false,
-                                                minHeight = 40.dp,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                textStyle = EInkTypography.caption.copy(fontWeight = FontWeight.Bold),
-                                                modifier = Modifier
-                                                    .widthIn(max = 360.dp)
-                                                    .fillMaxWidth(),
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    item(key = "scroll_bottom_spacer") {
-                                        Spacer(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(scrollBottomPadDp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

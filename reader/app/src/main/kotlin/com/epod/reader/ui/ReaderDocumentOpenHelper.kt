@@ -166,7 +166,7 @@ internal class ReaderDocumentOpenHelper(
             } else {
                 it.laterArticles
             }
-            val updated = it.copy(
+            val updated = it.clearReaderOverlays(clearFootnoteReturnAnchor = true).copy(
                 route = AppRoute.Reader(doc.id),
                 activeDoc = initialActiveDoc,
                 homeToastMessage = null,
@@ -181,22 +181,6 @@ internal class ReaderDocumentOpenHelper(
                 paginatedDocument = null,
                 currentReaderPage = 0,
                 anchoredProgress = initialActiveDoc.readingProgress.coerceIn(0f, 1f),
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-                activeImageAlt = null,
-                wordLookupSheet = null,
-                footnoteReturnAnchor = null,
                 tocPage = 0,
                 sessionSeenIds = sessionSeen,
                 xrayState = it.xrayState.withoutActiveBookTransientState(),
@@ -983,16 +967,8 @@ internal class ReaderDocumentOpenHelper(
     fun openLinkActionSheet(rawUrl: String) {
         val normalized = resolveExternalHttpUrl(rawUrl) ?: return
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays(clearTableViewer = false).copy(
                 selectedLinkUrl = normalized,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeImageAlt = null,
-                wordLookupSheet = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1007,22 +983,8 @@ internal class ReaderDocumentOpenHelper(
         val parsed = uiState.value.parsedDocument ?: return
         if (!parsed.footnotes.containsKey(footnoteId)) return
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays().copy(
                 activeFootnoteId = footnoteId,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-                activeImageAlt = null,
-                wordLookupSheet = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1051,23 +1013,10 @@ internal class ReaderDocumentOpenHelper(
             ?.text?.plainText?.trim()?.takeIf { it.isNotEmpty() }
         val resolvedTitle = captionTitle ?: firstHeaderTitle ?: "Table"
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays().copy(
                 activeTableBlockIndex = blockIndex,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
                 activeTablePinFirstColumn = true,
                 activeTableTitle = resolvedTitle,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeImageAlt = null,
-                wordLookupSheet = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1090,22 +1039,8 @@ internal class ReaderDocumentOpenHelper(
 
     fun openImageAlt(alt: ImageAltText) {
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays().copy(
                 activeImageAlt = alt,
-                activeFootnoteId = null,
-                activeFootnotePage = 0,
-                activeFootnoteTotalPages = 1,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-                wordLookupSheet = null,
-                showOverlay = false,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                selectedLinkUrl = null,
             )
         }
         sessionController.notifyReaderVisibilityChanged(uiState.value)
@@ -1383,18 +1318,9 @@ internal class ReaderDocumentOpenHelper(
         val resolved = action ?: defaultConfirmActionFor(doc)
         if (resolved == ConfirmAction.NONE) return
         uiState.update {
-            it.copy(
+            it.clearReaderOverlays(
+                showOverlay = it.showOverlay,
                 confirmAction = resolved,
-                showFormattingSheet = false,
-                selectedLinkUrl = null,
-                activeTableBlockIndex = null,
-                activeTableColPage = 0,
-                activeTableTotalColPages = 1,
-                activeTableRowPage = 0,
-                activeTableTotalRowPages = 1,
-                activeTableTitle = null,
-                activeImageAlt = null,
-                wordLookupSheet = null,
             )
         }
     }
