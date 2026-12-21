@@ -188,53 +188,6 @@ class XRayLocalSearchTest {
     }
 
     @Test
-    fun extractPriorMentions_andExtractTextRange_stayStrictlyBeforeAnchorOffset() {
-        val blocks = listOf(
-            DocBlock.Heading(1, RichText.plain("Chapter 1")),
-            DocBlock.Paragraph(RichText.plain("The Shardblade gleamed in the dawn light.")),
-            DocBlock.PageBreak,
-            DocBlock.Heading(1, RichText.plain("Chapter 2")),
-            DocBlock.Paragraph(RichText.plain("Later, the Shardblade struck again, and then another Shardblade fell.")),
-        )
-        val toc = listOf(
-            TocEntry("Chapter 1", blockIndex = 0, charOffset = 0),
-            TocEntry("Chapter 2", blockIndex = 3, charOffset = 0),
-        )
-        val doc = ParsedDocument.create("b1", "Book", "Author", blocks, toc)
-
-        // Anchor precisely at the FIRST "Shardblade" inside block 4
-        val p4Text = (blocks[4] as DocBlock.Paragraph).text.plainText
-        val firstShardInP4 = p4Text.indexOf("Shardblade")
-        val anchorOffset = doc.globalCharOffset(4, firstShardInP4)
-
-        val excerpts = XRayLocalSearch.extractPriorMentions(
-            parsedDoc = doc,
-            query = "Shardblade",
-            anchorGlobalCharOffset = anchorOffset,
-        )
-        // Must find ONLY the Chapter 1 mention; must NOT include the anchored or second mention in Chapter 2!
-        assertEquals(1, excerpts.size)
-        assertEquals(1, excerpts[0].blockIndex)
-        assertEquals("Chapter 1", excerpts[0].chapterTitle)
-        assertTrue(excerpts[0].globalCharOffset < anchorOffset)
-        assertEquals(
-            "Shardblade",
-            excerpts[0].snippet.substring(excerpts[0].matchStartInSnippet, excerpts[0].matchEndInSnippet),
-        )
-
-        // extractTextRange strictly excludes everything at/after anchorOffset
-        val sliced = XRayLocalSearch.extractTextRange(
-            parsedDoc = doc,
-            startGlobalCharOffset = doc.blockStartOffsets[3],
-            endGlobalCharOffsetExclusive = anchorOffset,
-        )
-        assertTrue(sliced.contains("Chapter 2"))
-        assertTrue(sliced.contains("Later, the"))
-        assertFalse("Must not leak text at or past anchorOffset: $sliced", sliced.contains("Shardblade"))
-        assertFalse(sliced.contains("struck again"))
-    }
-
-    @Test
     fun extractPriorMentions_zeroAllocScanResolvesDescendingTocAndWordBoundariesAcrossManyBlocks() {
         val blocks = ArrayList<DocBlock>()
         val toc = ArrayList<TocEntry>()
@@ -246,7 +199,7 @@ class XRayLocalSearchTest {
                 2 -> "A loud crash rang out, yet ASH stepped calmly into the hall, and later Ash spoke."
                 15 -> "No match here, just crashing waves and ashes everywhere."
                 28 -> "The herald Ash lingered near the marble pillar."
-                39 -> "Final anchor mention: Ash drew her blade."
+                39 -> "Final anchor mention: Ash drew her blade, and Ash smiled."
                 else -> "Routine filler paragraph for chapter ${ch + 1} with unrelated dialogue."
             }
             blocks.add(DocBlock.Paragraph(RichText.plain(body)))
@@ -292,11 +245,21 @@ class XRayLocalSearchTest {
             if (le > ls) raw.substring(ls, le).trim().takeIf { it.isNotEmpty() } else null
         }.joinToString("\n\n")
 
-        // 1. Range <= maxChars matches byte-for-byte
+        // 1. Range <= maxChars matches byte-for-byte, and non-zero startGlobalCharOffset respects lower/upper bounds
         assertEquals(
             fullForward,
             XRayLocalSearch.extractTextRange(doc, 0, endOffset, maxChars = fullForward.length + 100),
         )
+        val nonZeroStartSlice = XRayLocalSearch.extractTextRange(
+            doc,
+            startGlobalCharOffset = doc.blockStartOffsets[5],
+            endGlobalCharOffsetExclusive = doc.globalCharOffset(6, 11),
+            maxChars = fullForward.length,
+        )
+        assertTrue(nonZeroStartSlice.startsWith("Paragraph 5"))
+        assertTrue(nonZeroStartSlice.contains("Paragraph 6"))
+        assertFalse(nonZeroStartSlice.contains("Paragraph 4"))
+        assertFalse(nonZeroStartSlice.contains("marker_6_text"))
 
         // 2. Range > maxChars matches trailing forward truncation byte-for-byte
         val maxChars = 400

@@ -993,45 +993,21 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         val harness = createHarness(
             assetDownloader = baseDownloader,
             initialDocs = listOf(article),
-        ).let { base ->
-            val syncHarness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = testDispatcher,
-                accountStore = base.accountStore,
-                documentDao = InMemoryReaderDocumentDao(listOf(article)),
-                outboxDao = InMemoryOutboxDao(),
-                preferences = base.preferences,
-                assetDownloader = baseDownloader,
-            )
-            val dm = com.epod.reader.data.ContentDownloadManager(
-                filesRootDir = syncHarness.filesDir,
-                cacheRootDir = syncHarness.cacheDir,
-                assetDownloader = gatedDownloader,
-                resolveBackend = { _, accountId ->
-                    val acc = base.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
-                    val prov = base.feedBackend
-                    com.epod.reader.data.ResolvedTabBackend(acc, prov, syncHarness.laterBackend, syncHarness.booksBackend)
-                },
-                documentDao = syncHarness.documentDao,
-                artworkRepository = syncHarness.artworkRepository,
-                ioDispatcher = testDispatcher,
-            )
-            val vm = ReaderViewModel(
-                accountStore = base.accountStore,
-                backendRegistry = syncHarness.backendRegistry,
-                outboxDao = syncHarness.outboxDao,
-                preferences = base.preferences,
-                documentDao = syncHarness.documentDao,
-                syncCoordinator = syncHarness.syncCoordinator,
-                downloadManager = dm,
-                artworkRepository = syncHarness.artworkRepository,
-                sessionTracker = syncHarness.sessionTracker,
-                pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
-                ioDispatcher = testDispatcher,
-                defaultDispatcher = testDispatcher,
-            )
-            base.copy(viewModel = vm, documentDao = syncHarness.documentDao, outboxDao = syncHarness.outboxDao)
-        }
+            downloadManagerOverride = { syncHarness ->
+                com.epod.reader.data.ContentDownloadManager(
+                    filesRootDir = syncHarness.filesDir,
+                    cacheRootDir = syncHarness.cacheDir,
+                    assetDownloader = gatedDownloader,
+                    resolveBackend = { _, accountId ->
+                        val acc = syncHarness.accountStore.accountFor(accountId) ?: return@ContentDownloadManager null
+                        com.epod.reader.data.ResolvedTabBackend(acc, syncHarness.feedBackend, syncHarness.laterBackend, syncHarness.booksBackend)
+                    },
+                    documentDao = syncHarness.documentDao,
+                    artworkRepository = syncHarness.artworkRepository,
+                    ioDispatcher = testDispatcher,
+                )
+            },
+        )
         testScheduler.runCurrent()
 
         harness.viewModel.openDocument(article)
@@ -1852,40 +1828,10 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
             localContentPath = htmlFile.absolutePath,
         )
         val recordingMeasurer = com.epod.reader.testutil.RecordingParagraphMeasurer()
-        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
-        val prefs = InMemoryAppPreferences()
-        val feedBackend = FakeFeedBackend()
-        val backendRegistry = FakeBackendRegistry.readwiseOnly(
-            feedBackend = feedBackend,
-            laterBackend = FakeLaterBackend(),
-            booksBackend = FakeBooksBackend(),
-        )
-        val syncHarness = TestSyncHarness(
-            tempDir = tempDir,
-            ioDispatcher = testDispatcher,
-            accountStore = accountStore,
-            documentDao = InMemoryReaderDocumentDao(listOf(doc.copy(tabSlot = TabSlot.LATER.name))),
-            outboxDao = InMemoryOutboxDao(),
-            preferences = prefs,
-            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            backendRegistry = backendRegistry,
-            nowMs = { DEFAULT_TEST_NOW_MS },
-        )
-        val vm = ReaderViewModel(
-            accountStore = accountStore,
-            backendRegistry = backendRegistry,
-            outboxDao = syncHarness.outboxDao,
-            preferences = prefs,
-            documentDao = syncHarness.documentDao,
-            syncCoordinator = syncHarness.syncCoordinator,
-            downloadManager = syncHarness.downloadManager,
-            artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = syncHarness.sessionTracker,
-            pageLayoutEngine = PageLayoutEngine(measurer = recordingMeasurer),
-            ioDispatcher = testDispatcher,
-            defaultDispatcher = testDispatcher,
-            nowMs = { DEFAULT_TEST_NOW_MS },
-        )
+        val vm = createHarness(
+            initialDocs = listOf(doc.copy(tabSlot = TabSlot.LATER.name)),
+            measurer = recordingMeasurer,
+        ).viewModel
         advanceUntilIdle()
 
         vm.openDocument(doc)
@@ -3309,52 +3255,14 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         booksBackend: FakeBooksBackend = FakeBooksBackend(),
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
     ): Triple<ReaderViewModel, InMemoryReaderDocumentDao, InMemoryAppPreferences> {
-        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
-        val preferences = InMemoryAppPreferences()
-        val documentDao = InMemoryReaderDocumentDao(initialDocs)
-        val syncHarness = TestSyncHarness(
-            tempDir = tempDir,
-            ioDispatcher = testDispatcher,
-            accountStore = accountStore,
-            documentDao = documentDao,
-            outboxDao = InMemoryOutboxDao(),
-            preferences = preferences,
-            networkMonitor = FakeNetworkMonitor(
-                NetworkState(isConnected = true, isUnmeteredWifi = true),
-            ),
-            assetDownloader = FakeAssetDownloader(),
-            feedBackend = FakeFeedBackend(),
-            laterBackend = FakeLaterBackend(),
+        val harness = createHarness(
+            initialDocs = initialDocs,
             booksBackend = booksBackend,
-            backendRegistry = FakeBackendRegistry.readwiseOnly(
-                feedBackend = FakeFeedBackend(),
-                laterBackend = FakeLaterBackend(),
-                booksBackend = booksBackend,
-            ),
             nowMs = nowMs,
             sessionTracker = sessionTracker,
-        )
-        val vm = ReaderViewModel(
-            accountStore = accountStore,
-            backendRegistry = FakeBackendRegistry.readwiseOnly(
-                feedBackend = FakeFeedBackend(),
-                laterBackend = FakeLaterBackend(),
-                booksBackend = booksBackend,
-            ),
-            outboxDao = syncHarness.outboxDao,
-            preferences = preferences,
-            documentDao = documentDao,
-            syncCoordinator = syncHarness.syncCoordinator,
-            downloadManager = syncHarness.downloadManager,
-            artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = sessionTracker,
-            pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
-            ioDispatcher = testDispatcher,
             defaultDispatcher = gateDispatcher,
-            nowMs = nowMs,
-            networkMonitor = syncHarness.networkMonitor,
         )
-        return Triple(vm, documentDao, preferences)
+        return Triple(harness.viewModel, harness.documentDao, harness.preferences)
     }
 
     @Test

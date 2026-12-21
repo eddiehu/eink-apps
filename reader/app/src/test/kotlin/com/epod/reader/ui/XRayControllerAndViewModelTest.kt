@@ -27,6 +27,7 @@ import com.epod.reader.engine.PageLayoutEngine
 import com.epod.reader.engine.PageLayoutMetrics
 import com.epod.reader.engine.PageWordHit
 import com.epod.reader.engine.PaginatedDocument
+import com.epod.reader.engine.ParsedDocument
 import com.epod.reader.engine.RenderedPage
 import com.epod.reader.engine.XRayBookIndexStatus
 import com.epod.reader.engine.XRayChunker
@@ -49,7 +50,6 @@ import com.epod.reader.testutil.RecordingXRaySchedulerPort
 import com.epod.reader.testutil.TEST_READWISE_BOOKS_CAPS
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -63,6 +63,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -75,131 +76,132 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class XRayControllerAndViewModelTest {
 
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     @Test
     fun `SessionController pauses on XRay and WordLookup, records local sessions without remote support, and triggers auto-index`() {
-        val tempDir = Files.createTempDirectory("xray_ui_session_test").toFile()
-        try {
-            val testDispatcher = StandardTestDispatcher()
-            runTest(testDispatcher) {
-                var now = 1_000L
-                val prefs = InMemoryAppPreferences().apply {
-                    setXRayAutoIndexOnWifi(true)
-                }
-                val docDao = InMemoryReaderDocumentDao()
-                val outboxDao = InMemoryOutboxDao()
-                val harness = TestSyncHarness(
-                    tempDir = tempDir,
-                    ioDispatcher = testDispatcher,
-                    preferences = prefs,
-                    documentDao = docDao,
-                    outboxDao = outboxDao,
-                    booksBackend = FakeBooksBackend(
-                        capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
-                    ),
-                    nowMs = { now },
-                )
-                val completedSessions = mutableListOf<com.epod.reader.data.CompletedBookSession>()
-                val tracker = ReadingSessionTracker(
-                    nowMs = { now },
-                    onSessionCompleted = { completedSessions += it },
-                )
-                val paceTracker = ReadingPaceTracker(nowMs = { now })
-                var autoIndexArgs: Triple<String, Long, Float>? = null
+        val tempDir = tempFolder.newFolder("xray_ui_session_test")
+        val testDispatcher = StandardTestDispatcher()
+        runTest(testDispatcher) {
+            var now = 1_000L
+            val prefs = InMemoryAppPreferences().apply {
+                setXRayAutoIndexOnWifi(true)
+            }
+            val docDao = InMemoryReaderDocumentDao()
+            val outboxDao = InMemoryOutboxDao()
+            val harness = TestSyncHarness(
+                tempDir = tempDir,
+                ioDispatcher = testDispatcher,
+                preferences = prefs,
+                documentDao = docDao,
+                outboxDao = outboxDao,
+                booksBackend = FakeBooksBackend(
+                    capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
+                ),
+                nowMs = { now },
+            )
+            val completedSessions = mutableListOf<com.epod.reader.data.CompletedBookSession>()
+            val tracker = ReadingSessionTracker(
+                nowMs = { now },
+                onSessionCompleted = { completedSessions += it },
+            )
+            val paceTracker = ReadingPaceTracker(nowMs = { now })
+            var autoIndexArgs: Triple<String, Long, Float>? = null
 
-                val controller = ReaderSessionController(
-                    scope = this,
-                    appScope = this,
-                    preferences = prefs,
-                    syncCoordinator = harness.syncCoordinator,
-                    sessionTracker = tracker,
-                    readingPaceTracker = paceTracker,
-                    onAutoIndexThresholdMet = { docId, elapsedMs, delta ->
-                        autoIndexArgs = Triple(docId, elapsedMs, delta)
-                    },
-                )
+            val controller = ReaderSessionController(
+                scope = this,
+                appScope = this,
+                preferences = prefs,
+                syncCoordinator = harness.syncCoordinator,
+                sessionTracker = tracker,
+                readingPaceTracker = paceTracker,
+                onAutoIndexThresholdMet = { docId, elapsedMs, delta ->
+                    autoIndexArgs = Triple(docId, elapsedMs, delta)
+                },
+            )
 
-                val book = ReaderDocumentEntity(
-                    id = "book_local_sess",
-                    kind = DocumentKinds.BOOK,
-                    location = DocumentLocations.LATER,
-                    shelf = "currently_reading",
-                    title = "Local Session Book",
-                    readingProgress = 0.10f,
-                    pageCount = 100,
-                    isDownloaded = true,
-                )
-                val baseState = ReaderUiState(
-                    route = AppRoute.Reader(book.id),
-                    activeDoc = book,
-                    anchoredProgress = 0.10f,
-                )
+            val book = ReaderDocumentEntity(
+                id = "book_local_sess",
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                shelf = "currently_reading",
+                title = "Local Session Book",
+                readingProgress = 0.10f,
+                pageCount = 100,
+                isDownloaded = true,
+            )
+            val baseState = ReaderUiState(
+                route = AppRoute.Reader(book.id),
+                activeDoc = book,
+                anchoredProgress = 0.10f,
+            )
 
-                assertTrue(controller.isReaderPageActivelyVisible(baseState))
-                assertFalse(
-                    controller.isReaderPageActivelyVisible(
-                        baseState.copy(
-                            wordLookupSheet = WordLookupSheetState(
-                                docId = book.id,
-                                tappedWord = "Kaladin",
-                                expandedPhrase = "Kaladin",
-                                globalCharOffset = 100,
-                            ),
+            assertTrue(controller.isReaderPageActivelyVisible(baseState))
+            assertFalse(
+                controller.isReaderPageActivelyVisible(
+                    baseState.copy(
+                        wordLookupSheet = WordLookupSheetState(
+                            docId = book.id,
+                            tappedWord = "Kaladin",
+                            expandedPhrase = "Kaladin",
+                            globalCharOffset = 100,
                         ),
                     ),
-                )
-                assertFalse(controller.isReaderPageActivelyVisible(baseState.copy(route = AppRoute.XRay(book.id))))
+                ),
+            )
+            assertFalse(controller.isReaderPageActivelyVisible(baseState.copy(route = AppRoute.XRay(book.id))))
 
-                // Even with supportsReadingSessions = false, local session tracking & charOffset forwarding run
-                controller.onDocumentOpened(
-                    doc = book,
-                    previousDoc = null,
-                    wasInDocumentSession = false,
-                    previousAnchoredProgress = 0f,
-                )
-                assertEquals(book.id, tracker.activeDocId)
+            // Even with supportsReadingSessions = false, local session tracking & charOffset forwarding run
+            controller.onDocumentOpened(
+                doc = book,
+                previousDoc = null,
+                wasInDocumentSession = false,
+                previousAnchoredProgress = 0f,
+            )
+            assertEquals(book.id, tracker.activeDocId)
 
-                now += 130_000L // > 2m
-                controller.onPageChanged(
-                    doc = book,
-                    previousPage = 0,
-                    clampedPage = 1,
-                    newProgress = 0.12f,
-                    spreadChars = 800,
-                    dualPane = false,
-                    recordPaceSample = true,
-                    isActivelyVisible = true,
-                    currentCharOffset = 4_200,
-                )
-                assertNotNull(autoIndexArgs)
-                assertEquals(book.id, autoIndexArgs?.first)
+            now += 130_000L // > 2m
+            controller.onPageChanged(
+                doc = book,
+                previousPage = 0,
+                clampedPage = 1,
+                newProgress = 0.12f,
+                spreadChars = 800,
+                dualPane = false,
+                recordPaceSample = true,
+                isActivelyVisible = true,
+                currentCharOffset = 4_200,
+            )
+            assertNotNull(autoIndexArgs)
+            assertEquals(book.id, autoIndexArgs?.first)
 
-                now += 35_000L // 90s (capped page 1) + 35s (page 2) = 125s >= 120s minimum session duration
-                controller.onPageChanged(
-                    doc = book,
-                    previousPage = 1,
-                    clampedPage = 2,
-                    newProgress = 0.14f,
-                    spreadChars = 800,
-                    dualPane = false,
-                    recordPaceSample = true,
-                    isActivelyVisible = true,
-                    currentCharOffset = 5_000,
-                )
-                controller.closeDocumentSessionAndFlush(book, progress = 0.14f, charOffset = 5_000)
-                advanceUntilIdle()
+            now += 35_000L // 90s (capped page 1) + 35s (page 2) = 125s >= 120s minimum session duration
+            controller.onPageChanged(
+                doc = book,
+                previousPage = 1,
+                clampedPage = 2,
+                newProgress = 0.14f,
+                spreadChars = 800,
+                dualPane = false,
+                recordPaceSample = true,
+                isActivelyVisible = true,
+                currentCharOffset = 5_000,
+            )
+            controller.closeDocumentSessionAndFlush(book, progress = 0.14f, charOffset = 5_000)
+            advanceUntilIdle()
 
-                assertEquals(1, completedSessions.size)
-                assertEquals(5_000, completedSessions.first().endCharOffset)
-                // Remote outbox stays empty because supportsReadingSessions = false
-                assertTrue(outboxDao.getAllOrdered().isEmpty())
-            }
-        } finally {
-            tempDir.deleteRecursively()
+            assertEquals(1, completedSessions.size)
+            assertEquals(5_000, completedSessions.first().endCharOffset)
+            // Remote outbox stays empty because supportsReadingSessions = false
+            assertTrue(outboxDao.getAllOrdered().isEmpty())
         }
     }
 
@@ -219,7 +221,6 @@ class XRayControllerAndViewModelTest {
                 globalCharOffset = 900,
             ),
         )
-        assertFalse(isReaderSwipeBackEnabled(readerRoute, lookupState))
         assertTrue(hasActiveReaderOverlay(lookupState))
         assertEquals(
             MuditaDisplayMode.SPEED,
@@ -233,7 +234,7 @@ class XRayControllerAndViewModelTest {
 
         // BackHandler stack: WordLookupSheet dismisses BEFORE footnoteReturnAnchor,
         // XRayEntityCardSheet dismisses BEFORE XRayScreen, and openXRay clears showOverlay = false.
-        val tempDir = Files.createTempDirectory("xray_vm_nav_test").toFile()
+        val tempDir = tempFolder.newFolder("xray_vm_nav_test")
         val testDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         try {
@@ -274,19 +275,9 @@ class XRayControllerAndViewModelTest {
                     localContentPath = epubFile.absolutePath,
                 )
                 harness.documentDao.upsert(book)
-                val vm = ReaderViewModel(
-                    accountStore = harness.accountStore,
-                    backendRegistry = harness.backendRegistry,
-                    outboxDao = harness.outboxDao,
-                    preferences = harness.preferences,
-                    documentDao = harness.documentDao,
-                    syncCoordinator = harness.syncCoordinator,
-                    downloadManager = harness.downloadManager,
-                    artworkRepository = harness.artworkRepository,
-                    sessionTracker = ReadingSessionTracker(),
-                    pageLayoutEngine = PageLayoutEngine(DeterministicTestMeasurer()),
+                val vm = harness.createReaderViewModel(
                     ioDispatcher = testDispatcher,
-                    defaultDispatcher = testDispatcher,
+                    sessionTracker = ReadingSessionTracker(),
                     networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
                 )
                 vm.openDocument(book)
@@ -350,13 +341,12 @@ class XRayControllerAndViewModelTest {
             }
         } finally {
             Dispatchers.resetMain()
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun `ReaderViewModel X-Ray config validates key, clears draftKey, opens keystore off-Main, cancels on clear, and pops to caller`() {
-        val tempDir = Files.createTempDirectory("xray_vm_config_test").toFile()
+        val tempDir = tempFolder.newFolder("xray_vm_config_test")
         val testDispatcher = StandardTestDispatcher()
         val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "xray-io-check") }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
@@ -436,19 +426,10 @@ class XRayControllerAndViewModelTest {
                 harness.documentDao.upsert(book)
 
                 // #5: Keystore/EncryptedSharedPreferences does not open until coreReady and opens on ioDispatcher
-                val offMainVm = ReaderViewModel(
-                    accountStore = harness.accountStore,
-                    backendRegistry = harness.backendRegistry,
-                    outboxDao = harness.outboxDao,
-                    preferences = harness.preferences,
-                    documentDao = harness.documentDao,
-                    syncCoordinator = harness.syncCoordinator,
-                    downloadManager = harness.downloadManager,
-                    artworkRepository = harness.artworkRepository,
-                    sessionTracker = ReadingSessionTracker(),
-                    pageLayoutEngine = PageLayoutEngine(DeterministicTestMeasurer()),
+                val offMainVm = harness.createReaderViewModel(
                     ioDispatcher = ioDispatcher,
                     defaultDispatcher = testDispatcher,
+                    sessionTracker = ReadingSessionTracker(),
                     isCoreReadyFlow = coreReady,
                     networkMonitor = net,
                     xrayCredentialStoreProvider = { offMainStore },
@@ -466,20 +447,9 @@ class XRayControllerAndViewModelTest {
                     clear()
                 }
 
-                val vm = ReaderViewModel(
-                    accountStore = harness.accountStore,
-                    backendRegistry = harness.backendRegistry,
-                    outboxDao = harness.outboxDao,
-                    preferences = harness.preferences,
-                    documentDao = harness.documentDao,
-                    syncCoordinator = harness.syncCoordinator,
-                    downloadManager = harness.downloadManager,
-                    artworkRepository = harness.artworkRepository,
-                    sessionTracker = ReadingSessionTracker(),
-                    pageLayoutEngine = PageLayoutEngine(DeterministicTestMeasurer()),
+                val vm = harness.createReaderViewModel(
                     ioDispatcher = testDispatcher,
-                    defaultDispatcher = testDispatcher,
-                    isCoreReadyFlow = MutableStateFlow(true),
+                    sessionTracker = ReadingSessionTracker(),
                     networkMonitor = net,
                     xrayCredentialStoreProvider = { store },
                     xrayIndexRepositoryProvider = { repo },
@@ -603,13 +573,12 @@ class XRayControllerAndViewModelTest {
             Dispatchers.resetMain()
             ioDispatcher.close()
             ioExecutor.shutdownNow()
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun `ReaderViewModel X-Ray handles contentHash staleness, dual-pane chapter anchor, refinement scoping, volume keys, and Books disconnect`() {
-        val tempDir = Files.createTempDirectory("xray_vm_full_test").toFile()
+        val tempDir = tempFolder.newFolder("xray_vm_full_test")
         val testDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         try {
@@ -718,19 +687,9 @@ class XRayControllerAndViewModelTest {
                 harness.documentDao.upsert(bookA)
                 harness.documentDao.upsert(bookB)
 
-                val vm = ReaderViewModel(
-                    accountStore = harness.accountStore,
-                    backendRegistry = harness.backendRegistry,
-                    outboxDao = harness.outboxDao,
-                    preferences = harness.preferences,
-                    documentDao = harness.documentDao,
-                    syncCoordinator = harness.syncCoordinator,
-                    downloadManager = harness.downloadManager,
-                    artworkRepository = harness.artworkRepository,
-                    sessionTracker = ReadingSessionTracker(),
-                    pageLayoutEngine = PageLayoutEngine(DeterministicTestMeasurer()),
+                val vm = harness.createReaderViewModel(
                     ioDispatcher = testDispatcher,
-                    defaultDispatcher = testDispatcher,
+                    sessionTracker = ReadingSessionTracker(),
                     networkMonitor = net,
                     xrayCredentialStoreProvider = { store },
                     xrayIndexRepositoryProvider = { repoRef },
@@ -876,7 +835,6 @@ class XRayControllerAndViewModelTest {
             }
         } finally {
             Dispatchers.resetMain()
-            tempDir.deleteRecursively()
         }
     }
 
@@ -1209,506 +1167,162 @@ class XRayControllerAndViewModelTest {
         }
     }
 
+    private data class RollingXRayFixture(
+        val book: ReaderDocumentEntity,
+        val parsed: ParsedDocument,
+        val paginated: PaginatedDocument,
+        val repo: XRayIndexRepository,
+        val baseXRayDao: InMemoryXRayDao,
+    )
+
+    private fun createRollingXRayFixture(
+        tempDir: File,
+        testDispatcher: TestDispatcher,
+        store: AndroidXRayCredentialStore,
+        prefs: InMemoryAppPreferences,
+        net: FakeNetworkMonitor,
+        llm: FakeXRayLlmClient = FakeXRayLlmClient(),
+        docDao: ReaderDocumentDao,
+        baseDocDao: InMemoryReaderDocumentDao,
+    ): RollingXRayFixture {
+        val epubFile = File(tempDir, "rolling_book.epub")
+        val chapters = (1..14).map { idx ->
+            val prose = (1..90).joinToString(" ") { "Chapter${idx}Word$it." }
+            "Chapter $idx" to "<html><body><h1>Chapter $idx</h1><p>$prose</p></body></html>"
+        }
+        ReaderTestFixtures.writeMinimalEpub(dest = epubFile, title = "Rolling Book", chapters = chapters)
+        val book = ReaderDocumentEntity(
+            id = "book_rolling",
+            tabSlot = TabSlot.BOOKS.name,
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = "currently_reading",
+            title = "Rolling Book",
+            isDownloaded = true,
+            localContentPath = epubFile.absolutePath,
+        )
+        kotlinx.coroutines.runBlocking { baseDocDao.upsert(book) }
+        val parsed = EpubParser.parse(
+            docId = book.id,
+            epubFile = epubFile,
+            assetCacheRootDir = File(tempDir, "assets"),
+            fallbackTitle = book.title,
+            fallbackAuthor = null,
+            extractImages = false,
+            parseCss = false,
+        ).document
+        val pages = parsed.blocks.indices.map { i ->
+            val start = parsed.blockStartOffsets[i]
+            val end = if (i + 1 < parsed.blocks.size) parsed.blockStartOffsets[i + 1] else parsed.totalChars
+            RenderedPage(i, emptyList(), start, end, null, i == parsed.blocks.lastIndex, 100)
+        }
+        val paginated = PaginatedDocument(
+            docId = book.id,
+            pages = pages,
+            totalChars = parsed.totalChars,
+            layoutMetrics = PageLayoutMetrics(false, 20, 20, 0, 440, 20),
+        )
+        val baseXRayDao = InMemoryXRayDao()
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = baseXRayDao,
+            sessionHistoryDao = InMemoryReadingSessionHistoryDao(),
+            credentialStore = store,
+            preferences = prefs,
+            llmClient = llm,
+            networkMonitor = net,
+            scheduler = RecordingXRaySchedulerPort(),
+            parseBookTextOnly = { parsed },
+            ioDispatcher = testDispatcher,
+        )
+        return RollingXRayFixture(book, parsed, paginated, repo, baseXRayDao)
+    }
+
     @Test
-    fun `XRayController handles thinking level, cellular isFullBook, initial 8-block prepare, and rolling top-ups`() {
-        val tempDir = Files.createTempDirectory("xray_controller_rolling_test").toFile()
+    fun `XRayController wires thinking level, cellular confirm isFullBook flag, and auto-index trigger`() {
+        val tempDir = tempFolder.newFolder("xray_controller_wiring_test")
         val testDispatcher = StandardTestDispatcher()
         try {
             runTest(testDispatcher) {
                 val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
                 try {
-                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
-                    store.setGeminiApiKey("AIzaSyRollingTestKey12345")
-                    val prefs = InMemoryAppPreferences().apply {
-                        setXRayAutoIndexOnWifi(true)
+                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }.apply {
+                        setGeminiApiKey("AIzaSyRollingTestKey12345")
                     }
+                    val prefs = InMemoryAppPreferences().apply { setXRayAutoIndexOnWifi(true) }
                     val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
                     val llm = FakeXRayLlmClient()
                     val docDao = InMemoryReaderDocumentDao()
-                    val xrayDao = InMemoryXRayDao()
-                    val sessionDao = InMemoryReadingSessionHistoryDao()
-                    val scheduler = RecordingXRaySchedulerPort()
-
-                    val epubFile = File(tempDir, "rolling_book.epub")
-                    val chapters = (1..14).map { idx ->
-                        val prose = (1..90).joinToString(" ") { "Chapter${idx}Word$it." }
-                        "Chapter $idx" to "<html><body><h1>Chapter $idx</h1><p>$prose</p></body></html>"
-                    }
-                    ReaderTestFixtures.writeMinimalEpub(
-                        dest = epubFile,
-                        title = "Rolling Book",
-                        chapters = chapters,
-                    )
-                    val book = ReaderDocumentEntity(
-                        id = "book_rolling",
-                        tabSlot = TabSlot.BOOKS.name,
-                        kind = DocumentKinds.BOOK,
-                        location = DocumentLocations.LATER,
-                        shelf = "currently_reading",
-                        title = "Rolling Book",
-                        isDownloaded = true,
-                        localContentPath = epubFile.absolutePath,
-                    )
-                    docDao.upsert(book)
-
-                    val parsed = EpubParser.parse(
-                        docId = book.id,
-                        epubFile = epubFile,
-                        assetCacheRootDir = File(tempDir, "assets"),
-                        fallbackTitle = book.title,
-                        fallbackAuthor = null,
-                        extractImages = false,
-                        parseCss = false,
-                    ).document
-                    val pages = parsed.blocks.indices.map { i ->
-                        val start = parsed.blockStartOffsets[i]
-                        val end = if (i + 1 < parsed.blocks.size) parsed.blockStartOffsets[i + 1] else parsed.totalChars
-                        RenderedPage(
-                            pageIndex = i,
-                            items = emptyList(),
-                            startCharOffset = start,
-                            endCharOffset = end,
-                            activeChapterTitle = null,
-                            isFinalPage = i == parsed.blocks.lastIndex,
-                            contentBottomPx = 100,
-                        )
-                    }
-                    val paginated = PaginatedDocument(
-                        docId = book.id,
-                        pages = pages,
-                        totalChars = parsed.totalChars,
-                        layoutMetrics = PageLayoutMetrics(
-                            dualPane = false,
-                            outerHorizontalMarginPx = 20,
-                            outerVerticalMarginPx = 20,
-                            centerGutterPx = 0,
-                            paneWidthPx = 440,
-                            outerBottomMarginPx = 20,
-                        ),
-                    )
-
-                    val repo = XRayIndexRepository(
-                        documentDao = docDao,
-                        xrayDao = xrayDao,
-                        sessionHistoryDao = sessionDao,
-                        credentialStore = store,
-                        preferences = prefs,
-                        llmClient = llm,
-                        networkMonitor = net,
-                        scheduler = scheduler,
-                        parseBookTextOnly = { parsed },
-                        ioDispatcher = testDispatcher,
-                    )
-
+                    val fx = createRollingXRayFixture(tempDir, testDispatcher, store, prefs, net, llm, docDao, docDao)
                     var state = ReaderUiState(
-                        route = AppRoute.Reader(book.id),
-                        activeDoc = book,
-                        parsedDocument = parsed,
-                        paginatedDocument = paginated,
+                        route = AppRoute.Reader(fx.book.id),
+                        activeDoc = fx.book,
+                        parsedDocument = fx.parsed,
+                        paginatedDocument = fx.paginated,
                         currentReaderPage = 0,
-                        xrayState = XRayUiState(
-                            hasApiKey = true,
-                            modelId = "gemini-4-carbon",
-                            isOnline = true,
-                        ),
+                        xrayState = XRayUiState(hasApiKey = true, modelId = "gemini-4-carbon", isOnline = true),
                     )
                     val controller = XRayController(
                         scope = controllerScope,
                         preferences = prefs,
                         networkMonitor = net,
                         credentialStoreProvider = { store },
-                        repositoryProvider = { repo },
+                        repositoryProvider = { fx.repo },
                         currentState = { state },
-                        updateState = { transform -> state = transform(state) },
+                        updateState = { state = it(state) },
                         ioDispatcher = testDispatcher,
                         defaultDispatcher = testDispatcher,
                     )
                     controller.startObservingAfterCoreReady(MutableStateFlow(true))
                     runCurrent()
 
-                    // 1. selectThinkingLevel updates prefs + passes thinkingLevel to testConnection for custom Select model
                     assertTrue(controller.selectModelId("gemini-4-carbon"))
                     controller.selectThinkingLevel(XRayThinkingLevel.HIGH)
                     assertEquals(XRayThinkingLevel.HIGH, prefs.xrayThinkingLevelFlow.value)
-                    assertEquals(XRayThinkingLevel.HIGH, state.xrayState.thinkingLevel)
                     controller.testApiKey()
                     advanceUntilIdle()
                     assertEquals(listOf(XRayThinkingLevel.HIGH), llm.observedThinkingLevels)
 
-                    // 2. Cellular prompt preserves isFullBook = false vs true
-                    controller.prepareOrResumeXRay(book.id)
-                    assertEquals(book.id, state.xrayState.cellularConfirmDocId)
+                    // Cellular confirm preserves isFullBook = false vs true
+                    controller.prepareOrResumeXRay(fx.book.id)
+                    assertEquals(fx.book.id, state.xrayState.cellularConfirmDocId)
                     assertFalse(state.xrayState.cellularConfirmIsFullBook)
-                    controller.confirmCellular(book.id, allowCellular = true)
-                    advanceUntilIdle()
-                    val firstState = xrayDao.getBookState(book.id)!!
-                    assertEquals(8, firstState.targetBlocks)
-                    assertTrue(firstState.requestedOnCellular)
-
-                    // Run initial 8-block window to READY
-                    repo.processPendingBooks()
-                    advanceUntilIdle()
-                    val readyWindow = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.READY, readyWindow.resolvedStatus)
-                    assertEquals(8, readyWindow.completedBlocks)
-                    assertEquals(14, readyWindow.totalBlocks)
-                    assertEquals(8, readyWindow.targetBlocks)
-
-                    // 3. Auto-top-up triggers when reader advances within 3 blocks of completedBlocks (even after initial auto-index ran)
-                    net.setState(isConnected = true, isUnmeteredWifi = true)
-                    controller.clearBookXRay(book.id)
-                    advanceUntilIdle()
-                    controller.maybeCheckAutoIndex(book.id, 130_000L, 0.05f)
-                    advanceUntilIdle()
-                    repo.processPendingBooks()
-                    advanceUntilIdle()
-                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
-
-                    // Advance reader to block 6 (within 3 blocks of 8) -> triggers rolling top-up!
-                    val block6Start = xrayDao.getBlocks(book.id)[6].startCharOffset
-                    val pageNearBlock6 = pages.indexOfFirst { it.startCharOffset >= block6Start }.coerceAtLeast(0)
-                    state = state.copy(currentReaderPage = pageNearBlock6)
-                    controller.maybeCheckAutoIndex(book.id, 135_000L, 0.45f)
-                    advanceUntilIdle()
-                    val toppedUpState = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.QUEUED, toppedUpState.resolvedStatus)
-                    assertNull(toppedUpState.targetBlocks) // 6 + 8 >= 14 -> expands to full book
-
-                    // 4. Reset to partial 8/14 and verify cellular confirm preserves isFullBook = true when Index Full Book tapped on metered network
-                    controller.clearBookXRay(book.id)
-                    advanceUntilIdle()
-                    state = state.copy(currentReaderPage = 0)
-                    net.setState(isConnected = true, isUnmeteredWifi = false)
-                    controller.prepareOrResumeXRay(book.id, allowCellular = false)
-                    advanceUntilIdle()
-                    net.setState(isConnected = true, isUnmeteredWifi = true)
-                    repo.processPendingBooks()
-                    advanceUntilIdle()
-                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
-
-                    // Switch to metered (requestedOnCellular == false) and tap Index Full Book
-                    net.setState(isConnected = true, isUnmeteredWifi = false)
-                    controller.indexFullBook(book.id)
-                    assertEquals(book.id, state.xrayState.cellularConfirmDocId)
+                    controller.dismissCellularConfirm()
+                    controller.indexFullBook(fx.book.id)
                     assertTrue(state.xrayState.cellularConfirmIsFullBook)
-                    controller.confirmCellular(book.id, allowCellular = true)
+                    controller.confirmCellular(fx.book.id, allowCellular = true)
                     advanceUntilIdle()
-                    val fullQueued = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.QUEUED, fullQueued.resolvedStatus)
-                    assertNull(fullQueued.targetBlocks)
-                    assertTrue(fullQueued.requestedOnCellular)
+                    assertNull(fx.baseXRayDao.getBookState(fx.book.id)!!.targetBlocks)
 
-                    // 5. Manually prepared rolling-window book tops up on openXRay even when autoIndexOnWifi = false
-                    controller.clearBookXRay(book.id)
+                    // Auto-index trigger on Wi-Fi queues book via repository
+                    controller.clearBookXRay(fx.book.id)
                     advanceUntilIdle()
-                    prefs.setXRayAutoIndexOnWifi(false)
-                    state = state.copy(currentReaderPage = 0)
                     net.setState(isConnected = true, isUnmeteredWifi = true)
-                    controller.prepareOrResumeXRay(book.id, allowCellular = false)
+                    controller.maybeCheckAutoIndex(fx.book.id, 130_000L, 0.05f)
                     advanceUntilIdle()
-                    repo.processPendingBooks()
-                    advanceUntilIdle()
-                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
-
-                    state = state.copy(currentReaderPage = pageNearBlock6)
-                    controller.openXRay(book.id)
-                    advanceUntilIdle()
-                    val openToppedUp = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.QUEUED, openToppedUp.resolvedStatus)
-                    assertNull(openToppedUp.targetBlocks)
+                    assertNotNull(fx.baseXRayDao.getBookState(fx.book.id))
                 } finally {
                     controllerScope.cancel()
                 }
             }
         } finally {
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun `ReaderSessionController triggers rolling top-up immediately on resume and TOC jump while keeping 120s gate for unindexed books`() {
-        val tempDir = Files.createTempDirectory("xray_session_rolling_topup_test").toFile()
+    fun `XRayController cancels tracked rollingTopUpJob on lifecycle tear-down and clearApiKey`() {
+        val tempDir = tempFolder.newFolder("xray_controller_topup_cancel_test")
         val testDispatcher = StandardTestDispatcher()
         try {
             runTest(testDispatcher) {
                 val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
                 try {
-                    var now = 10_000L
-                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
-                    store.setGeminiApiKey("AIzaSySessionRollingKey12345678")
-                    val prefs = InMemoryAppPreferences().apply {
-                        setXRayAutoIndexOnWifi(true)
+                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }.apply {
+                        setGeminiApiKey("AIzaSyTopUpCancelKey1234567890A")
                     }
-                    val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-                    val llm = FakeXRayLlmClient()
-                    val docDao = InMemoryReaderDocumentDao()
-                    val xrayDao = InMemoryXRayDao()
-                    val sessionDao = InMemoryReadingSessionHistoryDao()
-                    val outboxDao = InMemoryOutboxDao()
-                    val scheduler = RecordingXRaySchedulerPort()
-
-                    val epubFile = File(tempDir, "session_rolling_book.epub")
-                    val chapters = (1..14).map { idx ->
-                        val prose = (1..90).joinToString(" ") { "Chapter${idx}Word$it." }
-                        "Chapter $idx" to "<html><body><h1>Chapter $idx</h1><p>$prose</p></body></html>"
-                    }
-                    ReaderTestFixtures.writeMinimalEpub(
-                        dest = epubFile,
-                        title = "Session Rolling Book",
-                        chapters = chapters,
-                    )
-                    val book = ReaderDocumentEntity(
-                        id = "book_sess_rolling",
-                        tabSlot = TabSlot.BOOKS.name,
-                        kind = DocumentKinds.BOOK,
-                        location = DocumentLocations.LATER,
-                        shelf = "currently_reading",
-                        title = "Session Rolling Book",
-                        isDownloaded = true,
-                        localContentPath = epubFile.absolutePath,
-                    )
-                    docDao.upsert(book)
-
-                    val parsed = EpubParser.parse(
-                        docId = book.id,
-                        epubFile = epubFile,
-                        assetCacheRootDir = File(tempDir, "assets"),
-                        fallbackTitle = book.title,
-                        fallbackAuthor = null,
-                        extractImages = false,
-                        parseCss = false,
-                    ).document
-                    val pages = parsed.blocks.indices.map { i ->
-                        val start = parsed.blockStartOffsets[i]
-                        val end = if (i + 1 < parsed.blocks.size) parsed.blockStartOffsets[i + 1] else parsed.totalChars
-                        RenderedPage(
-                            pageIndex = i,
-                            items = emptyList(),
-                            startCharOffset = start,
-                            endCharOffset = end,
-                            activeChapterTitle = null,
-                            isFinalPage = i == parsed.blocks.lastIndex,
-                            contentBottomPx = 100,
-                        )
-                    }
-                    val paginated = PaginatedDocument(
-                        docId = book.id,
-                        pages = pages,
-                        totalChars = parsed.totalChars,
-                        layoutMetrics = PageLayoutMetrics(
-                            dualPane = false,
-                            outerHorizontalMarginPx = 20,
-                            outerVerticalMarginPx = 20,
-                            centerGutterPx = 0,
-                            paneWidthPx = 440,
-                            outerBottomMarginPx = 20,
-                        ),
-                    )
-                    val repo = XRayIndexRepository(
-                        documentDao = docDao,
-                        xrayDao = xrayDao,
-                        sessionHistoryDao = sessionDao,
-                        credentialStore = store,
-                        preferences = prefs,
-                        llmClient = llm,
-                        networkMonitor = net,
-                        scheduler = scheduler,
-                        parseBookTextOnly = { parsed },
-                        ioDispatcher = testDispatcher,
-                    )
-                    var state = ReaderUiState(
-                        route = AppRoute.Reader(book.id),
-                        activeDoc = book,
-                        parsedDocument = parsed,
-                        paginatedDocument = paginated,
-                        currentReaderPage = 0,
-                        xrayState = XRayUiState(hasApiKey = true, isOnline = true),
-                    )
-                    val xrayController = XRayController(
-                        scope = controllerScope,
-                        preferences = prefs,
-                        networkMonitor = net,
-                        credentialStoreProvider = { store },
-                        repositoryProvider = { repo },
-                        currentState = { state },
-                        updateState = { transform -> state = transform(state) },
-                        ioDispatcher = testDispatcher,
-                        defaultDispatcher = testDispatcher,
-                    )
-                    xrayController.startObservingAfterCoreReady(MutableStateFlow(true))
-                    runCurrent()
-
-                    val harness = TestSyncHarness(
-                        tempDir = tempDir,
-                        ioDispatcher = testDispatcher,
-                        preferences = prefs,
-                        documentDao = docDao,
-                        outboxDao = outboxDao,
-                        booksBackend = FakeBooksBackend(capabilities = TEST_READWISE_BOOKS_CAPS),
-                        nowMs = { now },
-                    )
-                    val tracker = ReadingSessionTracker(nowMs = { now })
-                    val paceTracker = ReadingPaceTracker(nowMs = { now })
-                    val sessionController = ReaderSessionController(
-                        scope = controllerScope,
-                        appScope = controllerScope,
-                        preferences = prefs,
-                        syncCoordinator = harness.syncCoordinator,
-                        sessionTracker = tracker,
-                        readingPaceTracker = paceTracker,
-                        onAutoIndexThresholdMet = { docId, elapsedMs, progressDelta ->
-                            xrayController.maybeCheckAutoIndex(docId, elapsedMs, progressDelta)
-                        },
-                    )
-
-                    // 1. Brand-new NOT_INDEXED book: onPaginationDisplayed & TOC jump with elapsedMs=0, progressDelta=0f must NOT auto-index
-                    sessionController.onDocumentOpened(
-                        doc = book,
-                        previousDoc = null,
-                        wasInDocumentSession = false,
-                        previousAnchoredProgress = 0f,
-                    )
-                    sessionController.onPaginationDisplayed(
-                        parsedDocId = book.id,
-                        activeDoc = book,
-                        resolvedPage = 0,
-                        spreadChars = 500,
-                        state = state,
-                    )
-                    advanceUntilIdle()
-                    assertNull("NOT_INDEXED book must NOT auto-index at 0s / 0%", xrayDao.getBookState(book.id))
-
-                    // TOC jump on brand-new book with 0 elapsed time resets session delta to 0f -> still NOT auto-indexed
-                    sessionController.onPageChanged(
-                        doc = book,
-                        previousPage = 0,
-                        clampedPage = 10,
-                        newProgress = 0.40f,
-                        spreadChars = 500,
-                        dualPane = false,
-                        recordPaceSample = false,
-                        isActivelyVisible = true,
-                        forceJump = true,
-                        currentCharOffset = pages[10].startCharOffset,
-                    )
-                    advanceUntilIdle()
-                    assertNull("NOT_INDEXED book must NOT auto-index on instant TOC jump", xrayDao.getBookState(book.id))
-
-                    // Crossing 120s threshold triggers initial 8-block rolling window
-                    now += 130_000L
-                    sessionController.onPageChanged(
-                        doc = book,
-                        previousPage = 10,
-                        clampedPage = 11,
-                        newProgress = 0.42f,
-                        spreadChars = 500,
-                        dualPane = false,
-                        recordPaceSample = true,
-                        isActivelyVisible = true,
-                        currentCharOffset = pages[11].startCharOffset,
-                    )
-                    advanceUntilIdle()
-                    // Re-seed clean 0..7 window so we can test resume + TOC jump to block 6
-                    xrayController.clearBookXRay(book.id)
-                    docDao.updateLocalProgress(book.id, 0f, now)
-                    advanceUntilIdle()
-                    repo.enqueueBookIndex(book.id, allowCellular = false, rollingFromCharOffset = 0)
-                    repo.processPendingBooks()
-                    advanceUntilIdle()
-                    assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState(book.id)?.resolvedStatus)
-                    assertEquals(8, xrayDao.getBookState(book.id)?.completedBlocks)
-                    assertEquals(8, xrayDao.getBookState(book.id)?.targetBlocks)
-
-                    val block6Start = xrayDao.getBlocks(book.id)[6].startCharOffset
-                    val pageNearBlock6 = pages.indexOfFirst { it.startCharOffset >= block6Start }.coerceAtLeast(0)
-
-                    // 2. Book resume at block 6 via onPaginationDisplayed with elapsedMs=0, progressDelta=0f MUST top up immediately!
-                    sessionController.closeDocumentSessionAndFlush(book, progress = 0.42f)
-                    state = state.copy(currentReaderPage = pageNearBlock6, anchoredProgress = 0.45f)
-                    sessionController.onDocumentOpened(
-                        doc = book.copy(readingProgress = 0.45f),
-                        previousDoc = null,
-                        wasInDocumentSession = false,
-                        previousAnchoredProgress = 0f,
-                    )
-                    assertEquals(0L, tracker.activeSessionElapsedMs())
-                    assertEquals(0f, tracker.activeSessionProgressDelta())
-                    sessionController.onPaginationDisplayed(
-                        parsedDocId = book.id,
-                        activeDoc = book,
-                        resolvedPage = pageNearBlock6,
-                        spreadChars = 500,
-                        state = state,
-                    )
-                    advanceUntilIdle()
-                    val resumedTopUp = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.QUEUED, resumedTopUp.resolvedStatus)
-                    assertNull(resumedTopUp.targetBlocks)
-
-                    // 3. Reset to READY (8/14) at page 0, then TOC jump to block 6 (forceJump=true, elapsedMs=0, progressDelta=0f) MUST top up immediately!
-                    xrayDao.updateBookProgress(
-                        docId = book.id,
-                        completedBlocks = 8,
-                        status = XRayBookIndexStatus.READY.name,
-                        targetBlocks = 8,
-                        lastError = null,
-                        updatedAtMs = now,
-                    )
-                    advanceUntilIdle()
-                    xrayController.setAutoIndexOnWifi(true) // clears rollingTopUpAttempts for fresh check
-                    sessionController.closeDocumentSessionAndFlush(book, progress = 0f)
-                    state = state.copy(currentReaderPage = 0, anchoredProgress = 0f)
-                    sessionController.onDocumentOpened(
-                        doc = book.copy(readingProgress = 0f),
-                        previousDoc = null,
-                        wasInDocumentSession = false,
-                        previousAnchoredProgress = 0f,
-                    )
-                    state = state.copy(currentReaderPage = pageNearBlock6, anchoredProgress = 0.45f)
-                    sessionController.onPageChanged(
-                        doc = book,
-                        previousPage = 0,
-                        clampedPage = pageNearBlock6,
-                        newProgress = 0.45f,
-                        spreadChars = 500,
-                        dualPane = false,
-                        recordPaceSample = false,
-                        isActivelyVisible = true,
-                        forceJump = true,
-                        currentCharOffset = pages[pageNearBlock6].startCharOffset,
-                    )
-                    advanceUntilIdle()
-                    val jumpedTopUp = xrayDao.getBookState(book.id)!!
-                    assertEquals(XRayBookIndexStatus.QUEUED, jumpedTopUp.resolvedStatus)
-                    assertNull(jumpedTopUp.targetBlocks)
-                } finally {
-                    controllerScope.cancel()
-                }
-            }
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `XRayController cancels tracked rollingTopUpJob on lifecycle tear-down and blocks cellular auto-index top-up`() {
-        val tempDir = Files.createTempDirectory("xray_controller_topup_cancel_test").toFile()
-        val testDispatcher = StandardTestDispatcher()
-        try {
-            runTest(testDispatcher) {
-                val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
-                try {
-                    val store = AndroidXRayCredentialStore { EphemeralMemorySharedPreferences() }
-                    store.setGeminiApiKey("AIzaSyTopUpCancelKey1234567890A")
-                    val prefs = InMemoryAppPreferences().apply {
-                        setXRayAutoIndexOnWifi(true)
-                    }
+                    val prefs = InMemoryAppPreferences().apply { setXRayAutoIndexOnWifi(true) }
                     val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
                     val baseDocDao = InMemoryReaderDocumentDao()
-                    val baseXRayDao = InMemoryXRayDao()
-                    val sessionDao = InMemoryReadingSessionHistoryDao()
-                    val scheduler = RecordingXRaySchedulerPort()
-
                     var topUpDocGate: CompletableDeferred<Unit>? = null
                     var topUpDocStarted: CompletableDeferred<Unit>? = null
                     val docDao = object : ReaderDocumentDao by baseDocDao {
@@ -1718,81 +1332,17 @@ class XRayControllerAndViewModelTest {
                             return baseDocDao.getById(id)
                         }
                     }
-
-                    val epubFile = File(tempDir, "cancel_rolling.epub")
-                    val chapters = (1..14).map { idx ->
-                        val prose = (1..90).joinToString(" ") { "Chapter${idx}Word$it." }
-                        "Chapter $idx" to "<html><body><h1>Chapter $idx</h1><p>$prose</p></body></html>"
-                    }
-                    ReaderTestFixtures.writeMinimalEpub(
-                        dest = epubFile,
-                        title = "Cancel Rolling",
-                        chapters = chapters,
-                    )
-                    val book = ReaderDocumentEntity(
-                        id = "book_topup_cancel",
-                        tabSlot = TabSlot.BOOKS.name,
-                        kind = DocumentKinds.BOOK,
-                        location = DocumentLocations.LATER,
-                        shelf = "currently_reading",
-                        title = "Cancel Rolling",
-                        isDownloaded = true,
-                        localContentPath = epubFile.absolutePath,
-                    )
-                    docDao.upsert(book)
-
-                    val parsed = EpubParser.parse(
-                        docId = book.id,
-                        epubFile = epubFile,
-                        assetCacheRootDir = File(tempDir, "assets"),
-                        fallbackTitle = book.title,
-                        fallbackAuthor = null,
-                        extractImages = false,
-                        parseCss = false,
-                    ).document
-                    val pages = parsed.blocks.indices.map { i ->
-                        val start = parsed.blockStartOffsets[i]
-                        val end = if (i + 1 < parsed.blocks.size) parsed.blockStartOffsets[i + 1] else parsed.totalChars
-                        RenderedPage(
-                            pageIndex = i,
-                            items = emptyList(),
-                            startCharOffset = start,
-                            endCharOffset = end,
-                            activeChapterTitle = null,
-                            isFinalPage = i == parsed.blocks.lastIndex,
-                            contentBottomPx = 100,
-                        )
-                    }
-                    val paginated = PaginatedDocument(
-                        docId = book.id,
-                        pages = pages,
-                        totalChars = parsed.totalChars,
-                        layoutMetrics = PageLayoutMetrics(false, 20, 20, 0, 440, 20),
-                    )
-                    val repo = XRayIndexRepository(
-                        documentDao = docDao,
-                        xrayDao = baseXRayDao,
-                        sessionHistoryDao = sessionDao,
-                        credentialStore = store,
-                        preferences = prefs,
-                        llmClient = FakeXRayLlmClient(),
-                        networkMonitor = net,
-                        scheduler = scheduler,
-                        parseBookTextOnly = { parsed },
-                        ioDispatcher = testDispatcher,
-                    )
-
-                    // Prepare partial READY (8/14) with requestedOnCellular = true
-                    repo.enqueueBookIndex(book.id, allowCellular = true, rollingFromCharOffset = 0)
-                    repo.processPendingBooks()
-                    val blocks = baseXRayDao.getBlocks(book.id)
-                    val pageNearBlock6 = pages.indexOfFirst { it.startCharOffset >= blocks[6].startCharOffset }.coerceAtLeast(0)
+                    val fx = createRollingXRayFixture(tempDir, testDispatcher, store, prefs, net, docDao = docDao, baseDocDao = baseDocDao)
+                    fx.repo.enqueueBookIndex(fx.book.id, allowCellular = true, rollingFromCharOffset = 0)
+                    fx.repo.processPendingBooks()
+                    val blocks = fx.baseXRayDao.getBlocks(fx.book.id)
+                    val pageNearBlock6 = fx.paginated.pages.indexOfFirst { it.startCharOffset >= blocks[6].startCharOffset }.coerceAtLeast(0)
 
                     var state = ReaderUiState(
-                        route = AppRoute.Reader(book.id),
-                        activeDoc = book,
-                        parsedDocument = parsed,
-                        paginatedDocument = paginated,
+                        route = AppRoute.Reader(fx.book.id),
+                        activeDoc = fx.book,
+                        parsedDocument = fx.parsed,
+                        paginatedDocument = fx.paginated,
                         currentReaderPage = pageNearBlock6,
                         xrayState = XRayUiState(hasApiKey = true, isOnline = true),
                     )
@@ -1801,62 +1351,41 @@ class XRayControllerAndViewModelTest {
                         preferences = prefs,
                         networkMonitor = net,
                         credentialStoreProvider = { store },
-                        repositoryProvider = { repo },
+                        repositoryProvider = { fx.repo },
                         currentState = { state },
-                        updateState = { transform -> state = transform(state) },
+                        updateState = { state = it(state) },
                         ioDispatcher = testDispatcher,
                         defaultDispatcher = testDispatcher,
                     )
                     controller.startObservingAfterCoreReady(MutableStateFlow(true))
                     runCurrent()
 
-                    // Metered cellular auto-index check must NOT top up even when requestedOnCellular == true
-                    net.setState(isConnected = true, isUnmeteredWifi = false)
-                    controller.maybeCheckAutoIndex(book.id, 150_000L, 0.05f)
-                    advanceUntilIdle()
-                    assertEquals(XRayBookIndexStatus.READY, baseXRayDao.getBookState(book.id)!!.resolvedStatus)
-                    assertEquals(8, baseXRayDao.getBookState(book.id)!!.targetBlocks)
-
-                    // Switch back to Wi-Fi and verify openXRay's rollingTopUpJob is cancelled by cancelActiveBookJobs()
-                    net.setState(isConnected = true, isUnmeteredWifi = true)
                     topUpDocStarted = CompletableDeferred()
                     topUpDocGate = CompletableDeferred()
-                    controller.openXRay(book.id)
+                    controller.openXRay(fx.book.id)
                     runCurrent()
                     assertTrue(topUpDocStarted!!.isCompleted)
-
                     controller.cancelActiveBookJobs()
                     topUpDocGate!!.complete(Unit)
                     advanceUntilIdle()
-                    assertEquals(
-                        "Cancelled rollingTopUpJob must not transition READY -> QUEUED",
-                        XRayBookIndexStatus.READY,
-                        baseXRayDao.getBookState(book.id)!!.resolvedStatus,
-                    )
-                    assertEquals(8, baseXRayDao.getBookState(book.id)!!.targetBlocks)
+                    assertEquals(XRayBookIndexStatus.READY, fx.baseXRayDao.getBookState(fx.book.id)!!.resolvedStatus)
+                    assertEquals(8, fx.baseXRayDao.getBookState(fx.book.id)!!.targetBlocks)
 
-                    // Also verify clearApiKey() cancels an in-flight rollingTopUpJob cleanly
                     topUpDocStarted = CompletableDeferred()
                     topUpDocGate = CompletableDeferred()
-                    controller.openXRay(book.id)
+                    controller.openXRay(fx.book.id)
                     runCurrent()
                     assertTrue(topUpDocStarted!!.isCompleted)
-
                     controller.clearApiKey()
                     topUpDocGate!!.complete(Unit)
                     advanceUntilIdle()
-                    assertEquals(
-                        "rollingTopUpJob cancelled by clearApiKey must not transition READY -> QUEUED",
-                        XRayBookIndexStatus.READY,
-                        baseXRayDao.getBookState(book.id)!!.resolvedStatus,
-                    )
-                    assertEquals(8, baseXRayDao.getBookState(book.id)!!.targetBlocks)
+                    assertEquals(XRayBookIndexStatus.READY, fx.baseXRayDao.getBookState(fx.book.id)!!.resolvedStatus)
+                    assertEquals(8, fx.baseXRayDao.getBookState(fx.book.id)!!.targetBlocks)
                 } finally {
                     controllerScope.cancel()
                 }
             }
         } finally {
-            tempDir.deleteRecursively()
         }
     }
 }

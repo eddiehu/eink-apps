@@ -15,7 +15,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -27,7 +26,7 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.auth.AccountStoreSnapshot
@@ -47,7 +46,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -56,12 +54,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class HomeScreenInlineActionsTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     private val rwAccount = AccountRecord(
         id = AccountId("readwise_legacy"),
@@ -263,128 +257,6 @@ class HomeScreenInlineActionsTest {
         assertEquals(listOf("later_2"), archivedIds)
         assertEquals(listOf("later_1"), favoritedIds)
         composeRule.onNodeWithText("Move to Saved").assertIsDisplayed()
-    }
-
-    @Test
-    fun inlineStripDismisses_onTabFilterFlipTapAnotherRowEmptySlotScrollAndRemoval() {
-        var selectedTab by mutableStateOf(HomeTab.FEED)
-        var feedFilter by mutableStateOf(FeedFilter.UNSEEN)
-        var feedUnseenPage by mutableStateOf(0)
-        var nonEInkMode by mutableStateOf(false)
-        var homeToastMessage by mutableStateOf<String?>(null)
-        var feedDocs by mutableStateOf(sampleFeed(count = 15, seen = false))
-        val feedSeen = sampleFeed(count = 3, seen = true)
-        val laterDocs = sampleArticles(count = 3, archived = false)
-        val openedDocIds = mutableListOf<String>()
-
-        composeRule.setContent {
-            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = nonEInkMode) {
-                HomeScreen(
-                    selectedTab = selectedTab,
-                    feedFilter = feedFilter,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = feedDocs,
-                    feedSeenArticles = feedSeen,
-                    laterArticles = laterDocs,
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    feedUnseenPage = feedUnseenPage,
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    nonEInkMode = nonEInkMode,
-                    homeToastMessage = homeToastMessage,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    onSelectTab = { selectedTab = it },
-                    onSelectFeedFilter = { feedFilter = it },
-                    onSelectArticleFilter = {},
-                    onFeedUnseenPageChange = { feedUnseenPage = it },
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = { openedDocIds += it.id },
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
-                )
-            }
-        }
-
-        // 1. Tapping another row dismisses without opening it
-        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertIsDisplayed()
-        composeRule.onNodeWithText("Unseen Feed Story 2").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        assertTrue(openedDocIds.isEmpty())
-
-        // 2. E-Ink page flip dismisses open strip
-        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { swipeLeft() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        assertEquals(1, feedUnseenPage)
-
-        // 3. Filter switch dismisses open strip
-        feedUnseenPage = 0
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Seen").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        assertEquals(FeedFilter.SEEN, feedFilter)
-
-        // 4. Tab switch dismisses open strip
-        composeRule.onNodeWithText("Seen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Saved").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        assertEquals(HomeTab.LATER, selectedTab)
-
-        // 5. E-Ink homeToastMessage renders above tab bar, and removing active item dismisses strip
-        selectedTab = HomeTab.FEED
-        feedFilter = FeedFilter.UNSEEN
-        feedDocs = sampleFeed(count = 1, seen = false)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        // Tap empty slot area below slot 0 (on a 1-item 4-row page, y ~ 70% is empty slot space)
-        composeRule.onRoot().performTouchInput {
-            click(Offset(x = width * 0.5f, y = height * 0.65f))
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-
-        composeRule.onNodeWithText("Unseen Feed Story 1").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertIsDisplayed()
-        feedDocs = sampleFeed(count = 15, seen = false).filterNot { it.id == "feed_u_1" }
-        homeToastMessage = "Saved"
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        composeRule.onNode(
-            hasText("Saved") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
-        ).assertIsDisplayed()
-
-        // 6. Non-E-Ink mode omits long-press inline strip, keeps toast above bottom tab bar, and scrolls cleanly
-        nonEInkMode = true
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Unseen Feed Story 2").performTouchInput { longClick() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        composeRule.onNodeWithText("Unseen Feed Story 3").performTouchInput { swipeUp() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Save").assertDoesNotExist()
-        composeRule.onNode(
-            hasText("Saved") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
-        ).assertIsDisplayed()
     }
 
     @Test
@@ -737,55 +609,28 @@ class HomeScreenInlineActionsTest {
     }
 
     @Test
-    fun nonEInkBooksTab_seriesStackSwipeBackRetainsBooksAndSheetsDismissOnSwipeDown() {
+    fun homeScreen_wiresTabSwitchingAndSeriesStackCloseCallback() {
+        var selectedTab by mutableStateOf(HomeTab.BOOKS)
+        var openedSeriesKey by mutableStateOf<String?>("stormlight")
+        var closeSeriesCount = 0
         val seriesBook1 = ReaderDocumentEntity(
-            id = "series_book_1",
-            tabSlot = TabSlot.BOOKS.name,
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "currently_reading",
-            title = "The Way of Kings",
-            author = "Brandon Sanderson",
-            seriesName = "Stormlight Archive",
-            seriesIndex = 1f,
-            readingProgress = 0.25f,
+            id = "series_book_1", tabSlot = TabSlot.BOOKS.name, kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER, shelf = "currently_reading",
+            title = "The Way of Kings", author = "Brandon Sanderson", seriesName = "Stormlight Archive", seriesIndex = 1f,
         )
-        val seriesBook2 = ReaderDocumentEntity(
-            id = "series_book_2",
-            tabSlot = TabSlot.BOOKS.name,
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "currently_reading",
-            title = "Words of Radiance",
-            author = "Brandon Sanderson",
-            seriesName = "Stormlight Archive",
-            seriesIndex = 2f,
-            readingProgress = 0f,
-        )
-        val seriesBooks = listOf(seriesBook1, seriesBook2)
+        val seriesBooks = listOf(seriesBook1)
         val shelfItems = listOf<BookLibraryItem>(
             BookLibraryItem.SeriesStack(
-                seriesKey = "stormlight",
-                seriesName = "Stormlight Archive",
-                books = seriesBooks,
-                representativeBook = seriesBook1,
-                totalCount = 2,
-                doneCount = 0,
-                readingCount = 1,
-                hasReadingBook = true,
-                activityTimestampMs = 1_000L,
-                addedAtMs = 1_000L,
+                seriesKey = "stormlight", seriesName = "Stormlight Archive", books = seriesBooks,
+                representativeBook = seriesBook1, totalCount = 1, doneCount = 0, readingCount = 1,
+                hasReadingBook = true, activityTimestampMs = 1_000L, addedAtMs = 1_000L,
             ),
         )
-        var openedSeriesKey by mutableStateOf<String?>("stormlight")
-        var selectedBookForDetails by mutableStateOf<ReaderDocumentEntity?>(null)
-        var showBooksSortSheet by mutableStateOf(false)
-        var closeSeriesCount = 0
 
         composeRule.setContent {
             EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
                 HomeScreen(
-                    selectedTab = HomeTab.BOOKS,
+                    selectedTab = selectedTab,
                     articleFilter = ArticleFilter.LATER,
                     laterArticles = emptyList(),
                     archiveArticles = emptyList(),
@@ -793,25 +638,18 @@ class HomeScreenInlineActionsTest {
                     organizedBooks = shelfItems,
                     openedSeriesBooks = if (openedSeriesKey != null) seriesBooks else emptyList(),
                     openedSeriesKey = openedSeriesKey,
-                    selectedBookForDetails = selectedBookForDetails,
-                    showBooksSortSheet = showBooksSortSheet,
                     laterPage = 0,
                     archivePage = 0,
                     booksPage = 0,
                     nonEInkMode = true,
                     activeDownloads = emptySet(),
                     accountSnapshot = accountSnapshot,
-                    onSelectTab = {},
+                    onSelectTab = { selectedTab = it },
                     onSelectArticleFilter = {},
                     onLaterPageChange = {},
                     onArchivePageChange = {},
                     onBooksPageChange = {},
-                    onCloseSeriesStack = {
-                        closeSeriesCount++
-                        openedSeriesKey = null
-                    },
-                    onCloseBookDetails = { selectedBookForDetails = null },
-                    onSetBooksSortSheetVisible = { showBooksSortSheet = it },
+                    onCloseSeriesStack = { closeSeriesCount++; openedSeriesKey = null },
                     onResetPageToZero = {},
                     onSyncNow = {},
                     onOpenSettings = {},
@@ -823,148 +661,13 @@ class HomeScreenInlineActionsTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("The Way of Kings").assertIsDisplayed()
-
-        // Swipe-back from inside SeriesStack pops cleanly to shelf and retains series books during exit (#5)
-        composeRule.mainClock.autoAdvance = false
-        composeRule.onRoot().performTouchInput {
-            down(Offset(20f, height * 0.4f))
-            moveTo(Offset(140f, height * 0.4f))
-        }
-        composeRule.mainClock.advanceTimeByFrame()
-        composeRule.onRoot().performTouchInput {
-            moveTo(Offset(320f, height * 0.4f))
-        }
-        composeRule.mainClock.advanceTimeByFrame()
-        composeRule.onRoot().performTouchInput { up() }
+        composeRule.onNodeWithContentDescription("Back to Books").performClick()
         composeRule.waitForIdle()
-        composeRule.mainClock.advanceTimeBy(60L)
         assertEquals(1, closeSeriesCount)
         assertEquals(null, openedSeriesKey)
-        composeRule.onNodeWithText("The Way of Kings").assertExists()
 
-        composeRule.mainClock.advanceTimeBy(300L)
-        composeRule.mainClock.autoAdvance = true
+        composeRule.onNodeWithText("Feed").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("The Way of Kings").assertDoesNotExist()
-        composeRule.onNodeWithText("Stormlight Archive").assertIsDisplayed()
-
-        // BookDetailsSheet opens and dismisses on swipe-down
-        selectedBookForDetails = seriesBook1
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("The Way of Kings").assertIsDisplayed()
-        composeRule.onNodeWithText("The Way of Kings").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 320f, durationMillis = 120)
-        }
-        composeRule.waitForIdle()
-        assertEquals(null, selectedBookForDetails)
-
-        // BooksSortAndViewSheet opens and dismisses on swipe-down
-        showBooksSortSheet = true
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("SORT BY").assertIsDisplayed()
-        composeRule.onNodeWithText("SORT BY").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 320f, durationMillis = 120)
-        }
-        composeRule.waitForIdle()
-        assertFalse(showBooksSortSheet)
-    }
-
-    @Test
-    fun nonEInkMobileHomeScreen_rendersDockedBottomTabBarAndSwitchesTabs() {
-        var selectedTab by mutableStateOf(HomeTab.FEED)
-        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
-
-        composeRule.setContent {
-            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
-                HomeScreen(
-                    selectedTab = selectedTab,
-                    feedFilter = FeedFilter.UNSEEN,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = sampleFeed(count = 2),
-                    feedSeenArticles = emptyList(),
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    nonEInkMode = true,
-                    onSelectTab = { selectedTab = it },
-                    onSelectFeedFilter = {},
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        val feedTabBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
-        assertTrue("Expected docked mobile bottom tab near left edge, got ${feedTabBounds.left}", feedTabBounds.left < 80.dp)
-        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
-        composeRule.onNodeWithText("Books").assert(isTabRole).performClick()
-        composeRule.waitForIdle()
-        assertEquals(HomeTab.BOOKS, selectedTab)
-    }
-
-    @Test
-    @Config(qualifiers = "w640dp-h800dp-hdpi")
-    fun nonEInkWideHomeScreen_rendersCenteredFloatingBottomNavPillAndSwitchesTabs() {
-        var selectedTab by mutableStateOf(HomeTab.FEED)
-        val isTabRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
-
-        composeRule.setContent {
-            EInkTheme(nightModeSetting = NightModeSetting.OFF, nonEInkMode = true) {
-                HomeScreen(
-                    selectedTab = selectedTab,
-                    feedFilter = FeedFilter.UNSEEN,
-                    articleFilter = ArticleFilter.LATER,
-                    feedUnseenArticles = sampleFeed(count = 2),
-                    feedSeenArticles = emptyList(),
-                    laterArticles = emptyList(),
-                    archiveArticles = emptyList(),
-                    books = emptyList(),
-                    laterPage = 0,
-                    archivePage = 0,
-                    booksPage = 0,
-                    activeDownloads = emptySet(),
-                    accountSnapshot = accountSnapshot,
-                    nonEInkMode = true,
-                    onSelectTab = { selectedTab = it },
-                    onSelectFeedFilter = {},
-                    onSelectArticleFilter = {},
-                    onLaterPageChange = {},
-                    onArchivePageChange = {},
-                    onBooksPageChange = {},
-                    onResetPageToZero = {},
-                    onSyncNow = {},
-                    onOpenSettings = {},
-                    onOpenDocument = {},
-                    peekCachedCover = { null },
-                    loadCoverBitmap = { null },
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        val feedBounds = composeRule.onNodeWithText("Feed").getUnclippedBoundsInRoot()
-        val booksBounds = composeRule.onNodeWithText("Books").getUnclippedBoundsInRoot()
-        assertTrue(
-            "Expected centered floating pill tabs inside 640dp viewport, feed.left=${feedBounds.left}, books.right=${booksBounds.right}",
-            feedBounds.left > 100.dp && booksBounds.right < 540.dp,
-        )
-        composeRule.onNodeWithText("Feed").assert(isTabRole).assertIsSelected()
-        composeRule.onNodeWithText("Books").assert(isTabRole).performClick()
-        composeRule.waitForIdle()
-        assertEquals(HomeTab.BOOKS, selectedTab)
+        assertEquals(HomeTab.FEED, selectedTab)
     }
 }

@@ -1,6 +1,8 @@
 package com.epod.reader.engine
 
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.RecordingParagraphMeasurer
+import com.epod.reader.testutil.WeightedCharParagraphMeasurer
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -777,67 +779,7 @@ class TableParserAndLayoutTest {
             .map { "A日本B".substring(it.first, it.last + 1) }
         assertEquals(listOf("A", "日", "本", "B"), cjkSegments)
 
-        val weightedMeasurer = object : ParagraphMeasurer {
-            private fun charWidth(ch: Char): Int = when (ch) {
-                'W', 'M' -> 16
-                'i', 'l' -> 4
-                ' ' -> 6
-                else -> 10
-            }
-
-            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
-                text.plainText.split('\n').maxOfOrNull { line -> line.sumOf(::charWidth) } ?: 0
-
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                val raw = request.text.plainText
-                val lineHeight = ceil(request.style.textSizePx * request.style.lineHeightMultiplier).toInt().coerceAtLeast(10)
-                val words = raw.split(' ')
-                val lines = ArrayList<IntRange>()
-                var curStart = 0
-                var curW = 0
-                var idx = 0
-                for ((wIdx, word) in words.withIndex()) {
-                    val wordW = word.sumOf(::charWidth)
-                    val spaceW = if (curW > 0) charWidth(' ') else 0
-                    if (curW > 0 && curW + spaceW + wordW > request.maxWidthPx) {
-                        lines.add(curStart until idx)
-                        curStart = idx
-                        curW = 0
-                    }
-                    if (wordW > request.maxWidthPx) {
-                        var subStart = idx
-                        var subW = 0
-                        for (cOffset in word.indices) {
-                            val cw = charWidth(word[cOffset])
-                            if (subW > 0 && subW + cw > request.maxWidthPx) {
-                                lines.add(subStart until (idx + cOffset))
-                                subStart = idx + cOffset
-                                subW = cw
-                            } else {
-                                subW += cw
-                            }
-                        }
-                        curStart = subStart
-                        curW = subW
-                    } else {
-                        curW += spaceW + wordW
-                    }
-                    idx += word.length + (if (wIdx < words.lastIndex) 1 else 0)
-                }
-                if (curStart < raw.length || lines.isEmpty()) {
-                    lines.add(curStart until raw.length.coerceAtLeast(curStart + 1))
-                }
-                return object : MeasuredParagraph {
-                    override val lineCount: Int = lines.size
-                    override val totalHeightPx: Int = lines.size * lineHeight
-                    override val renderHandle: Any? = null
-                    override fun getLineTop(line: Int): Int = line * lineHeight
-                    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeight
-                    override fun getLineCharStart(line: Int): Int = lines[line].first.coerceAtMost(raw.length)
-                    override fun getLineCharEnd(line: Int): Int = (lines[line].last + 1).coerceAtMost(raw.length)
-                }
-            }
-        }
+        val weightedMeasurer = WeightedCharParagraphMeasurer()
 
         val engine = PageLayoutEngine(measurer = weightedMeasurer)
         val table = DocBlock.TableBlock(
@@ -1007,17 +949,7 @@ class TableParserAndLayoutTest {
 
     @Test
     fun tableLayoutEngine_twoColLongTokenStaysGridAndEnablesSelectiveHyphenation() {
-        val delegate = DeterministicTestMeasurer()
-        val recordedHyphenation = HashMap<String, Boolean>()
-        val recordingMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                recordedHyphenation[request.text.plainText] = request.style.enableHyphenation
-                return delegate.measure(request)
-            }
-
-            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
-                delegate.measureIntrinsicWidthPx(text, style)
-        }
+        val recordingMeasurer = RecordingParagraphMeasurer()
 
         val longHash = "a9f3e2d1c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c8b7"
         val table = DocBlock.TableBlock(
@@ -1062,6 +994,7 @@ class TableParserAndLayoutTest {
         )
         val slice = paginated.pages.first().items.filterIsInstance<PageSlice.TableSlice>().single()
         assertEquals(TableRenderMode.GRID, slice.renderMode)
+        val recordedHyphenation = recordingMeasurer.capturedRequests.associate { it.text.plainText to it.style.enableHyphenation }
         assertEquals(true, recordedHyphenation[longHash])
         assertEquals(false, recordedHyphenation["Real revenue"])
         assertEquals(false, recordedHyphenation["Field"])
@@ -1252,20 +1185,7 @@ class TableParserAndLayoutTest {
 
     @Test
     fun tableViewerLayoutEngine_usesForLayoutPassAndCachesPass1IntrinsicScans() {
-        val base = DeterministicTestMeasurer()
-        var forLayoutPassCalls = 0
-        var intrinsicCalls = 0
-        val countingMeasurer = object : ParagraphMeasurer {
-            override fun forLayoutPass(): ParagraphMeasurer {
-                forLayoutPassCalls++
-                return this
-            }
-            override fun measure(request: MeasureRequest): MeasuredParagraph = base.measure(request)
-            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int {
-                intrinsicCalls++
-                return base.measureIntrinsicWidthPx(text, style)
-            }
-        }
+        val countingMeasurer = RecordingParagraphMeasurer()
         val table = DocBlock.TableBlock(
             columnCount = 4,
             columnAlignments = List(4) { TableColumnAlign.START },
@@ -1293,8 +1213,8 @@ class TableParserAndLayoutTest {
             scaledDensity = 1.5f,
             pinFirstColumn = false,
         )
-        assertEquals(1, forLayoutPassCalls)
-        val afterPass1IntrinsicCalls = intrinsicCalls
+        assertEquals(1, countingMeasurer.forLayoutPassCalls)
+        val afterPass1IntrinsicCalls = countingMeasurer.intrinsicCalls
         assertTrue(pagedLayout.cellScanMetrics.size == 12)
 
         TableLayoutEngine.buildViewerRowPagesForColPage(
@@ -1308,15 +1228,15 @@ class TableParserAndLayoutTest {
             density = 1.5f,
             scaledDensity = 1.5f,
         )
-        assertEquals(2, forLayoutPassCalls)
+        assertEquals(2, countingMeasurer.forLayoutPassCalls)
         assertEquals(
             "Pass 2 row-page build must reuse cached cellScanMetrics without re-calling measureIntrinsicWidthPx",
             afterPass1IntrinsicCalls,
-            intrinsicCalls,
+            countingMeasurer.intrinsicCalls,
         )
 
         // buildViewerGrid also wraps in forLayoutPass() and caches pass-1 scans (same intrinsic call count as pass 1)
-        intrinsicCalls = 0
+        countingMeasurer.resetIntrinsicCalls()
         TableLayoutEngine.buildViewerGrid(
             table = table,
             measurer = countingMeasurer,
@@ -1325,11 +1245,11 @@ class TableParserAndLayoutTest {
             density = 1.5f,
             scaledDensity = 1.5f,
         )
-        assertEquals(3, forLayoutPassCalls)
+        assertEquals(3, countingMeasurer.forLayoutPassCalls)
         assertEquals(
             "buildViewerGrid pass 2 must reuse pass 1 intrinsic measurements without rescanning cells",
             afterPass1IntrinsicCalls,
-            intrinsicCalls,
+            countingMeasurer.intrinsicCalls,
         )
     }
 }

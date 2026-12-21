@@ -1,9 +1,11 @@
 package com.epod.reader.testutil
 
 import com.epod.eink.preview.KompaktPreviewMode
+import com.epod.eink.storage.EInkAppearancePreferences
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
 import com.epod.eink.system.NetworkState
+import com.epod.eink.test.InMemoryAppearancePrefs
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
@@ -131,18 +133,11 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 
-class InMemoryAppPreferences(
-    nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
-    darkAppIcon: Boolean = false,
-    launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+class InMemoryAppPreferences private constructor(
+    private val appearance: InMemoryAppearancePrefs,
     wifiOnlyDownloads: Boolean = true,
     postSessionsToFeed: Boolean = false,
     selectedHomeTab: HomeTabKey = HomeTabKey.FEED,
-    nonEInkMode: Boolean = false,
-    lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
-    darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
-    uiFontSelection: EInkFontSelection = EInkFontSelection(),
-    uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
     readingFontSelections: Map<HomeTabKey, EInkFontSelection> = emptyMap(),
     fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
     fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
@@ -154,9 +149,6 @@ class InMemoryAppPreferences(
     footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
     compactBookFooterShowClock: Boolean = false,
     readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
-    kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
-    muditaKompaktMode: Boolean = false,
-    muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
     readerMuditaDisplayModes: Map<HomeTabKey, MuditaDisplayMode> = emptyMap(),
     lastSyncEpochMs: Long? = null,
     readingCharsPerMinuteByTab: Map<HomeTabKey, Float> = emptyMap(),
@@ -175,24 +167,108 @@ class InMemoryAppPreferences(
     xrayModelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
     xrayThinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
     xrayAutoIndexOnWifi: Boolean = false,
-) : AppPreferences {
+) : AppPreferences, EInkAppearancePreferences by appearance {
+
+    constructor(
+        nightModeSetting: NightModeSetting = NightModeSetting.AUTO,
+        darkAppIcon: Boolean = false,
+        launcherIconStyle: LauncherIconStyle = if (darkAppIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE,
+        wifiOnlyDownloads: Boolean = true,
+        postSessionsToFeed: Boolean = false,
+        selectedHomeTab: HomeTabKey = HomeTabKey.FEED,
+        nonEInkMode: Boolean = false,
+        lightColorTheme: LightColorTheme = LightColorTheme.WHITE,
+        darkColorTheme: DarkColorTheme = DarkColorTheme.BLACK,
+        uiFontSelection: EInkFontSelection = EInkFontSelection(),
+        uiFontScalePercent: Int = EInkUiFontScale.DEFAULT_PERCENT,
+        readingFontSelections: Map<HomeTabKey, EInkFontSelection> = emptyMap(),
+        fontFamily: ReaderFontFamily = ReaderFontFamily.SERIF,
+        fontSizeSp: Int = AppPreferences.DEFAULT_FONT_SIZE_SP,
+        lineHeightMultiplier: Float = AppPreferences.DEFAULT_LINE_HEIGHT,
+        marginPreset: MarginPreset = MarginPreset.SMALL,
+        justified: Boolean = ReaderFormatting.DEFAULT_JUSTIFIED,
+        formattingByBucket: Map<DisplayConfigBucket, ReaderFormatting> = emptyMap(),
+        footerMetricModes: Map<HomeTabKey, ReaderFooterMetricMode> = emptyMap(),
+        footerMetricMode: ReaderFooterMetricMode = ReaderFooterMetricMode.PAGES_LEFT_IN_BOOK,
+        compactBookFooterShowClock: Boolean = false,
+        readerPaginationEnabled: Map<HomeTabKey, Boolean> = emptyMap(),
+        kompaktPreviewMode: KompaktPreviewMode = KompaktPreviewMode.OFF,
+        muditaKompaktMode: Boolean = false,
+        muditaDisplayMode: MuditaDisplayMode = MuditaDisplayMode.DEFAULT,
+        readerMuditaDisplayModes: Map<HomeTabKey, MuditaDisplayMode> = emptyMap(),
+        lastSyncEpochMs: Long? = null,
+        readingCharsPerMinuteByTab: Map<HomeTabKey, Float> = emptyMap(),
+        readingCharsPerMinute: Float = ReadingPaceTracker.DEFAULT_CHARS_PER_MINUTE,
+        persistedBookSessionJson: String? = null,
+        tabSyncStates: Map<TabSlot, TabSyncState> = emptyMap(),
+        bookShelfFilter: BookShelfFilter = BookShelfFilter.ACTIVE,
+        bookSortOption: BookSortOption = BookSortOption.RECENT_ACTIVITY,
+        bookViewMode: BookViewMode = BookViewMode.GRID,
+        bookPinReadingFirst: Boolean = true,
+        bookStackSeries: Boolean = true,
+        lastReadBookId: String? = null,
+        lastReadLaterArticleId: String? = null,
+        defaultBookPublisherStyles: PublisherStyleOptions = PublisherStyleOptions.DEFAULT,
+        bookPublisherStyleOverrides: Map<String, PublisherStyleOptions> = emptyMap(),
+        xrayModelId: String = XRayModelCatalog.DEFAULT_MODEL_ID,
+        xrayThinkingLevel: XRayThinkingLevel = XRayThinkingLevel.AUTO,
+        xrayAutoIndexOnWifi: Boolean = false,
+    ) : this(
+        appearance = InMemoryAppearancePrefs(
+            nightModeSetting = nightModeSetting,
+            darkAppIcon = darkAppIcon,
+            launcherIconStyle = launcherIconStyle,
+            nonEInkMode = nonEInkMode,
+            lightColorTheme = lightColorTheme,
+            darkColorTheme = darkColorTheme,
+            uiFontSelection = uiFontSelection,
+            uiFontScalePercent = uiFontScalePercent,
+            wifiOnlyDownloads = wifiOnlyDownloads,
+            kompaktPreviewMode = kompaktPreviewMode,
+            muditaDisplayMode = muditaDisplayMode,
+            muditaKompaktMode = muditaKompaktMode,
+        ),
+        wifiOnlyDownloads = wifiOnlyDownloads,
+        postSessionsToFeed = postSessionsToFeed,
+        selectedHomeTab = selectedHomeTab,
+        readingFontSelections = readingFontSelections,
+        fontFamily = fontFamily,
+        fontSizeSp = fontSizeSp,
+        lineHeightMultiplier = lineHeightMultiplier,
+        marginPreset = marginPreset,
+        justified = justified,
+        formattingByBucket = formattingByBucket,
+        footerMetricModes = footerMetricModes,
+        footerMetricMode = footerMetricMode,
+        compactBookFooterShowClock = compactBookFooterShowClock,
+        readerPaginationEnabled = readerPaginationEnabled,
+        readerMuditaDisplayModes = readerMuditaDisplayModes,
+        lastSyncEpochMs = lastSyncEpochMs,
+        readingCharsPerMinuteByTab = readingCharsPerMinuteByTab,
+        readingCharsPerMinute = readingCharsPerMinute,
+        persistedBookSessionJson = persistedBookSessionJson,
+        tabSyncStates = tabSyncStates,
+        bookShelfFilter = bookShelfFilter,
+        bookSortOption = bookSortOption,
+        bookViewMode = bookViewMode,
+        bookPinReadingFirst = bookPinReadingFirst,
+        bookStackSeries = bookStackSeries,
+        lastReadBookId = lastReadBookId,
+        lastReadLaterArticleId = lastReadLaterArticleId,
+        defaultBookPublisherStyles = defaultBookPublisherStyles,
+        bookPublisherStyleOverrides = bookPublisherStyleOverrides,
+        xrayModelId = xrayModelId,
+        xrayThinkingLevel = xrayThinkingLevel,
+        xrayAutoIndexOnWifi = xrayAutoIndexOnWifi,
+    )
 
     private val _tabSyncStates = LinkedHashMap<TabSlot, TabSyncState>(tabSyncStates)
 
     private val clampedSize = fontSizeSp.coerceIn(AppPreferences.MIN_FONT_SIZE_SP, AppPreferences.MAX_FONT_SIZE_SP)
     private val clampedLineHeight = ReaderFormatting.normalizeLineHeight(lineHeightMultiplier)
 
-    private val _nightModeSettingFlow = MutableStateFlow(nightModeSetting)
-    private val _launcherIconStyleFlow = MutableStateFlow(launcherIconStyle)
-    private val _darkAppIconFlow = MutableStateFlow(launcherIconStyle == LauncherIconStyle.BLACK)
-    private val _wifiOnlyDownloadsFlow = MutableStateFlow(wifiOnlyDownloads)
     private val _postSessionsToFeedFlow = MutableStateFlow(postSessionsToFeed)
     private val _selectedHomeTabFlow = MutableStateFlow(selectedHomeTab)
-    private val _nonEInkModeFlow = MutableStateFlow(nonEInkMode)
-    private val _lightColorThemeFlow = MutableStateFlow(lightColorTheme)
-    private val _darkColorThemeFlow = MutableStateFlow(darkColorTheme)
-    private val _uiFontSelectionFlow = MutableStateFlow(uiFontSelection)
-    private val _uiFontScalePercentFlow = MutableStateFlow(EInkUiFontScale.normalizePercent(uiFontScalePercent))
     private val _fontFamilyFlow = MutableStateFlow(fontFamily)
     private val _readingFontSelectionsFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab ->
@@ -227,9 +303,6 @@ class InMemoryAppPreferences(
     private val _readerPaginationEnabledFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab -> readerPaginationEnabled[tab] ?: false },
     )
-    private val _kompaktPreviewModeFlow = MutableStateFlow(kompaktPreviewMode)
-    private val _muditaKompaktModeFlow = MutableStateFlow(muditaKompaktMode)
-    private val _muditaDisplayModeFlow = MutableStateFlow(muditaDisplayMode)
     private val _readerMuditaDisplayModesFlow = MutableStateFlow(
         HomeTabKey.entries.associateWith { tab ->
             readerMuditaDisplayModes[tab] ?: MuditaDisplayMode.READER_DEFAULT
@@ -276,17 +349,8 @@ class InMemoryAppPreferences(
     private var _googleDefaultFaviconSha256: String? = null
     private var _googleDefaultFaviconCheckedAtMs: Long = 0L
 
-    override val nightModeSettingFlow: StateFlow<NightModeSetting> = _nightModeSettingFlow.asStateFlow()
-    override val darkAppIconFlow: StateFlow<Boolean> = _darkAppIconFlow.asStateFlow()
-    override val launcherIconStyleFlow: StateFlow<LauncherIconStyle> = _launcherIconStyleFlow.asStateFlow()
-    override val wifiOnlyDownloadsFlow: StateFlow<Boolean> = _wifiOnlyDownloadsFlow.asStateFlow()
     override val postSessionsToFeedFlow: StateFlow<Boolean> = _postSessionsToFeedFlow.asStateFlow()
     override val selectedHomeTabFlow: StateFlow<HomeTabKey> = _selectedHomeTabFlow.asStateFlow()
-    override val nonEInkModeFlow: StateFlow<Boolean> = _nonEInkModeFlow.asStateFlow()
-    override val lightColorThemeFlow: StateFlow<LightColorTheme> = _lightColorThemeFlow.asStateFlow()
-    override val darkColorThemeFlow: StateFlow<DarkColorTheme> = _darkColorThemeFlow.asStateFlow()
-    override val uiFontSelectionFlow: StateFlow<EInkFontSelection> = _uiFontSelectionFlow.asStateFlow()
-    override val uiFontScalePercentFlow: StateFlow<Int> = _uiFontScalePercentFlow.asStateFlow()
     override val readingFontSelectionsFlow: StateFlow<Map<HomeTabKey, EInkFontSelection>> =
         _readingFontSelectionsFlow.asStateFlow()
     override val fontFamilyFlow: StateFlow<ReaderFontFamily> = _fontFamilyFlow.asStateFlow()
@@ -298,9 +362,6 @@ class InMemoryAppPreferences(
         _compactBookFooterShowClockFlow.asStateFlow()
     override val readerPaginationEnabledFlow: StateFlow<Map<HomeTabKey, Boolean>> =
         _readerPaginationEnabledFlow.asStateFlow()
-    override val kompaktPreviewModeFlow: StateFlow<KompaktPreviewMode> = _kompaktPreviewModeFlow.asStateFlow()
-    override val muditaKompaktModeFlow: StateFlow<Boolean> = _muditaKompaktModeFlow.asStateFlow()
-    override val muditaDisplayModeFlow: StateFlow<MuditaDisplayMode> = _muditaDisplayModeFlow.asStateFlow()
     override val readerMuditaDisplayModesFlow: StateFlow<Map<HomeTabKey, MuditaDisplayMode>> =
         _readerMuditaDisplayModesFlow.asStateFlow()
     override val lastSyncEpochMsFlow: StateFlow<Long?> = _lastSyncEpochMsFlow.asStateFlow()
@@ -344,49 +405,12 @@ class InMemoryAppPreferences(
         refreshPaginationFlows()
     }
 
-    override fun setNightModeSetting(setting: NightModeSetting) {
-        _nightModeSettingFlow.value = setting
-    }
-
-    override fun setDarkAppIcon(darkIcon: Boolean) {
-        setLauncherIconStyle(if (darkIcon) LauncherIconStyle.BLACK else LauncherIconStyle.WHITE)
-    }
-
-    override fun setLauncherIconStyle(style: LauncherIconStyle) {
-        _launcherIconStyleFlow.value = style
-        _darkAppIconFlow.value = style == LauncherIconStyle.BLACK
-    }
-
-    override fun setWifiOnlyDownloads(wifiOnly: Boolean) {
-        _wifiOnlyDownloadsFlow.value = wifiOnly
-    }
-
     override fun setPostSessionsToFeed(postToFeed: Boolean) {
         _postSessionsToFeedFlow.value = postToFeed
     }
 
     override fun setSelectedHomeTab(tab: HomeTabKey) {
         _selectedHomeTabFlow.value = tab
-    }
-
-    override fun setNonEInkMode(enabled: Boolean) {
-        _nonEInkModeFlow.value = enabled
-    }
-
-    override fun setLightColorTheme(theme: LightColorTheme) {
-        _lightColorThemeFlow.value = theme
-    }
-
-    override fun setDarkColorTheme(theme: DarkColorTheme) {
-        _darkColorThemeFlow.value = theme
-    }
-
-    override fun setUiFontSelection(selection: EInkFontSelection) {
-        _uiFontSelectionFlow.value = selection.normalized(EInkFontCatalog.DEFAULT_UI_FONT_ID)
-    }
-
-    override fun setUiFontScalePercent(percent: Int) {
-        _uiFontScalePercentFlow.value = EInkUiFontScale.normalizePercent(percent)
     }
 
     override fun setReadingFontSelection(tabKey: HomeTabKey, selection: EInkFontSelection) {
@@ -443,18 +467,6 @@ class InMemoryAppPreferences(
 
     override fun setReaderPaginationEnabled(itemType: HomeTabKey, enabled: Boolean) {
         _readerPaginationEnabledFlow.value = _readerPaginationEnabledFlow.value + (itemType to enabled)
-    }
-
-    override fun setKompaktPreviewMode(mode: KompaktPreviewMode) {
-        _kompaktPreviewModeFlow.value = mode
-    }
-
-    override fun setMuditaKompaktMode(enabled: Boolean) {
-        _muditaKompaktModeFlow.value = enabled
-    }
-
-    override fun setMuditaDisplayMode(mode: MuditaDisplayMode) {
-        _muditaDisplayModeFlow.value = mode
     }
 
     override fun setReaderMuditaDisplayMode(tabKey: HomeTabKey, mode: MuditaDisplayMode) {
@@ -1269,30 +1281,154 @@ class InMemoryOutboxDao : OutboxDao {
 
 class RecordingParagraphMeasurer(
     private val delegate: ParagraphMeasurer = DeterministicTestMeasurer(),
+    private val onMeasure: ((request: MeasureRequest, callNumber: Int) -> Unit)? = null,
+    private val passFactory: (() -> ParagraphMeasurer)? = null,
 ) : ParagraphMeasurer {
-    val capturedRequests = ArrayList<MeasureRequest>()
+    val capturedRequests: MutableList<MeasureRequest> = java.util.Collections.synchronizedList(ArrayList())
     val callCount: Int get() = capturedRequests.size
+    private val _forLayoutPassCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    private val _intrinsicCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    val forLayoutPassCalls: Int get() = _forLayoutPassCalls.get()
+    val intrinsicCalls: Int get() = _intrinsicCalls.get()
+
+    fun resetIntrinsicCalls() {
+        _intrinsicCalls.set(0)
+    }
 
     override fun measure(request: MeasureRequest): MeasuredParagraph {
         capturedRequests.add(request)
+        onMeasure?.invoke(request, capturedRequests.size)
         return delegate.measure(request)
     }
 
     override fun forLayoutPass(): ParagraphMeasurer {
+        _forLayoutPassCalls.incrementAndGet()
+        passFactory?.let { return it() }
         val passDelegate = delegate.forLayoutPass()
         return object : ParagraphMeasurer {
             override fun measure(request: MeasureRequest): MeasuredParagraph {
                 capturedRequests.add(request)
+                onMeasure?.invoke(request, capturedRequests.size)
                 return passDelegate.measure(request)
             }
 
-            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
-                passDelegate.measureIntrinsicWidthPx(text, style)
+            override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int {
+                _intrinsicCalls.incrementAndGet()
+                return passDelegate.measureIntrinsicWidthPx(text, style)
+            }
         }
     }
 
+    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int {
+        _intrinsicCalls.incrementAndGet()
+        return delegate.measureIntrinsicWidthPx(text, style)
+    }
+}
+
+class FixedMeasuredParagraph(
+    private val lineTops: IntArray,
+    private val lineBottoms: IntArray,
+    private val lineStarts: IntArray,
+    private val lineEnds: IntArray,
+    override val lastLineTrailingExtraPx: Int = 0,
+) : MeasuredParagraph {
+    override val lineCount: Int = lineTops.size
+    override val totalHeightPx: Int = lineBottoms.lastOrNull() ?: 0
+    override val renderHandle: Any? = null
+    override fun getLineTop(line: Int): Int = lineTops[line]
+    override fun getLineBottom(line: Int): Int = lineBottoms[line]
+    override fun getLineCharStart(line: Int): Int = lineStarts[line]
+    override fun getLineCharEnd(line: Int): Int = lineEnds[line]
+}
+
+class ScriptedParagraphMeasurer(
+    private val measureBlock: (MeasureRequest) -> MeasuredParagraph,
+    private val intrinsicWidthBlock: (RichText, BlockTextStyle) -> Int = { _, _ -> 0 },
+) : ParagraphMeasurer {
+    override fun measure(request: MeasureRequest): MeasuredParagraph = measureBlock(request)
     override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
-        delegate.measureIntrinsicWidthPx(text, style)
+        intrinsicWidthBlock(text, style)
+}
+
+class FixedNewlineParagraphMeasurer(
+    private val lineHeightPx: Int = 20,
+) : ParagraphMeasurer {
+    override fun measure(request: MeasureRequest): MeasuredParagraph {
+        val lines = request.text.plainText.split('\n')
+        val starts = IntArray(lines.size)
+        val ends = IntArray(lines.size)
+        var pos = 0
+        for (i in lines.indices) {
+            starts[i] = pos
+            ends[i] = pos + lines[i].length
+            pos = ends[i] + 1
+        }
+        return FixedMeasuredParagraph(
+            lineTops = IntArray(lines.size) { it * lineHeightPx },
+            lineBottoms = IntArray(lines.size) { (it + 1) * lineHeightPx },
+            lineStarts = starts,
+            lineEnds = ends,
+        )
+    }
+}
+
+class WeightedCharParagraphMeasurer : ParagraphMeasurer {
+    private fun charWidth(ch: Char): Int = when (ch) {
+        'W', 'M' -> 16
+        'i', 'l' -> 4
+        ' ' -> 6
+        else -> 10
+    }
+
+    override fun measureIntrinsicWidthPx(text: RichText, style: BlockTextStyle): Int =
+        text.plainText.split('\n').maxOfOrNull { line -> line.sumOf(::charWidth) } ?: 0
+
+    override fun measure(request: MeasureRequest): MeasuredParagraph {
+        val raw = request.text.plainText
+        val lineHeight = ceil(request.style.textSizePx * request.style.lineHeightMultiplier).toInt().coerceAtLeast(10)
+        val words = raw.split(' ')
+        val lines = ArrayList<IntRange>()
+        var curStart = 0
+        var curW = 0
+        var idx = 0
+        for ((wIdx, word) in words.withIndex()) {
+            val wordW = word.sumOf(::charWidth)
+            val spaceW = if (curW > 0) charWidth(' ') else 0
+            if (curW > 0 && curW + spaceW + wordW > request.maxWidthPx) {
+                lines.add(curStart until idx)
+                curStart = idx
+                curW = 0
+            }
+            if (wordW > request.maxWidthPx) {
+                var subStart = idx
+                var subW = 0
+                for (cOffset in word.indices) {
+                    val cw = charWidth(word[cOffset])
+                    if (subW > 0 && subW + cw > request.maxWidthPx) {
+                        lines.add(subStart until (idx + cOffset))
+                        subStart = idx + cOffset
+                        subW = cw
+                    } else {
+                        subW += cw
+                    }
+                }
+                curStart = subStart
+                curW = subW
+            } else {
+                curW += spaceW + wordW
+            }
+            idx += word.length + (if (wIdx < words.lastIndex) 1 else 0)
+        }
+        if (curStart < raw.length || lines.isEmpty()) {
+            lines.add(curStart until raw.length.coerceAtLeast(curStart + 1))
+        }
+        return FixedMeasuredParagraph(
+            lineTops = IntArray(lines.size) { it * lineHeight },
+            lineBottoms = IntArray(lines.size) { (it + 1) * lineHeight },
+            lineStarts = IntArray(lines.size) { lines[it].first.coerceAtMost(raw.length) },
+            lineEnds = IntArray(lines.size) { (lines[it].last + 1).coerceAtMost(raw.length) },
+        )
+    }
 }
 
 class DeterministicTestMeasurer(

@@ -65,4 +65,33 @@ class FeedImageCachePolicyTest {
         val zeroCtx = contextWithDisplayMetrics(widthPx = 0, heightPx = 0)
         assertEquals(DeviceScreenMetricsPx.KOMPAKT_DEFAULT, readDeviceScreenMetricsPx(zeroCtx))
     }
+
+    @Test
+    fun deviceScreenMetricsPx_computesPreviewAndFullResCapsAcrossDeviceTiers() {
+        data class Case(
+            val shortPx: Int,
+            val longPx: Int,
+            val fullW: Int,
+            val fullH: Int,
+            val upgradeMono: Boolean,
+            val upgradeColor: Boolean,
+        )
+        val cases = listOf(
+            Case(480, 800, 480, 720, upgradeMono = false, upgradeColor = false),
+            Case(640, 960, 640, 960, upgradeMono = true, upgradeColor = false),
+            Case(824, 1648, 824, 1236, upgradeMono = true, upgradeColor = true),
+            Case(1080, 2400, 1080, 1620, upgradeMono = true, upgradeColor = true),
+        )
+        for (c in cases) {
+            val metrics = DeviceScreenMetricsPx(c.shortPx, c.longPx)
+            assertEquals(c.fullW, metrics.fullResInlineWidthPx)
+            assertEquals(c.fullH, metrics.fullResInlineHeightPx)
+            assertEquals(480, metrics.feedPreviewMaxWidthPx(colorMode = false))
+            assertEquals(720, metrics.feedPreviewMaxHeightPx(colorMode = false))
+            assertEquals(minOf(c.fullW, 640), metrics.feedPreviewMaxWidthPx(colorMode = true))
+            assertEquals(minOf(c.fullH, 960), metrics.feedPreviewMaxHeightPx(colorMode = true))
+            assertEquals(c.upgradeMono, metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = false))
+            assertEquals(c.upgradeColor, metrics.shouldUpgradeFeedPreviewOnOpen(colorMode = true))
+        }
+    }
 }

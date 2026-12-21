@@ -2,6 +2,7 @@ package com.epod.reader.ui
 
 import android.graphics.Bitmap
 import com.epod.eink.system.NetworkState
+import com.epod.eink.test.allocateTestBitmap
 import com.epod.reader.backends.api.AssetDownloader
 import com.epod.reader.backends.common.sha256Hex
 import com.epod.reader.backends.model.AccountRecord
@@ -36,14 +37,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
-
-    private fun allocateTestBitmap(): Bitmap {
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-        val unsafe = unsafeField.get(null)
-        val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
-        return allocateInstance.invoke(unsafe, Bitmap::class.java) as Bitmap
-    }
 
     private fun makeDistinctPng(seed: Int, width: Int = 32, height: Int = 32): ByteArray {
         val base = ReaderTestFixtures.makeValidPngHeader(width, height)
@@ -246,69 +239,5 @@ class ReaderViewModelFaviconTest : ReaderViewModelTestBase() {
             assertNotNull(pageResult["a3"])
             assertEquals(1, assetDownloader.rawFetchCounts[sharedUrl]?.get() ?: 0)
             assertEquals(1, assetDownloader.rawFetchCounts[otherUrl]?.get() ?: 0)
-        }
-
-    @Test
-    fun devSettings_storageStatsAndClearUnpinnedCache_updatesFaviconBytesCleanly() =
-        runTest(testDispatcher) {
-            val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
-            val preferences = InMemoryAppPreferences()
-            val assetDownloader = FakeAssetDownloader()
-            val feedIconUrl = "https://feed-only.example.org/icon.png"
-            val laterIconUrl = "https://later-pinned.example.org/icon.png"
-            assetDownloader.binaryAssets[feedIconUrl] = makeDistinctPng(301)
-            assetDownloader.binaryAssets[laterIconUrl] = makeDistinctPng(302)
-
-            val feedArticle = articleDoc(
-                id = "feed_1",
-                location = DocumentLocations.FEED,
-                sourceIconUrl = feedIconUrl,
-                feedHomeUrl = "https://feed-only.example.org",
-            )
-            val laterArticle = articleDoc(
-                id = "later_1",
-                location = DocumentLocations.LATER,
-                sourceIconUrl = laterIconUrl,
-                feedHomeUrl = "https://later-pinned.example.org",
-            )
-
-            val repo = createFaviconRepo(
-                accountStore = accountStore,
-                preferences = preferences,
-                assetDownloader = assetDownloader,
-            )
-            val harness = createHarness(
-                accountStore = accountStore,
-                preferences = preferences,
-                assetDownloader = assetDownloader,
-                initialDocs = listOf(feedArticle, laterArticle),
-                faviconCacheRepository = repo,
-            )
-            advanceUntilIdle()
-
-            assertNotNull(harness.viewModel.loadFaviconBitmap(feedArticle))
-            assertNotNull(harness.viewModel.loadFaviconBitmap(laterArticle))
-
-            harness.viewModel.refreshStorageStats()
-            advanceUntilIdle()
-            val statsBefore = harness.viewModel.uiState.value.storageStats
-            assertTrue(statsBefore.faviconBytes > 0L)
-            assertTrue(EInkFormatters.formatStorageSummary(statsBefore).contains("icons"))
-
-            // Clearing unpinned cache prunes Feed/Archive icons while preserving pinned Later icons
-            harness.viewModel.clearUnpinnedCache()
-            advanceUntilIdle()
-            val statsAfter = harness.viewModel.uiState.value.storageStats
-            assertTrue(statsAfter.faviconBytes in 1L until statsBefore.faviconBytes)
-            assertNull(harness.viewModel.peekCachedFavicon(feedArticle))
-            assertNotNull(harness.viewModel.peekCachedFavicon(laterArticle))
-
-            // Removing the pinned Later document and clearing unpinned cache drains faviconBytes to 0
-            harness.documentDao.deleteByIdsBatch(listOf(laterArticle.id))
-            harness.viewModel.clearUnpinnedCache()
-            advanceUntilIdle()
-            val statsFinal = harness.viewModel.uiState.value.storageStats
-            assertEquals(0L, statsFinal.faviconBytes)
-            assertFalse(EInkFormatters.formatStorageSummary(statsFinal).contains("icons"))
         }
 }

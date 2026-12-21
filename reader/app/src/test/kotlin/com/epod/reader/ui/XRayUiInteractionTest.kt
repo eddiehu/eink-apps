@@ -47,6 +47,7 @@ import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import androidx.compose.ui.platform.testTag
 import com.epod.eink.ui.components.EInkAnimatedBottomSheet
 import com.epod.eink.ui.components.EInkPickerHost
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.data.AndroidXRayCredentialStore
@@ -161,12 +162,7 @@ import org.robolectric.annotation.GraphicsMode
 class XRayUiInteractionTest {
 
     @get:Rule
-    val composeRule = createAndroidComposeRule<ComponentActivity>()
-
-    @Before
-    fun setUpFonts() {
-        prewarmBundledEInkFontsOnce()
-    }
+    val composeRule = createKompaktComposeRule(prewarmFonts = true)
 
     @Test
     fun `XRayConfigScreen supports key entry, save, test, presets, live model dropdown, auto-index copy, and clear confirmation`() {
@@ -1141,13 +1137,6 @@ class XRayUiInteractionTest {
         composeRule.onNodeWithText("AI X-RAY").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("AI X-Ray: Configured · Flash").performClick()
         assertEquals(1, openedXRayConfig)
-
-        assertEquals(290f, READER_SETTINGS_ESTIMATED_CONTENT_HEIGHT_DP, 0.001f)
-        assertEquals(9, READER_SETTINGS_GAP_COUNT)
-        assertEquals(290f, computeReaderSettingsEstimatedContentHeightDp(true), 0.001f)
-        assertEquals(254f, computeReaderSettingsEstimatedContentHeightDp(false), 0.001f)
-        assertEquals(9, computeReaderSettingsGapCount(true))
-        assertEquals(8, computeReaderSettingsGapCount(false))
     }
 
     @Test

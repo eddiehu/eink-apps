@@ -6,7 +6,6 @@ import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.reader.backends.model.TabSlot
 import com.epod.reader.engine.XRayBookIndexStatus
 import java.io.File
-import java.nio.file.Files
 import java.sql.DriverManager
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.first
@@ -17,20 +16,25 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ReaderDatabaseSqliteTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private lateinit var tempDir: File
 
     @Before
     fun setUp() {
-        tempDir = Files.createTempDirectory("reader_sqlite_test").toFile()
+        tempDir = tempFolder.newFolder("reader_sqlite_test")
     }
 
     @After
     fun tearDown() {
-        tempDir.deleteRecursively()
+        // Cleaned up by TemporaryFolder rule
     }
 
     private fun openReaderDatabase(dbFile: File): Pair<ReaderDatabase, java.util.concurrent.ExecutorService> {

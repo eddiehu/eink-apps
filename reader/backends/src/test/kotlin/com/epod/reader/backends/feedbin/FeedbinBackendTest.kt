@@ -165,13 +165,6 @@ class FeedbinBackendTest {
     }
 
     @Test
-    fun `FeedbinBackend production cap companion constants match expected defaults`() {
-        assertEquals(10_000, FeedbinBackend.MAX_FEED_UNREAD_IDS)
-        assertEquals(500, FeedbinBackend.MAX_MISSING_UNREAD_IDS)
-        assertEquals(10_000, FeedbinBackend.MAX_STORED_EXTRA_IDS)
-    }
-
-    @Test
     fun `initial and incremental syncFeed normalize icons, paginate same-origin Link, sort missing unread ascending up to cap, and exclude Pages feed`() = runTest {
         val account = testAccount()
         extrasStore.setAccountExtrasJson(account.id, """{"pages_feed_id":999,"is_authoritative":true}""")

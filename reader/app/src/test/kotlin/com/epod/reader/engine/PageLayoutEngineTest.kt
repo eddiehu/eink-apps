@@ -16,7 +16,10 @@ import com.epod.reader.data.DocumentKinds
 import com.epod.reader.data.DocumentLocations
 import com.epod.reader.data.ReaderDocumentEntity
 import com.epod.reader.testutil.DeterministicTestMeasurer
+import com.epod.reader.testutil.FixedMeasuredParagraph
+import com.epod.reader.testutil.FixedNewlineParagraphMeasurer
 import com.epod.reader.testutil.RecordingParagraphMeasurer
+import com.epod.reader.testutil.ScriptedParagraphMeasurer
 import com.epod.reader.ui.components.EInkFormatters
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -2324,19 +2327,17 @@ class PageLayoutEngineTest {
         val exactMaxH = ((360 - 2 * fmt.verticalMarginDp) * 0.88f).roundToInt()
         val forbiddenBodyPx = exactMaxH - exactMetrics.socialTextAreaHeightPx(0)
         val boundaryEngine = PageLayoutEngine(
-            object : ParagraphMeasurer {
-                override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
-                    private val tops = intArrayOf(0, forbiddenBodyPx - exactMetrics.bodyGapPx - 2)
-                    private val bottoms = intArrayOf(forbiddenBodyPx - exactMetrics.bodyGapPx - 2, forbiddenBodyPx)
-                    override val lineCount: Int = 2
-                    override val totalHeightPx: Int = bottoms.last()
-                    override val renderHandle: Any? = null
-                    override fun getLineTop(line: Int): Int = tops[line]
-                    override fun getLineBottom(line: Int): Int = bottoms[line]
-                    override fun getLineCharStart(line: Int): Int = if (line == 0) 0 else 10
-                    override fun getLineCharEnd(line: Int): Int = if (line == 0) 10 else request.text.length
-                }
-            },
+            ScriptedParagraphMeasurer(
+                measureBlock = { request ->
+                    val split = forbiddenBodyPx - exactMetrics.bodyGapPx - 2
+                    FixedMeasuredParagraph(
+                        lineTops = intArrayOf(0, split),
+                        lineBottoms = intArrayOf(split, forbiddenBodyPx),
+                        lineStarts = intArrayOf(0, 10),
+                        lineEnds = intArrayOf(10, request.text.length),
+                    )
+                },
+            ),
         )
         val boundarySlice = boundaryEngine.paginate(
             doc = ParsedDocument.create(
@@ -3114,18 +3115,12 @@ class PageLayoutEngineTest {
         assertEquals(28, gapBetween(slices[5], slices[6]))
 
         // Verify keepWithNext uses collapsed top gap when deciding whether Heading strands at page bottom
-        val fixedLineMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
-                private val h = if (request.text.plainText == "Lead paragraph") 120 else 20
-                override val lineCount: Int = 1
-                override val totalHeightPx: Int = h
-                override val renderHandle: Any? = null
-                override fun getLineTop(line: Int): Int = 0
-                override fun getLineBottom(line: Int): Int = h
-                override fun getLineCharStart(line: Int): Int = 0
-                override fun getLineCharEnd(line: Int): Int = request.text.length
-            }
-        }
+        val fixedLineMeasurer = ScriptedParagraphMeasurer(
+            measureBlock = { request ->
+                val h = if (request.text.plainText == "Lead paragraph") 120 else 20
+                FixedMeasuredParagraph(intArrayOf(0), intArrayOf(h), intArrayOf(0), intArrayOf(request.text.length))
+            },
+        )
         val fixedEngine = PageLayoutEngine(fixedLineMeasurer)
         val keepDoc = ParsedDocument.create(
             docId = "keep_collapse",
@@ -3532,19 +3527,12 @@ class PageLayoutEngineTest {
     @Test
     fun `PageLayoutEngine preserves lastLineTrailingExtraPx floor across zero-margin CSS, collapsed CSS margins, default paragraph spacing, and heading orphan guard`() {
         val trailingExtra = 9
-        val fixedMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph = object : MeasuredParagraph {
-                private val h = if (request.text.plainText == "Lead") 140 else 20
-                override val lineCount: Int = 1
-                override val totalHeightPx: Int = h
-                override val renderHandle: Any? = null
-                override val lastLineTrailingExtraPx: Int = trailingExtra
-                override fun getLineTop(line: Int): Int = 0
-                override fun getLineBottom(line: Int): Int = h
-                override fun getLineCharStart(line: Int): Int = 0
-                override fun getLineCharEnd(line: Int): Int = request.text.length
-            }
-        }
+        val fixedMeasurer = ScriptedParagraphMeasurer(
+            measureBlock = { request ->
+                val h = if (request.text.plainText == "Lead") 140 else 20
+                FixedMeasuredParagraph(intArrayOf(0), intArrayOf(h), intArrayOf(0), intArrayOf(request.text.length), lastLineTrailingExtraPx = trailingExtra)
+            },
+        )
         val fixedEngine = PageLayoutEngine(fixedMeasurer)
         fun gapBetween(a: PageSlice.TextSlice, b: PageSlice.TextSlice): Int = b.yPx - (a.yPx + a.heightPx)
 
@@ -4057,24 +4045,7 @@ class PageLayoutEngineTest {
         // With 10-line paragraph (200px) + finalPageFooterReservePx=120 -> availOnFinal=100 (fits 5 lines).
         // Without rebalance all 10 lines fit on page 0 (y=20..220), leaving 20px < 120px footer reserve,
         // so trySplitTrailingTextSlice should move 5 lines (100px <= 100px) onto page 1, not just 1 line!
-        val fixedLineMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
-                val lines = request.text.plainText.split('\n')
-                val lineHeight = 20
-                return object : MeasuredParagraph {
-                    override val lineCount: Int = lines.size
-                    override val totalHeightPx: Int = lines.size * lineHeight
-                    override val renderHandle: Any? = null
-                    override fun getLineTop(line: Int): Int = line * lineHeight
-                    override fun getLineBottom(line: Int): Int = (line + 1) * lineHeight
-                    override fun getLineCharStart(line: Int): Int =
-                        lines.take(line).sumOf { it.length + 1 }
-                    override fun getLineCharEnd(line: Int): Int =
-                        getLineCharStart(line) + lines[line].length
-                }
-            }
-        }
-        val engine = PageLayoutEngine(measurer = fixedLineMeasurer)
+        val engine = PageLayoutEngine(measurer = FixedNewlineParagraphMeasurer(lineHeightPx = 20))
         val tenLines = (1..10).joinToString("\n") { "Line $it content" }
         val doc = ParsedDocument.create(
             docId = "trailing_balance",
@@ -4470,18 +4441,15 @@ class PageLayoutEngineTest {
                 }
             },
         )
-        val delegate = DeterministicTestMeasurer()
-        val measureCount = AtomicInteger(0)
         var jobRef: Job? = null
-        val cancellingMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
+        val cancellingMeasurer = RecordingParagraphMeasurer(
+            onMeasure = { _, count ->
                 // Cancel mid-layoutBlockRange once background chapter measurement starts
-                if (measureCount.incrementAndGet() == 8) {
+                if (count == 8) {
                     jobRef?.cancel(CancellationException("Cancelled mid-layoutBlockRange"))
                 }
-                return delegate.measure(request)
-            }
-        }
+            },
+        )
         val progressiveEngine = PageLayoutEngine(cancellingMeasurer)
         var caughtCancel = false
         jobRef = launch(testDispatcher) {
@@ -4586,18 +4554,16 @@ class PageLayoutEngineTest {
         assertSame(third, fourth)
 
         // 4. Synchronous paginate() also respects cacheEpoch on in-flight clearCache()
-        val delegate = DeterministicTestMeasurer()
         var clearOnce = true
         lateinit var syncEngine: PageLayoutEngine
-        val clearingMeasurer = object : ParagraphMeasurer {
-            override fun measure(request: MeasureRequest): MeasuredParagraph {
+        val clearingMeasurer = RecordingParagraphMeasurer(
+            onMeasure = { _, _ ->
                 if (clearOnce) {
                     clearOnce = false
                     syncEngine.clearCache()
                 }
-                return delegate.measure(request)
-            }
-        }
+            },
+        )
         syncEngine = PageLayoutEngine(clearingMeasurer)
         val syncFirst = syncEngine.paginate(doc, 480, 768, ReaderFormatting())
         val syncSecond = syncEngine.paginate(doc, 480, 768, ReaderFormatting())
@@ -4675,16 +4641,7 @@ class PageLayoutEngineTest {
                 }
             },
         )
-        val delegate = DeterministicTestMeasurer()
-        val forLayoutPassCalls = AtomicInteger(0)
-        val countingMeasurer = object : ParagraphMeasurer {
-            override fun forLayoutPass(): ParagraphMeasurer {
-                forLayoutPassCalls.incrementAndGet()
-                return DeterministicTestMeasurer()
-            }
-
-            override fun measure(request: MeasureRequest): MeasuredParagraph = delegate.measure(request)
-        }
+        val countingMeasurer = RecordingParagraphMeasurer(passFactory = { DeterministicTestMeasurer() })
         val parallelism = 2
         val progressiveEngine = PageLayoutEngine(countingMeasurer)
         val progressive = progressiveEngine.paginateProgressive(
@@ -4698,8 +4655,8 @@ class PageLayoutEngineTest {
         )
         // 1 for target chapter + at most min(parallelism, remainingChapters) = 1 + 2 = 3 (not 8)
         assertTrue(
-            "Expected at most ${1 + parallelism} forLayoutPass() calls, got ${forLayoutPassCalls.get()}",
-            forLayoutPassCalls.get() in 1..(1 + parallelism),
+            "Expected at most ${1 + parallelism} forLayoutPass() calls, got ${countingMeasurer.forLayoutPassCalls}",
+            countingMeasurer.forLayoutPassCalls in 1..(1 + parallelism),
         )
         val reference = PageLayoutEngine(DeterministicTestMeasurer()).paginate(
             doc = doc,
