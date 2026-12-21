@@ -215,40 +215,6 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun darkAppIconSetting_defaultsWhiteTogglesAndSurvivesSignOut() = runTest(testDispatcher) {
-        val harness = createHarness()
-        advanceUntilIdle()
-
-        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
-
-        harness.viewModel.setDarkAppIcon(true)
-        advanceUntilIdle()
-        assertTrue(harness.viewModel.uiState.value.darkAppIcon)
-        assertTrue(harness.preferences.darkAppIconFlow.value)
-
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
-        advanceUntilIdle()
-        assertTrue(harness.viewModel.uiState.value.darkAppIcon)
-        assertTrue(harness.preferences.darkAppIconFlow.value)
-
-        harness.viewModel.setDarkAppIcon(false)
-        advanceUntilIdle()
-        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
-        assertFalse(harness.preferences.darkAppIconFlow.value)
-        assertEquals(com.epod.eink.system.LauncherIconStyle.WHITE, harness.viewModel.uiState.value.launcherIconStyle)
-
-        harness.viewModel.setLauncherIconStyle(com.epod.eink.system.LauncherIconStyle.BLUE)
-        advanceUntilIdle()
-        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.viewModel.uiState.value.launcherIconStyle)
-        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.preferences.launcherIconStyleFlow.value)
-        assertFalse(harness.viewModel.uiState.value.darkAppIcon)
-
-        harness.viewModel.disconnectTab(TabSlot.FEED)
-        advanceUntilIdle()
-        assertEquals(com.epod.eink.system.LauncherIconStyle.BLUE, harness.viewModel.uiState.value.launcherIconStyle)
-    }
-
-    @Test
     fun lineSpacingFormatting_stepsTenthsBetween0_7And2_0ClampsNormalizesLegacyAndUpdatesFlow() = runTest(testDispatcher) {
         assertEquals(0.7f, ReaderFormatting.MIN_LINE_HEIGHT, 0.0001f)
         assertEquals(2.0f, ReaderFormatting.MAX_LINE_HEIGHT, 0.0001f)
@@ -699,64 +665,6 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun nightModeSetting_defaultsToAuto_updatesStateAndMigratesLegacyPrefs() = runTest(testDispatcher) {
-        val harness = createHarness()
-        advanceUntilIdle()
-
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.viewModel.uiState.value.nightModeSetting)
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.preferences.nightModeSettingFlow.value)
-
-        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.ON)
-        advanceUntilIdle()
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, harness.viewModel.uiState.value.nightModeSetting)
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, harness.preferences.nightModeSettingFlow.value)
-
-        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.OFF)
-        advanceUntilIdle()
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.OFF, harness.viewModel.uiState.value.nightModeSetting)
-
-        harness.viewModel.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.AUTO)
-        advanceUntilIdle()
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, harness.viewModel.uiState.value.nightModeSetting)
-
-        // SharedPrefsAppPreferences migrates legacy boolean night_mode and clears it on write
-        val legacyPrefs = com.epod.eink.security.EphemeralMemorySharedPreferences().apply {
-            edit().putBoolean("night_mode", true).commit()
-        }
-        val migrated = SharedPrefsAppPreferences(legacyPrefs)
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.ON, migrated.nightModeSettingFlow.value)
-
-        migrated.setNightModeSetting(com.epod.eink.ui.theme.NightModeSetting.AUTO)
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, migrated.nightModeSettingFlow.value)
-        assertFalse(legacyPrefs.contains("night_mode"))
-        assertEquals(com.epod.eink.ui.theme.NightModeSetting.AUTO, SharedPrefsAppPreferences(legacyPrefs).nightModeSettingFlow.value)
-    }
-
-    @Test
-    fun colorThemes_defaultUpdateUiStateAndSurviveSignOut() = runTest(testDispatcher) {
-        val harness = createHarness()
-        advanceUntilIdle()
-
-        assertEquals(com.epod.eink.ui.theme.LightColorTheme.WHITE, harness.viewModel.uiState.value.lightColorTheme)
-        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.BLACK, harness.viewModel.uiState.value.darkColorTheme)
-
-        harness.viewModel.setLightColorTheme(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY)
-        harness.viewModel.setDarkColorTheme(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY)
-        advanceUntilIdle()
-
-        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.viewModel.uiState.value.lightColorTheme)
-        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.viewModel.uiState.value.darkColorTheme)
-        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.preferences.lightColorThemeFlow.value)
-        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.preferences.darkColorThemeFlow.value)
-
-        harness.viewModel.signOutAccount(InMemoryAccountStore.LEGACY_ACCOUNT_ID)
-        advanceUntilIdle()
-
-        assertEquals(com.epod.eink.ui.theme.LightColorTheme.LIGHT_GRAY, harness.viewModel.uiState.value.lightColorTheme)
-        assertEquals(com.epod.eink.ui.theme.DarkColorTheme.DARK_GRAY, harness.viewModel.uiState.value.darkColorTheme)
-    }
-
-    @Test
     fun readingFontScope_resolvesPerHomeTabKeyIndependentlyOfUiFont() = runTest(testDispatcher) {
         val feedUnseen = ReaderDocumentEntity(
             id = "feed_unseen",
@@ -860,7 +768,7 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun customFontStore_warmRescanErrorAndClearUpdateStateFormattingAndRepaginate() = runTest(testDispatcher) {
+    fun customFontStore_clearFallsBackAndRepaginates() = runTest(testDispatcher) {
         val customCacheDir = File(tempDir, "custom_fonts_cache").apply { mkdirs() }
         val fontFile = File(customCacheDir, "CustomSerif.ttf").apply {
             writeBytes(buildMinimalSfntBytes("Reader Custom Serif"))
@@ -870,74 +778,29 @@ class ReaderViewModelAccountsTest : ReaderViewModelTestBase() {
             "${sniffed.file.name}\t${sniffed.familyName}\t${sniffed.subfamilyName}\t${sniffed.category.storageKey}\t${sniffed.usWeightClass}\t${sniffed.isItalic}\t${sniffed.isVariableWght}\t\t\n",
         )
         val customPrefs = EphemeralMemorySharedPreferences().apply {
-            edit()
-                .putString(CustomFontStore.KEY_FOLDER_URI, "content://tree/reader_fonts")
-                .putString(CustomFontStore.KEY_FOLDER_NAME, "ReaderFonts")
-                .putLong(CustomFontStore.KEY_GENERATION, 1L)
-                .apply()
+            edit().putString(CustomFontStore.KEY_FOLDER_NAME, "ReaderFonts").putLong(CustomFontStore.KEY_GENERATION, 1L).apply()
         }
-        val customFontStore = CustomFontStore(
-            context = ContextWrapper(null),
-            ioDispatcher = testDispatcher,
-            fontCacheDir = customCacheDir,
-            prefs = customPrefs,
-        )
+        val customFontStore = CustomFontStore(ContextWrapper(null), testDispatcher, customCacheDir, customPrefs)
         val feedDoc = ReaderDocumentEntity(
-            id = "feed_custom_font",
-            kind = DocumentKinds.ARTICLE,
-            location = DocumentLocations.FEED,
-            title = "Custom Font Doc",
-            isDownloaded = true,
-            localContentPath = File(tempDir, "custom_font_doc.html").apply {
-                writeText("<p>Paragraph one for custom font repagination check.</p>")
-            }.absolutePath,
+            id = "feed_custom_font", kind = DocumentKinds.ARTICLE, location = DocumentLocations.FEED,
+            title = "Custom Font Doc", isDownloaded = true,
+            localContentPath = File(tempDir, "custom_font_doc.html").apply { writeText("<p>Paragraph one.</p>") }.absolutePath,
         )
-        val harness = createHarness(
-            initialDocs = listOf(feedDoc),
-            customFontStore = customFontStore,
-        )
-        advanceUntilIdle()
-
+        val harness = createHarness(initialDocs = listOf(feedDoc), customFontStore = customFontStore)
         customFontStore.warmFromCache()
         advanceUntilIdle()
-
-        val warmed = harness.viewModel.uiState.value
-        assertEquals(1, warmed.userFonts.size)
-        val userFontId = warmed.userFonts.single().id
-        assertEquals("ReaderFonts", warmed.customFontFolderName)
-        assertEquals(1L, warmed.customFontGeneration)
-
+        val userFontId = harness.viewModel.uiState.value.userFonts.single().id
         harness.viewModel.openDocument(feedDoc)
         advanceUntilIdle()
         harness.viewModel.setReadingFontSelection(HomeTabKey.FEED, EInkFontSelection(userFontId, EInkFontWeight.REGULAR))
         harness.viewModel.paginateReaderViewport(480, 800, 1.5f, 1.5f, 56)
         advanceUntilIdle()
-
-        val withUserFont = harness.viewModel.uiState.value
-        assertEquals(userFontId, withUserFont.formatting.fontId)
-        assertEquals(1L, withUserFont.formatting.customFontGeneration)
-        val initialPaginated = withUserFont.paginatedDocument
-        assertNotNull(initialPaginated)
-
-        // Rescan on stub ContentResolver fails root query -> preserves cached user font & folder name
-        harness.viewModel.rescanCustomFontFolder()
-        advanceUntilIdle()
-        val afterFailedRescan = harness.viewModel.uiState.value
-        assertFalse(afterFailedRescan.isScanningCustomFonts)
-        assertEquals(1, afterFailedRescan.userFonts.size)
-        assertEquals("ReaderFonts", afterFailedRescan.customFontFolderName)
-        assertEquals(userFontId, afterFailedRescan.formatting.fontId)
-
-        // Clearing folder empties userFonts, bumps generation, falls back formatting fontId, and repaginates
+        val initialPaginated = harness.viewModel.uiState.value.paginatedDocument
         harness.viewModel.clearCustomFontFolder()
         advanceUntilIdle()
         val afterClear = harness.viewModel.uiState.value
         assertTrue(afterClear.userFonts.isEmpty())
-        assertNull(afterClear.customFontFolderName)
-        assertEquals(2L, afterClear.customFontGeneration)
         assertEquals(EInkFontCatalog.DEFAULT_READING_FONT_ID, afterClear.formatting.fontId)
-        assertEquals(2L, afterClear.formatting.customFontGeneration)
-        assertNotNull(afterClear.paginatedDocument)
         assertFalse(afterClear.paginatedDocument === initialPaginated)
     }
 

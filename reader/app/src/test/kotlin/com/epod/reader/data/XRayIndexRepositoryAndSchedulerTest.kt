@@ -31,7 +31,6 @@ import com.epod.reader.testutil.ReaderTestFixtures
 import com.epod.reader.testutil.RecordingXRaySchedulerPort
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.FileNotFoundException
-import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,10 +45,15 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class XRayIndexRepositoryAndSchedulerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private class FakeXRayJobSchedulerOps(
         var pendingJob: PendingXRayJobSpec? = null,
@@ -368,99 +372,95 @@ class XRayIndexRepositoryAndSchedulerTest {
     @Test
     fun lifecycle_removeDownloadPreservesXRayWhileBooksDisconnectAndRemoteDeleteCancelAndClearPreservingApiKey() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("xray_lifecycle_test").toFile()
+        val tempDir = tempFolder.newFolder("xray_lifecycle_test")
+        val acc = InMemoryAccountStore.readwiseLegacyRecord()
+        val book1 = sampleBookEntity("book_1")
+        val book2 = sampleBookEntity("book_2")
+        val docDao = InMemoryReaderDocumentDao(listOf(book1, book2))
+        val outboxDao = InMemoryOutboxDao()
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyKeepMyKeyAcrossSignout123456")
+        val prefs = InMemoryAppPreferences()
+        val scheduler = RecordingXRaySchedulerPort()
+        val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val booksBackend = FakeBooksBackend(
+            deletedRemoteIds = mutableSetOf("book_1"),
+        )
+
+        val repo = XRayIndexRepository(
+            documentDao = docDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = FakeXRayLlmClient(),
+            networkMonitor = net,
+            scheduler = scheduler,
+            parseBookTextOnly = { doc -> sampleParsedBook(doc.id, chapterCount = 1) },
+            ioDispatcher = ioDispatcher,
+        )
+
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+            documentDao = docDao,
+            outboxDao = outboxDao,
+            preferences = prefs,
+            networkMonitor = net,
+            booksBackend = booksBackend,
+            onBooksDisconnected = { repo.cancelAndClearForBooksDisconnect() },
+            onBookPurged = { docId -> repo.cancelAndClearDoc(docId) },
+            onPruneOrphanedBooks = { validIds -> repo.pruneOrphanedBooks(validIds) },
+            hasOrphanedBookSideData = { xrayDao.hasAnyBookState() || sessionHistoryDao.hasAnySessions() },
+        )
+
+        // Index both books + store session history
+        repo.enqueueBookIndex("book_1", allowCellular = false)
+        repo.enqueueBookIndex("book_2", allowCellular = false)
+        repo.processPendingBooks()
+        sessionHistoryDao.insert(
+            ReadingSessionHistoryEntity(docId = "book_1", startTimeMs = 100L, endTimeMs = 300L, durationSeconds = 200, startProgress = 0f, endProgress = 0.2f),
+        )
+        sessionHistoryDao.insert(
+            ReadingSessionHistoryEntity(docId = "book_2", startTimeMs = 100L, endTimeMs = 300L, durationSeconds = 200, startProgress = 0f, endProgress = 0.2f),
+        )
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_1")?.resolvedStatus)
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_2")?.resolvedStatus)
+
+        // 1. Remove Download preserves X-Ray cache and session history!
+        harness.syncCoordinator.removeBookDownload("book_1")
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_1")?.resolvedStatus)
+        assertNotNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
+
+        // 2. Remote deleted book (404 Deleted on downloadDocumentNow) purges ONLY that book's X-Ray & history
+        val deletedBook = docDao.getById("book_1")!!.copy(isDownloaded = false, localContentPath = null)
+        docDao.upsert(deletedBook)
+        var sawDeleted = false
         try {
-            val acc = InMemoryAccountStore.readwiseLegacyRecord()
-            val book1 = sampleBookEntity("book_1")
-            val book2 = sampleBookEntity("book_2")
-            val docDao = InMemoryReaderDocumentDao(listOf(book1, book2))
-            val outboxDao = InMemoryOutboxDao()
-            val xrayDao = InMemoryXRayDao()
-            val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
-            val keyStore = InMemoryXRayApiKeyStore("AIzaSyKeepMyKeyAcrossSignout123456")
-            val prefs = InMemoryAppPreferences()
-            val scheduler = RecordingXRaySchedulerPort()
-            val net = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val booksBackend = FakeBooksBackend(
-                deletedRemoteIds = mutableSetOf("book_1"),
-            )
-
-            val repo = XRayIndexRepository(
-                documentDao = docDao,
-                xrayDao = xrayDao,
-                sessionHistoryDao = sessionHistoryDao,
-                credentialStore = keyStore,
-                preferences = prefs,
-                llmClient = FakeXRayLlmClient(),
-                networkMonitor = net,
-                scheduler = scheduler,
-                parseBookTextOnly = { doc -> sampleParsedBook(doc.id, chapterCount = 1) },
-                ioDispatcher = ioDispatcher,
-            )
-
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
-                documentDao = docDao,
-                outboxDao = outboxDao,
-                preferences = prefs,
-                networkMonitor = net,
-                booksBackend = booksBackend,
-                onBooksDisconnected = { repo.cancelAndClearForBooksDisconnect() },
-                onBookPurged = { docId -> repo.cancelAndClearDoc(docId) },
-                onPruneOrphanedBooks = { validIds -> repo.pruneOrphanedBooks(validIds) },
-                hasOrphanedBookSideData = { xrayDao.hasAnyBookState() || sessionHistoryDao.hasAnySessions() },
-            )
-
-            // Index both books + store session history
-            repo.enqueueBookIndex("book_1", allowCellular = false)
-            repo.enqueueBookIndex("book_2", allowCellular = false)
-            repo.processPendingBooks()
-            sessionHistoryDao.insert(
-                ReadingSessionHistoryEntity(docId = "book_1", startTimeMs = 100L, endTimeMs = 300L, durationSeconds = 200, startProgress = 0f, endProgress = 0.2f),
-            )
-            sessionHistoryDao.insert(
-                ReadingSessionHistoryEntity(docId = "book_2", startTimeMs = 100L, endTimeMs = 300L, durationSeconds = 200, startProgress = 0f, endProgress = 0.2f),
-            )
-            assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_1")?.resolvedStatus)
-            assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_2")?.resolvedStatus)
-
-            // 1. Remove Download preserves X-Ray cache and session history!
-            harness.syncCoordinator.removeBookDownload("book_1")
-            assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_1")?.resolvedStatus)
-            assertNotNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
-
-            // 2. Remote deleted book (404 Deleted on downloadDocumentNow) purges ONLY that book's X-Ray & history
-            val deletedBook = docDao.getById("book_1")!!.copy(isDownloaded = false, localContentPath = null)
-            docDao.upsert(deletedBook)
-            var sawDeleted = false
-            try {
-                harness.syncCoordinator.downloadDocumentNow("book_1")
-            } catch (_: BackendException.Deleted) {
-                sawDeleted = true
-            }
-            assertTrue(sawDeleted)
-            assertNull(xrayDao.getBookState("book_1"))
-            assertNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
-            assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_2")?.resolvedStatus)
-
-            // 3. Books tab disconnect cancels Job 4103 and wipes remaining X-Ray & history while preserving Gemini API key!
-            prefs.setXRayModelId("gemini-2.5-pro")
-            prefs.setXRayAutoIndexOnWifi(true)
-            harness.syncCoordinator.disconnectTab(TabSlot.BOOKS)
-            assertNull(xrayDao.getBookState("book_2"))
-            assertFalse(sessionHistoryDao.hasAnySessions())
-            assertTrue("Expected force cancel on Books disconnect", scheduler.cancelCalls.contains(true))
-            assertEquals("AIzaSyKeepMyKeyAcrossSignout123456", keyStore.getGeminiApiKey())
-
-            // 4. AppPreferences.resetSyncState preserves X-Ray preferences
-            prefs.resetSyncState()
-            assertEquals("gemini-2.5-pro", prefs.xrayModelIdFlow.value)
-            assertTrue(prefs.xrayAutoIndexOnWifiFlow.value)
-        } finally {
-            tempDir.deleteRecursively()
+            harness.syncCoordinator.downloadDocumentNow("book_1")
+        } catch (_: BackendException.Deleted) {
+            sawDeleted = true
         }
+        assertTrue(sawDeleted)
+        assertNull(xrayDao.getBookState("book_1"))
+        assertNull(sessionHistoryDao.getRecentForDoc("book_1", 1).firstOrNull())
+        assertEquals(XRayBookIndexStatus.READY, xrayDao.getBookState("book_2")?.resolvedStatus)
+
+        // 3. Books tab disconnect cancels Job 4103 and wipes remaining X-Ray & history while preserving Gemini API key!
+        prefs.setXRayModelId("gemini-2.5-pro")
+        prefs.setXRayAutoIndexOnWifi(true)
+        harness.syncCoordinator.disconnectTab(TabSlot.BOOKS)
+        assertNull(xrayDao.getBookState("book_2"))
+        assertFalse(sessionHistoryDao.hasAnySessions())
+        assertTrue("Expected force cancel on Books disconnect", scheduler.cancelCalls.contains(true))
+        assertEquals("AIzaSyKeepMyKeyAcrossSignout123456", keyStore.getGeminiApiKey())
+
+        // 4. AppPreferences.resetSyncState preserves X-Ray preferences
+        prefs.resetSyncState()
+        assertEquals("gemini-2.5-pro", prefs.xrayModelIdFlow.value)
+        assertTrue(prefs.xrayAutoIndexOnWifiFlow.value)
     }
 
     @Test
@@ -564,78 +564,74 @@ class XRayIndexRepositoryAndSchedulerTest {
     @Test
     fun readingSessionTracker_tracksCharOffsetsElapsedMsAndPersistsHistoryIndependentOfRemoteSupport() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("xray_session_history_test").toFile()
-        try {
-            var clockMs = 1_760_000_000_000L
-            val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
-            val persisted = ArrayList<CompletedBookSession>()
+        val tempDir = tempFolder.newFolder("xray_session_history_test")
+        var clockMs = 1_760_000_000_000L
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val persisted = ArrayList<CompletedBookSession>()
 
-            val tracker = ReadingSessionTracker(
-                nowMs = { clockMs },
-                onSessionCompleted = { completed ->
-                    persisted.add(completed)
-                },
-            )
+        val tracker = ReadingSessionTracker(
+            nowMs = { clockMs },
+            onSessionCompleted = { completed ->
+                persisted.add(completed)
+            },
+        )
 
-            // Active session with char offsets & read-only activeSessionElapsedMs()
-            tracker.onBookOpened(
-                docId = "book_local_sess",
-                remoteBookId = null,
-                initialProgress = 0.10f,
-                pageCount = 100,
-                initialCharOffset = 1_000,
-            )
-            clockMs += 65_000L
-            assertEquals(65_000L, tracker.activeSessionElapsedMs())
-            tracker.onPageTurn(newProgress = 0.12f, pageDelta = 1, newCharOffset = 1_500)
-            clockMs += 120_000L // exceeds 90s idle cap -> activeSessionElapsedMs caps tail to 90s
-            assertEquals(65_000L + 90_000L, tracker.activeSessionElapsedMs())
-            tracker.onPageTurn(newProgress = 0.15f, pageDelta = 1, newCharOffset = 2_400)
-            assertEquals(0.05f, tracker.activeSessionProgressDelta(), 0.0001f)
+        // Active session with char offsets & read-only activeSessionElapsedMs()
+        tracker.onBookOpened(
+            docId = "book_local_sess",
+            remoteBookId = null,
+            initialProgress = 0.10f,
+            pageCount = 100,
+            initialCharOffset = 1_000,
+        )
+        clockMs += 65_000L
+        assertEquals(65_000L, tracker.activeSessionElapsedMs())
+        tracker.onPageTurn(newProgress = 0.12f, pageDelta = 1, newCharOffset = 1_500)
+        clockMs += 120_000L // exceeds 90s idle cap -> activeSessionElapsedMs caps tail to 90s
+        assertEquals(65_000L + 90_000L, tracker.activeSessionElapsedMs())
+        tracker.onPageTurn(newProgress = 0.15f, pageDelta = 1, newCharOffset = 2_400)
+        assertEquals(0.05f, tracker.activeSessionProgressDelta(), 0.0001f)
 
-            // Wire a Books backend that does NOT support remote reading sessions (supportsReadingSessions = false)
-            val acc = InMemoryAccountStore.readwiseLegacyRecord()
-            val book = sampleBookEntity("book_local_sess")
-            val docDao = InMemoryReaderDocumentDao(listOf(book))
-            val outboxDao = InMemoryOutboxDao()
-            val booksBackend = FakeBooksBackend(
-                capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
-            )
-            val registry = FakeBackendRegistry.readwiseOnly(
-                feedBackend = FakeFeedBackend(),
-                laterBackend = FakeLaterBackend(),
-                booksBackend = booksBackend,
-            )
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
-                documentDao = docDao,
-                outboxDao = outboxDao,
-                backendRegistry = registry,
-                booksBackend = booksBackend,
-                nowMs = { clockMs },
-                sessionTracker = tracker,
-            )
+        // Wire a Books backend that does NOT support remote reading sessions (supportsReadingSessions = false)
+        val acc = InMemoryAccountStore.readwiseLegacyRecord()
+        val book = sampleBookEntity("book_local_sess")
+        val docDao = InMemoryReaderDocumentDao(listOf(book))
+        val outboxDao = InMemoryOutboxDao()
+        val booksBackend = FakeBooksBackend(
+            capabilities = TEST_READWISE_BOOKS_CAPS.copy(supportsReadingSessions = false),
+        )
+        val registry = FakeBackendRegistry.readwiseOnly(
+            feedBackend = FakeFeedBackend(),
+            laterBackend = FakeLaterBackend(),
+            booksBackend = booksBackend,
+        )
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+            documentDao = docDao,
+            outboxDao = outboxDao,
+            backendRegistry = registry,
+            booksBackend = booksBackend,
+            nowMs = { clockMs },
+            sessionTracker = tracker,
+        )
 
-            // Marking book finished via SyncMutationDelegate.setBookStatus closes session & fires central callback
-            // even though remote supportsReadingSessions == false (zero CREATE_BOOK_SESSION outbox row)!
-            harness.syncCoordinator.setBookStatus("book_local_sess", BookStatus.FINISHED)
-            assertEquals(1, persisted.size)
-            val closed = persisted.single()
-            assertEquals(1_000, closed.startCharOffset)
-            assertEquals(2_400, closed.endCharOffset)
-            assertTrue(outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
+        // Marking book finished via SyncMutationDelegate.setBookStatus closes session & fires central callback
+        // even though remote supportsReadingSessions == false (zero CREATE_BOOK_SESSION outbox row)!
+        harness.syncCoordinator.setBookStatus("book_local_sess", BookStatus.FINISHED)
+        assertEquals(1, persisted.size)
+        val closed = persisted.single()
+        assertEquals(1_000, closed.startCharOffset)
+        assertEquals(2_400, closed.endCharOffset)
+        assertTrue(outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
 
-            persistCompletedBookSessionHistory(sessionHistoryDao, closed)
-            val savedRow = sessionHistoryDao.getRecentForDoc("book_local_sess", 1).firstOrNull()
-            assertNotNull(savedRow)
-            assertEquals(1_000, savedRow!!.startCharOffset)
-            assertEquals(2_400, savedRow.endCharOffset)
-            assertEquals(155, savedRow.durationSeconds)
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        persistCompletedBookSessionHistory(sessionHistoryDao, closed)
+        val savedRow = sessionHistoryDao.getRecentForDoc("book_local_sess", 1).firstOrNull()
+        assertNotNull(savedRow)
+        assertEquals(1_000, savedRow!!.startCharOffset)
+        assertEquals(2_400, savedRow.endCharOffset)
+        assertEquals(155, savedRow.durationSeconds)
     }
 
     @Test
@@ -1650,71 +1646,67 @@ class XRayIndexRepositoryAndSchedulerTest {
 
     @Test
     fun productionContentDownloadManagerConstructor_resolvesBookEpubFileFallbackAndPausesWhenFileMissing() = runTest {
-        val tempDir = Files.createTempDirectory("xray_prod_cdm_test").toFile()
-        try {
-            val dispatcher = StandardTestDispatcher(testScheduler)
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = dispatcher,
-            )
-            val docIdFallback = "book_cdm_fallback"
-            val docFallback = sampleBookEntity(docIdFallback).copy(
-                localContentPath = null,
-                isDownloaded = true,
-            )
-            val docMissing = sampleBookEntity("book_cdm_missing").copy(
-                localContentPath = null,
-                isDownloaded = false,
-            )
-            harness.documentDao.upsert(docFallback)
-            harness.documentDao.upsert(docMissing)
+        val tempDir = tempFolder.newFolder("xray_prod_cdm_test")
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = dispatcher,
+        )
+        val docIdFallback = "book_cdm_fallback"
+        val docFallback = sampleBookEntity(docIdFallback).copy(
+            localContentPath = null,
+            isDownloaded = true,
+        )
+        val docMissing = sampleBookEntity("book_cdm_missing").copy(
+            localContentPath = null,
+            isDownloaded = false,
+        )
+        harness.documentDao.upsert(docFallback)
+        harness.documentDao.upsert(docMissing)
 
-            val fallbackEpub = harness.downloadManager.bookEpubFile(docIdFallback)
-            fallbackEpub.parentFile?.mkdirs()
-            ReaderTestFixtures.writeMinimalEpub(
-                dest = fallbackEpub,
-                title = "Fallback EPUB Book",
-                chapters = listOf(
-                    "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>Fallback EPUB text for X-Ray.</p></body></html>",
-                ),
-            )
+        val fallbackEpub = harness.downloadManager.bookEpubFile(docIdFallback)
+        fallbackEpub.parentFile?.mkdirs()
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = fallbackEpub,
+            title = "Fallback EPUB Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>Fallback EPUB text for X-Ray.</p></body></html>",
+            ),
+        )
 
-            val xrayDao = InMemoryXRayDao()
-            val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
-            val keyStore = InMemoryXRayApiKeyStore("AIzaSyProdCdmConstructorKey12345")
-            val prefs = InMemoryAppPreferences()
-            val llm = FakeXRayLlmClient()
-            val scheduler = RecordingXRaySchedulerPort()
-            val repo = XRayIndexRepository(
-                documentDao = harness.documentDao,
-                xrayDao = xrayDao,
-                sessionHistoryDao = sessionHistoryDao,
-                credentialStore = keyStore,
-                preferences = prefs,
-                llmClient = llm,
-                contentDownloadManager = harness.downloadManager,
-                networkMonitor = harness.networkMonitor,
-                scheduler = scheduler,
-                ioDispatcher = dispatcher,
-            )
+        val xrayDao = InMemoryXRayDao()
+        val sessionHistoryDao = InMemoryReadingSessionHistoryDao()
+        val keyStore = InMemoryXRayApiKeyStore("AIzaSyProdCdmConstructorKey12345")
+        val prefs = InMemoryAppPreferences()
+        val llm = FakeXRayLlmClient()
+        val scheduler = RecordingXRaySchedulerPort()
+        val repo = XRayIndexRepository(
+            documentDao = harness.documentDao,
+            xrayDao = xrayDao,
+            sessionHistoryDao = sessionHistoryDao,
+            credentialStore = keyStore,
+            preferences = prefs,
+            llmClient = llm,
+            contentDownloadManager = harness.downloadManager,
+            networkMonitor = harness.networkMonitor,
+            scheduler = scheduler,
+            ioDispatcher = dispatcher,
+        )
 
-            // 1. localContentPath == null falls back cleanly to contentDownloadManager.bookEpubFile(doc.id)
-            val enqueued = repo.enqueueBookIndex(docIdFallback, allowCellular = false)
-            assertTrue(enqueued is XRayEnqueueResult.Queued)
-            repo.processPendingBooks()
-            val readyState = xrayDao.getBookState(docIdFallback)!!
-            assertEquals(XRayBookIndexStatus.READY, readyState.resolvedStatus)
-            assertEquals(1, readyState.completedBlocks)
+        // 1. localContentPath == null falls back cleanly to contentDownloadManager.bookEpubFile(doc.id)
+        val enqueued = repo.enqueueBookIndex(docIdFallback, allowCellular = false)
+        assertTrue(enqueued is XRayEnqueueResult.Queued)
+        repo.processPendingBooks()
+        val readyState = xrayDao.getBookState(docIdFallback)!!
+        assertEquals(XRayBookIndexStatus.READY, readyState.resolvedStatus)
+        assertEquals(1, readyState.completedBlocks)
 
-            // 2. Missing EPUB on disk transitions cleanly to PAUSED with ERROR_REDOWNLOAD_TO_RESUME
-            val missingEnqueued = repo.enqueueBookIndex(docMissing.id, allowCellular = false)
-            assertTrue(missingEnqueued is XRayEnqueueResult.Queued)
-            repo.processPendingBooks()
-            val pausedState = xrayDao.getBookState(docMissing.id)!!
-            assertEquals(XRayBookIndexStatus.PAUSED, pausedState.resolvedStatus)
-            assertEquals(XRayIndexRepository.ERROR_REDOWNLOAD_TO_RESUME, pausedState.lastError)
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        // 2. Missing EPUB on disk transitions cleanly to PAUSED with ERROR_REDOWNLOAD_TO_RESUME
+        val missingEnqueued = repo.enqueueBookIndex(docMissing.id, allowCellular = false)
+        assertTrue(missingEnqueued is XRayEnqueueResult.Queued)
+        repo.processPendingBooks()
+        val pausedState = xrayDao.getBookState(docMissing.id)!!
+        assertEquals(XRayBookIndexStatus.PAUSED, pausedState.resolvedStatus)
+        assertEquals(XRayIndexRepository.ERROR_REDOWNLOAD_TO_RESUME, pausedState.lastError)
     }
 }

@@ -10,7 +10,6 @@ import com.epod.reader.testutil.InMemoryOutboxDao
 import com.epod.reader.testutil.InMemoryReaderDocumentDao
 import com.epod.reader.testutil.TestSyncHarness
 import java.io.IOException
-import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -19,10 +18,15 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OutboxFlushSchedulerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private class FakeOutboxJobSchedulerOps(
         var pendingJob: PendingOutboxJobSpec? = null,
@@ -138,180 +142,172 @@ class OutboxFlushSchedulerTest {
     @Test
     fun syncCoordinator_schedulesOutboxFlushOnOfflineOrFailureAndCancelsWhenDrained() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("outbox_scheduler_wiring_test").toFile()
-        try {
-            val acc = InMemoryAccountStore.readwiseLegacyRecord()
-            val book = ReaderDocumentEntity(
-                id = "book_bg",
-                tabSlot = TabSlot.BOOKS.name,
-                accountId = acc.id.value,
-                remoteId = "book_bg",
-                kind = DocumentKinds.BOOK,
-                location = DocumentLocations.LATER,
-                shelf = BookStatus.READING.mcpShelf,
-                title = "Background Sync Book",
-                readingProgress = 0.10f,
-            )
-            val docDao = InMemoryReaderDocumentDao(listOf(book))
-            val outboxDao = InMemoryOutboxDao()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
-            val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Flaky cell"))
-            val scheduledLatencies = ArrayList<Long>()
-            var emptyCancels = 0
+        val tempDir = tempFolder.newFolder("outbox_scheduler_wiring_test")
+        val acc = InMemoryAccountStore.readwiseLegacyRecord()
+        val book = ReaderDocumentEntity(
+            id = "book_bg",
+            tabSlot = TabSlot.BOOKS.name,
+            accountId = acc.id.value,
+            remoteId = "book_bg",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Background Sync Book",
+            readingProgress = 0.10f,
+        )
+        val docDao = InMemoryReaderDocumentDao(listOf(book))
+        val outboxDao = InMemoryOutboxDao()
+        val network = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false))
+        val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Flaky cell"))
+        val scheduledLatencies = ArrayList<Long>()
+        var emptyCancels = 0
 
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
-                documentDao = docDao,
-                outboxDao = outboxDao,
-                networkMonitor = network,
-                booksBackend = booksBackend,
-                onOutboxPending = { scheduledLatencies.add(it) },
-                onOutboxEmpty = { emptyCancels++ },
-            )
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+            documentDao = docDao,
+            outboxDao = outboxDao,
+            networkMonitor = network,
+            booksBackend = booksBackend,
+            onOutboxPending = { scheduledLatencies.add(it) },
+            onOutboxEmpty = { emptyCancels++ },
+        )
 
-            // 1. Offline progress enqueue schedules immediate (0ms) OutboxFlushJob
-            harness.syncCoordinator.recordReadingProgress(book.id, 0.25f, enqueueSync = true)
-            assertEquals(listOf(0L), scheduledLatencies)
-            assertTrue(harness.syncCoordinator.hasPendingRetryableOutbox())
+        // 1. Offline progress enqueue schedules immediate (0ms) OutboxFlushJob
+        harness.syncCoordinator.recordReadingProgress(book.id, 0.25f, enqueueSync = true)
+        assertEquals(listOf(0L), scheduledLatencies)
+        assertTrue(harness.syncCoordinator.hasPendingRetryableOutbox())
 
-            // 2. Online flush starts with 15s safety net, fails transiently -> schedules 0ms retry
-            network.setState(isConnected = true, isUnmeteredWifi = false)
-            assertFalse(harness.syncCoordinator.flushOutbox())
-            assertEquals(
-                listOf(0L, OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS, 0L),
-                scheduledLatencies,
-            )
-            assertEquals(0, emptyCancels)
+        // 2. Online flush starts with 15s safety net, fails transiently -> schedules 0ms retry
+        network.setState(isConnected = true, isUnmeteredWifi = false)
+        assertFalse(harness.syncCoordinator.flushOutbox())
+        assertEquals(
+            listOf(0L, OutboxFlushScheduler.DEFAULT_SAFETY_LATENCY_MS, 0L),
+            scheduledLatencies,
+        )
+        assertEquals(0, emptyCancels)
 
-            // 3. Subsequent flush succeeds -> outbox drains and cancels job
-            booksBackend.failUpdateProgressException = null
-            assertTrue(harness.syncCoordinator.flushOutbox())
-            assertFalse(harness.syncCoordinator.hasPendingRetryableOutbox())
-            assertTrue(emptyCancels >= 1)
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        // 3. Subsequent flush succeeds -> outbox drains and cancels job
+        booksBackend.failUpdateProgressException = null
+        assertTrue(harness.syncCoordinator.flushOutbox())
+        assertFalse(harness.syncCoordinator.hasPendingRetryableOutbox())
+        assertTrue(emptyCancels >= 1)
     }
 
     @Test
     fun outboxFlushJobService_runningFlushWithManageBackgroundJobFalse_neverSelfSchedulesOrSelfCancels() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("outbox_service_no_self_cancel_test").toFile()
-        try {
-            val acc = InMemoryAccountStore.readwiseLegacyRecord()
-            val book = ReaderDocumentEntity(
-                id = "book_job_run",
+        val tempDir = tempFolder.newFolder("outbox_service_no_self_cancel_test")
+        val acc = InMemoryAccountStore.readwiseLegacyRecord()
+        val book = ReaderDocumentEntity(
+            id = "book_job_run",
+            tabSlot = TabSlot.BOOKS.name,
+            accountId = acc.id.value,
+            remoteId = "book_job_run",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            shelf = BookStatus.READING.mcpShelf,
+            title = "Job Run Book",
+            readingProgress = 0.10f,
+        )
+        val docDao = InMemoryReaderDocumentDao(listOf(book))
+        val outboxDao = InMemoryOutboxDao()
+        val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
+        val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Transient error"))
+        val ops = FakeOutboxJobSchedulerOps()
+        val component = "com.epod.reader/com.epod.reader.data.OutboxFlushJobService"
+
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
+            documentDao = docDao,
+            outboxDao = outboxDao,
+            networkMonitor = network,
+            booksBackend = booksBackend,
+            onOutboxPending = { latency -> OutboxFlushScheduler.schedule(component, ops, latency) },
+            onOutboxEmpty = { OutboxFlushScheduler.cancel(ops) },
+        )
+
+        // Seed outbox directly (simulating job waking up with pending work)
+        outboxDao.insert(
+            OutboxMutationEntity(
+                id = 1L,
                 tabSlot = TabSlot.BOOKS.name,
                 accountId = acc.id.value,
-                remoteId = "book_job_run",
-                kind = DocumentKinds.BOOK,
-                location = DocumentLocations.LATER,
-                shelf = BookStatus.READING.mcpShelf,
-                title = "Job Run Book",
-                readingProgress = 0.10f,
-            )
-            val docDao = InMemoryReaderDocumentDao(listOf(book))
-            val outboxDao = InMemoryOutboxDao()
-            val network = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true))
-            val booksBackend = FakeBooksBackend(failUpdateProgressException = IOException("Transient error"))
-            val ops = FakeOutboxJobSchedulerOps()
-            val component = "com.epod.reader/com.epod.reader.data.OutboxFlushJobService"
+                docId = book.id,
+                mutationType = MutationTypes.UPDATE_PROGRESS,
+                payloadJson = """{"readingProgress":0.25}""",
+                createdAtMs = 1_760_000_000_000L,
+            ),
+        )
 
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = InMemoryAccountStore.singleAccount(acc, TabSlot.BOOKS),
-                documentDao = docDao,
-                outboxDao = outboxDao,
-                networkMonitor = network,
-                booksBackend = booksBackend,
-                onOutboxPending = { latency -> OutboxFlushScheduler.schedule(component, ops, latency) },
-                onOutboxEmpty = { OutboxFlushScheduler.cancel(ops) },
-            )
+        val service = OutboxFlushJobService()
+        val outcomes = ArrayList<Boolean>()
 
-            // Seed outbox directly (simulating job waking up with pending work)
-            outboxDao.insert(
-                OutboxMutationEntity(
-                    id = 1L,
-                    tabSlot = TabSlot.BOOKS.name,
-                    accountId = acc.id.value,
-                    docId = book.id,
-                    mutationType = MutationTypes.UPDATE_PROGRESS,
-                    payloadJson = """{"readingProgress":0.25}""",
-                    createdAtMs = 1_760_000_000_000L,
-                ),
-            )
+        // 1. Failing run inside JobService must NOT call schedule() or cancel() and must request reschedule
+        service.launchFlushJob(
+            scope = this,
+            dispatcher = ioDispatcher,
+            hasConfiguredTab = { true },
+            cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+            flushFn = {
+                // Even a concurrent foreground schedule/cancel call during service execution is suppressed
+                OutboxFlushScheduler.schedule(component, ops, minLatencyMs = 0L)
+                OutboxFlushScheduler.cancel(ops)
+                harness.syncCoordinator.flushOutbox(manageBackgroundJob = false)
+            },
+            hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
+            onFinished = { outcomes.add(it) },
+        )
+        runCurrent()
+        assertEquals(listOf(true), outcomes)
+        assertTrue("JobService run must not self-schedule", ops.scheduledSpecs.isEmpty())
+        assertTrue("JobService run must not self-cancel", ops.cancelledJobIds.isEmpty())
+        assertFalse(OutboxFlushScheduler.isServiceRunning)
 
-            val service = OutboxFlushJobService()
-            val outcomes = ArrayList<Boolean>()
+        // 2. Succeeding run inside JobService drains outbox without self-cancelling and reports wantsReschedule=false
+        booksBackend.failUpdateProgressException = null
+        service.launchFlushJob(
+            scope = this,
+            dispatcher = ioDispatcher,
+            hasConfiguredTab = { true },
+            cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+            flushFn = { harness.syncCoordinator.flushOutbox(manageBackgroundJob = false) },
+            hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
+            onFinished = { outcomes.add(it) },
+        )
+        runCurrent()
+        assertEquals(listOf(true, false), outcomes)
+        assertTrue(ops.scheduledSpecs.isEmpty())
+        assertTrue(ops.cancelledJobIds.isEmpty())
 
-            // 1. Failing run inside JobService must NOT call schedule() or cancel() and must request reschedule
-            service.launchFlushJob(
-                scope = this,
-                dispatcher = ioDispatcher,
-                hasConfiguredTab = { true },
-                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
-                flushFn = {
-                    // Even a concurrent foreground schedule/cancel call during service execution is suppressed
+        // 3. Schedule requested during a finishing run triggers recheck after endServiceRun()
+        //    so a newly enqueued mutation is never lost.
+        var checkCount = 0
+        val lateOutcomes = ArrayList<Boolean>()
+        service.launchFlushJob(
+            scope = this,
+            dispatcher = ioDispatcher,
+            hasConfiguredTab = { true },
+            cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
+            flushFn = { true },
+            hasPendingRetryableOutboxFn = {
+                checkCount++
+                if (checkCount == 1) {
+                    // Simulate a concurrent foreground mutation calling schedule() right after the first check
                     OutboxFlushScheduler.schedule(component, ops, minLatencyMs = 0L)
-                    OutboxFlushScheduler.cancel(ops)
-                    harness.syncCoordinator.flushOutbox(manageBackgroundJob = false)
-                },
-                hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
-                onFinished = { outcomes.add(it) },
-            )
-            runCurrent()
-            assertEquals(listOf(true), outcomes)
-            assertTrue("JobService run must not self-schedule", ops.scheduledSpecs.isEmpty())
-            assertTrue("JobService run must not self-cancel", ops.cancelledJobIds.isEmpty())
-            assertFalse(OutboxFlushScheduler.isServiceRunning)
-
-            // 2. Succeeding run inside JobService drains outbox without self-cancelling and reports wantsReschedule=false
-            booksBackend.failUpdateProgressException = null
-            service.launchFlushJob(
-                scope = this,
-                dispatcher = ioDispatcher,
-                hasConfiguredTab = { true },
-                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
-                flushFn = { harness.syncCoordinator.flushOutbox(manageBackgroundJob = false) },
-                hasPendingRetryableOutboxFn = { harness.syncCoordinator.hasPendingRetryableOutbox() },
-                onFinished = { outcomes.add(it) },
-            )
-            runCurrent()
-            assertEquals(listOf(true, false), outcomes)
-            assertTrue(ops.scheduledSpecs.isEmpty())
-            assertTrue(ops.cancelledJobIds.isEmpty())
-
-            // 3. Schedule requested during a finishing run triggers recheck after endServiceRun()
-            //    so a newly enqueued mutation is never lost.
-            var checkCount = 0
-            val lateOutcomes = ArrayList<Boolean>()
-            service.launchFlushJob(
-                scope = this,
-                dispatcher = ioDispatcher,
-                hasConfiguredTab = { true },
-                cancelJob = { OutboxFlushScheduler.cancel(ops, force = true) },
-                flushFn = { true },
-                hasPendingRetryableOutboxFn = {
-                    checkCount++
-                    if (checkCount == 1) {
-                        // Simulate a concurrent foreground mutation calling schedule() right after the first check
-                        OutboxFlushScheduler.schedule(component, ops, minLatencyMs = 0L)
-                        false
-                    } else {
-                        true
-                    }
-                },
-                onFinished = { lateOutcomes.add(it) },
-            )
-            runCurrent()
-            assertEquals(listOf(true), lateOutcomes)
-            assertEquals(2, checkCount)
-            assertFalse(OutboxFlushScheduler.isServiceRunning)
-        } finally {
-            tempDir.deleteRecursively()
-        }
+                    false
+                } else {
+                    true
+                }
+            },
+            onFinished = { lateOutcomes.add(it) },
+        )
+        runCurrent()
+        assertEquals(listOf(true), lateOutcomes)
+        assertEquals(2, checkCount)
+        assertFalse(OutboxFlushScheduler.isServiceRunning)
     }
 }

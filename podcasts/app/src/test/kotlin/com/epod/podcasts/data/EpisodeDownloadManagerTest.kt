@@ -7,7 +7,6 @@ import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,10 +40,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EpisodeDownloadManagerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private lateinit var server: MockWebServer
     private lateinit var tempDir: File
@@ -53,13 +57,12 @@ class EpisodeDownloadManagerTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        tempDir = Files.createTempDirectory("epod-dl-test").toFile()
+        tempDir = tempFolder.newFolder("epod-dl-test")
     }
 
     @After
     fun tearDown() {
         server.shutdown()
-        tempDir.deleteRecursively()
     }
 
     @Test

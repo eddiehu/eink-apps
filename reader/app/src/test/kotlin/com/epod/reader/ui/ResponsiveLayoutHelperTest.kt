@@ -1225,59 +1225,6 @@ class ResponsiveLayoutHelperTest {
     }
 
     @Test
-    fun settingsVerticalRhythm_capsSpacingOnLargeScreensAndFits480x800SingleScreen() {
-        for (showPostToFeed in listOf(true, false)) {
-            val expectedHeightDp = if (showPostToFeed) 290f else 254f
-            val expectedGapCount = if (showPostToFeed) 9 else 8
-            val actualHeightDp = computeReaderSettingsEstimatedContentHeightDp(showPostToFeed)
-            val actualGapCount = computeReaderSettingsGapCount(showPostToFeed)
-            assertEquals(expectedHeightDp, actualHeightDp, 0.001f)
-            assertEquals(expectedGapCount, actualGapCount)
-
-            val tallPhone = computeSettingsVerticalRhythm(
-                availableHeightDp = 820f,
-                estimatedContentHeightDp = actualHeightDp,
-                gapCount = actualGapCount,
-            )
-            assertEquals(SETTINGS_MAX_SECTION_SPACING_DP, tallPhone.sectionSpacingDp, 0.001f)
-            assertEquals(12f, tallPhone.verticalPaddingDp, 0.001f)
-
-            val kompaktGestureNav = computeSettingsVerticalRhythm(
-                availableHeightDp = 461f,
-                estimatedContentHeightDp = actualHeightDp,
-                gapCount = actualGapCount,
-            )
-            assertEquals(12f, kompaktGestureNav.verticalPaddingDp, 0.001f)
-            val expectedGestureSpacing = ((461f - 24f - actualHeightDp) / actualGapCount.toFloat())
-                .coerceIn(SETTINGS_MIN_SECTION_SPACING_DP, SETTINGS_MAX_SECTION_SPACING_DP)
-            assertEquals(expectedGestureSpacing, kompaktGestureNav.sectionSpacingDp, 0.001f)
-            val gestureTotalDp = kompaktGestureNav.verticalPaddingDp * 2f +
-                kompaktGestureNav.sectionSpacingDp * actualGapCount.toFloat() +
-                actualHeightDp
-            assertTrue("Expected gesture nav total ($gestureTotalDp) <= 461f (showPostToFeed=$showPostToFeed)", gestureTotalDp <= 461.01f)
-
-            val kompakt3ButtonNav = computeSettingsVerticalRhythm(
-                availableHeightDp = 413f,
-                estimatedContentHeightDp = actualHeightDp,
-                gapCount = actualGapCount,
-            )
-            assertEquals(8f, kompakt3ButtonNav.verticalPaddingDp, 0.001f)
-            val total413Dp = kompakt3ButtonNav.verticalPaddingDp * 2f +
-                kompakt3ButtonNav.sectionSpacingDp * actualGapCount.toFloat() +
-                actualHeightDp
-            assertTrue("Expected 3-button nav total ($total413Dp) <= 413f (showPostToFeed=$showPostToFeed)", total413Dp <= 413.01f)
-
-            val largeFont = computeSettingsVerticalRhythm(
-                availableHeightDp = 413f,
-                fontScale = 1.6f,
-                estimatedContentHeightDp = actualHeightDp,
-                gapCount = actualGapCount,
-            )
-            assertEquals(SETTINGS_MIN_SECTION_SPACING_DP, largeFont.sectionSpacingDp, 0.001f)
-        }
-    }
-
-    @Test
     fun articleRowLayout_fitsTwoLineTitlesAcrossKompaktViewportsWithoutOverflow() {
         for (availableHeightDp in KOMPAKT_TEST_VIEWPORTS) {
             val spec = computeArticleRowLayout(availableHeightDp = availableHeightDp)

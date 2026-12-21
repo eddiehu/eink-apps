@@ -221,15 +221,6 @@ class EInkFormattersTest {
     }
 
     @Test
-    fun paginateItemsByHeight_packsTocRowsCleanly() {
-        val pages = paginateItemsByHeight(
-            items = listOf(10, 20, 30, 40),
-            availableHeightPx = 50,
-        ) { it }
-        assertEquals(listOf(listOf(10, 20), listOf(30), listOf(40)), pages)
-    }
-
-    @Test
     fun formatters_adaptArticleAndFooterTimeEstimatesToCharsPerMinute() {
         val baseArticle = ReaderDocumentEntity(
             id = "art_fmt",

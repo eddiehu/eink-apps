@@ -51,10 +51,12 @@ import com.epod.reader.data.ReadingSessionTracker
 import com.epod.reader.data.SessionCheckpointStore
 import com.epod.reader.data.SharedPrefsAppPreferences
 import com.epod.reader.data.SyncCoordinator
+import com.epod.reader.data.XRayIndexRepository
 import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.ParagraphMeasurer
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
 import com.epod.reader.engine.ReaderFormatting
@@ -93,11 +95,13 @@ import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testNormalizedBook
 import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
-import java.nio.file.Files
 import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -116,11 +120,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 
 @OptIn(ExperimentalCoroutinesApi::class)
 abstract class ReaderViewModelTestBase {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     protected val testDispatcher = StandardTestDispatcher()
     protected lateinit var tempDir: File
@@ -128,13 +137,12 @@ abstract class ReaderViewModelTestBase {
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
-        tempDir = Files.createTempDirectory("reader_vm_test").toFile()
+        tempDir = tempFolder.newFolder("reader_vm_test")
     }
 
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        tempDir.deleteRecursively()
     }
 
     protected fun buildMinimalSfntBytes(familyName: String): ByteArray =
@@ -147,7 +155,7 @@ abstract class ReaderViewModelTestBase {
             includeNav = false,
         )
 
-    protected data class Harness(
+    internal data class Harness(
         val viewModel: ReaderViewModel,
         val accountStore: InMemoryAccountStore,
         val feedBackend: FakeFeedBackend,
@@ -160,9 +168,10 @@ abstract class ReaderViewModelTestBase {
         val downloadManager: ContentDownloadManager,
         val networkMonitor: FakeNetworkMonitor,
         val faviconCacheRepository: FaviconCacheRepository? = null,
+        val syncHarness: TestSyncHarness? = null,
     )
 
-    protected fun createHarness(
+    internal fun createHarness(
         accountStore: InMemoryAccountStore = InMemoryAccountStore.readwiseLegacy("tok"),
         feedBackend: FakeFeedBackend = FakeFeedBackend(),
         laterBackend: FakeLaterBackend = FakeLaterBackend(docById = feedBackend.docById),
@@ -177,11 +186,18 @@ abstract class ReaderViewModelTestBase {
         nowMs: () -> Long = { DEFAULT_TEST_NOW_MS },
         sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
         preferences: InMemoryAppPreferences = InMemoryAppPreferences(),
+        viewModelPreferences: AppPreferences = preferences,
         networkOnline: Boolean = true,
         customFontStore: CustomFontStore? = null,
         faviconCacheRepository: FaviconCacheRepository? = null,
         documentDaoOverride: InMemoryReaderDocumentDao? = null,
         xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
+        xrayIndexRepositoryProvider: (() -> XRayIndexRepository?)? = null,
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
+        defaultDispatcher: CoroutineDispatcher = testDispatcher,
+        measurer: ParagraphMeasurer = DeterministicTestMeasurer(),
+        downloadManagerOverride: ((TestSyncHarness) -> ContentDownloadManager)? = null,
+        isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
     ): Harness {
         val normalizedInitialDocs = initialDocs.map { doc ->
             val inferredTab = when {
@@ -197,7 +213,7 @@ abstract class ReaderViewModelTestBase {
         }
         val syncHarness = TestSyncHarness(
             tempDir = tempDir,
-            ioDispatcher = testDispatcher,
+            ioDispatcher = ioDispatcher,
             accountStore = accountStore,
             documentDao = documentDaoOverride ?: InMemoryReaderDocumentDao(normalizedInitialDocs),
             outboxDao = InMemoryOutboxDao(),
@@ -214,26 +230,17 @@ abstract class ReaderViewModelTestBase {
             sessionTracker = sessionTracker,
             faviconCacheRepository = faviconCacheRepository,
         )
-        val pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer())
-
-        val vm = ReaderViewModel(
-            accountStore = accountStore,
-            backendRegistry = backendRegistry,
-            outboxDao = syncHarness.outboxDao,
-            preferences = preferences,
-            documentDao = syncHarness.documentDao,
-            syncCoordinator = syncHarness.syncCoordinator,
-            downloadManager = syncHarness.downloadManager,
-            artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = sessionTracker,
-            pageLayoutEngine = pageLayoutEngine,
-            ioDispatcher = testDispatcher,
-            defaultDispatcher = testDispatcher,
-            nowMs = nowMs,
+        val vm = syncHarness.createReaderViewModel(
+            ioDispatcher = ioDispatcher,
+            defaultDispatcher = defaultDispatcher,
+            preferences = viewModelPreferences,
+            measurer = measurer,
             customFontStore = customFontStore,
-            networkMonitor = syncHarness.networkMonitor,
             faviconCacheRepository = faviconCacheRepository,
+            downloadManager = downloadManagerOverride?.invoke(syncHarness) ?: syncHarness.downloadManager,
+            isCoreReadyFlow = isCoreReadyFlow,
             xrayCredentialStoreProvider = xrayCredentialStoreProvider,
+            xrayIndexRepositoryProvider = xrayIndexRepositoryProvider,
         )
         return Harness(
             viewModel = vm,
@@ -248,6 +255,42 @@ abstract class ReaderViewModelTestBase {
             downloadManager = syncHarness.downloadManager,
             networkMonitor = syncHarness.networkMonitor,
             faviconCacheRepository = faviconCacheRepository,
+            syncHarness = syncHarness,
         )
     }
 }
+
+internal fun TestSyncHarness.createReaderViewModel(
+    ioDispatcher: CoroutineDispatcher,
+    defaultDispatcher: CoroutineDispatcher = ioDispatcher,
+    preferences: AppPreferences = this.preferences,
+    measurer: ParagraphMeasurer = DeterministicTestMeasurer(),
+    customFontStore: CustomFontStore? = null,
+    faviconCacheRepository: FaviconCacheRepository? = this.faviconCacheRepository,
+    downloadManager: ContentDownloadManager = this.downloadManager,
+    sessionTracker: ReadingSessionTracker = this.sessionTracker,
+    isCoreReadyFlow: StateFlow<Boolean> = MutableStateFlow(true),
+    networkMonitor: FakeNetworkMonitor = this.networkMonitor,
+    xrayCredentialStoreProvider: (() -> AndroidXRayCredentialStore?)? = null,
+    xrayIndexRepositoryProvider: (() -> XRayIndexRepository?)? = null,
+): ReaderViewModel = ReaderViewModel(
+    accountStore = accountStore,
+    backendRegistry = backendRegistry,
+    outboxDao = outboxDao,
+    preferences = preferences,
+    documentDao = documentDao,
+    syncCoordinator = syncCoordinator,
+    downloadManager = downloadManager,
+    artworkRepository = artworkRepository,
+    sessionTracker = sessionTracker,
+    pageLayoutEngine = PageLayoutEngine(measurer = measurer),
+    ioDispatcher = ioDispatcher,
+    defaultDispatcher = defaultDispatcher,
+    nowMs = nowMs,
+    customFontStore = customFontStore,
+    networkMonitor = networkMonitor,
+    faviconCacheRepository = faviconCacheRepository,
+    isCoreReadyFlow = isCoreReadyFlow,
+    xrayCredentialStoreProvider = xrayCredentialStoreProvider,
+    xrayIndexRepositoryProvider = xrayIndexRepositoryProvider,
+)

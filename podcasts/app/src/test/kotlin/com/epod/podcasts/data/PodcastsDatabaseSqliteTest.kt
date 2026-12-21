@@ -7,31 +7,29 @@ import com.epod.eink.testsqlite.JdbcTestContext
 import com.epod.podcasts.api.EpisodePlayingStatus
 import com.epod.podcasts.api.UserPodcastEpisodeDto
 import java.io.File
-import java.nio.file.Files
 import java.sql.DriverManager
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class PodcastsDatabaseSqliteTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private lateinit var tempDir: File
 
     @Before
     fun setUp() {
-        tempDir = Files.createTempDirectory("podcasts_sqlite_test").toFile()
-    }
-
-    @After
-    fun tearDown() {
-        tempDir.deleteRecursively()
+        tempDir = tempFolder.newFolder("podcasts_sqlite_test")
     }
 
     @Test

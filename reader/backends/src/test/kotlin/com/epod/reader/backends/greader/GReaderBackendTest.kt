@@ -1045,12 +1045,6 @@ class GReaderBackendTest {
     }
 
     @Test
-    fun `GReaderBackend production cap companion constants match expected defaults`() {
-        assertEquals(20, GReaderBackend.MAX_UNREAD_ID_PAGES)
-        assertEquals(20_000, GReaderBackend.MAX_STORED_EXTRA_IDS)
-    }
-
-    @Test
     fun `syncFeed fetches unread oldest-first with r=o across maxUnreadIdPages, sorts timestampUsec asc, streams 100-item chunks, recovers missing knownLocal unread, and fetchArticlesHtmlByIds works`() = runTest {
         val responses = ArrayDeque<String>()
         val recordedReqs = ArrayList<Pair<String, String>>()

@@ -19,7 +19,6 @@ import java.io.DataOutputStream
 import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
@@ -29,9 +28,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ChapterExtractorAndShowNotesTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `parses synthetic MP3 ID3v2_3 CHAP frames with TIT2 titles and WXXX URLs`() {
@@ -204,10 +208,9 @@ class ChapterExtractorAndShowNotesTest {
     @Test
     fun `ChapterExtractor caches sibling episode notes, stores empty-notes sentinel, and keeps Tier 1 precedence over Tier 2`() =
         runTest {
-            val tempDir = Files.createTempDirectory("epod-chap-test").toFile()
-            try {
-                val localStore = InMemoryPodcastLocalStore()
-                val fakeApi = FakePocketCastsApi().apply {
+            val tempDir = tempFolder.newFolder("epod-chap-test")
+            val localStore = InMemoryPodcastLocalStore()
+            val fakeApi = FakePocketCastsApi().apply {
                     showNotesResponse = ShowNotesResponse(
                         podcast = ShowNotesPodcastDto(
                             uuid = "pod-1",
@@ -286,9 +289,6 @@ class ChapterExtractorAndShowNotesTest {
                 assertEquals(0, ChapterExtractor.activeChapterIndexAt(result1.chapters, 180_499L))
                 assertEquals(1, ChapterExtractor.activeChapterIndexAt(result1.chapters, 180_500L))
                 assertEquals(1, ChapterExtractor.activeChapterIndexAt(result1.chapters, 999_000L))
-            } finally {
-                tempDir.deleteRecursively()
-            }
         }
 
     @Test
@@ -358,9 +358,8 @@ class ChapterExtractorAndShowNotesTest {
 
     @Test
     fun `MonochromeArtworkRepository requests 960px first and prunes legacy v1 png cache files`() = runTest {
-        val tmpDir = Files.createTempDirectory("art_v2_cache_test").toFile()
-        try {
-            val requestedUrls = mutableListOf<String>()
+        val tmpDir = tempFolder.newFolder("art_v2_cache_test")
+        val requestedUrls = mutableListOf<String>()
             val api = FakePocketCastsApi().apply {
                 onFetchRawBytes = { url ->
                     requestedUrls.add(url)
@@ -392,16 +391,12 @@ class ChapterExtractorAndShowNotesTest {
             repo.pruneOrphanedArtwork(setOf("pod-1"))
             assertTrue(v2File.exists())
             assertTrue(!legacyV1File.exists())
-        } finally {
-            tmpDir.deleteRecursively()
-        }
     }
 
     @Test
     fun `MonochromeArtworkRepository isolates color and mono caches and prunes both suffixes`() = runTest {
-        val tmpDir = Files.createTempDirectory("art_color_cache_test").toFile()
-        try {
-            var isColorMode = false
+        val tmpDir = tempFolder.newFolder("art_color_cache_test")
+        var isColorMode = false
             var online = true
             val api = FakePocketCastsApi().apply {
                 onFetchRawBytes = {
@@ -451,9 +446,6 @@ class ChapterExtractorAndShowNotesTest {
             assertTrue(colorFile.exists())
             assertTrue(!orphanMono.exists())
             assertTrue(!orphanColor.exists())
-        } finally {
-            tmpDir.deleteRecursively()
-        }
     }
 
     @Test
@@ -583,9 +575,8 @@ class ChapterExtractorAndShowNotesTest {
 
     @Test
     fun `BinaryMediaChapterParser parseFile reads MP4 chpl and enforces MAX_CHAPTER_COUNT cap`() {
-        val tmpDir = Files.createTempDirectory("epod-mp4-file-test").toFile()
-        try {
-            val chplPayload = ByteArrayOutputStream().apply {
+        val tmpDir = tempFolder.newFolder("epod-mp4-file-test")
+        val chplPayload = ByteArrayOutputStream().apply {
                 val out = DataOutputStream(this)
                 out.writeByte(1)
                 out.writeByte(0)
@@ -621,9 +612,6 @@ class ChapterExtractorAndShowNotesTest {
             val hugeId3 = buildId3v23Tag(manyFrames)
             val capped = BinaryMediaChapterParser.parseBytes("ep-cap", hugeId3)
             assertEquals(ChapterExtractor.MAX_CHAPTER_COUNT, capped.size)
-        } finally {
-            tmpDir.deleteRecursively()
-        }
     }
 
     @Test
@@ -779,9 +767,8 @@ class ChapterExtractorAndShowNotesTest {
             assertEquals(30_000L, ChapterExtractor.previousChapterTargetMs(gappedChapters, 35_000L))
 
             // Offline loadNotesAndChapters (fetchPodcastShowNotes -> null) falls back to Tier-2 with hasTransientFailure == true
-            val tempDir = Files.createTempDirectory("epod-offline-chap").toFile()
-            try {
-                val mp3File = File(tempDir, "ep-off.audio").apply {
+            val tempDir = tempFolder.newFolder("epod-offline-chap")
+            val mp3File = File(tempDir, "ep-off.audio").apply {
                     val utf16Wxxx = byteArrayOf(1) +
                         "link".toByteArray(StandardCharsets.UTF_16) +
                         byteArrayOf(0, 0) +
@@ -822,9 +809,6 @@ class ChapterExtractorAndShowNotesTest {
                 assertEquals("Offline Embedded", offlineResult.chapters.single().title)
                 assertEquals(ChapterSource.EMBEDDED_ID3, offlineResult.chapters.single().source)
                 assertFalse(offlineResult.chapters.isEmpty())
-            } finally {
-                tempDir.deleteRecursively()
-            }
         }
 
     // =========================================================================
@@ -979,9 +963,8 @@ class ChapterExtractorAndShowNotesTest {
 
     @Test
     fun `ChapterExtractor falls back through JSON, embedded audio, and show-notes timestamps and flags transient failures`() = runTest {
-        val tmpDir = Files.createTempDirectory("epod-chap-ext-test").toFile()
-        try {
-            val localStore = InMemoryPodcastLocalStore()
+        val tmpDir = tempFolder.newFolder("epod-chap-ext-test")
+        val localStore = InMemoryPodcastLocalStore()
             val mp3File = File(tmpDir, "ep-embed.mp3").apply {
                 val chap = buildId3v23ChapFrame("c0", 0L, 45_000L, "Embedded Opening", null)
                 writeBytes(buildId3v23Tag(listOf(chap)) + ByteArray(32))
@@ -1034,9 +1017,6 @@ class ChapterExtractorAndShowNotesTest {
             )
             assertTrue(resFail.hasTransientFailure)
             assertTrue(resFail.chapters.isEmpty())
-        } finally {
-            tmpDir.deleteRecursively()
-        }
     }
 
     @Test
@@ -1192,9 +1172,8 @@ class ChapterExtractorAndShowNotesTest {
     @Test
     fun `ChapterExtractor repairs U+FFFD Tier 1 chapters from clean embedded audio and ShowNotesParser remaps C1 entities`() =
         runTest {
-            val tmpDir = Files.createTempDirectory("epod-chap-repair-test").toFile()
-            try {
-                val cp1252 = Charset.forName("windows-1252")
+            val tmpDir = tempFolder.newFolder("epod-chap-repair-test")
+            val cp1252 = Charset.forName("windows-1252")
                 val cp1252Chap = ByteArrayOutputStream().apply {
                     val out = DataOutputStream(this)
                     out.write("chp0\u0000".toByteArray(StandardCharsets.ISO_8859_1))
@@ -1291,9 +1270,6 @@ class ChapterExtractorAndShowNotesTest {
                     "Michael\u2019s \u2019quote\u201D \u2013 recap \u2014 end",
                     parsedNotes.plainText,
                 )
-            } finally {
-                tmpDir.deleteRecursively()
-            }
         }
 
     private fun applyId3Unsync(bytes: ByteArray): ByteArray {

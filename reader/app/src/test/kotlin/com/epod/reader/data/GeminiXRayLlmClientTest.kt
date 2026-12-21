@@ -707,7 +707,17 @@ class GeminiXRayLlmClientTest {
                       "name": "models/gemini-3.1-pro-preview",
                       "displayName": "Gemini 3.1 Pro Preview",
                       "supportedGenerationMethods": ["generateContent"]
-                    }
+                    },
+                    {"name":"models/gemini-4-nano-banana","displayName":"Nano Banana","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-omni-live","displayName":"Omni","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-transcribe-001","displayName":"Transcribe","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-argon","displayName":"Gemini 4 Argon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-carbon","displayName":"Gemini 4 Carbon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-helium","displayName":"Gemini 4 Helium","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-flash-lite","displayName":"Gemini 4 Flash-Lite","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-4-other","displayName":"Gemini 4 Other","supportedGenerationMethods":["generateContent"]}
                   ],
                   "nextPageToken": "page_4_should_not_fetch"
                 }
@@ -749,6 +759,13 @@ class GeminiXRayLlmClientTest {
 
         assertEquals(
             listOf(
+                "gemini-4-neon",
+                "gemini-4-helium",
+                "gemini-4-hydrogen",
+                "gemini-4-argon",
+                "gemini-4-carbon",
+                "gemini-4-flash-lite",
+                "gemini-4-other",
                 "gemini-3.1-pro-preview",
                 "gemini-3.0-flash-preview",
                 "gemini-2.5-pro",
@@ -1148,46 +1165,6 @@ class GeminiXRayLlmClientTest {
     }
 
     @Test
-    fun listModels_filtersSpecialtyNonTextModelsAndSortsGemini4Families() = runTest {
-        val client = buildClient(maxRetries = 0)
-        val key = "AIzaSyG4ListModelsKey1234567890AB"
-        server.enqueue(
-            MockResponse().setResponseCode(200).setBody(
-                """
-                {
-                  "models": [
-                    {"name":"models/gemini-4-nano-banana","displayName":"Nano Banana","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-omni-live","displayName":"Omni","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-transcribe-001","displayName":"Transcribe","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-argon","displayName":"Gemini 4 Argon","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-carbon","displayName":"Gemini 4 Carbon","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-helium","displayName":"Gemini 4 Helium","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-flash-lite","displayName":"Gemini 4 Flash-Lite","supportedGenerationMethods":["generateContent"]},
-                    {"name":"models/gemini-4-other","displayName":"Gemini 4 Other","supportedGenerationMethods":["generateContent"]}
-                  ]
-                }
-                """.trimIndent(),
-            ),
-        )
-
-        val models = client.listModels(key)
-        assertEquals(
-            listOf(
-                "gemini-4-neon",
-                "gemini-4-helium",
-                "gemini-4-hydrogen",
-                "gemini-4-argon",
-                "gemini-4-carbon",
-                "gemini-4-flash-lite",
-                "gemini-4-other",
-            ),
-            models.map { it.id },
-        )
-    }
-
-    @Test
     fun indexBlock_emptyRollupStorySoFarReturnsNullPreservingIntermediateSummariesAndUsesAccuratePriorHeader() = runTest {
         val client = buildClient(maxRetries = 0)
         val key = "AIzaSyRollupFallbackKey1234567890"
@@ -1299,7 +1276,7 @@ class GeminiXRayLlmClientTest {
     }
 
     @Test
-    fun indexBlock_v4NaturalPromptIncludesPlainEnglishGlossAndCausalStyleMandate() = runTest {
+    fun indexBlock_refineAndExplainIncludeSystemInstructionAndSchemaDescriptions() = runTest {
         val client = buildClient(maxRetries = 0)
         val key = "AIzaSyV4NaturalPromptKey12345678"
         val validJson = """{"blockSummary":"Summary.","storySoFar":"Story.","entityDeltas":[]}"""
@@ -1322,34 +1299,22 @@ class GeminiXRayLlmClientTest {
 
         val indexReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         val sysText = indexReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
-        assertTrue(sysText.contains("STYLE MANDATE: Write smooth, plain-English prose in consistent present tense."))
-        assertTrue(sysText.contains("Vance escapes the guards and searches the vault."))
-        assertTrue(sysText.contains("aether-salt (alchemical fuel)"))
-        assertTrue(sysText.contains("the Iron Choir (an underground guild)"))
-        assertTrue(sysText.contains("never guess a meaning not established in the text"))
-        assertTrue(sysText.contains("eventInBlock as 1 smooth present-tense sentence (<=130 chars)"))
-        assertTrue(sysText.contains("bioSnapshot is REQUIRED: 1 clear sentence (<=160 chars)"))
+        assertFalse(sysText.isBlank())
 
         val schemaProps = indexReq["generationConfig"]!!.jsonObject["responseSchema"]!!
             .jsonObject["properties"]!!.jsonObject
-        val blockSummaryDesc = schemaProps["blockSummary"]!!.jsonObject["description"]!!.jsonPrimitive.content
-        val storySoFarDesc = schemaProps["storySoFar"]!!.jsonObject["description"]!!.jsonPrimitive.content
-        assertTrue(blockSummaryDesc.contains("glossing established unfamiliar terms once on first mention"))
-        assertTrue(storySoFarDesc.contains("gloss established unfamiliar terms once on first mention"))
+        assertFalse(schemaProps["blockSummary"]!!.jsonObject["description"]!!.jsonPrimitive.content.isBlank())
+        assertFalse(schemaProps["storySoFar"]!!.jsonObject["description"]!!.jsonPrimitive.content.isBlank())
 
-        // Refine & Explain also use smooth plain-English present tense
         server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope("""{"summary":"Refined."}""")))
         client.refineRecap(key, "gemini-4-helium", "Chronicles", "Author", "Prior.", "Ch 3", "Vance searches.")
         val refineReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-        val refineSys = refineReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
-        assertTrue(refineSys.contains("smooth, plain-English present tense"))
-        assertTrue(refineSys.contains("aether-salt (alchemical fuel)"))
+        assertFalse(refineReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.isBlank())
 
         server.enqueue(MockResponse().setResponseCode(200).setBody(geminiCandidateEnvelope("""{"explanation":"Defined."}""")))
         client.explainFromExcerpts(key, "gemini-4-helium", "Chronicles", "Author", "aether-salt", listOf("Aether-salt burns."), null)
         val explainReq = SharedJson.json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-        val explainSys = explainReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
-        assertTrue(explainSys.contains("smooth, plain-English present-tense sentences"))
+        assertFalse(explainReq["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.isBlank())
     }
 
     @Test

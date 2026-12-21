@@ -5,14 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.epod.reader.backends.auth.AccountStoreSnapshot
@@ -31,7 +30,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -40,12 +38,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class ReaderAccountsUiTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     private val readwiseDescriptor = BackendDescriptor(
         provider = ProviderType.READWISE,

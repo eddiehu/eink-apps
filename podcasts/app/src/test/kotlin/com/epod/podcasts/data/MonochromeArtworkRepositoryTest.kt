@@ -2,20 +2,18 @@ package com.epod.podcasts.data
 
 import android.graphics.Bitmap
 import com.epod.eink.system.NetworkState
+import com.epod.eink.test.allocateTestBitmap
 import com.epod.eink.testutil.FakeNetworkMonitor
 import com.epod.podcasts.api.ConditionalFetchResult
 import com.epod.podcasts.testutil.FakePocketCastsApi
-import com.epod.podcasts.testutil.allocateTestBitmap
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,20 +22,20 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class MonochromeArtworkRepositoryTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private lateinit var tempDir: File
 
     @Before
     fun setUp() {
-        tempDir = Files.createTempDirectory("epod-artwork-repo-test").toFile()
-    }
-
-    @After
-    fun tearDown() {
-        tempDir.deleteRecursively()
+        tempDir = tempFolder.newFolder("epod-artwork-repo-test")
     }
 
     @Test

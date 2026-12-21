@@ -15,6 +15,7 @@ import com.epod.podcasts.testutil.FakePocketCastsApi
 import com.epod.podcasts.testutil.InMemoryAppPreferences
 import com.epod.podcasts.testutil.InMemoryAuthStore
 import com.epod.podcasts.testutil.InMemoryPodcastLocalStore
+import com.epod.podcasts.testutil.createSyncCoordinatorHarness
 import com.epod.podcasts.testutil.drainTasks
 import com.epod.podcasts.testutil.makeFeedEpisode
 import java.io.IOException
@@ -117,16 +118,15 @@ class FeedBackfillTest {
                 },
             )
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
+            ).coordinator
             drainTasks()
 
             assertEquals(FeedBackfillState(), coordinator.feedBackfillStateFlow.value)
@@ -254,17 +254,16 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 feedBackfillPageSize = 5,
-            )
+            ).coordinator
             drainTasks()
 
             // Concurrent loadMore calls while in-flight are single-flight guarded
@@ -331,16 +330,15 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
+            ).coordinator
             drainTasks()
 
             // First attempt fails for all shows -> error latched
@@ -417,16 +415,15 @@ class FeedBackfillTest {
             }
         }
 
-        val coordinator = SyncCoordinator(
-            api = api,
+        val coordinator = createSyncCoordinatorHarness(
             authStore = authStore,
+            api = api,
             localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
-            networkMonitor = network,
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
-        )
+            prefs = prefs,
+            downloads = downloads,
+            network = network,
+            dispatcher = dispatcher,
+        ).coordinator
         drainTasks()
 
         coordinator.loadMoreFeedEpisodes()
@@ -461,16 +458,15 @@ class FeedBackfillTest {
                 fetchRelease.await()
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
+            ).coordinator
             drainTasks()
 
             coordinator.loadMoreFeedEpisodes()
@@ -543,17 +539,16 @@ class FeedBackfillTest {
             )
 
             var clock = 100_000L
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { clock },
-            )
+            ).coordinator
             drainTasks()
 
             // Load backfill
@@ -620,17 +615,16 @@ class FeedBackfillTest {
                 ),
             )
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 feedBackfillPageSize = 1,
-            )
+            ).coordinator
             drainTasks()
 
             // Page 1 reveals only ep-bf-1; ep-bf-2 stays in unrevealed pool
@@ -703,17 +697,16 @@ class FeedBackfillTest {
             ),
         )
 
-        val coordinator = SyncCoordinator(
-            api = api,
+        val coordinator = createSyncCoordinatorHarness(
             authStore = authStore,
+            api = api,
             localStore = localStore,
-            appPreferences = prefs,
-            downloadController = downloads,
-            networkMonitor = network,
-            scope = backgroundScope,
-            ioDispatcher = dispatcher,
+            prefs = prefs,
+            downloads = downloads,
+            network = network,
+            dispatcher = dispatcher,
             clockMs = { 50_000L },
-        )
+        ).coordinator
         drainTasks()
 
         assertTrue(localStore.getSubscribedPodcasts().isEmpty())
@@ -746,16 +739,13 @@ class FeedBackfillTest {
                     return baseStore.getFeed()
                 }
             }
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
-                localStore = throwingStore,
-                appPreferences = InMemoryAppPreferences(),
-                downloadController = FakeEpisodeDownloadController(),
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
-            )
+                api = api,
+                localStore = baseStore,
+                localStoreForCoordinator = throwingStore,
+                dispatcher = dispatcher,
+            ).coordinator
             drainTasks()
 
             coordinator.loadMoreFeedEpisodes()
@@ -937,18 +927,17 @@ class FeedBackfillTest {
                 ),
             )
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 2,
-            )
+            ).coordinator
             drainTasks()
 
             // Page 1 reveals only ep-a-1 & ep-a-2 (pod-shared-a); pod-shared-b catalog IS cached in podcastCatalogCache
@@ -1048,18 +1037,17 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 2,
-            )
+            ).coordinator
             drainTasks()
 
             // Start page 1 -> stays isLoading = true with empty revealedEpisodes until slice hydration finishes
@@ -1169,18 +1157,17 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 1,
-            )
+            ).coordinator
             drainTasks()
 
             // Slice 1 completes for pod-1
@@ -1265,18 +1252,17 @@ class FeedBackfillTest {
                 ),
             )
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 1,
-            )
+            ).coordinator
             drainTasks()
 
             // Pre-backfill local playback progress updates (e.g. from earlier playback before backfill ever ran)
@@ -1419,18 +1405,17 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 5,
-            )
+            ).coordinator
             drainTasks()
 
             // 1. Load online: fetches ONLY pod-missing from CDN (0 CDN calls for pod-fresh & pod-stale!),
@@ -1550,18 +1535,17 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
                 feedBackfillPageSize = 1,
-            )
+            ).coordinator
             drainTasks()
 
             // Page 1 reveals ep-stale-p1 immediately and launches background SWR for pod-stale
@@ -1659,17 +1643,16 @@ class FeedBackfillTest {
                 }
             }
 
-            val coordinator = SyncCoordinator(
-                api = api,
+            val coordinator = createSyncCoordinatorHarness(
                 authStore = authStore,
+                api = api,
                 localStore = localStore,
-                appPreferences = prefs,
-                downloadController = downloads,
-                networkMonitor = network,
-                scope = backgroundScope,
-                ioDispatcher = dispatcher,
+                prefs = prefs,
+                downloads = downloads,
+                network = network,
+                dispatcher = dispatcher,
                 clockMs = { nowMs },
-            )
+            ).coordinator
             drainTasks()
 
             // Offline with only unsubscribed catalog -> retryable error (NOT false hasMore = false)

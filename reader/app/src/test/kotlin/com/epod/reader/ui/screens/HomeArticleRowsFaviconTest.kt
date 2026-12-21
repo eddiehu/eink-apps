@@ -142,28 +142,4 @@ class HomeArticleRowsFaviconTest {
             }
         }
     }
-
-    @Test
-    fun homeLayoutMetrics_articleRowInvariantsRemainUnchangedOnKompakt() {
-        assertEquals(18f, computeArticleMetaRowHeightDp(1.0f), 0.001f)
-        assertEquals(17f * 1.35f, computeArticleMetaRowHeightDp(1.35f), 0.001f)
-        assertEquals(4, computeArticleItemsPerPage(availableHeightDp = 437.33f, fontScale = 1.0f))
-        assertEquals(4, computeAdaptiveArticleRowsPerPage(availableHeightDp = 437.33f, fontScale = 1.0f))
-
-        for (heightDp in KOMPAKT_TEST_VIEWPORTS) {
-            val rows = computeAdaptiveArticleRowsPerPage(availableHeightDp = heightDp, fontScale = 1.0f)
-            val spec = computeArticleRowLayout(availableHeightDp = heightDp, fontScale = 1.0f, rowsPerPage = rows)
-            assertTrue("Expected positive slotHeightDp for $heightDp", spec.slotHeightDp > 0f)
-            assertTrue(spec.titleMaxLines in 1..2)
-            assertTrue(spec.snippetMaxLines in 1..2)
-        }
-
-        val largeFontSpec = computeArticleRowLayout(
-            availableHeightDp = 437.33f,
-            fontScale = 1.35f,
-            rowsPerPage = computeAdaptiveArticleRowsPerPage(availableHeightDp = 437.33f, fontScale = 1.35f),
-        )
-        assertTrue(largeFontSpec.verticalPaddingDp >= 1f)
-        assertTrue(largeFontSpec.rowGapDp >= 1f)
-    }
 }

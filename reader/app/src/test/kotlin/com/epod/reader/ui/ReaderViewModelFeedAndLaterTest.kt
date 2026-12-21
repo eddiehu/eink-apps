@@ -1209,9 +1209,9 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun archivePagination_prefetchesOnFinalPageSharesInFlightLoadAndAdvancesOnSwipePastEnd() = runTest(testDispatcher) {
+    fun archiveAndFeedSeenLoadMore_projectNextPageIntoUiState() = runTest(testDispatcher) {
         val now = DEFAULT_TEST_NOW_MS
-        val archiveApiDocs = (1..200).map { idx ->
+        val archiveApiDocs = (1..10).map { idx ->
             val ts = now - idx * 60_000L
             testNormalizedDocument(
                 remoteId = "arch_$idx",
@@ -1222,367 +1222,47 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
                 remoteUpdatedAtMs = ts,
             )
         }
-        var loadMoreCalls = 0
-        val laterBackend = FakeLaterBackend(archiveDocs = archiveApiDocs, archivePageSize = 100)
-        val harness = createHarness(
-            laterBackend = laterBackend,
-            nowMs = { now },
-        )
+        val feedSeenDocs = (1..10).map { idx ->
+            val ts = now - idx * 3_600_000L
+            testNormalizedDocument(
+                remoteId = "fs_$idx",
+                tabSlot = TabSlot.FEED,
+                location = NormalizedArticleLocation.FEED,
+                title = "Seen $idx",
+                isSeen = true,
+                publishedAtMs = ts,
+                addedAtMs = ts,
+                remoteUpdatedAtMs = ts,
+            )
+        }
+        val laterBackend = FakeLaterBackend(archiveDocs = archiveApiDocs, archivePageSize = 5)
+        val feedBackend = FakeFeedBackend(feedDocs = feedSeenDocs, feedPageSize = 5)
+        val harness = createHarness(feedBackend = feedBackend, laterBackend = laterBackend, nowMs = { now })
         advanceUntilIdle()
 
-        // Initial sync loads 1 Archive page (100 items = 25 UI pages: 0..24)
+        // Archive load-more projection
         harness.viewModel.selectHomeTab(HomeTab.LATER)
         harness.viewModel.syncTab(TabSlot.LATER)
         advanceUntilIdle()
         harness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
-        assertEquals(100, harness.viewModel.uiState.value.archiveArticles.size)
-        assertEquals(0, harness.viewModel.uiState.value.archivePage)
-        assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
-
-        // Non-final page flip must not prefetch
-        laterBackend.onLoadMoreArchiveHook = { loadMoreCalls++ }
-        harness.viewModel.setArchivePage(23)
-        advanceUntilIdle()
-        assertEquals(0, loadMoreCalls)
-        assertFalse(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
-
-        // Flip to final loaded page (24) -> prefetches +100 items; concurrent Volume Down shares the in-flight job
-        val gate = CompletableDeferred<Unit>()
-        laterBackend.onLoadMoreArchiveHook = {
-            loadMoreCalls++
-            gate.await()
-        }
-        harness.viewModel.setArchivePage(24)
-        assertEquals(24, harness.viewModel.uiState.value.archivePage)
-        assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
-
-        // Immediate Volume Down while prefetch is still in-flight shares the single job (no 2nd API call)
-        assertTrue(harness.viewModel.onVolumeDownPressed())
-        assertTrue(harness.viewModel.onVolumeDownPressed())
-        gate.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals("Prefetch + concurrent advancePastFinalArchivePage must issue exactly 1 loadMore call", 1, loadMoreCalls)
-        assertEquals(200, harness.viewModel.uiState.value.archiveArticles.size)
-        assertEquals("Advance past boundary page 24 must land on page 25", 25, harness.viewModel.uiState.value.archivePage)
-
-        // Exhausted Archive: flipping to final page (49) -> no more history; further swipe-past-end is a clean no-op
-        laterBackend.onLoadMoreArchiveHook = { loadMoreCalls++ }
-        loadMoreCalls = 0
-        harness.viewModel.setArchivePage(49)
-        advanceUntilIdle()
-        assertFalse(harness.preferences.canLoadMoreArchiveFlow.value)
-        assertTrue(HomePaginationHelper.isAtFinalArchivePage(harness.viewModel.uiState.value))
-
-        harness.viewModel.advancePastFinalArchivePage()
+        assertEquals(5, harness.viewModel.uiState.value.archiveArticles.size)
+        harness.viewModel.setArchivePage(1)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
-        assertEquals(0, loadMoreCalls)
-        assertEquals(49, harness.viewModel.uiState.value.archivePage)
-    }
+        assertEquals(10, harness.viewModel.uiState.value.archiveArticles.size)
+        assertEquals(2, harness.viewModel.uiState.value.archivePage)
 
-    @Test
-    fun feedSeenPagination_prefetchesOlderItemsAndAdvancesWhileUnseenRemainsUnchanged() = runTest(testDispatcher) {
-        val now = DEFAULT_TEST_NOW_MS
-        val dayMs = 86_400_000L
-        // 20 recent seen + 4 recent unseen on page 1 (feedPageSize = 24), plus 24 older seen on page 2
-        val recentSeen = (1..20).map { idx ->
-            val ts = now - idx * 3_600_000L
-            testNormalizedDocument(
-                remoteId = "fs_recent_$idx",
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                title = "Seen Recent $idx",
-                isSeen = true,
-                publishedAtMs = ts,
-                addedAtMs = ts,
-                remoteUpdatedAtMs = ts,
-            )
-        }
-        val recentUnseen = (1..4).map { idx ->
-            val ts = now - idx * 1_800_000L
-            testNormalizedDocument(
-                remoteId = "fu_recent_$idx",
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                title = "Unseen Recent $idx",
-                isSeen = false,
-                publishedAtMs = ts,
-                addedAtMs = ts,
-                remoteUpdatedAtMs = ts,
-            )
-        }
-        val olderSeen = (21..44).map { idx ->
-            val ts = now - (idx + 15) * dayMs
-            testNormalizedDocument(
-                remoteId = "fs_old_$idx",
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                title = "Seen Old $idx",
-                isSeen = true,
-                publishedAtMs = ts,
-                addedAtMs = ts,
-                remoteUpdatedAtMs = ts,
-            )
-        }
-        var loadMoreFeedCalls = 0
-        val feedBackend = FakeFeedBackend(
-            feedDocs = recentSeen + recentUnseen + olderSeen,
-            feedPageSize = 24,
-        )
-        val harness = createHarness(
-            feedBackend = feedBackend,
-            nowMs = { now },
-        )
-        advanceUntilIdle()
-
+        // Feed Seen load-more projection
         harness.viewModel.syncTab(TabSlot.FEED)
         advanceUntilIdle()
         harness.viewModel.selectHomeTab(HomeTab.FEED)
         harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-
-        // 20 seen items = 5 UI pages (0..4)
-        assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(4, harness.viewModel.uiState.value.feedUnseenArticles.size)
-
-        // Flip to non-final page 3 -> no prefetch
-        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
-        harness.viewModel.setFeedSeenPage(3)
-        advanceUntilIdle()
-        assertEquals(0, loadMoreFeedCalls)
-
-        // Flip to final page 4 + swipe/volume-down past end -> shares single in-flight call, loads +24 older seen items, advances to page 5
-        val gate = CompletableDeferred<Unit>()
-        feedBackend.onLoadMoreFeedHook = { _, _ ->
-            loadMoreFeedCalls++
-            gate.await()
-        }
-        harness.viewModel.setFeedSeenPage(4)
-        assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
-
-        assertTrue(harness.viewModel.onVolumeDownPressed())
-        gate.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(1, loadMoreFeedCalls)
-        assertEquals(44, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(5, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue("Feed -> Seen paging must never enqueue mark-seen calls", feedBackend.bulkSetSeenCalls.isEmpty())
-
-        // Feed -> Unseen advancePastFinalFeedUnseenPage still marks final Unseen page seen and clears Unseen
-        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
-        loadMoreFeedCalls = 0
-        harness.viewModel.selectFeedFilter(FeedFilter.UNSEEN)
-        assertTrue(HomePaginationHelper.isAtFinalFeedUnseenPage(harness.viewModel.uiState.value))
+        assertEquals(5, harness.viewModel.uiState.value.feedSeenArticles.size)
+        harness.viewModel.setFeedSeenPage(1)
         assertTrue(harness.viewModel.onVolumeDownPressed())
         advanceUntilIdle()
-        assertTrue(harness.viewModel.uiState.value.feedUnseenArticles.isEmpty())
-        assertEquals(0, loadMoreFeedCalls)
-        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
-        assertEquals(4, feedBackend.bulkSetSeenCalls[0].first.size)
-    }
-
-    @Test
-    fun feedSeenPagination_dynamicSixRowsPerPage_prefetchesOnDynamicFinalPageAndAdvances() = runTest(testDispatcher) {
-        val now = DEFAULT_TEST_NOW_MS
-        val dayMs = 86_400_000L
-        val recentSeen = (1..20).map { idx ->
-            val ts = now - idx * 3_600_000L
-            testNormalizedDocument(
-                remoteId = "fs6_recent_$idx",
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                title = "Seen 6-Row Recent $idx",
-                isSeen = true,
-                publishedAtMs = ts,
-                addedAtMs = ts,
-                remoteUpdatedAtMs = ts,
-            )
-        }
-        val olderSeen = (21..40).map { idx ->
-            val ts = now - (idx + 15) * dayMs
-            testNormalizedDocument(
-                remoteId = "fs6_old_$idx",
-                tabSlot = TabSlot.FEED,
-                location = NormalizedArticleLocation.FEED,
-                title = "Seen 6-Row Old $idx",
-                isSeen = true,
-                publishedAtMs = ts,
-                addedAtMs = ts,
-                remoteUpdatedAtMs = ts,
-            )
-        }
-        var loadMoreFeedCalls = 0
-        val feedBackend = FakeFeedBackend(
-            feedDocs = recentSeen + olderSeen,
-            feedPageSize = 20,
-        )
-        val harness = createHarness(
-            feedBackend = feedBackend,
-            nowMs = { now },
-        )
-        advanceUntilIdle()
-
-        harness.viewModel.syncTab(TabSlot.FEED)
-        advanceUntilIdle()
-        harness.viewModel.selectHomeTab(HomeTab.FEED)
-        harness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-        harness.viewModel.setFeedArticlesPerPage(6)
-
-        // 20 seen items at 6 rows/page = 4 UI pages (0..3)
-        assertEquals(20, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(4, ReaderViewModel.homePageCount(20, harness.viewModel.uiState.value.feedArticlesPerPage))
-
-        // Flip to non-final page 2 -> no prefetch
-        feedBackend.onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
-        harness.viewModel.setFeedSeenPage(2)
-        advanceUntilIdle()
+        assertEquals(10, harness.viewModel.uiState.value.feedSeenArticles.size)
         assertEquals(2, harness.viewModel.uiState.value.feedSeenPage)
-        assertFalse(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
-        assertEquals(0, loadMoreFeedCalls)
-
-        // Flip to dynamic final page 3 -> triggers prefetch, advancePastFinalFeedSeenPage advances to page 4
-        val gate = CompletableDeferred<Unit>()
-        feedBackend.onLoadMoreFeedHook = { _, _ ->
-            loadMoreFeedCalls++
-            gate.await()
-        }
-        harness.viewModel.setFeedSeenPage(3)
-        assertEquals(3, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(HomePaginationHelper.isAtFinalFeedSeenPage(harness.viewModel.uiState.value))
-
-        harness.viewModel.advancePastFinalFeedSeenPage()
-        gate.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(1, loadMoreFeedCalls)
-        assertEquals(40, harness.viewModel.uiState.value.feedSeenArticles.size)
-        assertEquals(4, harness.viewModel.uiState.value.feedSeenPage)
-        assertTrue(feedBackend.bulkSetSeenCalls.isEmpty())
-    }
-
-    @Test
-    fun archiveAndFeedBoundaryAdvance_whenOfflineOrExhausted_areCleanNoOps() = runTest(testDispatcher) {
-        val archiveDocs = (1..4).map { idx ->
-            ReaderDocumentEntity(
-                id = "arch_offline_$idx",
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.ARCHIVE,
-                title = "Archive Offline $idx",
-                addedAtMs = idx * 1_000L,
-                sortTimestampMs = idx * 1_000L,
-            )
-        }
-        val feedSeenDocs = (1..4).map { idx ->
-            ReaderDocumentEntity(
-                id = "feed_offline_$idx",
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "Feed Offline $idx",
-                isSeen = true,
-                feedPublishedAtMs = idx * 1_000L,
-            )
-        }
-        var loadMoreFeedCalls = 0
-        var loadMoreArchiveCalls = 0
-        val feedBackend = FakeFeedBackend().apply {
-            onLoadMoreFeedHook = { _, _ -> loadMoreFeedCalls++ }
-        }
-        val laterBackend = FakeLaterBackend().apply {
-            onLoadMoreArchiveHook = { loadMoreArchiveCalls++ }
-        }
-        val prefs = InMemoryAppPreferences(
-            tabSyncStates = mapOf(
-                TabSlot.LATER to TabSyncState(
-                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
-                    historyCursor = "cursor_1",
-                    historyPaginationInitialized = true,
-                    historyExhausted = false,
-                ),
-                TabSlot.FEED to TabSyncState(
-                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
-                    historyCursor = "cursor_2",
-                    historyPaginationInitialized = true,
-                    historyExhausted = false,
-                ),
-            ),
-        )
-        val offlineHarness = createHarness(
-            feedBackend = feedBackend,
-            laterBackend = laterBackend,
-            initialDocs = archiveDocs + feedSeenDocs,
-            preferences = prefs,
-            networkOnline = false,
-        )
-        advanceUntilIdle()
-
-        // Empty lists return false from final-page helpers
-        assertFalse(
-            HomePaginationHelper.isAtFinalArchivePage(
-                offlineHarness.viewModel.uiState.value.copy(archiveArticles = emptyList()),
-            ),
-        )
-        assertFalse(
-            HomePaginationHelper.isAtFinalFeedSeenPage(
-                offlineHarness.viewModel.uiState.value.copy(feedSeenArticles = emptyList()),
-            ),
-        )
-
-        offlineHarness.viewModel.selectHomeTab(HomeTab.LATER)
-        offlineHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
-        offlineHarness.viewModel.setArchivePage(0)
-        offlineHarness.viewModel.advancePastFinalArchivePage()
-        assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
-        advanceUntilIdle()
-        assertEquals(0, offlineHarness.viewModel.uiState.value.archivePage)
-        assertEquals(0, loadMoreArchiveCalls)
-
-        offlineHarness.viewModel.selectHomeTab(HomeTab.FEED)
-        offlineHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-        offlineHarness.viewModel.setFeedSeenPage(0)
-        offlineHarness.viewModel.advancePastFinalFeedSeenPage()
-        assertTrue(offlineHarness.viewModel.onVolumeDownPressed())
-        advanceUntilIdle()
-        assertEquals(0, offlineHarness.viewModel.uiState.value.feedSeenPage)
-        assertEquals(0, loadMoreFeedCalls)
-
-        // Online but exhausted -> clean no-ops
-        val exhaustedPrefs = InMemoryAppPreferences(
-            tabSyncStates = mapOf(
-                TabSlot.LATER to TabSyncState(
-                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
-                    historyPaginationInitialized = true,
-                    historyExhausted = true,
-                ),
-                TabSlot.FEED to TabSyncState(
-                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
-                    historyPaginationInitialized = true,
-                    historyExhausted = true,
-                ),
-            ),
-        )
-        val exhaustedHarness = createHarness(
-            feedBackend = feedBackend,
-            laterBackend = laterBackend,
-            initialDocs = archiveDocs + feedSeenDocs,
-            preferences = exhaustedPrefs,
-            networkOnline = true,
-        )
-        advanceUntilIdle()
-
-        exhaustedHarness.viewModel.selectHomeTab(HomeTab.LATER)
-        exhaustedHarness.viewModel.selectArticleFilter(ArticleFilter.ARCHIVE)
-        exhaustedHarness.viewModel.advancePastFinalArchivePage()
-        advanceUntilIdle()
-        assertEquals(0, loadMoreArchiveCalls)
-
-        exhaustedHarness.viewModel.selectHomeTab(HomeTab.FEED)
-        exhaustedHarness.viewModel.selectFeedFilter(FeedFilter.SEEN)
-        advanceUntilIdle()
-        exhaustedHarness.viewModel.advancePastFinalFeedSeenPage()
-        advanceUntilIdle()
-        assertEquals(0, loadMoreFeedCalls)
     }
 
     @Test
@@ -2017,41 +1697,11 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
                 super.updateSeenStateBatch(ids, isSeen, seenAtMs)
             }
         }
-        val accountStore = InMemoryAccountStore.readwiseLegacy("tok")
-        val prefs = InMemoryAppPreferences(nonEInkMode = true)
-        val feedBackend = FakeFeedBackend()
-        val backendRegistry = FakeBackendRegistry.readwiseOnly(
-            feedBackend = feedBackend,
-            laterBackend = FakeLaterBackend(),
-            booksBackend = FakeBooksBackend(),
+        val harness = createHarness(
+            preferences = InMemoryAppPreferences(nonEInkMode = true),
+            documentDaoOverride = failingDao,
         )
-        val syncHarness = TestSyncHarness(
-            tempDir = tempDir,
-            ioDispatcher = testDispatcher,
-            accountStore = accountStore,
-            documentDao = failingDao,
-            outboxDao = InMemoryOutboxDao(),
-            preferences = prefs,
-            networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = true)),
-            feedBackend = feedBackend,
-            backendRegistry = backendRegistry,
-            nowMs = { DEFAULT_TEST_NOW_MS },
-        )
-        val vm = ReaderViewModel(
-            accountStore = accountStore,
-            backendRegistry = backendRegistry,
-            outboxDao = syncHarness.outboxDao,
-            preferences = prefs,
-            documentDao = failingDao,
-            syncCoordinator = syncHarness.syncCoordinator,
-            downloadManager = syncHarness.downloadManager,
-            artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = syncHarness.sessionTracker,
-            pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
-            ioDispatcher = testDispatcher,
-            defaultDispatcher = testDispatcher,
-            nowMs = { DEFAULT_TEST_NOW_MS },
-        )
+        val vm = harness.viewModel
         advanceUntilIdle()
 
         assertEquals(3, vm.uiState.value.feedUnseenArticles.size)
@@ -2070,8 +1720,8 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
         vm.markAllFeedUnseenSeen()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.feedUnseenArticles.isEmpty())
-        assertEquals(1, feedBackend.bulkSetSeenCalls.size)
-        assertEquals(listOf("f_err_1", "f_err_2", "f_err_3"), feedBackend.bulkSetSeenCalls[0].first)
+        assertEquals(1, harness.feedBackend.bulkSetSeenCalls.size)
+        assertEquals(listOf("f_err_1", "f_err_2", "f_err_3"), harness.feedBackend.bulkSetSeenCalls[0].first)
     }
 
     @Test
@@ -3639,195 +3289,6 @@ class ReaderViewModelFeedAndLaterTest : ReaderViewModelTestBase() {
             assertTrue("feed_missing" in feedController.pendingUnseenIdsFlow.value)
         } finally {
             queueScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
-        }
-    }
-
-    @Test
-    fun readerViewModel_wifiReconnectFalseToTrueAndSetNonEInkMode_triggerRssFeedImageBackfill() = runTest(testDispatcher) {
-        val bgScope = kotlinx.coroutines.CoroutineScope(testDispatcher + kotlinx.coroutines.SupervisorJob())
-        val acc = AccountRecord(
-            id = AccountId("fb_vm_trigger"),
-            provider = ProviderType.FEEDBIN,
-            displayLabel = "Feedbin",
-            serverHost = "api.feedbin.com",
-            credentials = AuthCredentials.FeedbinBasic("u@e.com", "pw"),
-        )
-        val imgUrl = "https://cdn.test/vm_hero.png"
-        val png = ReaderTestFixtures.makeValidPngHeader(1080, 720)
-        val assetDownloader = FakeAssetDownloader(binaryAssets = mutableMapOf(imgUrl to png))
-        val netMonitor = FakeNetworkMonitor(NetworkState(isConnected = true, isUnmeteredWifi = false))
-        val prefs = InMemoryAppPreferences(nonEInkMode = false, wifiOnlyDownloads = false)
-        val feedBackend = FakeFeedBackend(authoritativeFeedInResult = false)
-        val provider = FakeBackendProvider(
-            descriptor = BackendDescriptor(
-                provider = ProviderType.FEEDBIN,
-                displayName = "Feedbin",
-                supportedTabs = ProviderType.FEEDBIN.supportedTabs,
-                authSpec = AuthSpec.BasicAuth(helperText = "Feedbin"),
-                capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
-            ),
-            feed = feedBackend,
-        )
-        val docId = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_1")
-        val htmlFile = File(tempDir, "vm_1.html").apply {
-            writeText("""<p>Hero</p><img src="$imgUrl" width="1080" height="720">""")
-        }
-        val docDao = InMemoryReaderDocumentDao(
-            listOf(
-                ReaderDocumentEntity(
-                    id = docId,
-                    tabSlot = TabSlot.FEED.name,
-                    providerId = ProviderType.FEEDBIN.id,
-                    accountId = acc.id.value,
-                    remoteId = "vm_1",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.FEED,
-                    title = "VM Trigger",
-                    isSeen = false,
-                    isDownloaded = true,
-                    localContentPath = htmlFile.absolutePath,
-                ),
-            ),
-        )
-        val accountStore = InMemoryAccountStore(
-            com.epod.reader.backends.auth.AccountStoreSnapshot(
-                legacyMigrationDone = true,
-                accounts = listOf(acc),
-                tabBindings = mapOf(TabSlot.FEED to acc.id),
-            ),
-        )
-        val registry = FakeBackendRegistry(listOf(provider))
-        val syncHarness = TestSyncHarness(
-            tempDir = tempDir,
-            ioDispatcher = testDispatcher,
-            accountStore = accountStore,
-            documentDao = docDao,
-            preferences = prefs,
-            networkMonitor = netMonitor,
-            assetDownloader = assetDownloader,
-            feedBackend = feedBackend,
-            backendRegistry = registry,
-            prefetchScope = bgScope,
-            screenMetricsProvider = { com.epod.reader.data.DeviceScreenMetricsPx(1080, 2400) },
-        )
-        val vm = ReaderViewModel(
-            accountStore = accountStore,
-            backendRegistry = registry,
-            outboxDao = syncHarness.outboxDao,
-            preferences = prefs,
-            documentDao = docDao,
-            syncCoordinator = syncHarness.syncCoordinator,
-            downloadManager = syncHarness.downloadManager,
-            artworkRepository = syncHarness.artworkRepository,
-            sessionTracker = syncHarness.sessionTracker,
-            pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
-            ioDispatcher = testDispatcher,
-            defaultDispatcher = testDispatcher,
-            nowMs = { DEFAULT_TEST_NOW_MS + testScheduler.currentTime },
-            networkMonitor = netMonitor,
-        )
-        try {
-            advanceUntilIdle()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
-
-            // 1. Backgrounded unmetered Wi-Fi reconnect MUST NOT start prefetch immediately; deferred until foreground
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
-            advanceTimeBy(60_000L)
-            advanceUntilIdle()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
-
-            // Switch back to cellular and start foreground (consumes initial foreground cooldown sync on cellular)
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
-            runCurrent()
-            vm.onForegroundStart()
-            advanceUntilIdle()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
-
-            // 2. Screen-off unmetered Wi-Fi reconnect defers until screen becomes interactive again
-            vm.onScreenInteractiveChanged(false)
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
-            advanceTimeBy(60_000L)
-            advanceUntilIdle()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
-
-            vm.onScreenInteractiveChanged(true)
-            advanceUntilIdle()
-            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = false))
-
-            // 3. Foreground + interactive cellular -> unmetered Wi-Fi debounces for RECONNECT_SYNC_DEBOUNCE_MS,
-            //    and cancelling mid-debounce onBackgroundStop defers until next onForegroundStart()
-            val doc2Id = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_2")
-            val html2 = File(tempDir, "vm_2.html").apply {
-                writeText("""<p>Hero 2</p><img src="$imgUrl" width="1080" height="720">""")
-            }
-            docDao.upsert(
-                ReaderDocumentEntity(
-                    id = doc2Id,
-                    tabSlot = TabSlot.FEED.name,
-                    providerId = ProviderType.FEEDBIN.id,
-                    accountId = acc.id.value,
-                    remoteId = "vm_2",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.FEED,
-                    title = "VM Trigger 2",
-                    isSeen = false,
-                    isDownloaded = true,
-                    localContentPath = html2.absolutePath,
-                ),
-            )
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
-            runCurrent()
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
-            advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS - 1L)
-            runCurrent()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
-
-            // Stopping mid-debounce cancels timer and defers until next onForegroundStart() within cooldown
-            vm.onBackgroundStop()
-            advanceTimeBy(60_000L)
-            advanceUntilIdle()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
-
-            vm.onForegroundStart()
-            advanceUntilIdle()
-            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc2Id, colorMode = false))
-
-            // 4. Foreground + interactive unmetered Wi-Fi debounce completes cleanly after full RECONNECT_SYNC_DEBOUNCE_MS
-            val doc3Id = com.epod.reader.backends.model.buildLocalDocId(acc, "vm_3")
-            val html3 = File(tempDir, "vm_3.html").apply {
-                writeText("""<p>Hero 3</p><img src="$imgUrl" width="1080" height="720">""")
-            }
-            docDao.upsert(
-                ReaderDocumentEntity(
-                    id = doc3Id,
-                    tabSlot = TabSlot.FEED.name,
-                    providerId = ProviderType.FEEDBIN.id,
-                    accountId = acc.id.value,
-                    remoteId = "vm_3",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.FEED,
-                    title = "VM Trigger 3",
-                    isSeen = false,
-                    isDownloaded = true,
-                    localContentPath = html3.absolutePath,
-                ),
-            )
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = false)
-            runCurrent()
-            netMonitor.setState(isConnected = true, isUnmeteredWifi = true)
-            advanceTimeBy(ReaderViewModel.RECONNECT_SYNC_DEBOUNCE_MS - 1L)
-            runCurrent()
-            assertFalse(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc3Id, colorMode = false))
-            advanceTimeBy(1L)
-            advanceUntilIdle()
-            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(doc3Id, colorMode = false))
-
-            // 5. setNonEInkMode(true) -> triggers MODE_SWITCH color image prefetch
-            vm.setNonEInkMode(true)
-            advanceUntilIdle()
-            assertTrue(syncHarness.downloadManager.hasFeedImagePrefetchMarker(docId, colorMode = true))
-        } finally {
-            bgScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
 

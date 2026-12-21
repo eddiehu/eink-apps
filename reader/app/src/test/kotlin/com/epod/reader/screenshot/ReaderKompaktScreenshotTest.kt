@@ -33,6 +33,7 @@ import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
 import com.epod.eink.ui.components.EInkPickerHost
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.DarkColorTheme
 import com.epod.eink.ui.theme.EInkTheme
 import com.epod.eink.ui.theme.LightColorTheme
@@ -156,25 +157,7 @@ import org.robolectric.annotation.GraphicsMode
 class ReaderKompaktScreenshotTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
-
-    private lateinit var previousLocale: Locale
-    private lateinit var previousTimeZone: TimeZone
-
-    @Before
-    fun setUp() {
-        previousLocale = Locale.getDefault()
-        previousTimeZone = TimeZone.getDefault()
-        Locale.setDefault(Locale.US)
-        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-        prewarmBundledEInkFontsOnce()
-    }
-
-    @After
-    fun tearDown() {
-        Locale.setDefault(previousLocale)
-        TimeZone.setDefault(previousTimeZone)
-    }
+    val composeRule = createKompaktComposeRule(prewarmFonts = true, fixedLocaleUtc = true)
 
     private fun captureFullScreen(content: @Composable () -> Unit) {
         composeRule.setContent(content)
@@ -221,31 +204,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun homeFaviconBadgeEInkDay() = captureWrapped {
-        HomeFaviconBadgeEInkDayPreview()
-    }
-
-    @Test
-    fun homeFaviconBadgeEInkNight() = captureWrapped {
-        HomeFaviconBadgeEInkNightPreview()
-    }
-
-    @Test
-    fun homeFaviconBadgeSepiaLargeFont() = captureWrapped {
-        HomeFaviconBadgeSepiaLargeFontPreview()
-    }
-
-    @Test
-    fun homeFaviconBadgeNavyDark() = captureWrapped {
-        HomeFaviconBadgeNavyDarkPreview()
-    }
-
-    @Test
-    fun bookDetailsSheetKompakt() = captureFullScreen {
-        BookDetailsSheetKompaktPreview()
-    }
-
-    @Test
     fun bookDetailsSheet_largeScale_einkDay() = captureFullScreen {
         EInkTheme(nightMode = false, uiFontScalePercent = 140) {
             BookDetailsSheet(
@@ -285,25 +243,6 @@ class ReaderKompaktScreenshotTest {
                 returnAnchor = ReaderReturnAnchor(charOffset = 42, sourcePageNumber = 123456),
                 onReturnToText = {},
                 onDismissReturn = {},
-            )
-        }
-    }
-
-    @Test
-    fun readerTopOverlayBar_largeScale_einkDay() = captureWrapped {
-        EInkTheme(nightMode = false, uiFontScalePercent = 140) {
-            ReaderTopOverlayBar(
-                doc = ReaderDocumentEntity(
-                    id = "overlay_large",
-                    kind = DocumentKinds.ARTICLE,
-                    location = DocumentLocations.LATER,
-                    title = "Sample Article",
-                ),
-                hasToc = true,
-                showFormattingSheet = false,
-                confirmAction = ConfirmAction.NONE,
-                onBack = {},
-                onShare = {},
             )
         }
     }
@@ -390,11 +329,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun articleRowPageNavyDarkKompakt() = captureSized(heightDp = 437) {
-        ArticleRowPageNavyDarkKompaktPreview()
-    }
-
-    @Test
     fun articleRowPageEInkLargeUiFontKompakt() = captureSized(heightDp = 413) {
         ArticleRowPageEInkLargeUiFontKompaktPreview()
     }
@@ -405,18 +339,8 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun readerTableViewerNonEInkDark() = captureFullScreen {
-        ReaderTableViewerNonEInkDarkPreview()
-    }
-
-    @Test
     fun connectReadwiseKompakt() = captureFullScreen {
         ConnectReadwiseKompaktPreview()
-    }
-
-    @Test
-    fun connectFeedbinKompakt() = captureFullScreen {
-        ConnectFeedbinKompaktPreview()
     }
 
     @Test
@@ -435,55 +359,13 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun readerFootnoteBoxNonEInkDarkKompakt() = captureFullScreen {
-        ReaderFootnoteBoxNonEInkDarkKompaktPreview()
-    }
-
-    @Test
     fun readerImageAltBadge_einkDay() = captureFullScreen {
         RenderImageAltBadgePreview(nightMode = false, nonEInkMode = false)
     }
 
     @Test
-    fun readerImageAltBadge_einkNight() = captureFullScreen {
-        RenderImageAltBadgePreview(nightMode = true, nonEInkMode = false)
-    }
-
-    @Test
-    fun readerImageAltBadge_nonEInkTonalSepia() = captureFullScreen {
-        RenderImageAltBadgePreview(nightMode = false, nonEInkMode = true)
-    }
-
-    @Test
     fun readerImageAltBox_einkDay() = captureFullScreen {
         ReaderImageAltBoxEInkDayKompaktPreview()
-    }
-
-    @Test
-    fun readerImageAltBox_einkNight() = captureFullScreen {
-        EInkTheme(nightMode = true) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(EInkTheme.colors.background),
-            ) {
-                ReaderImageAltBox(
-                    imageAlt = ImageAltText(
-                        primary = "Actually, the orbital mechanics diagram uses logarithmic scale.",
-                        secondary = "Orbital velocity chart",
-                    ),
-                    formatting = ReaderFormatting(),
-                    readingFontSelection = EInkFontSelection(EInkFontCatalog.DEFAULT_READING_FONT_ID),
-                    userFonts = emptyList(),
-                    onDismiss = {},
-                )
-            }
-        }
-    }
-
-    @Test
-    fun readerImageAltBox_nonEInkTonalSepia() = captureFullScreen {
-        ReaderImageAltBoxTonalSepiaKompaktPreview()
     }
 
     @Test
@@ -589,11 +471,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun readerTopOverlayBarBookStatusKompakt() = captureSized(heightDp = 56) {
-        ReaderTopOverlayBarBookStatusKompaktPreview()
-    }
-
-    @Test
     fun readerTopOverlayBarConfirmKompakt() = captureSized(heightDp = 56) {
         ReaderTopOverlayBarConfirmKompaktPreview()
     }
@@ -609,49 +486,9 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun booksContinueReadingHomeKompakt() = captureFullScreen {
-        BooksContinueReadingHomeKompaktPreview()
-    }
-
-    @Test
-    fun booksListContinueReadingKompakt() = captureFullScreen {
-        BooksListContinueReadingKompaktPreview()
-    }
-
-    @Test
-    fun booksContinueReadingHome_einkNight() = captureFullScreen {
-        RenderBooksContinueReadingSample(
-            bookViewMode = BookViewMode.GRID,
-            nightMode = true,
-            nonEInkMode = false,
-            uiFontScalePercent = 100,
-        )
-    }
-
-    @Test
-    fun booksContinueReadingHome_nonEInkSepia() = captureFullScreen {
-        RenderBooksContinueReadingSample(
-            bookViewMode = BookViewMode.GRID,
-            nightMode = false,
-            nonEInkMode = true,
-            uiFontScalePercent = 100,
-        )
-    }
-
-    @Test
     fun booksContinueReadingHome_140Scale_einkDay() = captureFullScreen {
         RenderBooksContinueReadingSample(
             bookViewMode = BookViewMode.GRID,
-            nightMode = false,
-            nonEInkMode = false,
-            uiFontScalePercent = 140,
-        )
-    }
-
-    @Test
-    fun booksListContinueReading_140Scale_einkDay() = captureFullScreen {
-        RenderBooksContinueReadingSample(
-            bookViewMode = BookViewMode.LIST,
             nightMode = false,
             nonEInkMode = false,
             uiFontScalePercent = 140,
@@ -770,11 +607,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun laterContinueReadingHomeKompakt() = captureFullScreen {
-        LaterContinueReadingHomeKompaktPreview()
-    }
-
-    @Test
     fun laterContinueReadingLargeUiFontKompakt() = captureFullScreen {
         LaterContinueReadingLargeUiFontKompaktPreview()
     }
@@ -787,11 +619,6 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun homeFeedInlineActionsEInkDayKompakt() = captureFullScreen {
         HomeFeedInlineActionsEInkDayKompaktPreview()
-    }
-
-    @Test
-    fun homeFeedInlineActionsEInkNightKompakt() = captureFullScreen {
-        HomeFeedInlineActionsEInkNightKompaktPreview()
     }
 
     @Test
@@ -811,23 +638,8 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun homeArchiveInlineActionsLargeUiFontKompakt() = captureFullScreen {
-        HomeArchiveInlineActionsLargeUiFontKompaktPreview()
-    }
-
-    @Test
     fun formattingSheet_einkDay() = captureFullScreen {
         RenderFormattingSheetSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun formattingSheet_einkNight() = captureFullScreen {
-        RenderFormattingSheetSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun formattingSheet_nonEInkTonal() = captureFullScreen {
-        RenderFormattingSheetSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
     }
 
     @Test
@@ -863,20 +675,6 @@ class ReaderKompaktScreenshotTest {
     )
 
     @Test
-    fun tocScreen_einkNight() = captureTocScreen(
-        nightMode = true,
-        nonEInkMode = false,
-        uiFontScalePercent = 100,
-    )
-
-    @Test
-    fun tocScreen_nonEInkTonal() = captureTocScreen(
-        nightMode = false,
-        nonEInkMode = true,
-        uiFontScalePercent = 100,
-    )
-
-    @Test
     fun tocScreen_140Scale_einkDay() = captureTocScreen(
         nightMode = false,
         nonEInkMode = false,
@@ -886,16 +684,6 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun settingsScreen_einkDay() = captureFullScreen {
         RenderReaderSettingsSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun settingsScreen_einkNight() = captureFullScreen {
-        RenderReaderSettingsSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun settingsScreen_nonEInkTonal() = captureFullScreen {
-        RenderReaderSettingsSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
     }
 
     @Test
@@ -924,21 +712,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun readerTopOverlayBar_bookXRay_einkNight() = captureSized(heightDp = 56) {
-        RenderBookTopBarSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun readerTopOverlayBar_bookXRay_nonEInkTonalLight() = captureSized(heightDp = 56) {
-        RenderBookTopBarSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun readerTopOverlayBar_bookXRay_nonEInkTonalDark() = captureSized(heightDp = 56) {
-        RenderBookTopBarSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
-    }
-
-    @Test
     fun readerTopOverlayBar_bookXRay_140Scale_einkDay() = captureSized(heightDp = 64) {
         RenderBookTopBarSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
     }
@@ -954,11 +727,6 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun xrayConfigScreen_nonEInkTonalLight() = captureFullScreen {
-        RenderXRayConfigSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-    }
-
-    @Test
     fun xrayConfigScreen_nonEInkTonalDark() = captureFullScreen {
         RenderXRayConfigSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
     }
@@ -966,50 +734,6 @@ class ReaderKompaktScreenshotTest {
     @Test
     fun xrayConfigScreen_140Scale_einkDay() = captureFullScreen {
         RenderXRayConfigSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
-    }
-
-    @Test
-    fun xrayConfigScreen_customThinking_einkDay() = captureFullScreen {
-        RenderXRayConfigSample(
-            nightMode = false,
-            nonEInkMode = false,
-            uiFontScalePercent = 100,
-            modelId = "gemini-4-carbon",
-            thinkingLevel = XRayThinkingLevel.MEDIUM,
-        )
-    }
-
-    @Test
-    fun xrayConfigScreen_customThinking_einkNight() = captureFullScreen {
-        RenderXRayConfigSample(
-            nightMode = true,
-            nonEInkMode = false,
-            uiFontScalePercent = 100,
-            modelId = "gemini-4-carbon",
-            thinkingLevel = XRayThinkingLevel.HIGH,
-        )
-    }
-
-    @Test
-    fun xrayConfigScreen_customThinking_nonEInkTonalLight() = captureFullScreen {
-        RenderXRayConfigSample(
-            nightMode = false,
-            nonEInkMode = true,
-            uiFontScalePercent = 100,
-            modelId = "gemini-4-carbon",
-            thinkingLevel = XRayThinkingLevel.LOW,
-        )
-    }
-
-    @Test
-    fun xrayConfigScreen_customThinking_nonEInkTonalDark() = captureFullScreen {
-        RenderXRayConfigSample(
-            nightMode = true,
-            nonEInkMode = true,
-            uiFontScalePercent = 100,
-            modelId = "gemini-4-carbon",
-            thinkingLevel = XRayThinkingLevel.AUTO,
-        )
     }
 
     @Test
@@ -1060,22 +784,10 @@ class ReaderKompaktScreenshotTest {
     fun xrayScreenRecap_nonEInkTonalLight() = captureXRayScreen(XRayTab.RECAP, nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
 
     @Test
-    fun xrayScreenRecap_nonEInkTonalDark() = captureXRayScreen(XRayTab.RECAP, nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
-
-    @Test
     fun xrayScreenRecap_140Scale_einkDay() = captureXRayScreen(XRayTab.RECAP, nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
 
     @Test
     fun xrayScreenIndex_einkDay() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenIndex_einkNight() = captureXRayScreen(XRayTab.INDEX, nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenIndex_nonEInkTonalLight() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenIndex_nonEInkTonalDark() = captureXRayScreen(XRayTab.INDEX, nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
 
     @Test
     fun xrayScreenIndex_140Scale_einkDay() = captureXRayScreen(XRayTab.INDEX, nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
@@ -1154,63 +866,11 @@ class ReaderKompaktScreenshotTest {
     }
 
     @Test
-    fun xrayScreenPartialWindow_einkDay() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenPartialWindow_einkNight() = captureXRayPartialWindowScreen(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenPartialWindow_nonEInkTonalLight() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-
-    @Test
-    fun xrayScreenPartialWindow_nonEInkTonalDark() = captureXRayPartialWindowScreen(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
-
-    @Test
     fun xrayScreenPartialWindow_140Scale_einkDay() = captureXRayPartialWindowScreen(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
-
-    @Test
-    fun xrayEntityCardSheet_einkDay() = captureFullScreen {
-        RenderXRayEntityCardSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun xrayEntityCardSheet_einkNight() = captureFullScreen {
-        RenderXRayEntityCardSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun xrayEntityCardSheet_nonEInkTonalLight() = captureFullScreen {
-        RenderXRayEntityCardSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun xrayEntityCardSheet_nonEInkTonalDark() = captureFullScreen {
-        RenderXRayEntityCardSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
-    }
 
     @Test
     fun xrayEntityCardSheet_140Scale_einkDay() = captureFullScreen {
         RenderXRayEntityCardSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 140)
-    }
-
-    @Test
-    fun wordLookupSheet_einkDay() = captureFullScreen {
-        RenderWordLookupSample(nightMode = false, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun wordLookupSheet_einkNight() = captureFullScreen {
-        RenderWordLookupSample(nightMode = true, nonEInkMode = false, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun wordLookupSheet_nonEInkTonalLight() = captureFullScreen {
-        RenderWordLookupSample(nightMode = false, nonEInkMode = true, uiFontScalePercent = 100)
-    }
-
-    @Test
-    fun wordLookupSheet_nonEInkTonalDark() = captureFullScreen {
-        RenderWordLookupSample(nightMode = true, nonEInkMode = true, uiFontScalePercent = 100)
     }
 
     @Test

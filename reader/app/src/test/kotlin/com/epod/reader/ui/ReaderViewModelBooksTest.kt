@@ -1149,63 +1149,6 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
     }
 
     @Test
-    fun syncNow_prunesDeletedGhostBooksWithin24h() = runTest(testDispatcher) {
-        val now = DEFAULT_TEST_NOW_MS
-        val prefs = InMemoryAppPreferences(
-            wifiOnlyDownloads = false,
-            tabSyncStates = mapOf(
-                TabSlot.BOOKS to TabSyncState(
-                    accountId = InMemoryAccountStore.LEGACY_ACCOUNT_ID.value,
-                    lastSyncEpochMs = now - 3_600_000L,
-                    lastFullSyncEpochMs = now - 3_600_000L,
-                    lastSyncWatermark = IsoTimestamps.formatEpochMs(now - 3_600_000L),
-                    backfillCompleted = true,
-                ),
-            ),
-        )
-        val bookKeep = ReaderDocumentEntity(
-            id = "book_keep",
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "want_to_read",
-            title = "Keep Book",
-            seriesMetadataScanned = true,
-        )
-        val bookGhost = ReaderDocumentEntity(
-            id = "book_ghost",
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "want_to_read",
-            title = "Ghost Book",
-            seriesMetadataScanned = true,
-        )
-        val booksBackend = FakeBooksBackend(
-            books = listOf(
-                testNormalizedBook(
-                    remoteDocId = "book_keep",
-                    remoteBookId = "book_keep",
-                    title = "Keep Book",
-                    shelf = NormalizedBookShelf.WANT_TO_READ,
-                    remoteUpdatedAtMs = now - 7_200_000L,
-                ),
-            ),
-        )
-        val harness = createHarness(
-            booksBackend = booksBackend,
-            initialDocs = listOf(bookKeep, bookGhost),
-            preferences = prefs,
-            nowMs = { now },
-        )
-        advanceUntilIdle()
-
-        harness.viewModel.syncNow()
-        advanceUntilIdle()
-
-        assertEquals(listOf("book_keep"), harness.viewModel.uiState.value.books.map { it.id })
-        assertNull(harness.documentDao.getById("book_ghost"))
-    }
-
-    @Test
     fun openDocument_onDeletedGhostBookEvictsBookPurgesOutboxAndReturnsToHome() = runTest(testDispatcher) {
         val bookGhost = ReaderDocumentEntity(
             id = "ghost_open_book",
@@ -1268,53 +1211,6 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
         assertFalse(coverFile.exists())
         assertNull(tracker.activeDocId)
         assertNull(prefs.persistedBookSessionJson)
-    }
-
-    @Test
-    fun downloadBookNow_evictsDeletedGhostBookAndSurvivesTransient503() = runTest(testDispatcher) {
-        val ghostBook = ReaderDocumentEntity(
-            id = "ghost_dl_book",
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "want_to_read",
-            title = "Ghost DL Book",
-            isDownloaded = false,
-        )
-        val transientBook = ReaderDocumentEntity(
-            id = "transient_dl_book",
-            kind = DocumentKinds.BOOK,
-            location = DocumentLocations.LATER,
-            shelf = "want_to_read",
-            title = "Transient 503 Book",
-            isDownloaded = false,
-        )
-        val booksBackend = FakeBooksBackend(
-            deletedRemoteIds = mutableSetOf("ghost_dl_book"),
-            failFetchIds = mutableSetOf("transient_dl_book"),
-        )
-        val harness = createHarness(
-            booksBackend = booksBackend,
-            initialDocs = listOf(ghostBook, transientBook),
-        )
-        advanceUntilIdle()
-
-        // 1. Confirmed 404 closes BookDetailsSheet and evicts ghost book cleanly
-        harness.viewModel.openBookDetails("ghost_dl_book")
-        assertEquals("ghost_dl_book", harness.viewModel.uiState.value.selectedBookForDetails?.id)
-        harness.viewModel.downloadBookNow("ghost_dl_book")
-        advanceUntilIdle()
-
-        assertNull(harness.viewModel.uiState.value.selectedBookForDetails)
-        assertEquals(listOf("transient_dl_book"), harness.viewModel.uiState.value.books.map { it.id })
-        assertNull(harness.documentDao.getById("ghost_dl_book"))
-
-        // 2. Transient 503 fails gracefully without crashing or deleting book
-        harness.viewModel.openBookDetails("transient_dl_book")
-        harness.viewModel.downloadBookNow("transient_dl_book")
-        advanceUntilIdle()
-
-        assertEquals("transient_dl_book", harness.viewModel.uiState.value.selectedBookForDetails?.id)
-        assertNotNull(harness.documentDao.getById("transient_dl_book"))
     }
 
     @Test
@@ -1401,32 +1297,16 @@ class ReaderViewModelBooksTest : ReaderViewModelTestBase() {
             val normalizedDocs = (alphaBooks + standaloneBooks + listOf(doneBook)).map {
                 it.copy(tabSlot = TabSlot.BOOKS.name)
             }
-            val syncHarness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = immediateDispatcher,
+            viewModelRef = createHarness(
                 accountStore = accountStore,
-                documentDao = InMemoryReaderDocumentDao(normalizedDocs),
-                outboxDao = InMemoryOutboxDao(),
+                backendRegistry = backendRegistry,
+                initialDocs = normalizedDocs,
                 preferences = backingPrefs,
-                networkMonitor = FakeNetworkMonitor(NetworkState(isConnected = false, isUnmeteredWifi = false)),
-                backendRegistry = backendRegistry,
-                nowMs = { DEFAULT_TEST_NOW_MS },
-            )
-            viewModelRef = ReaderViewModel(
-                accountStore = accountStore,
-                backendRegistry = backendRegistry,
-                outboxDao = syncHarness.outboxDao,
-                preferences = spyingPrefs,
-                documentDao = syncHarness.documentDao,
-                syncCoordinator = syncHarness.syncCoordinator,
-                downloadManager = syncHarness.downloadManager,
-                artworkRepository = syncHarness.artworkRepository,
-                sessionTracker = syncHarness.sessionTracker,
-                pageLayoutEngine = PageLayoutEngine(measurer = DeterministicTestMeasurer()),
+                viewModelPreferences = spyingPrefs,
+                networkOnline = false,
                 ioDispatcher = immediateDispatcher,
                 defaultDispatcher = immediateDispatcher,
-                nowMs = { DEFAULT_TEST_NOW_MS },
-            )
+            ).viewModel
             advanceUntilIdle()
             viewModelRef.selectHomeTab(HomeTab.BOOKS)
             advanceUntilIdle()

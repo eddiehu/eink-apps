@@ -28,7 +28,6 @@ import com.epod.reader.testutil.TestSyncHarness
 import com.epod.reader.testutil.testGReaderAccount
 import com.epod.reader.testutil.testNormalizedDocument
 import java.io.File
-import java.nio.file.Files
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -45,10 +44,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SyncCoordinatorFaviconTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private fun makeDistinctPng(seed: Int): ByteArray =
         ReaderTestFixtures.makeValidPngHeader(32, 32) + byteArrayOf(
@@ -61,7 +65,7 @@ class SyncCoordinatorFaviconTest {
     @Test
     fun syncTab_prefetchesUpTo40UniqueSpecsInHomeOrderOnMeteredCellularEvenWithWifiOnlyEnabled() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_prefetch").toFile()
+        val tempDir = tempFolder.newFolder("sync_fav_prefetch")
         val testBgScope = CoroutineScope(ioDispatcher + SupervisorJob())
         try {
             val assets = HashMap<String, ByteArray>()
@@ -167,159 +171,154 @@ class SyncCoordinatorFaviconTest {
             assertTrue(stats.faviconBytes > 0L)
         } finally {
             testBgScope.cancel()
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun feedSyncClearsGReaderAuthCooldowns_andDisconnectPrunesSharedVsFeedOnlyFavicons() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_greader").toFile()
-        try {
-            val greaderAcc = testGReaderAccount(id = "gr_1")
-            val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord()
-            val accStore = InMemoryAccountStore(
-                AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    accounts = listOf(greaderAcc, readwiseAcc),
-                    tabBindings = mapOf(
-                        TabSlot.FEED to greaderAcc.id,
-                        TabSlot.LATER to readwiseAcc.id,
-                    ),
+        val tempDir = tempFolder.newFolder("sync_fav_greader")
+        val greaderAcc = testGReaderAccount(id = "gr_1")
+        val readwiseAcc = InMemoryAccountStore.readwiseLegacyRecord()
+        val accStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                accounts = listOf(greaderAcc, readwiseAcc),
+                tabBindings = mapOf(
+                    TabSlot.FEED to greaderAcc.id,
+                    TabSlot.LATER to readwiseAcc.id,
                 ),
-            )
+            ),
+        )
 
-            val greaderIcon = "https://rss.example.com/i/sub.png"
-            val sharedHostUrl = "https://shared-blog.com/post1"
-            val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
-            val sharedGoogleUrl = "https://www.google.com/s2/favicons?domain=shared-blog.com&sz=64"
-            val feedOnlyGoogleUrl = "https://www.google.com/s2/favicons?domain=feedonly.com&sz=64"
+        val greaderIcon = "https://rss.example.com/i/sub.png"
+        val sharedHostUrl = "https://shared-blog.com/post1"
+        val globeUrl = "https://www.google.com/s2/favicons?domain=nxdomain.invalid&sz=64"
+        val sharedGoogleUrl = "https://www.google.com/s2/favicons?domain=shared-blog.com&sz=64"
+        val feedOnlyGoogleUrl = "https://www.google.com/s2/favicons?domain=feedonly.com&sz=64"
 
-            val downloader = FakeAssetDownloader(
-                binaryAssets = mutableMapOf(
-                    globeUrl to makeDistinctPng(1),
-                    sharedGoogleUrl to makeDistinctPng(2),
-                    feedOnlyGoogleUrl to makeDistinctPng(3),
-                    greaderIcon to makeDistinctPng(4),
+        val downloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(
+                globeUrl to makeDistinctPng(1),
+                sharedGoogleUrl to makeDistinctPng(2),
+                feedOnlyGoogleUrl to makeDistinctPng(3),
+                greaderIcon to makeDistinctPng(4),
+            ),
+        )
+        // First fail GReader icon with 401 so it enters 60s transient cooldown
+        downloader.failDownloadStatusByUrl[greaderIcon] = 401
+
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor()
+        val favDir = File(tempDir, "files/favicons").apply { mkdirs() }
+        val favRepo = FaviconCacheRepository(
+            faviconsDir = favDir,
+            assetDownloader = downloader,
+            accountStore = accStore,
+            appPreferences = prefs,
+            networkMonitor = net,
+            scope = backgroundScope,
+            ioDispatcher = ioDispatcher,
+        )
+
+        val feedBackend = FakeFeedBackend(
+            feedDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "gf_1",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    sourceUrl = "https://feedonly.com/1",
+                    sourceIconUrl = greaderIcon,
                 ),
-            )
-            // First fail GReader icon with 401 so it enters 60s transient cooldown
-            downloader.failDownloadStatusByUrl[greaderIcon] = 401
-
-            val prefs = InMemoryAppPreferences()
-            val net = FakeNetworkMonitor()
-            val favDir = File(tempDir, "files/favicons").apply { mkdirs() }
-            val favRepo = FaviconCacheRepository(
-                faviconsDir = favDir,
-                assetDownloader = downloader,
-                accountStore = accStore,
-                appPreferences = prefs,
-                networkMonitor = net,
-                scope = backgroundScope,
-                ioDispatcher = ioDispatcher,
-            )
-
-            val feedBackend = FakeFeedBackend(
-                feedDocs = listOf(
-                    testNormalizedDocument(
-                        remoteId = "gf_1",
-                        tabSlot = TabSlot.FEED,
-                        location = NormalizedArticleLocation.FEED,
-                        sourceUrl = "https://feedonly.com/1",
-                        sourceIconUrl = greaderIcon,
-                    ),
-                    testNormalizedDocument(
-                        remoteId = "gf_shared",
-                        tabSlot = TabSlot.FEED,
-                        location = NormalizedArticleLocation.FEED,
-                        sourceUrl = sharedHostUrl,
-                    ),
+                testNormalizedDocument(
+                    remoteId = "gf_shared",
+                    tabSlot = TabSlot.FEED,
+                    location = NormalizedArticleLocation.FEED,
+                    sourceUrl = sharedHostUrl,
                 ),
-            )
-            val laterBackend = FakeLaterBackend(
-                laterDocs = listOf(
-                    testNormalizedDocument(
-                        remoteId = "lat_shared",
-                        tabSlot = TabSlot.LATER,
-                        location = NormalizedArticleLocation.LATER,
-                        sourceUrl = "https://shared-blog.com/later-story",
-                    ),
+            ),
+        )
+        val laterBackend = FakeLaterBackend(
+            laterDocs = listOf(
+                testNormalizedDocument(
+                    remoteId = "lat_shared",
+                    tabSlot = TabSlot.LATER,
+                    location = NormalizedArticleLocation.LATER,
+                    sourceUrl = "https://shared-blog.com/later-story",
                 ),
-            )
-            val booksBackend = FakeBooksBackend()
-            val readwiseDesc = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend)
-                .providerFor(ProviderType.READWISE)
-            val registry = FakeBackendRegistry(
-                listOf(
-                    FakeBackendProvider(
-                        descriptor = BackendDescriptor(
-                            provider = ProviderType.GREADER,
-                            displayName = ProviderType.GREADER.displayName,
-                            supportedTabs = ProviderType.GREADER.supportedTabs,
-                            authSpec = readwiseDesc.descriptor.authSpec,
-                            capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
-                        ),
-                        feed = feedBackend,
+            ),
+        )
+        val booksBackend = FakeBooksBackend()
+        val readwiseDesc = FakeBackendRegistry.readwiseOnly(feedBackend, laterBackend, booksBackend)
+            .providerFor(ProviderType.READWISE)
+        val registry = FakeBackendRegistry(
+            listOf(
+                FakeBackendProvider(
+                    descriptor = BackendDescriptor(
+                        provider = ProviderType.GREADER,
+                        displayName = ProviderType.GREADER.displayName,
+                        supportedTabs = ProviderType.GREADER.supportedTabs,
+                        authSpec = readwiseDesc.descriptor.authSpec,
+                        capabilitiesByTab = mapOf(TabSlot.FEED to TEST_READWISE_FEED_CAPS),
                     ),
-                    readwiseDesc,
+                    feed = feedBackend,
                 ),
-            )
+                readwiseDesc,
+            ),
+        )
 
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = accStore,
-                preferences = prefs,
-                networkMonitor = net,
-                assetDownloader = downloader,
-                feedBackend = feedBackend,
-                laterBackend = laterBackend,
-                booksBackend = booksBackend,
-                backendRegistry = registry,
-                orphanCleanupScope = backgroundScope,
-                faviconCacheRepository = favRepo,
-                prefetchScope = null, // inline for deterministic post-sync check
-            )
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = accStore,
+            preferences = prefs,
+            networkMonitor = net,
+            assetDownloader = downloader,
+            feedBackend = feedBackend,
+            laterBackend = laterBackend,
+            booksBackend = booksBackend,
+            backendRegistry = registry,
+            orphanCleanupScope = backgroundScope,
+            faviconCacheRepository = favRepo,
+            prefetchScope = null, // inline for deterministic post-sync check
+        )
 
-            // Sync LATER so shared-blog.com Google icon is cached
-            assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER))
-            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
+        // Sync LATER so shared-blog.com Google icon is cached
+        assertTrue(harness.syncCoordinator.syncTab(TabSlot.LATER))
+        assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
 
-            // Trigger GReader 401 cooldown manually before FEED sync
-            val grDocPre = ReaderDocumentEntity(
-                id = buildLocalDocId(greaderAcc, "gf_1"),
-                tabSlot = TabSlot.FEED.name,
-                providerId = ProviderType.GREADER.id,
-                accountId = greaderAcc.id.value,
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "Pre",
-                sourceUrl = "https://feedonly.com/1",
-                sourceIconUrl = greaderIcon,
-            )
-            // Falls back to feedonly.com Google icon while greaderIcon enters 60s 401 cooldown
-            favRepo.getOrLoadFavicon(grDocPre)
-            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
+        // Trigger GReader 401 cooldown manually before FEED sync
+        val grDocPre = ReaderDocumentEntity(
+            id = buildLocalDocId(greaderAcc, "gf_1"),
+            tabSlot = TabSlot.FEED.name,
+            providerId = ProviderType.GREADER.id,
+            accountId = greaderAcc.id.value,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Pre",
+            sourceUrl = "https://feedonly.com/1",
+            sourceIconUrl = greaderIcon,
+        )
+        // Falls back to feedonly.com Google icon while greaderIcon enters 60s 401 cooldown
+        favRepo.getOrLoadFavicon(grDocPre)
+        assertTrue(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
 
-            // Fix remote GReader icon; FEED sync clears GReader 401 cooldown and prefetches greaderIcon!
-            downloader.failDownloadStatusByUrl.remove(greaderIcon)
-            assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
-            assertTrue(SafeKey.resolveChildFile(favDir, "greader:gr_1:$greaderIcon", ".mono.png").exists())
+        // Fix remote GReader icon; FEED sync clears GReader 401 cooldown and prefetches greaderIcon!
+        downloader.failDownloadStatusByUrl.remove(greaderIcon)
+        assertTrue(harness.syncCoordinator.syncTab(TabSlot.FEED))
+        assertTrue(SafeKey.resolveChildFile(favDir, "greader:gr_1:$greaderIcon", ".mono.png").exists())
 
-            // Disconnect FEED: prunes FEED-only greader & feedonly icons, PRESERVES shared-blog.com referenced by LATER!
-            harness.syncCoordinator.disconnectTab(TabSlot.FEED)
-            assertFalse(SafeKey.resolveChildFile(favDir, "greader:gr_1:$greaderIcon", ".mono.png").exists())
-            assertFalse(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
-            assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        // Disconnect FEED: prunes FEED-only greader & feedonly icons, PRESERVES shared-blog.com referenced by LATER!
+        harness.syncCoordinator.disconnectTab(TabSlot.FEED)
+        assertFalse(SafeKey.resolveChildFile(favDir, "greader:gr_1:$greaderIcon", ".mono.png").exists())
+        assertFalse(SafeKey.resolveChildFile(favDir, "gfav:feedonly.com", ".mono.png").exists())
+        assertTrue(SafeKey.resolveChildFile(favDir, "gfav:shared-blog.com", ".mono.png").exists())
     }
 
     @Test
     fun clearUnpinnedCache_purgeRemoteDeleted_andEnsureIntegrityEpochPreservation() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_prune").toFile()
+        val tempDir = tempFolder.newFolder("sync_fav_prune")
         val gatedBgScope = CoroutineScope(ioDispatcher + SupervisorJob())
         try {
             val accStore = InMemoryAccountStore.readwiseLegacy()
@@ -479,75 +478,70 @@ class SyncCoordinatorFaviconTest {
             assertFalse(SafeKey.resolveChildFile(favDir, "url:$concurrentUrl", ".mono.png").exists())
         } finally {
             gatedBgScope.cancel()
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun ensureIntegrity_legacyResidualWipeClearsAllFaviconsSynchronously() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_legacy").toFile()
-        try {
-            val accStore = InMemoryAccountStore(
-                AccountStoreSnapshot(
-                    legacyMigrationDone = true,
-                    pendingLegacyResidualWipe = true,
-                    accounts = emptyList(),
-                    tabBindings = TabSlot.entries.associateWith { null },
-                ),
-            )
-            val prefs = InMemoryAppPreferences()
-            val net = FakeNetworkMonitor()
-            val legacyUrl = "https://legacy.example.com/i.png"
-            val downloader = FakeAssetDownloader(
-                binaryAssets = mutableMapOf(legacyUrl to makeDistinctPng(91)),
-            )
-            val favDir = File(tempDir, "files/favicons").apply { mkdirs() }
-            val favRepo = FaviconCacheRepository(
-                faviconsDir = favDir,
-                assetDownloader = downloader,
-                accountStore = accStore,
-                appPreferences = prefs,
-                networkMonitor = net,
-                scope = backgroundScope,
-                ioDispatcher = ioDispatcher,
-            )
-            val legacyDoc = ReaderDocumentEntity(
-                id = "legacy_1",
-                tabSlot = TabSlot.FEED.name,
-                accountId = SyncCoordinator.LEGACY_READWISE_ACCOUNT_ID,
-                kind = DocumentKinds.ARTICLE,
-                location = DocumentLocations.FEED,
-                title = "Legacy",
-                sourceIconUrl = legacyUrl,
-            )
-            favRepo.getOrLoadFavicon(legacyDoc)
-            assertTrue(SafeKey.resolveChildFile(favDir, "url:$legacyUrl", ".mono.png").exists())
+        val tempDir = tempFolder.newFolder("sync_fav_legacy")
+        val accStore = InMemoryAccountStore(
+            AccountStoreSnapshot(
+                legacyMigrationDone = true,
+                pendingLegacyResidualWipe = true,
+                accounts = emptyList(),
+                tabBindings = TabSlot.entries.associateWith { null },
+            ),
+        )
+        val prefs = InMemoryAppPreferences()
+        val net = FakeNetworkMonitor()
+        val legacyUrl = "https://legacy.example.com/i.png"
+        val downloader = FakeAssetDownloader(
+            binaryAssets = mutableMapOf(legacyUrl to makeDistinctPng(91)),
+        )
+        val favDir = File(tempDir, "files/favicons").apply { mkdirs() }
+        val favRepo = FaviconCacheRepository(
+            faviconsDir = favDir,
+            assetDownloader = downloader,
+            accountStore = accStore,
+            appPreferences = prefs,
+            networkMonitor = net,
+            scope = backgroundScope,
+            ioDispatcher = ioDispatcher,
+        )
+        val legacyDoc = ReaderDocumentEntity(
+            id = "legacy_1",
+            tabSlot = TabSlot.FEED.name,
+            accountId = SyncCoordinator.LEGACY_READWISE_ACCOUNT_ID,
+            kind = DocumentKinds.ARTICLE,
+            location = DocumentLocations.FEED,
+            title = "Legacy",
+            sourceIconUrl = legacyUrl,
+        )
+        favRepo.getOrLoadFavicon(legacyDoc)
+        assertTrue(SafeKey.resolveChildFile(favDir, "url:$legacyUrl", ".mono.png").exists())
 
-            val harness = TestSyncHarness(
-                tempDir = tempDir,
-                ioDispatcher = ioDispatcher,
-                accountStore = accStore,
-                documentDao = InMemoryReaderDocumentDao(listOf(legacyDoc)),
-                preferences = prefs,
-                networkMonitor = net,
-                assetDownloader = downloader,
-                orphanCleanupScope = backgroundScope,
-                faviconCacheRepository = favRepo,
-            )
+        val harness = TestSyncHarness(
+            tempDir = tempDir,
+            ioDispatcher = ioDispatcher,
+            accountStore = accStore,
+            documentDao = InMemoryReaderDocumentDao(listOf(legacyDoc)),
+            preferences = prefs,
+            networkMonitor = net,
+            assetDownloader = downloader,
+            orphanCleanupScope = backgroundScope,
+            faviconCacheRepository = favRepo,
+        )
 
-            assertFalse(harness.syncCoordinator.ensureIntegrity())
-            assertFalse(SafeKey.resolveChildFile(favDir, "url:$legacyUrl", ".mono.png").exists())
-            assertEquals(0L, favRepo.totalDiskBytes())
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        assertFalse(harness.syncCoordinator.ensureIntegrity())
+        assertFalse(SafeKey.resolveChildFile(favDir, "url:$legacyUrl", ".mono.png").exists())
+        assertEquals(0L, favRepo.totalDiskBytes())
     }
 
     @Test
     fun laterSync_prefetchesLaterBeforeArchiveInSortOrderAndDisconnectCancelsActivePrefetchJob() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_later_cancel").toFile()
+        val tempDir = tempFolder.newFolder("sync_fav_later_cancel")
         val laterBgScope = CoroutineScope(ioDispatcher + SupervisorJob())
         try {
             val accStore = InMemoryAccountStore.readwiseLegacy()
@@ -641,14 +635,13 @@ class SyncCoordinatorFaviconTest {
             assertFalse(SafeKey.resolveChildFile(favDir, "url:$archUrl", ".mono.png").exists())
         } finally {
             laterBgScope.cancel()
-            tempDir.deleteRecursively()
         }
     }
 
     @Test
     fun syncTab_cancelsPriorPrefetchJobPrunesRemovedDocSynchronouslyAndPreservesQuotaAndTier2Dedup() = runTest {
         val ioDispatcher = StandardTestDispatcher(testScheduler)
-        val tempDir = Files.createTempDirectory("sync_fav_audit11").toFile()
+        val tempDir = tempFolder.newFolder("sync_fav_audit11")
         val bgScope = CoroutineScope(ioDispatcher + SupervisorJob())
         try {
             val accStore = InMemoryAccountStore.readwiseLegacy()
@@ -859,7 +852,6 @@ class SyncCoordinatorFaviconTest {
             assertTrue(SafeKey.resolveChildFile(favDir, "gfav:beta-blog.com", ".mono.png").exists())
         } finally {
             bgScope.cancel()
-            tempDir.deleteRecursively()
         }
     }
 }
