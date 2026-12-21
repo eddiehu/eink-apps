@@ -56,6 +56,7 @@ import com.epod.reader.data.AndroidXRayCredentialStore
 import com.epod.reader.engine.DisplayConfigBucket
 import com.epod.reader.engine.DisplayCutoutInsets
 import com.epod.reader.engine.PageLayoutEngine
+import com.epod.reader.engine.PaginatedDocument
 import com.epod.reader.engine.ParagraphMeasurer
 import com.epod.reader.engine.ReaderFontFamily
 import com.epod.reader.engine.ReaderFooterMetricMode
@@ -100,6 +101,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -294,3 +296,73 @@ internal fun TestSyncHarness.createReaderViewModel(
     xrayCredentialStoreProvider = xrayCredentialStoreProvider,
     xrayIndexRepositoryProvider = xrayIndexRepositoryProvider,
 )
+
+internal class ProgressiveGateDispatcher(
+    private val delegate: CoroutineDispatcher,
+) : CoroutineDispatcher() {
+    private val lock = Any()
+    private val pending = ArrayDeque<Runnable>()
+    private var pausePredicate: (() -> Boolean)? = null
+
+    fun armForNextPartial(
+        previousPartial: PaginatedDocument?,
+        paginatedProvider: () -> PaginatedDocument?,
+    ) {
+        val toFlush = synchronized(lock) {
+            pausePredicate = {
+                val cur = paginatedProvider()
+                cur != null && cur !== previousPartial && !cur.isComplete
+            }
+            val list = pending.toList()
+            pending.clear()
+            list
+        }
+        for (r in toFlush) {
+            delegate.dispatch(kotlin.coroutines.EmptyCoroutineContext, r)
+        }
+    }
+
+    fun releaseAll() {
+        val toFlush = synchronized(lock) {
+            pausePredicate = null
+            val list = pending.toList()
+            pending.clear()
+            list
+        }
+        for (r in toFlush) {
+            delegate.dispatch(kotlin.coroutines.EmptyCoroutineContext, r)
+        }
+    }
+
+    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        val held = synchronized(lock) {
+            val pred = pausePredicate
+            if (pred != null && pred()) {
+                pending.addLast(block)
+                true
+            } else {
+                false
+            }
+        }
+        if (!held) {
+            delegate.dispatch(context, block)
+        }
+    }
+}
+
+internal fun ReaderViewModelTestBase.createProgressiveVm(
+    initialDocs: List<ReaderDocumentEntity>,
+    nowMs: () -> Long,
+    gateDispatcher: ProgressiveGateDispatcher,
+    booksBackend: FakeBooksBackend = FakeBooksBackend(),
+    sessionTracker: ReadingSessionTracker = ReadingSessionTracker(nowMs = nowMs),
+): Triple<ReaderViewModel, InMemoryReaderDocumentDao, InMemoryAppPreferences> {
+    val harness = createHarness(
+        initialDocs = initialDocs,
+        booksBackend = booksBackend,
+        nowMs = nowMs,
+        sessionTracker = sessionTracker,
+        defaultDispatcher = gateDispatcher,
+    )
+    return Triple(harness.viewModel, harness.documentDao, harness.preferences)
+}
