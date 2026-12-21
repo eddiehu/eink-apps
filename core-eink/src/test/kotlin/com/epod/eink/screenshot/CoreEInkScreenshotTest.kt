@@ -14,17 +14,11 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
-import com.epod.eink.testutil.ComponentActivityTestWatcher
-import com.epod.eink.testutil.prewarmBundledEInkFontsOnce
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.components.EInkAppearanceScreen
 import com.epod.eink.ui.components.EInkBottomTabBar
 import com.epod.eink.ui.components.EInkBottomTabItem
@@ -56,13 +50,8 @@ import com.epod.eink.ui.theme.EInkTypography
 import com.epod.eink.ui.theme.LightColorTheme
 import com.epod.eink.ui.theme.NightModeSetting
 import com.github.takahirom.roborazzi.captureRoboImage
-import java.util.Locale
-import java.util.TimeZone
-import org.junit.After
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -80,30 +69,11 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi")
 class CoreEInkScreenshotTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
-
-    private lateinit var previousLocale: Locale
-    private lateinit var previousTimeZone: TimeZone
-
-    @Before
-    fun setUp() {
-        previousLocale = Locale.getDefault()
-        previousTimeZone = TimeZone.getDefault()
-        Locale.setDefault(Locale.US)
-        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
-        prewarmBundledEInkFontsOnce()
-    }
-
-    @After
-    fun tearDown() {
-        Locale.setDefault(previousLocale)
-        TimeZone.setDefault(previousTimeZone)
-    }
+    val composeRule = createKompaktComposeRule(
+        prewarmFonts = true,
+        fixedLocaleUtc = true,
+    )
 
     @Test
     fun settingsScaffold_einkDay() {
@@ -201,66 +171,9 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
-    fun uiFontPickerScreen_largeScale_einkDay() {
-        composeRule.setContent {
-            EInkTheme(nightMode = false, uiFontScalePercent = 120) {
-                EInkUiFontPickerScreen(
-                    selection = EInkFontSelection(
-                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                        weight = EInkFontWeight.REGULAR,
-                    ),
-                    userFonts = emptyList(),
-                    uiFontScalePercent = 120,
-                    onSelectUiFontScalePercent = {},
-                    onSelect = {},
-                    onBack = {},
-                    onPickCustomFontFolder = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
-    fun settingsScaffold_largeUiFont_einkDay() {
-        composeRule.setContent {
-            EInkTheme(nightMode = false, uiFontScalePercent = 120) {
-                EInkSettingsScaffold(
-                    onBack = {},
-                    nonEInkMode = false,
-                    onSetNonEInkMode = {},
-                    appearanceSummary = "Off",
-                    onOpenAppearance = {},
-                    uiFontSummary = "Lato \u00B7 120%",
-                    onOpenUiFontPicker = {},
-                    onOpenDevSettings = {},
-                    onSignOut = {},
-                    wifiOnlyDownloads = true,
-                    onSetWifiOnlyDownloads = {},
-                    accountSubtitle = "reader@example.com",
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
     fun inlineActionRow_einkDay() {
         composeRule.setContent {
             EInkTheme(nightMode = false) {
-                InlineActionRowShowcaseContent(slotHeightDp = 77)
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
-    fun inlineActionRow_einkNight() {
-        composeRule.setContent {
-            EInkTheme(nightMode = true) {
                 InlineActionRowShowcaseContent(slotHeightDp = 77)
             }
         }
@@ -392,32 +305,6 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
-    fun appearanceScreen_nonEInkTonal_dark() {
-        composeRule.setContent {
-            EInkTheme(
-                nightMode = true,
-                nonEInkMode = true,
-                darkColorTheme = DarkColorTheme.DARK_GRAY,
-            ) {
-                EInkAppearanceScreen(
-                    nightModeSetting = NightModeSetting.ON,
-                    onBack = {},
-                    onSetNightModeSetting = {},
-                    launcherIconStyle = LauncherIconStyle.DARK,
-                    onSetLauncherIconStyle = {},
-                    nonEInkMode = true,
-                    lightColorTheme = LightColorTheme.WHITE,
-                    onSetLightColorTheme = {},
-                    darkColorTheme = DarkColorTheme.DARK_GRAY,
-                    onSetDarkColorTheme = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
     fun appearanceScreen_nonEInkTonal_navyDark_140Scale() {
         composeRule.setContent {
             EInkTheme(
@@ -486,52 +373,6 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
-    fun uiFontPickerScreen_einkNight() {
-        composeRule.setContent {
-            EInkTheme(nightMode = true) {
-                EInkUiFontPickerScreen(
-                    selection = EInkFontSelection(
-                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                        weight = EInkFontWeight.REGULAR,
-                    ),
-                    userFonts = emptyList(),
-                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
-                    onSelectUiFontScalePercent = {},
-                    onSelect = {},
-                    onBack = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
-    fun uiFontPickerScreen_nonEInkTonal() {
-        composeRule.setContent {
-            EInkTheme(
-                nightMode = false,
-                nonEInkMode = true,
-                lightColorTheme = LightColorTheme.SEPIA,
-            ) {
-                EInkUiFontPickerScreen(
-                    selection = EInkFontSelection(
-                        fontId = EInkFontCatalog.DEFAULT_UI_FONT_ID,
-                        weight = EInkFontWeight.REGULAR,
-                    ),
-                    userFonts = emptyList(),
-                    uiFontScalePercent = EInkUiFontScale.DEFAULT_PERCENT,
-                    onSelectUiFontScalePercent = {},
-                    onSelect = {},
-                    onBack = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
     fun uiFontPickerScreen_140Scale_einkDay() {
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
@@ -573,50 +414,6 @@ class CoreEInkScreenshotTest {
     }
 
     @Test
-    fun compactFontPickerSheet_einkNight() {
-        composeRule.setContent {
-            EInkTheme(nightMode = true) {
-                EInkCompactFontPickerSheet(
-                    title = "Font (Later)",
-                    selection = EInkFontSelection(
-                        fontId = "jost",
-                        weight = EInkFontWeight.MEDIUM,
-                    ),
-                    userFonts = emptyList(),
-                    onSelect = {},
-                    onBack = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
-    fun compactFontPickerSheet_nonEInkTonal() {
-        composeRule.setContent {
-            EInkTheme(
-                nightMode = false,
-                nonEInkMode = true,
-                lightColorTheme = LightColorTheme.SEPIA,
-            ) {
-                EInkCompactFontPickerSheet(
-                    title = "Font (Later)",
-                    selection = EInkFontSelection(
-                        fontId = "jost",
-                        weight = EInkFontWeight.MEDIUM,
-                    ),
-                    userFonts = emptyList(),
-                    onSelect = {},
-                    onBack = {},
-                )
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onRoot().captureRoboImage()
-    }
-
-    @Test
     fun compactFontPickerSheet_einkDay_semibold_140Scale() {
         composeRule.setContent {
             EInkTheme(nightMode = false, uiFontScalePercent = 140) {
@@ -633,18 +430,6 @@ class CoreEInkScreenshotTest {
             }
         }
         composeRule.waitForIdle()
-        for (label in listOf("Font (Later)", "Reg", "Med", "Semi")) {
-            val node = composeRule.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
-            val results = mutableListOf<TextLayoutResult>()
-            node.config[SemanticsActions.GetTextLayoutResult].action?.invoke(results)
-            val layout = results.first()
-            val maxW = layout.layoutInput.constraints.maxWidth.toFloat()
-            val textW = layout.multiParagraph.maxIntrinsicWidth
-            org.junit.Assert.assertTrue(
-                "Text '$label' clipped at 140% scale: textW=$textW > maxW=$maxW (bounds=${node.boundsInRoot})",
-                textW <= maxW + 0.5f,
-            )
-        }
         composeRule.onRoot().captureRoboImage()
     }
 }

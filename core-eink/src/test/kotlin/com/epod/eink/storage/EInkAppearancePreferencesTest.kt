@@ -4,6 +4,7 @@ import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.security.EphemeralMemorySharedPreferences
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
+import com.epod.eink.test.InMemoryAppearancePrefs
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
 import com.epod.eink.ui.theme.DarkColorTheme
@@ -102,5 +103,39 @@ class EInkAppearancePreferencesTest {
             defaultMuditaKompaktMode = true,
         )
         assertFalse(reloadedTrue.muditaKompaktModeFlow.value)
+    }
+
+    @Test
+    fun `InMemoryAppearancePrefs updates flows and normalizes font and icon state`() {
+        val prefs = InMemoryAppearancePrefs()
+        prefs.setDarkAppIcon(true)
+        assertEquals(LauncherIconStyle.BLACK, prefs.launcherIconStyleFlow.value)
+        assertTrue(prefs.darkAppIconFlow.value)
+
+        prefs.setLauncherIconStyle(LauncherIconStyle.WHITE)
+        assertFalse(prefs.darkAppIconFlow.value)
+
+        prefs.setUiFontScalePercent(999)
+        assertEquals(140, prefs.uiFontScalePercentFlow.value)
+
+        prefs.setUiFontSelection(EInkFontSelection("   ", EInkFontWeight.SEMIBOLD))
+        assertEquals("lato", prefs.uiFontSelectionFlow.value.fontId)
+
+        prefs.setNightModeSetting(NightModeSetting.ON)
+        prefs.setNonEInkMode(true)
+        prefs.setLightColorTheme(LightColorTheme.SEPIA)
+        prefs.setDarkColorTheme(DarkColorTheme.NAVY)
+        prefs.setWifiOnlyDownloads(false)
+        prefs.setKompaktPreviewMode(KompaktPreviewMode.PHYSICAL_4_3)
+        prefs.setMuditaDisplayMode(MuditaDisplayMode.CLEAR)
+        prefs.setMuditaKompaktMode(true)
+
+        val bootstrap = EInkBootstrapAppearance().apply { syncFrom(prefs) }
+        assertEquals(NightModeSetting.ON, bootstrap.nightModeFlow.value)
+        assertTrue(bootstrap.nonEInkModeFlow.value)
+        assertEquals(LightColorTheme.SEPIA, bootstrap.lightColorThemeFlow.value)
+        assertEquals(DarkColorTheme.NAVY, bootstrap.darkColorThemeFlow.value)
+        assertEquals(MuditaDisplayMode.CLEAR, bootstrap.muditaDisplayModeFlow.value)
+        assertTrue(bootstrap.muditaKompaktModeFlow.value)
     }
 }

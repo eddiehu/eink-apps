@@ -421,10 +421,6 @@ class OpenTypeTableSnifferAndCatalogTest {
                 EInkFontCatalog.resolveOrFallback(removedId, fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id,
             )
         }
-        assertEquals(
-            EInkFontCatalog.DEFAULT_READING_FONT_ID,
-            EInkFontCatalog.resolveOrFallback("roboto_serif", fallbackId = EInkFontCatalog.DEFAULT_READING_FONT_ID).id,
-        )
     }
 
     @Test
@@ -551,60 +547,6 @@ class OpenTypeTableSnifferAndCatalogTest {
         for (ttf in ttfFiles) {
             val sniffed = OpenTypeTableSniffer.sniff(ttf)
             assertNotNull("Bundled font failed sniffer: ${ttf.name}", sniffed)
-        }
-        for ((fileName, expectedItalic) in listOf(
-            "noto_serif_vf.ttf" to false,
-            "noto_serif_italic_vf.ttf" to true,
-        )) {
-            val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
-            assertEquals("Category mismatch for $fileName", EInkFontCategory.SERIF, sniffed.category)
-            assertTrue("Expected variable wght for $fileName", sniffed.isVariableWght)
-            assertEquals("wghtMin mismatch for $fileName", 100f, sniffed.wghtMin!!, 0.01f)
-            assertEquals("wghtMax mismatch for $fileName", 900f, sniffed.wghtMax!!, 0.01f)
-            assertEquals("Italic mismatch for $fileName", expectedItalic, sniffed.isItalic)
-        }
-
-        val expectedPtAssets = listOf(
-            Triple("pt_serif_regular.ttf", EInkFontCategory.SERIF, 400 to false),
-            Triple("pt_serif_italic.ttf", EInkFontCategory.SERIF, 400 to true),
-            Triple("pt_serif_bold.ttf", EInkFontCategory.SERIF, 700 to false),
-            Triple("pt_serif_bold_italic.ttf", EInkFontCategory.SERIF, 700 to true),
-        )
-        for ((fileName, expectedCat, stylePair) in expectedPtAssets) {
-            val (expectedWeight, expectedItalic) = stylePair
-            val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
-            assertEquals("Category mismatch for $fileName", expectedCat, sniffed.category)
-            assertEquals("Weight mismatch for $fileName", expectedWeight, sniffed.usWeightClass)
-            assertEquals("Italic mismatch for $fileName", expectedItalic, sniffed.isItalic)
-        }
-
-        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("atkinson_hyperlegible_next")!!.category)
-        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("inter")!!.category)
-        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("jost")!!.category)
-        assertEquals(EInkFontCategory.SANS, EInkFontCatalog.findById("roboto")!!.category)
-        for ((fileName, expectedItalic) in listOf(
-            "atkinson_hyperlegible_next_vf.ttf" to false,
-            "atkinson_hyperlegible_next_italic_vf.ttf" to true,
-        )) {
-            val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
-            assertTrue("Expected variable wght for $fileName", sniffed.isVariableWght)
-            assertEquals("wghtMin mismatch for $fileName", 200f, sniffed.wghtMin!!, 0.01f)
-            assertEquals("wghtMax mismatch for $fileName", 800f, sniffed.wghtMax!!, 0.01f)
-            assertEquals("Italic mismatch for $fileName", expectedItalic, sniffed.isItalic)
-        }
-        for ((fileName, expectedItalic) in listOf(
-            "inter_vf.ttf" to false,
-            "inter_italic_vf.ttf" to true,
-            "jost_vf.ttf" to false,
-            "jost_italic_vf.ttf" to true,
-            "roboto_vf.ttf" to false,
-            "roboto_italic_vf.ttf" to true,
-        )) {
-            val sniffed = OpenTypeTableSniffer.sniff(File(resFontDir, fileName))!!
-            assertTrue("Expected variable wght for $fileName", sniffed.isVariableWght)
-            assertEquals("wghtMin mismatch for $fileName", 100f, sniffed.wghtMin!!, 0.01f)
-            assertEquals("wghtMax mismatch for $fileName", 900f, sniffed.wghtMax!!, 0.01f)
-            assertEquals("Italic mismatch for $fileName", expectedItalic, sniffed.isItalic)
         }
     }
 

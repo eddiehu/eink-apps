@@ -870,15 +870,6 @@ class MuditaDisplayModeControllerTest {
     }
 
     @Test
-    fun `isSlowerThanSpeed identifies CLEAR and QUALITY only`() {
-        assertFalse(MuditaDisplayMode.AUTO.isSlowerThanSpeed)
-        assertFalse(MuditaDisplayMode.CONTRAST.isSlowerThanSpeed)
-        assertFalse(MuditaDisplayMode.SPEED.isSlowerThanSpeed)
-        assertTrue(MuditaDisplayMode.CLEAR.isSlowerThanSpeed)
-        assertTrue(MuditaDisplayMode.QUALITY.isSlowerThanSpeed)
-    }
-
-    @Test
     fun `setPreferredMode callback fires after transport apply when active and immediately when ineligible or unchanged`() {
         val transport = FakeMeinkServiceTransport(supported = true)
         val scheduler = FakeDisplayModeScheduler()

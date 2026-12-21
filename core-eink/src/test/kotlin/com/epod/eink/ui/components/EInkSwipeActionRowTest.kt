@@ -18,7 +18,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,7 +26,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.theme.EInkTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,7 +34,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -44,12 +42,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class EInkSwipeActionRowTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     @Test
     fun `computeSwipeActionThresholds clamps across phone, tablet, and invalid widths`() {

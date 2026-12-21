@@ -29,7 +29,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -45,7 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.epod.eink.preview.KompaktPreviewMode
 import com.epod.eink.system.LauncherIconStyle
 import com.epod.eink.system.MuditaDisplayMode
-import com.epod.eink.testutil.ComponentActivityTestWatcher
+import com.epod.eink.test.createKompaktComposeRule
 import com.epod.eink.ui.font.EInkFontCatalog
 import com.epod.eink.ui.font.EInkFontSelection
 import com.epod.eink.ui.font.EInkFontWeight
@@ -64,7 +63,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -73,12 +71,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h533dp-hdpi", application = Application::class)
 class CoreEInkComposeUiTest {
 
-    private val composeRule = createComposeRule()
-
     @get:Rule
-    val ruleChain: RuleChain = RuleChain
-        .outerRule(ComponentActivityTestWatcher())
-        .around(composeRule)
+    val composeRule = createKompaktComposeRule()
 
     @Test
     fun `EInkSettingsScaffold toggles E-Ink mode, navigates Appearance and UI Font, confirms sign out, and opens Dev Settings`() {
@@ -425,86 +419,80 @@ class CoreEInkComposeUiTest {
         assertTrue(composeRule.onAllNodesWithText("2 / 2").fetchSemanticsNodes().isEmpty())
     }
 
-    @Test
-    fun `EInkDropdown in Non-E-Ink mode uses scrollable list without pagination chrome and auto-scrolls to selection`() {
-        val options = (1..20).map { "Model $it" }
-        var selected by mutableStateOf("Model 1")
+    private fun assertTonalScrollableDropdown(
+        pickerId: String,
+        title: String,
+        options: List<String>,
+        columns: Int = 1,
+        pageSize: Int,
+        verifyReopenScroll: Boolean = false,
+    ) {
+        val first = options.first()
+        val last = options.last()
+        val expectedTotalPages = (options.size + pageSize - 1) / pageSize
+        var selected by mutableStateOf(first)
 
         composeRule.setContent {
             EInkTheme(nightMode = false, nonEInkMode = true) {
                 EInkPickerHost {
                     Column(modifier = Modifier.fillMaxSize()) {
                         EInkDropdownSettingRow(
-                            pickerId = "tonal_scroll_picker",
-                            title = "TONAL PICKER",
-                            pickerTitle = "TONAL PICKER",
+                            pickerId = pickerId,
+                            title = title,
+                            pickerTitle = title,
                             options = options,
                             selectedOption = selected,
                             optionLabel = { it },
                             onSelectOption = { selected = it },
-                            pageSize = 5,
+                            columns = columns,
+                            pageSize = pageSize,
                         )
                     }
                 }
             }
         }
 
-        // Open picker from Model 1 -> no Prev/Next or page indicator chrome
-        composeRule.onNodeWithContentDescription("TONAL PICKER: Model 1").performClick()
+        composeRule.onNodeWithContentDescription("$title: $first").performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("1 / 4").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("1 / $expectedTotalPages").fetchSemanticsNodes().isEmpty())
 
-        // Scroll to the bottom item and select it
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Model 20"))
-        composeRule.onNodeWithText("Model 20").assertIsDisplayed().performClick()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText(last))
+        composeRule.onNodeWithText(last).assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        assertEquals("Model 20", selected)
+        assertEquals(last, selected)
 
-        // Re-open picker -> auto-scrolled so Model 20 is immediately displayed without scrolling
-        composeRule.onNodeWithContentDescription("TONAL PICKER: Model 20").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNode(hasText("Model 20") and isSelected()).assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+        if (verifyReopenScroll) {
+            composeRule.onNodeWithContentDescription("$title: $last").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNode(hasText(last) and isSelected()).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun `EInkDropdown in Non-E-Ink mode uses scrollable list without pagination chrome and auto-scrolls to selection`() {
+        assertTonalScrollableDropdown(
+            pickerId = "tonal_scroll_picker",
+            title = "TONAL PICKER",
+            options = (1..20).map { "Model $it" },
+            columns = 1,
+            pageSize = 5,
+            verifyReopenScroll = true,
+        )
     }
 
     @Test
     fun `EInkDropdown in Non-E-Ink mode supports 2-column scrollable grid without pagination`() {
-        val options = (1..18).map { "Grid $it" }
-        var selected by mutableStateOf("Grid 1")
-
-        composeRule.setContent {
-            EInkTheme(nightMode = false, nonEInkMode = true) {
-                EInkPickerHost {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        EInkDropdownSettingRow(
-                            pickerId = "tonal_grid_picker",
-                            title = "GRID PICKER",
-                            pickerTitle = "GRID PICKER",
-                            options = options,
-                            selectedOption = selected,
-                            optionLabel = { it },
-                            onSelectOption = { selected = it },
-                            columns = 2,
-                            pageSize = 6,
-                        )
-                    }
-                }
-            }
-        }
-
-        composeRule.onNodeWithContentDescription("GRID PICKER: Grid 1").performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Prev").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Next").fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithText("1 / 3").fetchSemanticsNodes().isEmpty())
-
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Grid 18"))
-        composeRule.onNodeWithText("Grid 18").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        assertEquals("Grid 18", selected)
+        assertTonalScrollableDropdown(
+            pickerId = "tonal_grid_picker",
+            title = "GRID PICKER",
+            options = (1..18).map { "Grid $it" },
+            columns = 2,
+            pageSize = 6,
+        )
     }
 
     @Test

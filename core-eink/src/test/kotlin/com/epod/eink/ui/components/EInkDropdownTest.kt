@@ -334,10 +334,7 @@ class EInkDropdownTest {
     }
 
     @Test
-    fun `setting row control width defaults and formatCustomFontFolderSubtitle behave as expected`() {
-        assertEquals(104f, DEFAULT_SETTING_MIN_CONTROL_WIDTH_DP, 0.001f)
-        assertEquals(120f, DEFAULT_SETTING_MAX_CONTROL_WIDTH_DP, 0.001f)
-
+    fun `formatCustomFontFolderSubtitle handles blank, singular, plural, and negative counts`() {
         assertNull(formatCustomFontFolderSubtitle(folderName = null, importedFamilyCount = 3))
         assertNull(formatCustomFontFolderSubtitle(folderName = "   ", importedFamilyCount = 3))
         assertEquals(

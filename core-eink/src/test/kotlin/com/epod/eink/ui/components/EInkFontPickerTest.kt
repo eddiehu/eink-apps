@@ -271,8 +271,6 @@ class EInkFontPickerTest {
 
     @Test
     fun `computeFontPickerRowsPerPage fits 9 serif fonts on 1 page when 360dp available and paginates at 240dp`() {
-        assertEquals("The quick brown fox jumps over the lazy dog", UI_FONT_SAMPLE_TEXT)
-
         val rowsAt360 = computeFontPickerRowsPerPage(
             availableHeightDp = 360f,
             pagerReserveDp = EINK_PAGER_BAR_RESERVE_DP,

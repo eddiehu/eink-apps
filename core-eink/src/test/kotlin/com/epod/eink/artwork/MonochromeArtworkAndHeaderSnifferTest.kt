@@ -1,7 +1,7 @@
 package com.epod.eink.artwork
 
+import com.epod.eink.test.allocateTestBitmap
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -13,9 +13,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class MonochromeArtworkAndHeaderSnifferTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `MonochromeLuminanceConverter preserves extremes, monotonic S-curve, and white alpha matte`() {
@@ -122,13 +127,9 @@ class MonochromeArtworkAndHeaderSnifferTest {
         jpeg[p++] = 0x02; jpeg[p++] = 0x58 // height = 600
         jpeg[p++] = 0x03; jpeg[p] = 0x20 // width = 800
 
-        val tmpFile = Files.createTempFile("header_sniff", ".jpg").toFile()
-        try {
-            tmpFile.writeBytes(jpeg)
-            assertEquals(800 to 600, ImageHeaderSniffer.sniffFile(tmpFile))
-        } finally {
-            tmpFile.delete()
-        }
+        val tmpFile = tempFolder.newFile("header_sniff.jpg")
+        tmpFile.writeBytes(jpeg)
+        assertEquals(800 to 600, ImageHeaderSniffer.sniffFile(tmpFile))
 
         val vp8 = ByteArray(30)
         "RIFF".toByteArray(StandardCharsets.US_ASCII).copyInto(vp8, 0)
@@ -161,17 +162,13 @@ class MonochromeArtworkAndHeaderSnifferTest {
         assertEquals(".v2.png", MonochromeArtworkCache.PNG_SUFFIX)
         assertEquals(".color.png", MonochromeArtworkCache.COLOR_PNG_SUFFIX)
 
-        val dir = Files.createTempDirectory("artwork_cache_suffix_test").toFile()
-        try {
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                bitmapDecoder = { null },
-            )
-            assertEquals(".sm.v2.png", cache.previewSuffixFor(colorMode = false))
-            assertEquals(".sm.color.png", cache.previewSuffixFor(colorMode = true))
-        } finally {
-            dir.deleteRecursively()
-        }
+        val dir = tempFolder.newFolder("artwork_cache_suffix_test")
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            bitmapDecoder = { null },
+        )
+        assertEquals(".sm.v2.png", cache.previewSuffixFor(colorMode = false))
+        assertEquals(".sm.color.png", cache.previewSuffixFor(colorMode = true))
 
         assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.sm.v2.png"))
         assertTrue(MonochromeArtworkCache.isTranscodedPngName("hero.sm.color.png"))
@@ -205,361 +202,337 @@ class MonochromeArtworkAndHeaderSnifferTest {
     @Test
     fun `MonochromeArtworkCache fetches distinct keys concurrently, coalesces same-key callers, and respects clearCache generation`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val dir = Files.createTempDirectory("artwork_cache_concurrency_test").toFile()
-        try {
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { null },
-            )
+        val dir = tempFolder.newFolder("artwork_cache_concurrency_test")
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { null },
+        )
 
-            // 1. Distinct keys must run concurrently without serializing on a global lock
-            val keyAEntered = CompletableDeferred<Unit>()
-            val keyBEntered = CompletableDeferred<Unit>()
-            val releaseBoth = CompletableDeferred<Unit>()
+        // 1. Distinct keys must run concurrently without serializing on a global lock
+        val keyAEntered = CompletableDeferred<Unit>()
+        val keyBEntered = CompletableDeferred<Unit>()
+        val releaseBoth = CompletableDeferred<Unit>()
 
-            val fetchA = async {
-                cache.getOrFetchBytesWithModeMatch("key-alpha") { _, _ ->
-                    keyAEntered.complete(Unit)
-                    releaseBoth.await()
-                    byteArrayOf(1, 2, 3)
-                }
+        val fetchA = async {
+            cache.getOrFetchBytesWithModeMatch("key-alpha") { _, _ ->
+                keyAEntered.complete(Unit)
+                releaseBoth.await()
+                byteArrayOf(1, 2, 3)
             }
-            val fetchB = async {
-                cache.getOrFetchBytesWithModeMatch("key-beta") { _, _ ->
-                    keyBEntered.complete(Unit)
-                    releaseBoth.await()
-                    byteArrayOf(4, 5, 6)
-                }
-            }
-            testScheduler.runCurrent()
-            assertTrue("key-alpha should enter fetch concurrently", keyAEntered.isCompleted)
-            assertTrue("key-beta should enter fetch concurrently without waiting for key-alpha", keyBEntered.isCompleted)
-            releaseBoth.complete(Unit)
-            assertArrayEquals(byteArrayOf(1, 2, 3), fetchA.await()?.first)
-            assertArrayEquals(byteArrayOf(4, 5, 6), fetchB.await()?.first)
-
-            // 2. Same-key callers coalesce so only one network/transcode runs
-            val sameKeyCalls = AtomicInteger(0)
-            val sameKeyEntered = CompletableDeferred<Unit>()
-            val releaseSameKey = CompletableDeferred<Unit>()
-            val firstSame = async {
-                cache.getOrFetchFile("key-same") { _, _ ->
-                    sameKeyCalls.incrementAndGet()
-                    sameKeyEntered.complete(Unit)
-                    releaseSameKey.await()
-                    byteArrayOf(7, 8, 9)
-                }
-            }
-            val secondSame = async {
-                sameKeyEntered.await()
-                cache.getOrFetchFile("key-same") { _, _ ->
-                    sameKeyCalls.incrementAndGet()
-                    byteArrayOf(9, 9, 9)
-                }
-            }
-            testScheduler.runCurrent()
-            releaseSameKey.complete(Unit)
-            val file1 = firstSame.await()
-            val file2 = secondSame.await()
-            assertNotNull(file1)
-            assertEquals(file1, file2)
-            assertEquals(1, sameKeyCalls.get())
-
-            // 3. clearCache() invalidates in-flight fetch via artworkGeneration so nothing is written to disk
-            val staleEntered = CompletableDeferred<Unit>()
-            val releaseStale = CompletableDeferred<Unit>()
-            val staleFetch = async {
-                cache.getOrFetchFile("key-stale") { _, _ ->
-                    staleEntered.complete(Unit)
-                    releaseStale.await()
-                    byteArrayOf(10, 11, 12)
-                }
-            }
-            testScheduler.runCurrent()
-            assertTrue(staleEntered.isCompleted)
-            cache.clearCache()
-            releaseStale.complete(Unit)
-            assertNull(staleFetch.await())
-            assertFalse(cache.cachedFileFor("key-stale").exists())
-        } finally {
-            dir.deleteRecursively()
         }
+        val fetchB = async {
+            cache.getOrFetchBytesWithModeMatch("key-beta") { _, _ ->
+                keyBEntered.complete(Unit)
+                releaseBoth.await()
+                byteArrayOf(4, 5, 6)
+            }
+        }
+        testScheduler.runCurrent()
+        assertTrue("key-alpha should enter fetch concurrently", keyAEntered.isCompleted)
+        assertTrue("key-beta should enter fetch concurrently without waiting for key-alpha", keyBEntered.isCompleted)
+        releaseBoth.complete(Unit)
+        assertArrayEquals(byteArrayOf(1, 2, 3), fetchA.await()?.first)
+        assertArrayEquals(byteArrayOf(4, 5, 6), fetchB.await()?.first)
+
+        // 2. Same-key callers coalesce so only one network/transcode runs
+        val sameKeyCalls = AtomicInteger(0)
+        val sameKeyEntered = CompletableDeferred<Unit>()
+        val releaseSameKey = CompletableDeferred<Unit>()
+        val firstSame = async {
+            cache.getOrFetchFile("key-same") { _, _ ->
+                sameKeyCalls.incrementAndGet()
+                sameKeyEntered.complete(Unit)
+                releaseSameKey.await()
+                byteArrayOf(7, 8, 9)
+            }
+        }
+        val secondSame = async {
+            sameKeyEntered.await()
+            cache.getOrFetchFile("key-same") { _, _ ->
+                sameKeyCalls.incrementAndGet()
+                byteArrayOf(9, 9, 9)
+            }
+        }
+        testScheduler.runCurrent()
+        releaseSameKey.complete(Unit)
+        val file1 = firstSame.await()
+        val file2 = secondSame.await()
+        assertNotNull(file1)
+        assertEquals(file1, file2)
+        assertEquals(1, sameKeyCalls.get())
+
+        // 3. clearCache() invalidates in-flight fetch via artworkGeneration so nothing is written to disk
+        val staleEntered = CompletableDeferred<Unit>()
+        val releaseStale = CompletableDeferred<Unit>()
+        val staleFetch = async {
+            cache.getOrFetchFile("key-stale") { _, _ ->
+                staleEntered.complete(Unit)
+                releaseStale.await()
+                byteArrayOf(10, 11, 12)
+            }
+        }
+        testScheduler.runCurrent()
+        assertTrue(staleEntered.isCompleted)
+        cache.clearCache()
+        releaseStale.complete(Unit)
+        assertNull(staleFetch.await())
+        assertFalse(cache.cachedFileFor("key-stale").exists())
     }
 
     @Test
     fun `MonochromeArtworkCache isPreview isolates thumb memory keys, sm files, key locks, and removeModeEntry`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val dir = Files.createTempDirectory("artwork_cache_preview_test").toFile()
-        try {
-            var isColor = false
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                colorModeProvider = { isColor },
-                bitmapDecoder = { null },
-            )
+        val dir = tempFolder.newFolder("artwork_cache_preview_test")
+        var isColor = false
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            colorModeProvider = { isColor },
+            bitmapDecoder = { null },
+        )
 
-            assertEquals("mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = false))
-            assertEquals("color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = false))
-            assertEquals("thumb:mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = true))
-            assertEquals("thumb:color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = true))
+        assertEquals("mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = false))
+        assertEquals("color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = false))
+        assertEquals("thumb:mono:pod-1", cache.memoryKey("pod-1", colorMode = false, isPreview = true))
+        assertEquals("thumb:color:pod-1", cache.memoryKey("pod-1", colorMode = true, isPreview = true))
 
-            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).name.endsWith(".sm.v2.png"))
-            assertTrue(cache.cachedFileFor("pod-1", colorMode = true, isPreview = true).name.endsWith(".sm.color.png"))
+        assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).name.endsWith(".sm.v2.png"))
+        assertTrue(cache.cachedFileFor("pod-1", colorMode = true, isPreview = true).name.endsWith(".sm.color.png"))
 
-            // Full-res and preview fetches for the SAME cacheKey use distinct key locks ("stem" vs "sm:stem") and run concurrently
-            val fullEntered = CompletableDeferred<Unit>()
-            val previewEntered = CompletableDeferred<Unit>()
-            val releaseBoth = CompletableDeferred<Unit>()
+        // Full-res and preview fetches for the SAME cacheKey use distinct key locks ("stem" vs "sm:stem") and run concurrently
+        val fullEntered = CompletableDeferred<Unit>()
+        val previewEntered = CompletableDeferred<Unit>()
+        val releaseBoth = CompletableDeferred<Unit>()
 
-            val fullJob = async {
-                cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = false) { _, _ ->
-                    fullEntered.complete(Unit)
-                    releaseBoth.await()
-                    byteArrayOf(1, 1, 1)
-                }
+        val fullJob = async {
+            cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = false) { _, _ ->
+                fullEntered.complete(Unit)
+                releaseBoth.await()
+                byteArrayOf(1, 1, 1)
             }
-            val previewJob = async {
-                cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = true) { _, _ ->
-                    previewEntered.complete(Unit)
-                    releaseBoth.await()
-                    byteArrayOf(2, 2, 2)
-                }
-            }
-            testScheduler.runCurrent()
-            assertTrue("Full fetch should enter concurrently with preview fetch", fullEntered.isCompleted)
-            assertTrue("Preview fetch should enter concurrently without waiting for full fetch", previewEntered.isCompleted)
-            releaseBoth.complete(Unit)
-
-            assertArrayEquals(byteArrayOf(1, 1, 1), fullJob.await()?.first)
-            assertArrayEquals(byteArrayOf(2, 2, 2), previewJob.await()?.first)
-            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
-            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
-
-            // getOrFetchFile(isPreview = true) reads .sm.v2.png directly and offline color fallback serves .sm.v2.png
-            val previewFile = cache.getOrFetchFile("pod-1", colorMode = false, isPreview = true) { _, _ ->
-                error("Should hit disk preview file")
-            }
-            assertEquals(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true), previewFile)
-
-            val offlineColorFallback = cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = true, isPreview = true) { _, _ ->
-                null
-            }
-            assertArrayEquals(byteArrayOf(2, 2, 2), offlineColorFallback?.first)
-            assertEquals(false, offlineColorFallback?.second)
-
-            // removeModeEntry(isPreview = true) removes only the preview file and preserves the full-res file
-            val removedKeys = mutableListOf<String>()
-            cache.removeModeEntry("pod-1", colorMode = false, isPreview = true) { removedKeys += it }
-            assertEquals(listOf("thumb:mono:pod-1"), removedKeys)
-            assertFalse(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
-            assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
-        } finally {
-            dir.deleteRecursively()
         }
+        val previewJob = async {
+            cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = false, isPreview = true) { _, _ ->
+                previewEntered.complete(Unit)
+                releaseBoth.await()
+                byteArrayOf(2, 2, 2)
+            }
+        }
+        testScheduler.runCurrent()
+        assertTrue("Full fetch should enter concurrently with preview fetch", fullEntered.isCompleted)
+        assertTrue("Preview fetch should enter concurrently without waiting for full fetch", previewEntered.isCompleted)
+        releaseBoth.complete(Unit)
+
+        assertArrayEquals(byteArrayOf(1, 1, 1), fullJob.await()?.first)
+        assertArrayEquals(byteArrayOf(2, 2, 2), previewJob.await()?.first)
+        assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
+        assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
+
+        // getOrFetchFile(isPreview = true) reads .sm.v2.png directly and offline color fallback serves .sm.v2.png
+        val previewFile = cache.getOrFetchFile("pod-1", colorMode = false, isPreview = true) { _, _ ->
+            error("Should hit disk preview file")
+        }
+        assertEquals(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true), previewFile)
+
+        val offlineColorFallback = cache.getOrFetchBytesWithModeMatch("pod-1", colorMode = true, isPreview = true) { _, _ ->
+            null
+        }
+        assertArrayEquals(byteArrayOf(2, 2, 2), offlineColorFallback?.first)
+        assertEquals(false, offlineColorFallback?.second)
+
+        // removeModeEntry(isPreview = true) removes only the preview file and preserves the full-res file
+        val removedKeys = mutableListOf<String>()
+        cache.removeModeEntry("pod-1", colorMode = false, isPreview = true) { removedKeys += it }
+        assertEquals(listOf("thumb:mono:pod-1"), removedKeys)
+        assertFalse(cache.cachedFileFor("pod-1", colorMode = false, isPreview = true).exists())
+        assertTrue(cache.cachedFileFor("pod-1", colorMode = false, isPreview = false).exists())
     }
 
     @Test
     fun `MonochromeArtworkCache custom previewSuffixTag isolates sm480 files and prunes stale legacy sm files`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val dir = Files.createTempDirectory("artwork_cache_custom_preview_tag_test").toFile()
-        try {
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { null },
-                previewSuffixTag = "sm480",
-            )
-            assertEquals(".sm480.v2.png", cache.previewSuffixFor(colorMode = false))
-            assertEquals(".sm480.color.png", cache.previewSuffixFor(colorMode = true))
+        val dir = tempFolder.newFolder("artwork_cache_custom_preview_tag_test")
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { null },
+            previewSuffixTag = "sm480",
+        )
+        assertEquals(".sm480.v2.png", cache.previewSuffixFor(colorMode = false))
+        assertEquals(".sm480.color.png", cache.previewSuffixFor(colorMode = true))
 
-            val invalidBlankCache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { null },
-                previewSuffixTag = "  ",
-            )
-            assertEquals(".sm.v2.png", invalidBlankCache.previewSuffixFor(colorMode = false))
-            val invalidSlashCache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { null },
-                previewSuffixTag = "sm/480",
-            )
-            assertEquals(".sm.color.png", invalidSlashCache.previewSuffixFor(colorMode = true))
+        val invalidBlankCache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { null },
+            previewSuffixTag = "  ",
+        )
+        assertEquals(".sm.v2.png", invalidBlankCache.previewSuffixFor(colorMode = false))
+        val invalidSlashCache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { null },
+            previewSuffixTag = "sm/480",
+        )
+        assertEquals(".sm.color.png", invalidSlashCache.previewSuffixFor(colorMode = true))
 
-            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.v2.png"))
-            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.color.png"))
-            assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.color.png"))
-            assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.color.png"))
-            assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.v2.png"))
+        assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.v2.png"))
+        assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.sm480.color.png"))
+        assertEquals("pod-keep", cache.stripActiveTranscodedPngSuffix("pod-keep.color.png"))
+        assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.color.png"))
+        assertEquals("pod-keep.sm", cache.stripActiveTranscodedPngSuffix("pod-keep.sm.v2.png"))
 
-            val activeHiResColorThumb = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = true)
-            val activeHiResMonoThumb = cache.cachedFileFor("pod-keep", colorMode = false, isPreview = true)
-            val activeFullColor = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = false)
-            val legacySmColor = java.io.File(dir, "pod-keep.sm.color.png")
-            val legacySmMono = java.io.File(dir, "pod-keep.sm.v2.png")
-            val orphanHiResThumb = cache.cachedFileFor("pod-drop", colorMode = true, isPreview = true)
+        val activeHiResColorThumb = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = true)
+        val activeHiResMonoThumb = cache.cachedFileFor("pod-keep", colorMode = false, isPreview = true)
+        val activeFullColor = cache.cachedFileFor("pod-keep", colorMode = true, isPreview = false)
+        val legacySmColor = java.io.File(dir, "pod-keep.sm.color.png")
+        val legacySmMono = java.io.File(dir, "pod-keep.sm.v2.png")
+        val orphanHiResThumb = cache.cachedFileFor("pod-drop", colorMode = true, isPreview = true)
 
-            listOf(
-                activeHiResColorThumb,
-                activeHiResMonoThumb,
-                activeFullColor,
-                legacySmColor,
-                legacySmMono,
-                orphanHiResThumb,
-            ).forEach { file ->
-                file.parentFile?.mkdirs()
-                file.writeBytes(byteArrayOf(1, 2, 3))
-            }
-
-            cache.pruneOrphanedFiles(
-                retainMemoryKeyPredicate = { true },
-                retainStemPredicate = { stem -> stem == "pod-keep" },
-            )
-
-            assertTrue(activeHiResColorThumb.exists())
-            assertTrue(activeHiResMonoThumb.exists())
-            assertTrue(activeFullColor.exists())
-            assertFalse(legacySmColor.exists())
-            assertFalse(legacySmMono.exists())
-            assertFalse(orphanHiResThumb.exists())
-        } finally {
-            dir.deleteRecursively()
+        listOf(
+            activeHiResColorThumb,
+            activeHiResMonoThumb,
+            activeFullColor,
+            legacySmColor,
+            legacySmMono,
+            orphanHiResThumb,
+        ).forEach { file ->
+            file.parentFile?.mkdirs()
+            file.writeBytes(byteArrayOf(1, 2, 3))
         }
+
+        cache.pruneOrphanedFiles(
+            retainMemoryKeyPredicate = { true },
+            retainStemPredicate = { stem -> stem == "pod-keep" },
+        )
+
+        assertTrue(activeHiResColorThumb.exists())
+        assertTrue(activeHiResMonoThumb.exists())
+        assertTrue(activeFullColor.exists())
+        assertFalse(legacySmColor.exists())
+        assertFalse(legacySmMono.exists())
+        assertFalse(orphanHiResThumb.exists())
     }
 
     @Test
     fun `MonochromeArtworkCache clearCache bumps generation and clears RAM after disk deletion`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val dir = Files.createTempDirectory("artwork_cache_clear_post_delete_test").toFile()
-        try {
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { null },
-            )
-            val preExistingFile = cache.cachedFileFor("key-raced")
-            preExistingFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val dir = tempFolder.newFolder("artwork_cache_clear_post_delete_test")
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { null },
+        )
+        val preExistingFile = cache.cachedFileFor("key-raced")
+        preExistingFile.writeBytes(byteArrayOf(1, 2, 3, 4))
 
-            var genAfterPreLockBump = -1L
-            var fileExistedAtPreLockCallback = false
-            var fileExistedAtPostDeleteCallback = true
-            var callbackCount = 0
-            val ramMirror = mutableMapOf<String, ByteArray>()
+        var genAfterPreLockBump = -1L
+        var fileExistedAtPreLockCallback = false
+        var fileExistedAtPostDeleteCallback = true
+        var callbackCount = 0
+        val ramMirror = mutableMapOf<String, ByteArray>()
 
-            val clearJob = async {
-                cache.clearCache {
-                    callbackCount++
-                    if (callbackCount == 1) {
-                        genAfterPreLockBump = cache.currentGeneration()
-                        fileExistedAtPreLockCallback = preExistingFile.exists()
-                    } else {
-                        fileExistedAtPostDeleteCallback = preExistingFile.exists()
-                        ramMirror.clear()
-                    }
+        val clearJob = async {
+            cache.clearCache {
+                callbackCount++
+                if (callbackCount == 1) {
+                    genAfterPreLockBump = cache.currentGeneration()
+                    fileExistedAtPreLockCallback = preExistingFile.exists()
+                } else {
+                    fileExistedAtPostDeleteCallback = preExistingFile.exists()
+                    ramMirror.clear()
                 }
             }
-
-            // Simulate a concurrent reader that starts AFTER the pre-lock generation bump
-            // and reads the still-present file before maintenanceMutex deletes it.
-            val midClearGen = cache.currentGeneration()
-            assertTrue(preExistingFile.exists())
-            val racedBytes = cache.readBoundedFileBytes(preExistingFile)
-            assertArrayEquals(byteArrayOf(1, 2, 3, 4), racedBytes)
-            ramMirror["mono:key-raced"] = racedBytes!!
-
-            testScheduler.advanceUntilIdle()
-            clearJob.await()
-
-            assertEquals(2, callbackCount)
-            assertTrue("File should still exist at pre-lock callback", fileExistedAtPreLockCallback)
-            assertFalse("File must be deleted before post-delete callback", fileExistedAtPostDeleteCallback)
-            assertFalse(preExistingFile.exists())
-            assertTrue("clearCache must bump generation again after disk deletion", cache.currentGeneration() > genAfterPreLockBump)
-            assertFalse("Mid-clear generation must be invalidated after clearCache completes", cache.isGenerationCurrent(midClearGen))
-            assertTrue("Post-delete clear callback must wipe entries inserted during clear window", ramMirror.isEmpty())
-            assertNull(
-                cache.decodeAndCacheBitmap(
-                    memKey = "mono:key-raced",
-                    expectedGeneration = midClearGen,
-                    isExactModeMatch = true,
-                    bytes = racedBytes,
-                ),
-            )
-        } finally {
-            dir.deleteRecursively()
         }
+
+        // Simulate a concurrent reader that starts AFTER the pre-lock generation bump
+        // and reads the still-present file before maintenanceMutex deletes it.
+        val midClearGen = cache.currentGeneration()
+        assertTrue(preExistingFile.exists())
+        val racedBytes = cache.readBoundedFileBytes(preExistingFile)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), racedBytes)
+        ramMirror["mono:key-raced"] = racedBytes!!
+
+        testScheduler.advanceUntilIdle()
+        clearJob.await()
+
+        assertEquals(2, callbackCount)
+        assertTrue("File should still exist at pre-lock callback", fileExistedAtPreLockCallback)
+        assertFalse("File must be deleted before post-delete callback", fileExistedAtPostDeleteCallback)
+        assertFalse(preExistingFile.exists())
+        assertTrue("clearCache must bump generation again after disk deletion", cache.currentGeneration() > genAfterPreLockBump)
+        assertFalse("Mid-clear generation must be invalidated after clearCache completes", cache.isGenerationCurrent(midClearGen))
+        assertTrue("Post-delete clear callback must wipe entries inserted during clear window", ramMirror.isEmpty())
+        assertNull(
+            cache.decodeAndCacheBitmap(
+                memKey = "mono:key-raced",
+                expectedGeneration = midClearGen,
+                isExactModeMatch = true,
+                bytes = racedBytes,
+            ),
+        )
     }
 
     @Test
     fun `MonochromeArtworkCache replaceModeEntry atomically swaps disk bytes, evicts RAM entry, and honors generation`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val dir = Files.createTempDirectory("artwork_cache_replace_test").toFile()
-        try {
-            val unsafeClass = Class.forName("sun.misc.Unsafe")
-            val unsafeField = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-            val unsafe = unsafeField.get(null)
-            val allocateInstance = unsafeClass.getMethod("allocateInstance", Class::class.java)
-            val oldBmp = allocateInstance.invoke(unsafe, android.graphics.Bitmap::class.java) as android.graphics.Bitmap
+        val dir = tempFolder.newFolder("artwork_cache_replace_test")
+        val oldBmp = allocateTestBitmap()
 
-            val cache = MonochromeArtworkCache(
-                cacheDir = dir,
-                ioDispatcher = dispatcher,
-                bitmapDecoder = { oldBmp },
-            )
-            val monoFile = cache.cachedFileFor("pod-rep", colorMode = false, isPreview = false)
-            val siblingColorFile = cache.cachedFileFor("pod-rep", colorMode = true, isPreview = false)
-            monoFile.writeBytes(byteArrayOf(1, 2, 3))
-            siblingColorFile.writeBytes(byteArrayOf(9, 9, 9))
-            assertNotNull(cache.warmDiskCachedBitmapIfPresent("pod-rep"))
-            assertNotNull(cache.peekCachedBitmapOrNull("pod-rep"))
+        val cache = MonochromeArtworkCache(
+            cacheDir = dir,
+            ioDispatcher = dispatcher,
+            bitmapDecoder = { oldBmp },
+        )
+        val monoFile = cache.cachedFileFor("pod-rep", colorMode = false, isPreview = false)
+        val siblingColorFile = cache.cachedFileFor("pod-rep", colorMode = true, isPreview = false)
+        monoFile.writeBytes(byteArrayOf(1, 2, 3))
+        siblingColorFile.writeBytes(byteArrayOf(9, 9, 9))
+        assertNotNull(cache.warmDiskCachedBitmapIfPresent("pod-rep"))
+        assertNotNull(cache.peekCachedBitmapOrNull("pod-rep"))
 
-            val evictedKeys = mutableListOf<String>()
-            val replaced = cache.replaceModeEntry(
+        val evictedKeys = mutableListOf<String>()
+        val replaced = cache.replaceModeEntry(
+            cacheKey = "pod-rep",
+            colorMode = false,
+            isPreview = false,
+            transcodedBytes = byteArrayOf(4, 5, 6, 7),
+            expectedGeneration = cache.currentGeneration(),
+            onReplacedLocked = { evictedKeys.add(it) },
+        )
+        assertTrue(replaced)
+        assertArrayEquals(byteArrayOf(4, 5, 6, 7), monoFile.readBytes())
+        assertArrayEquals(byteArrayOf(9, 9, 9), siblingColorFile.readBytes())
+        assertNull("Stale RAM bitmap must be evicted on replaceModeEntry", cache.peekCachedBitmapOrNull("pod-rep"))
+        assertEquals(listOf("mono:pod-rep"), evictedKeys)
+
+        // Rejects stale generation and empty/blank inputs
+        val staleGen = cache.currentGeneration()
+        cache.clearCache()
+        assertFalse(
+            cache.replaceModeEntry(
                 cacheKey = "pod-rep",
                 colorMode = false,
-                isPreview = false,
-                transcodedBytes = byteArrayOf(4, 5, 6, 7),
-                expectedGeneration = cache.currentGeneration(),
-                onReplacedLocked = { evictedKeys.add(it) },
-            )
-            assertTrue(replaced)
-            assertArrayEquals(byteArrayOf(4, 5, 6, 7), monoFile.readBytes())
-            assertArrayEquals(byteArrayOf(9, 9, 9), siblingColorFile.readBytes())
-            assertNull("Stale RAM bitmap must be evicted on replaceModeEntry", cache.peekCachedBitmapOrNull("pod-rep"))
-            assertEquals(listOf("mono:pod-rep"), evictedKeys)
-
-            // Rejects stale generation and empty/blank inputs
-            val staleGen = cache.currentGeneration()
-            cache.clearCache()
-            assertFalse(
-                cache.replaceModeEntry(
-                    cacheKey = "pod-rep",
-                    colorMode = false,
-                    transcodedBytes = byteArrayOf(8, 8),
-                    expectedGeneration = staleGen,
-                ),
-            )
-            assertFalse(monoFile.exists())
-            assertFalse(
-                cache.replaceModeEntry(
-                    cacheKey = "pod-rep",
-                    colorMode = false,
-                    transcodedBytes = ByteArray(0),
-                ),
-            )
-            assertFalse(
-                cache.replaceModeEntry(
-                    cacheKey = "   ",
-                    colorMode = false,
-                    transcodedBytes = byteArrayOf(1, 2),
-                ),
-            )
-        } finally {
-            dir.deleteRecursively()
-        }
+                transcodedBytes = byteArrayOf(8, 8),
+                expectedGeneration = staleGen,
+            ),
+        )
+        assertFalse(monoFile.exists())
+        assertFalse(
+            cache.replaceModeEntry(
+                cacheKey = "pod-rep",
+                colorMode = false,
+                transcodedBytes = ByteArray(0),
+            ),
+        )
+        assertFalse(
+            cache.replaceModeEntry(
+                cacheKey = "   ",
+                colorMode = false,
+                transcodedBytes = byteArrayOf(1, 2),
+            ),
+        )
     }
 
     @Test

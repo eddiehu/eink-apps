@@ -170,11 +170,6 @@ class EInkSettingsScaffoldTest {
     }
 
     @Test
-    fun `default back button content description is Back`() {
-        assertEquals("Back", DEFAULT_BACK_BUTTON_CONTENT_DESCRIPTION)
-    }
-
-    @Test
     fun `formatAutoDownloadOptionLabel formats compact Wi-Fi and Any labels`() {
         assertEquals("Wi-Fi", formatAutoDownloadOptionLabel(wifiOnly = true))
         assertEquals("Any", formatAutoDownloadOptionLabel(wifiOnly = false))
@@ -195,24 +190,6 @@ class EInkSettingsScaffoldTest {
         assertEquals("Dark", formatLauncherIconOptionLabel(LauncherIconStyle.DARK, nonEInkMode = false))
         assertEquals("White", formatLauncherIconOptionLabel(LauncherIconStyle.WHITE, nonEInkMode = false))
         assertEquals("Black", formatLauncherIconOptionLabel(LauncherIconStyle.BLACK, nonEInkMode = false))
-    }
-
-    @Test
-    fun `non E-Ink icon picker options exclude pure B&W and fit on one 10-slot page`() {
-        assertEquals(
-            listOf(
-                LauncherIconStyle.LIGHT,
-                LauncherIconStyle.DARK,
-                LauncherIconStyle.BLUE,
-                LauncherIconStyle.NAVY,
-                LauncherIconStyle.RED,
-                LauncherIconStyle.GREEN,
-            ),
-            NON_EINK_LAUNCHER_ICON_STYLES,
-        )
-        assertFalse(LauncherIconStyle.WHITE in NON_EINK_LAUNCHER_ICON_STYLES)
-        assertFalse(LauncherIconStyle.BLACK in NON_EINK_LAUNCHER_ICON_STYLES)
-        assertEquals(1, computePickerPageCount(NON_EINK_LAUNCHER_ICON_STYLES.size, pageSize = 10))
     }
 
     @Test

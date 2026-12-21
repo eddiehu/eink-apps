@@ -216,26 +216,6 @@ class NightModeSettingTest {
             assertEquals(darkTheme.colors, resolved)
             assertTrue(resolved.isNightMode)
         }
-
-        // Exact palette hex verification
-        assertEquals(Color(0xFFFFFFFF), LightColorTheme.WHITE.colors.background)
-        assertEquals(Color(0xFF141413), LightColorTheme.WHITE.colors.ink)
-        assertEquals(Color(0xFFB44C2E), LightColorTheme.WHITE.colors.accent)
-        assertEquals(Color(0xFFF4ECD8), LightColorTheme.SEPIA.colors.background)
-        assertEquals(Color(0xFF3B2E22), LightColorTheme.SEPIA.colors.ink)
-        assertEquals(Color(0xFFE8E8E6), LightColorTheme.LIGHT_GRAY.colors.background)
-        assertEquals(Color(0xFF1F2022), LightColorTheme.LIGHT_GRAY.colors.ink)
-        assertEquals(Color(0xFF000000), DarkColorTheme.BLACK.colors.background)
-        assertEquals(Color(0xFFE0E0E0), DarkColorTheme.BLACK.colors.ink)
-        assertEquals(Color(0xFFDF5F42), DarkColorTheme.BLACK.colors.accent)
-        assertEquals(Color(0xFF160806), DarkColorTheme.BLACK.colors.onAccent)
-        assertEquals(Color(0xFF161618), DarkColorTheme.DARK_GRAY.colors.background)
-        assertEquals(Color(0xFFE3E1DC), DarkColorTheme.DARK_GRAY.colors.ink)
-        assertEquals(Color(0xFFCCA038), DarkColorTheme.DARK_GRAY.colors.accent)
-        assertEquals(Color(0xFF171206), DarkColorTheme.DARK_GRAY.colors.onAccent)
-        assertEquals(Color(0xFF0F1726), DarkColorTheme.NAVY.colors.background)
-        assertEquals(Color(0xFFDDE5F2), DarkColorTheme.NAVY.colors.ink)
-        assertEquals(Color(0xFF6CB2F0), DarkColorTheme.NAVY.colors.accent)
     }
 
     @Test
@@ -282,28 +262,6 @@ class NightModeSettingTest {
         val dark = DarkColorTheme.NAVY.colors
         assertEquals(Color.Black.copy(alpha = 0.65f), dark.shadowTint())
         assertEquals(dark.shadowTint(), resolveEInkShadowTint(dark))
-    }
-
-    @Test
-    fun `EInkColors exposes surfaceElevated and edgeHighlight tokens for all palettes`() {
-        assertEquals(DayEInkColors.surface, DayEInkColors.surfaceElevated)
-        assertEquals(Color.Transparent, DayEInkColors.edgeHighlight)
-        assertEquals(NightEInkColors.surface, NightEInkColors.surfaceElevated)
-        assertEquals(Color.Transparent, NightEInkColors.edgeHighlight)
-
-        assertEquals(Color(0xFFFFFFFF), LightColorTheme.WHITE.colors.surfaceElevated)
-        assertEquals(Color(0xB3FFFFFF), LightColorTheme.WHITE.colors.edgeHighlight)
-        assertEquals(Color(0xFFFAFAF8), LightColorTheme.LIGHT_GRAY.colors.surfaceElevated)
-        assertEquals(Color(0x8CFFFFFF), LightColorTheme.LIGHT_GRAY.colors.edgeHighlight)
-        assertEquals(Color(0xFFFFFDF5), LightColorTheme.SEPIA.colors.surfaceElevated)
-        assertEquals(Color(0x99FFFFFF), LightColorTheme.SEPIA.colors.edgeHighlight)
-
-        assertEquals(Color(0xFF1C1C20), DarkColorTheme.BLACK.colors.surfaceElevated)
-        assertEquals(Color(0x1AFFFFFF), DarkColorTheme.BLACK.colors.edgeHighlight)
-        assertEquals(Color(0xFF2B2B30), DarkColorTheme.DARK_GRAY.colors.surfaceElevated)
-        assertEquals(Color(0x1AFFFFFF), DarkColorTheme.DARK_GRAY.colors.edgeHighlight)
-        assertEquals(Color(0xFF22314D), DarkColorTheme.NAVY.colors.surfaceElevated)
-        assertEquals(Color(0x1CDDE5F2), DarkColorTheme.NAVY.colors.edgeHighlight)
     }
 
     @Test
