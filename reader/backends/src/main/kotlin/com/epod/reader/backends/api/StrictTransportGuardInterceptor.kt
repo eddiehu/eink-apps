@@ -1,12 +1,13 @@
 package com.epod.reader.backends.api
 
+import com.epod.common.extractPeerInetAddress
 import com.epod.common.isAllowedLocalCleartextHost
+import com.epod.common.isAllowedTestLoopback
 import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.isLocalOrPrivateInetAddress
-import com.epod.common.isLoopbackHost
-import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.common.isSameOrigin
+import com.epod.common.isSameOriginAs
 import java.io.IOException
-import java.net.InetSocketAddress
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -41,9 +42,7 @@ class StrictTransportGuardInterceptor(
         val initialRequest = chain.call().request()
         val initialUrl = initialRequest.url
         val hopUrl = chain.request().url
-        val socketAddress = chain.connection()?.socket()?.remoteSocketAddress
-            ?: chain.connection()?.route()?.socketAddress
-        val peerAddress = (socketAddress as? InetSocketAddress)?.address
+        val peerAddress = extractPeerInetAddress(chain)
 
         // 1. Unconditionally block https -> http downgrade redirects.
         if (initialUrl.isHttps && !hopUrl.isHttps) {
@@ -54,37 +53,34 @@ class StrictTransportGuardInterceptor(
 
         // 1b. Pre-flight same-origin guard for credentialed requests (prevents 307/308 POST body/token leaks).
         val sameOriginTag = initialRequest.tag(SameOriginOnlyTag::class.java)
-        if (sameOriginTag != null) {
-            val matchesOrigin = sameOriginTag.scheme.equals(hopUrl.scheme, ignoreCase = true) &&
-                sameOriginTag.host.equals(hopUrl.host, ignoreCase = true) &&
-                sameOriginTag.port == hopUrl.port
-            if (!matchesOrigin) {
-                throw IOException(
-                    "Blocked off-origin redirect for credentialed request: " +
-                        "${sameOriginTag.scheme}://${sameOriginTag.host}:${sameOriginTag.port} -> " +
-                        "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
-                )
-            }
+        if (sameOriginTag != null &&
+            !isSameOrigin(sameOriginTag.scheme, sameOriginTag.host, sameOriginTag.port, hopUrl)
+        ) {
+            throw IOException(
+                "Blocked off-origin redirect for credentialed request: " +
+                    "${sameOriginTag.scheme}://${sameOriginTag.host}:${sameOriginTag.port} -> " +
+                    "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
+            )
         }
 
-        val isAllowedTestLoopback = allowLoopbackHttpForTest &&
-            peerAddress?.isLoopbackAddress == true &&
-            isLoopbackHost(initialUrl.host) &&
-            isLoopbackHost(hopUrl.host)
+        val isAllowedTestLoopback = isAllowedTestLoopback(
+            allowLoopbackHttpForTest = allowLoopbackHttpForTest,
+            peerAddress = peerAddress,
+            initialHost = initialUrl.host,
+            hopHost = hopUrl.host,
+        )
 
         val probeTag = initialRequest.tag(LocalOriginAuthProbeTag::class.java)
         fun matchesProbeTag(scheme: String): Boolean =
             probeTag != null &&
                 probeTag.scheme.equals(scheme, ignoreCase = true) &&
-                probeTag.host.equals(hopUrl.host, ignoreCase = true) &&
-                probeTag.port == hopUrl.port
+                isSameOrigin(probeTag.scheme, probeTag.host, probeTag.port, hopUrl)
 
         val authorizedLocalTag = initialRequest.tag(AuthorizedLocalOriginTag::class.java)
         fun matchesAuthorizedLocalTag(scheme: String): Boolean =
             authorizedLocalTag != null &&
                 authorizedLocalTag.scheme.equals(scheme, ignoreCase = true) &&
-                authorizedLocalTag.host.equals(hopUrl.host, ignoreCase = true) &&
-                authorizedLocalTag.port == hopUrl.port
+                isSameOrigin(authorizedLocalTag.scheme, authorizedLocalTag.host, authorizedLocalTag.port, hopUrl)
 
         // 2. Guard cleartext HTTP hops AND any http:// -> https:// redirect pivots.
         if (!initialUrl.isHttps || !hopUrl.isHttps) {

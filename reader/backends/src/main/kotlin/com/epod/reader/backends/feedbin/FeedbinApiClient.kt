@@ -7,7 +7,7 @@ import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
-import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials

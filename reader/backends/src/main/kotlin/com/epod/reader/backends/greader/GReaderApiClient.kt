@@ -11,7 +11,7 @@ import com.epod.reader.backends.common.SharedJson
 import com.epod.reader.backends.common.executeMapped
 import com.epod.common.isAllowedLocalCleartextHost
 import com.epod.common.isLocalOrPrivateHost
-import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.common.mapStandardHttpError
 import com.epod.reader.backends.model.AccountId
 import com.epod.reader.backends.model.AccountRecord

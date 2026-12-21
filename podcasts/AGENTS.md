@@ -1,12 +1,12 @@
 # Podcasts (`com.epod.podcasts`)
 
 ## Map (`podcasts/app/src/`)
-- `:core-eink`:`EInkTheme`,`EInkPrimitives`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`KompaktPreview`,`MonochromeArtworkCache`;`:core-common`:`HostGuardUtils`,`BoundedResponseReader`,`HtmlEntities`,`UrlRedactor`.
+- `:core-eink`:`EInkTheme`,`EInkPrimitives`,`EInkAppearancePreferences`,`EInkSettingsScaffold`,`KompaktPreview`,`MonochromeArtworkCache`;`:core-common`:`HostGuardUtils`,`TransportGuardPrimitives`,`BoundedResponseReader`,`HtmlEntities`,`UrlRedactor`.
 - Root:`baseline-prof.txt`,`PodcastsApplication`,`AppContainer`,`MainActivity`.
 - `api/`:`AuthStore`,`AuthInterceptorAndAuthenticator`,`PocketCastsApiClient`,`PocketCastsModels`,`PodcastsTransportGuardInterceptor`.
 - `data/`:`PodcastsDatabase`,`PodcastsEntities`,`PodcastLocalStore`,`SyncCoordinator`,`UpNextReconciler`,`PodcastFeedSyncHelper`,`FeedBackfillHelper`,`EpisodeDownloadManager`,`ChapterExtractor`,`BinaryMediaChapterParser`,`ChapterTextDecoding`,`ShowNotesParser`,`MonochromeArtworkRepository`,`AppPreferences`.
 - `playback/`:`PlaybackService`,`PlayerController`(`AudioPlayerController`),`PodcastAudioFocusManager`,`OkHttpStreamDataSource`,`BatteryOptimizationHelper`.
-- `ui/`:`PodcastsViewModel`,`components/`(`EInkFormatters`,`ArtworkTintExtractor`),`screens/`(`LoginScreen`,`QueueScreen`,`UpNextDragReorder`,`PodcastsSharedUi`,`PodcastsGridTab`,`PodcastsSortAndViewSheet`,`PodcastDetailScreen`,`EpisodeDetailScreen`,`PinnedNowPlayingBar`,`QueueEpisodeRows`,`PagedEpisodeSlotList`,`PodcastPlayerSheet`,`NowPlayingScreen`,`ChaptersScreen`,`DescriptionScreen`,`SettingsScreen`).
+- `ui/`:`PodcastsViewModel`,`ui/components/`(`EInkFormatters`,`ArtworkTintExtractor`),`ui/screens/`(`LoginScreen`,`QueueScreen`,`UpNextDragReorder`,`PodcastsSharedUi`,`PodcastsGridTab`,`PodcastsSortAndViewSheet`,`PodcastDetailScreen`,`EpisodeDetailScreen`,`PinnedNowPlayingBar`,`QueueEpisodeRows`,`PagedEpisodeSlotList`,`PodcastPlayerSheet`,`NowPlayingScreen`,`ChaptersScreen`,`DescriptionScreen`,`SettingsScreen`).
 - `test/`:`TestUri`,`EncryptedPrefsAuthStoreRobolectricTest`,`PocketCastsApiClientTest`,`PodcastsTransportGuardAndStreamTest`,`ChapterExtractorAndShowNotesTest`,`AppPreferencesTest`,`EpisodeDownloadManagerTest`,`MonochromeArtworkRepositoryTest`,`PodcastsDatabaseSqliteTest`,`SyncCoordinatorQueueAndCatalogTest`,`SyncCoordinatorOutboxAndProgressTest`,`SyncCoordinatorSwrAndTtlTest`,`FeedBackfillTest`,`AudioPlayerControllerTest`,`PodcastAudioFocusManagerTest`,`PlaybackServiceTest`,`EInkFormattersTest`,`ArtworkTintExtractorTest`,`PodcastsViewModelQueueAndPlaybackTest`,`PodcastsViewModelBrowseAndSettingsTest`,`PodcastsMotionNavigationTest`,`PodcastPlayerSheetTest`,`NowPlayingScreenTest`,`QueueScreenTest`,`PodcastDetailAndEpisodeDetailScreenTest`,`PodcastsKompaktScreenshotTest`,`TestFakes`,`PodcastsTestHarnesses`.
 
 ## Auth, Cold Start & Sync

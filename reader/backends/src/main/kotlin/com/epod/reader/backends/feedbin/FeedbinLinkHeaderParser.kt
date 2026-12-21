@@ -1,6 +1,6 @@
 package com.epod.reader.backends.feedbin
 
-import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.common.isSameOriginAs
 import java.util.Locale
 import okhttp3.HttpUrl
 

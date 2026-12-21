@@ -1,13 +1,12 @@
 package com.epod.podcasts.api
 
+import com.epod.common.PublicOnlyGuardedDns
+import com.epod.common.extractPeerInetAddress
+import com.epod.common.isAllowedTestLoopback
 import com.epod.common.isLocalOrPrivateHost
 import com.epod.common.isLocalOrPrivateInetAddress
-import com.epod.common.isLoopbackHost
+import com.epod.common.isSameOriginAs
 import java.io.IOException
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.UnknownHostException
-import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -15,21 +14,7 @@ import okhttp3.Response
  * Pre-connect DNS guard that blocks local/private hostnames and strips/rejects resolved local or
  * private IPs before any TCP socket connection is attempted.
  */
-class PodcastsGuardedDns(
-    private val delegate: Dns = Dns.SYSTEM,
-) : Dns {
-    override fun lookup(hostname: String): List<InetAddress> {
-        if (isLocalOrPrivateHost(hostname, failClosedOnBlank = true)) {
-            throw UnknownHostException("Blocked local or private host: $hostname")
-        }
-        val resolved = delegate.lookup(hostname)
-        val allowed = resolved.filterNot { isLocalOrPrivateInetAddress(it) }
-        if (allowed.isEmpty()) {
-            throw UnknownHostException("Blocked local or private IP resolution for host: $hostname")
-        }
-        return allowed
-    }
-}
+typealias PodcastsGuardedDns = PublicOnlyGuardedDns
 
 /**
  * Marker tag attached to credentialed POST requests (login, token refresh, authenticated API POSTs)
@@ -50,27 +35,22 @@ class PodcastsTransportGuardInterceptor(
         val initialUrl = initialRequest.url
         val hopUrl = chain.request().url
         val requireSameOrigin = initialRequest.tag(SameOriginOnlyTag::class.java) != null
-        if (requireSameOrigin) {
-            val sameOrigin = initialUrl.scheme.equals(hopUrl.scheme, ignoreCase = true) &&
-                initialUrl.host.equals(hopUrl.host, ignoreCase = true) &&
-                initialUrl.port == hopUrl.port
-            if (!sameOrigin) {
-                throw IOException(
-                    "Blocked cross-origin redirect on credentialed request: " +
-                        "${initialUrl.scheme}://${initialUrl.host}:${initialUrl.port} -> " +
-                        "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
-                )
-            }
+        if (requireSameOrigin && !initialUrl.isSameOriginAs(hopUrl)) {
+            throw IOException(
+                "Blocked cross-origin redirect on credentialed request: " +
+                    "${initialUrl.scheme}://${initialUrl.host}:${initialUrl.port} -> " +
+                    "${hopUrl.scheme}://${hopUrl.host}:${hopUrl.port}",
+            )
         }
 
-        val socketAddress = chain.connection()?.socket()?.remoteSocketAddress
-            ?: chain.connection()?.route()?.socketAddress
-        val peerAddress = (socketAddress as? InetSocketAddress)?.address
+        val peerAddress = extractPeerInetAddress(chain)
 
-        val isAllowedTestLoopback = allowLoopbackHttpForTest &&
-            peerAddress?.isLoopbackAddress == true &&
-            isLoopbackHost(initialUrl.host) &&
-            isLoopbackHost(hopUrl.host)
+        val isAllowedTestLoopback = isAllowedTestLoopback(
+            allowLoopbackHttpForTest = allowLoopbackHttpForTest,
+            peerAddress = peerAddress,
+            initialHost = initialUrl.host,
+            hopHost = hopUrl.host,
+        )
 
         if (!isAllowedTestLoopback) {
             if (!initialUrl.isHttps || !hopUrl.isHttps) {

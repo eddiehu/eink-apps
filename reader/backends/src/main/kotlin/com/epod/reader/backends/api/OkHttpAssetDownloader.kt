@@ -7,7 +7,7 @@ import com.epod.common.redactUrlForError as sharedRedactUrlForError
 import com.epod.reader.backends.common.RateLimitExecutor
 import com.epod.reader.backends.common.RateLimitKey
 import com.epod.reader.backends.common.executeMapped
-import com.epod.reader.backends.common.isSameOriginAs
+import com.epod.common.isSameOriginAs
 import com.epod.reader.backends.model.AccountRecord
 import com.epod.reader.backends.model.AuthCredentials
 import com.epod.reader.backends.model.BackendException

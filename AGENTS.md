@@ -9,7 +9,7 @@
   ./scripts/verify.sh all                           # all modules + --stop-daemons
   ```
 - **Scoped**: `core-eink` font/asset edits: `./scripts/verify.sh core-eink --unit --lint --screenshots --tests 'com.epod.eink.screenshot.CoreEInkScreenshotTest.uiFontPickerScreen_*'` + `--compile` on `reader`/`podcasts`.
-- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP/Compose), Java 17, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. `:core-common` (`com.epod.common`): host-guard, bounded-reader, HTML-entity, URL-redactor; `:core-eink` (`com.epod.eink`): security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
+- Stack: Gradle 8.9, AGP 8.5.2, Kotlin 2.0.21 (KSP/Compose), Java 17, `compileSdk 34`, `minSdk 28`, `targetSdk 34`. `:core-common` (`com.epod.common`): host-guard, transport-guard primitives, bounded-reader, HTML-entity, URL-redactor; `:core-eink` (`com.epod.eink`): security, storage, artwork, preview, system, theme, primitives, icons, Settings/Dev scaffolds.
 
 ## Target Hardware & Layout Constraints
 - **Mudita Kompakt**: 4.3" E-Ink (`480×800 px`, `240 dpi`/`1.5x` = `320×533 dp`, MuditaOS K/API 31, **zero GMS**). Fit `320×533 dp` (no clip/free-scroll); verify via `KompaktPreviewContainer` (`KompaktPreview.kt`).

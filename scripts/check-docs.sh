@@ -106,30 +106,66 @@ for skill_path in skill_files:
     if not re.search(r"(?m)^description:\s*\S+", fm_body):
         errors.append(f"[skill-frontmatter] {rel} frontmatter is missing 'description:'")
 
-# 3. 1:1 Kotlin Module-Map Parity (core-eink, reader, and podcasts)
-module_map_targets = [
-    ("core-eink/AGENTS.md", [repo_root / "core-eink" / "src" / "main" / "kotlin", repo_root / "core-eink" / "src" / "test" / "kotlin"]),
-    ("reader/AGENTS.md", [repo_root / "reader" / "app" / "src" / "main" / "kotlin", repo_root / "reader" / "app" / "src" / "test" / "kotlin"]),
-    ("reader/backends/AGENTS.md", [repo_root / "reader" / "backends" / "src" / "main" / "kotlin", repo_root / "reader" / "backends" / "src" / "test" / "kotlin"]),
-    ("podcasts/AGENTS.md", [repo_root / "podcasts" / "app" / "src" / "main" / "kotlin", repo_root / "podcasts" / "app" / "src" / "test" / "kotlin"]),
-    ("camera/AGENTS.md", [repo_root / "camera" / "app" / "src" / "main" / "kotlin", repo_root / "camera" / "app" / "src" / "test" / "kotlin"]),
+# 3. Domain-Directory Parity (core-eink, reader, reader/backends, podcasts, and camera)
+module_dir_targets = [
+    ("core-eink/AGENTS.md", repo_root / "core-eink" / "src" / "main" / "kotlin", "com/epod/eink"),
+    ("reader/AGENTS.md", repo_root / "reader" / "app" / "src" / "main" / "kotlin", "com/epod/reader"),
+    ("reader/backends/AGENTS.md", repo_root / "reader" / "backends" / "src" / "main" / "kotlin", "com/epod/reader/backends"),
+    ("podcasts/AGENTS.md", repo_root / "podcasts" / "app" / "src" / "main" / "kotlin", "com/epod/podcasts"),
+    ("camera/AGENTS.md", repo_root / "camera" / "app" / "src" / "main" / "kotlin", "com/epod/camera"),
 ]
-for agents_rel, kt_roots in module_map_targets:
+
+
+def has_domain_dir_token(text: str, rel_dir: str, base_pkg_slash: str) -> bool:
+    base_pkg_dot = base_pkg_slash.replace("/", ".")
+    if "/" in rel_dir:
+        slash_pat = (
+            rf"(?:(?<![A-Za-z0-9_./-])|{re.escape(base_pkg_slash)}/)"
+            rf"{re.escape(rel_dir)}"
+            rf"(?:/(?![A-Za-z0-9_./-])|(?![A-Za-z0-9_./-]))"
+        )
+        if re.search(slash_pat, text):
+            return True
+        dot_form = rel_dir.replace("/", ".")
+        dot_pat = (
+            rf"(?:(?<![A-Za-z0-9_./-])|{re.escape(base_pkg_dot)}\.)"
+            rf"{re.escape(dot_form)}"
+            rf"(?![A-Za-z0-9_./-])"
+        )
+        return re.search(dot_pat, text) is not None
+
+    # Single-segment package directory (e.g. `data/`, `api/`, `ui/`): require explicit path/code/package form
+    # so ordinary prose words ("data", "camera", "model") do not mask missing directory entries.
+    single_patterns = [
+        rf"(?:(?<![A-Za-z0-9_./-])|{re.escape(base_pkg_slash)}/){re.escape(rel_dir)}/(?![A-Za-z0-9_./-])",
+        rf"`{re.escape(rel_dir)}/?`",
+        rf"{re.escape(base_pkg_dot)}\.{re.escape(rel_dir)}(?![A-Za-z0-9_./-])",
+        rf"{re.escape(base_pkg_slash)}/{re.escape(rel_dir)}(?:/(?![A-Za-z0-9_./-])|(?![A-Za-z0-9_./-]))",
+    ]
+    return any(re.search(pat, text) for pat in single_patterns)
+
+
+for agents_rel, kt_root, base_pkg in module_dir_targets:
     agents_path = repo_root / agents_rel
     if not agents_path.is_file():
         continue
+    pkg_root = kt_root / base_pkg
+    if not pkg_root.is_dir():
+        continue
     agents_text = agents_path.read_text(encoding="utf-8", errors="replace")
-    for kt_root in kt_roots:
-        if not kt_root.is_dir():
-            continue
-        for kt_file in sorted(kt_root.rglob("*.kt")):
-            fname = kt_file.name
-            stem = kt_file.stem
-            if fname not in agents_text and not re.search(rf"\b{re.escape(stem)}\b", agents_text):
-                rel_kt = kt_file.relative_to(repo_root)
-                errors.append(
-                    f"[unmapped-kotlin] {rel_kt} ({fname} / {stem}) is not listed in {agents_rel}"
-                )
+    kt_dirs = sorted(
+        {
+            kt_file.parent.relative_to(pkg_root).as_posix()
+            for kt_file in pkg_root.rglob("*.kt")
+            if kt_file.parent != pkg_root
+        }
+    )
+    for rel_dir in kt_dirs:
+        if not has_domain_dir_token(agents_text, rel_dir, base_pkg):
+            errors.append(
+                f"[unmapped-dir] {pkg_root.relative_to(repo_root)}/{rel_dir} "
+                f"({rel_dir} / {rel_dir.replace('/', '.')}) is not documented in {agents_rel}"
+            )
 
 # 4. Backticked <Name>.kt / <name>.sh token existence check
 all_repo_files: list[Path] = []
