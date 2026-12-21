@@ -63,6 +63,37 @@ internal data class PreparedInlineArticleFiles(
     val charCount: Int,
 )
 
+internal class RefCountedDocEpoch {
+    @Volatile
+    var epoch: Long = 0L
+    var refs: Int = 0
+}
+
+internal class DocEpochLease(
+    private val docId: String,
+    private val entry: RefCountedDocEpoch,
+    private val startEpoch: Long,
+    private val onRelease: (String, RefCountedDocEpoch) -> Unit,
+) {
+    private var released = false
+
+    fun isValid(): Boolean = entry.epoch == startEpoch
+
+    fun release() {
+        if (!released) {
+            released = true
+            onRelease(docId, entry)
+        }
+    }
+}
+
+internal inline fun <T> DocEpochLease.useLease(block: (isEpochValid: () -> Boolean) -> T): T =
+    try {
+        block(::isValid)
+    } finally {
+        release()
+    }
+
 class ContentDownloadManager(
     private val filesRootDir: File,
     private val cacheRootDir: File,
@@ -111,6 +142,8 @@ class ContentDownloadManager(
     private val tabGenerations = TabSlot.entries.associateWith { AtomicLong(0L) }
     private val mapGuard = Any()
     private val activeDownloadRefCounts = HashMap<String, Int>()
+    private val activeDocEpochsLock = Any()
+    private val activeDocEpochs = HashMap<String, RefCountedDocEpoch>()
     private val bookDownloaderDelegate = lazy {
         BookEpubAndSeriesDownloader(
             assetDownloader = assetDownloader,
@@ -123,6 +156,7 @@ class ContentDownloadManager(
             bookEpubPartFile = ::bookEpubPartFile,
             hasValidLocalContent = ::hasValidLocalContent,
             isGenerationValid = ::isGenerationValid,
+            acquireDocEpoch = ::acquireDocEpoch,
             mutexFor = ::mutexFor,
             markDownloading = ::markDownloading,
             currentDownloadGeneration = { downloadGeneration.get() },
@@ -149,6 +183,7 @@ class ContentDownloadManager(
             articleImagesDir = ::articleImagesDir,
             hasValidLocalContent = ::hasValidLocalContent,
             isGenerationValid = ::isGenerationValid,
+            acquireDocEpoch = ::acquireDocEpoch,
             mutexFor = ::mutexFor,
             animatedMutexFor = ::animatedMutexFor,
             animatedCachePruneMutex = animatedCachePruneMutex,
@@ -166,6 +201,57 @@ class ContentDownloadManager(
 
     internal fun mutexFor(docId: String): Mutex =
         perDocLocks[(docId.hashCode() and 0x7FFFFFFF) % LOCK_STRIPE_COUNT]
+
+    internal fun acquireDocEpoch(docId: String): DocEpochLease {
+        val entry: RefCountedDocEpoch
+        val startEpoch: Long
+        synchronized(activeDocEpochsLock) {
+            entry = activeDocEpochs.getOrPut(docId) { RefCountedDocEpoch() }
+            entry.refs++
+            startEpoch = entry.epoch
+        }
+        return DocEpochLease(
+            docId = docId,
+            entry = entry,
+            startEpoch = startEpoch,
+            onRelease = ::releaseDocEpoch,
+        )
+    }
+
+    private fun releaseDocEpoch(docId: String, entry: RefCountedDocEpoch) {
+        synchronized(activeDocEpochsLock) {
+            entry.refs--
+            if (entry.refs <= 0 && activeDocEpochs[docId] === entry) {
+                activeDocEpochs.remove(docId)
+            }
+        }
+    }
+
+    internal inline fun <T> withTrackedDocEpoch(
+        docId: String,
+        block: (isEpochValid: () -> Boolean) -> T,
+    ): T = acquireDocEpoch(docId).useLease(block)
+
+    private fun invalidateDocEpoch(docId: String) {
+        synchronized(activeDocEpochsLock) {
+            activeDocEpochs[docId]?.let { it.epoch = it.epoch + 1L }
+        }
+    }
+
+    private fun invalidateAndSnapshotUnpinnedDocEpochs(pinnedDocIds: Set<String>): List<String> =
+        synchronized(activeDocEpochsLock) {
+            val unpinned = ArrayList<String>()
+            for ((docId, entry) in activeDocEpochs) {
+                if (docId !in pinnedDocIds) {
+                    entry.epoch = entry.epoch + 1L
+                    unpinned.add(docId)
+                }
+            }
+            unpinned
+        }
+
+    private fun hasActiveDocEpoch(docId: String): Boolean =
+        synchronized(activeDocEpochsLock) { activeDocEpochs.containsKey(docId) }
 
     private fun animatedMutexFor(keyStem: String): Mutex =
         animatedMediaLocks[(keyStem.hashCode() and 0x7FFFFFFF) % LOCK_STRIPE_COUNT]
@@ -285,115 +371,133 @@ class ContentDownloadManager(
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            val destHtmlFile = articleHtmlFile(doc.id)
-            val initialCheck = mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
-                val current = documentDao.getById(doc.id) ?: doc
-                if (current.isDownloaded && destHtmlFile.exists() && destHtmlFile.length() > 0L && preloadedHtml == null) {
-                    current to true
-                } else {
-                    current to false
+            withTrackedDocEpoch(doc.id) { isEpochValid ->
+                val destHtmlFile = articleHtmlFile(doc.id)
+                var current: ReaderDocumentEntity = doc
+                var alreadyDownloaded = false
+                var hadExistingRow = false
+                val initialValid = mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        return@withLock false
+                    }
+                    val liveRow = documentDao.getById(doc.id)
+                    hadExistingRow = liveRow != null
+                    current = liveRow ?: doc
+                    alreadyDownloaded = current.isDownloaded &&
+                        destHtmlFile.exists() &&
+                        destHtmlFile.length() > 0L &&
+                        preloadedHtml == null
+                    true
                 }
-            } ?: return@withContext null
-            if (initialCheck.second) {
-                return@withContext initialCheck.first
-            }
-            val current = initialCheck.first
+                if (!initialValid) return@withTrackedDocEpoch null
+                if (alreadyDownloaded) {
+                    return@withTrackedDocEpoch current
+                }
 
-            markDownloading(doc.id, true)
-            try {
-                var resolvedSourceUrl: String? = null
-                var resolvedIsFullText = current.isFullTextFetched
-                val resolvedBackend = resolveBackend(
-                    current.resolvedTabSlot,
-                    AccountId(current.accountId),
-                )
-                val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
-                    ?: run {
-                        val fetched = when (current.resolvedTabSlot) {
-                            TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
-                                resolvedBackend.account,
-                                current.remoteId,
-                            )
-                            TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
-                                resolvedBackend.account,
-                                current.remoteId,
-                            )
-                            TabSlot.BOOKS -> null
-                        }
-                        if (fetched != null) {
-                            if (current.sourceUrl.isNullOrBlank()) {
-                                resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                markDownloading(doc.id, true)
+                try {
+                    var resolvedSourceUrl: String? = null
+                    var resolvedIsFullText = current.isFullTextFetched
+                    val resolvedBackend = resolveBackend(
+                        current.resolvedTabSlot,
+                        AccountId(current.accountId),
+                    )
+                    val rawHtmlContent = preloadedHtml?.takeIf { it.isNotBlank() }
+                        ?: run {
+                            val fetched = when (current.resolvedTabSlot) {
+                                TabSlot.FEED -> resolvedBackend?.feedBackend?.fetchArticleHtml(
+                                    resolvedBackend.account,
+                                    current.remoteId,
+                                )
+                                TabSlot.LATER -> resolvedBackend?.laterBackend?.fetchArticleHtml(
+                                    resolvedBackend.account,
+                                    current.remoteId,
+                                )
+                                TabSlot.BOOKS -> null
                             }
-                            resolvedIsFullText = current.isFullTextFetched || fetched.isFullTextContent
+                            if (fetched != null) {
+                                if (current.sourceUrl.isNullOrBlank()) {
+                                    resolvedSourceUrl = PlainTextSanitizer.sanitizeHttpUrl(fetched.sourceUrl)
+                                }
+                                resolvedIsFullText = current.isFullTextFetched || fetched.isFullTextContent
+                            }
+                            fetched?.htmlContent?.takeIf { it.isNotBlank() }
+                                ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
                         }
-                        fetched?.htmlContent?.takeIf { it.isNotBlank() }
-                            ?: fetched?.summary?.takeIf { it.isNotBlank() }?.let { "<p>${escapeBasicHtml(it)}</p>" }
-                    }
-                    ?: "<p>${escapeBasicHtml(current.title)}</p>"
-                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+                        ?: "<p>${escapeBasicHtml(current.title)}</p>"
+                    val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
 
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-
-                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-
-                if (downloadInlineImages) {
-                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-                    val (targetW, targetH) = targetFullResInlineDims(current)
-                    inlineImageDownloader.fetchAndCacheInlineImages(
-                        docId = doc.id,
-                        imageUrls = remoteImageUrls,
-                        expectedGen = expectedGen,
-                        expectedTab = expectedTab,
-                        expectedTabGen = expectedTabGen,
-                        maxWidthPx = targetW,
-                        maxHeightPx = targetH,
-                        lockDiskMutations = true,
-                        docAccount = resolvedBackend?.account,
-                    )
-                }
-
-                mutexFor(doc.id).withLock {
                     currentCoroutineContext().ensureActive()
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
-                        return@withLock null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        return@withTrackedDocEpoch null
                     }
 
-                    SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
+                    val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                    val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
 
-                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                        runCatching { destHtmlFile.delete() }
-                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
-                        return@withLock null
+                    if (downloadInlineImages) {
+                        val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                        val (targetW, targetH) = targetFullResInlineDims(current)
+                        inlineImageDownloader.fetchAndCacheInlineImages(
+                            docId = doc.id,
+                            imageUrls = remoteImageUrls,
+                            expectedGen = expectedGen,
+                            expectedTab = expectedTab,
+                            expectedTabGen = expectedTabGen,
+                            maxWidthPx = targetW,
+                            maxHeightPx = targetH,
+                            lockDiskMutations = true,
+                            docAccount = resolvedBackend?.account,
+                            isEpochValid = isEpochValid,
+                        )
                     }
-                    currentCoroutineContext().ensureActive()
 
-                    val liveBeforeCommit = documentDao.getById(doc.id) ?: current
-                    val effectiveIsFullText = liveBeforeCommit.isFullTextFetched || resolvedIsFullText
-                    documentDao.updateFullTextState(
-                        id = doc.id,
-                        isFullTextFetched = effectiveIsFullText,
-                        isDownloaded = true,
-                        localContentPath = destHtmlFile.absolutePath,
-                        charCount = parsedCharCount,
-                        wordCount = 0,
-                        readingMinutes = 0,
-                        sourceUrl = resolvedSourceUrl?.takeIf { liveBeforeCommit.sourceUrl.isNullOrBlank() },
-                    )
-                    documentDao.getById(doc.id) ?: liveBeforeCommit.copy(
-                        isDownloaded = true,
-                        isFullTextFetched = effectiveIsFullText,
-                        localContentPath = destHtmlFile.absolutePath,
-                        charCount = parsedCharCount,
-                        sourceUrl = resolvedSourceUrl ?: liveBeforeCommit.sourceUrl,
-                    )
+                    mutexFor(doc.id).withLock {
+                        currentCoroutineContext().ensureActive()
+                        val liveBeforeCommit = documentDao.getById(doc.id)
+                        val rowDeleted = hadExistingRow && liveBeforeCommit == null
+                        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                            !isEpochValid() ||
+                            rowDeleted
+                        ) {
+                            runCatching { destHtmlFile.delete() }
+                            runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                            return@withLock null
+                        }
+
+                        SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
+
+                        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                            runCatching { destHtmlFile.delete() }
+                            runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                            return@withLock null
+                        }
+                        currentCoroutineContext().ensureActive()
+
+                        val effectiveRow = liveBeforeCommit ?: current
+                        val effectiveIsFullText = effectiveRow.isFullTextFetched || resolvedIsFullText
+                        documentDao.updateFullTextState(
+                            id = doc.id,
+                            isFullTextFetched = effectiveIsFullText,
+                            isDownloaded = true,
+                            localContentPath = destHtmlFile.absolutePath,
+                            charCount = parsedCharCount,
+                            wordCount = 0,
+                            readingMinutes = 0,
+                            sourceUrl = resolvedSourceUrl?.takeIf { effectiveRow.sourceUrl.isNullOrBlank() },
+                        )
+                        documentDao.getById(doc.id) ?: effectiveRow.copy(
+                            isDownloaded = true,
+                            isFullTextFetched = effectiveIsFullText,
+                            localContentPath = destHtmlFile.absolutePath,
+                            charCount = parsedCharCount,
+                            sourceUrl = resolvedSourceUrl ?: effectiveRow.sourceUrl,
+                        )
+                    }
+                } finally {
+                    markDownloading(doc.id, false)
                 }
-            } finally {
-                markDownloading(doc.id, false)
             }
         }
     }
@@ -619,7 +723,7 @@ class ContentDownloadManager(
     ) {
         withContext(ioDispatcher) {
             mutexFor(docId).withLock {
-                if (!hasAnyLocalFilesUnlocked(docId)) return@withLock
+                if (!hasAnyLocalFilesUnlocked(docId) && !hasActiveDocEpoch(docId)) return@withLock
                 if (shouldDelete()) {
                     deleteDocumentLocalFilesUnlocked(docId)
                 }
@@ -640,6 +744,7 @@ class ContentDownloadManager(
     }
 
     private fun deleteDocumentLocalFilesUnlocked(docId: String) {
+        invalidateDocEpoch(docId)
         bookDownloader.evictParsedBook(docId)
         val epubFile = bookEpubFile(docId)
         runCatching { articleHtmlFile(docId).delete() }
@@ -654,20 +759,32 @@ class ContentDownloadManager(
     suspend fun deleteArticleImagesOnly(docId: String) {
         withContext(ioDispatcher) {
             mutexFor(docId).withLock {
+                invalidateDocEpoch(docId)
                 runCatching { articleImagesDir(docId).deleteRecursively() }
             }
         }
     }
 
     suspend fun clearUnpinnedCache(pinnedDocIds: Set<String>) = withContext(ioDispatcher) {
+        val trackedUnpinnedIds = invalidateAndSnapshotUnpinnedDocEpochs(pinnedDocIds)
         val localDocs = documentDao.getDownloadedOrLocalDocs()
         val unpinnedCachedIds = ArrayList<String>()
+        val lockedCleanedIds = HashSet<String>()
         for (doc in localDocs) {
             if (doc.id !in pinnedDocIds) {
                 mutexFor(doc.id).withLock {
                     deleteDocumentLocalFilesUnlocked(doc.id)
                 }
                 unpinnedCachedIds.add(doc.id)
+                lockedCleanedIds.add(doc.id)
+            }
+        }
+        for (docId in trackedUnpinnedIds) {
+            if (docId !in lockedCleanedIds) {
+                mutexFor(docId).withLock {
+                    deleteDocumentLocalFilesUnlocked(docId)
+                }
+                lockedCleanedIds.add(docId)
             }
         }
         if (unpinnedCachedIds.isNotEmpty()) {
@@ -744,64 +861,75 @@ class ContentDownloadManager(
         val expectedTabGen = currentTabGeneration(expectedTab)
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            val hadExistingRow = mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock null
-                val liveRow = documentDao.getById(doc.id)
-                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, liveRow, isFullText)) {
-                    return@withLock null
-                }
-                liveRow != null
-            } ?: return@withContext null
+            withTrackedDocEpoch(doc.id) { isEpochValid ->
+                val hadExistingRow = mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        return@withLock null
+                    }
+                    val liveRow = documentDao.getById(doc.id)
+                    if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(doc, liveRow, isFullText)) {
+                        return@withLock null
+                    }
+                    liveRow != null
+                } ?: return@withTrackedDocEpoch null
 
-            val destHtmlFile = articleHtmlFile(doc.id)
-            val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-            val (targetW, targetH) = targetFullResInlineDims(doc)
-            if (downloadInlineImages) {
-                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-                val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
-                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
-                }
-                inlineImageDownloader.fetchAndCacheInlineImages(
-                    docId = doc.id,
-                    imageUrls = remoteImageUrls,
-                    expectedGen = expectedGen,
-                    expectedTab = expectedTab,
-                    expectedTabGen = expectedTabGen,
-                    maxWidthPx = targetW,
-                    maxHeightPx = targetH,
-                    lockDiskMutations = true,
-                    docAccount = docAccount,
-                )
-            }
-
-            mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    return@withLock null
-                }
-                val postFetchLive = documentDao.getById(doc.id)
-                if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(
-                        doc = doc,
-                        liveRow = postFetchLive,
-                        isFullText = isFullText,
-                        requireExistingRow = hadExistingRow,
+                val destHtmlFile = articleHtmlFile(doc.id)
+                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                val (targetW, targetH) = targetFullResInlineDims(doc)
+                if (downloadInlineImages) {
+                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                        resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+                    }
+                    inlineImageDownloader.fetchAndCacheInlineImages(
+                        docId = doc.id,
+                        imageUrls = remoteImageUrls,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                        maxWidthPx = targetW,
+                        maxHeightPx = targetH,
+                        lockDiskMutations = true,
+                        docAccount = docAccount,
+                        isEpochValid = isEpochValid,
                     )
-                ) {
-                    return@withLock null
                 }
-                inlineImageDownloader.writePreparedInlineHtmlAtomicallyLocked(
-                    docId = doc.id,
-                    destHtmlFile = destHtmlFile,
-                    htmlContent = htmlContent,
-                    isFullText = isFullText,
-                    charCount = parsedCharCount,
-                    expectedGen = expectedGen,
-                    expectedTab = expectedTab,
-                    expectedTabGen = expectedTabGen,
-                )
+
+                mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    val postFetchLive = documentDao.getById(doc.id)
+                    val rowDeleted = hadExistingRow && postFetchLive == null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                        !isEpochValid() ||
+                        rowDeleted
+                    ) {
+                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                        return@withLock null
+                    }
+                    if (!inlineImageDownloader.isLiveRowWritableForInlineHtml(
+                            doc = doc,
+                            liveRow = postFetchLive,
+                            isFullText = isFullText,
+                            requireExistingRow = hadExistingRow,
+                        )
+                    ) {
+                        return@withLock null
+                    }
+                    inlineImageDownloader.writePreparedInlineHtmlAtomicallyLocked(
+                        docId = doc.id,
+                        destHtmlFile = destHtmlFile,
+                        htmlContent = htmlContent,
+                        isFullText = isFullText,
+                        charCount = parsedCharCount,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                        isEpochValid = isEpochValid,
+                    )
+                }
             }
         }
     }
@@ -863,68 +991,81 @@ class ContentDownloadManager(
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            var skipWithLiveRow: ReaderDocumentEntity? = null
-            val allowed = mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock false
-                val liveRow = documentDao.getById(doc.id)
-                if (liveRow?.isFullTextFetched == true && !isFullText) {
-                    skipWithLiveRow = liveRow
-                    return@withLock false
+            withTrackedDocEpoch(doc.id) { isEpochValid ->
+                var skipWithLiveRow: ReaderDocumentEntity? = null
+                var hadExistingRow = false
+                val allowed = mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        return@withLock false
+                    }
+                    val liveRow = documentDao.getById(doc.id)
+                    hadExistingRow = liveRow != null
+                    if (liveRow?.isFullTextFetched == true && !isFullText) {
+                        skipWithLiveRow = liveRow
+                        return@withLock false
+                    }
+                    true
                 }
-                true
-            }
-            if (!allowed) return@withContext skipWithLiveRow
+                if (!allowed) return@withTrackedDocEpoch skipWithLiveRow
 
-            val destHtmlFile = articleHtmlFile(doc.id)
-            val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
-            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-            if (downloadInlineImages) {
-                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
-                val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
-                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+                val destHtmlFile = articleHtmlFile(doc.id)
+                val htmlContent = capHtmlUtf8Bytes(rawHtmlContent, MAX_HTML_BYTES)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                if (downloadInlineImages) {
+                    val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+                    val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                        resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
+                    }
+                    inlineImageDownloader.fetchAndCacheInlineImages(
+                        docId = doc.id,
+                        imageUrls = remoteImageUrls,
+                        expectedGen = expectedGen,
+                        expectedTab = expectedTab,
+                        expectedTabGen = expectedTabGen,
+                        lockDiskMutations = true,
+                        docAccount = docAccount,
+                        isEpochValid = isEpochValid,
+                    )
                 }
-                inlineImageDownloader.fetchAndCacheInlineImages(
-                    docId = doc.id,
-                    imageUrls = remoteImageUrls,
-                    expectedGen = expectedGen,
-                    expectedTab = expectedTab,
-                    expectedTabGen = expectedTabGen,
-                    lockDiskMutations = true,
-                    docAccount = docAccount,
-                )
-            }
 
-            mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    return@withLock null
+                mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    val postFetchLive = documentDao.getById(doc.id)
+                    val rowDeleted = hadExistingRow && postFetchLive == null
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                        !isEpochValid() ||
+                        rowDeleted
+                    ) {
+                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                        return@withLock null
+                    }
+                    if (postFetchLive?.isFullTextFetched == true && !isFullText) {
+                        return@withLock postFetchLive
+                    }
+                    SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        runCatching { destHtmlFile.delete() }
+                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                        return@withLock null
+                    }
+                    documentDao.updateFullTextState(
+                        id = doc.id,
+                        isFullTextFetched = isFullText,
+                        isDownloaded = true,
+                        localContentPath = destHtmlFile.absolutePath,
+                        charCount = parsedCharCount,
+                        wordCount = 0,
+                        readingMinutes = 0,
+                    )
+                    documentDao.getById(doc.id) ?: doc.copy(
+                        isFullTextFetched = isFullText,
+                        isDownloaded = true,
+                        localContentPath = destHtmlFile.absolutePath,
+                        charCount = parsedCharCount,
+                    )
                 }
-                val postFetchLive = documentDao.getById(doc.id)
-                if (postFetchLive?.isFullTextFetched == true && !isFullText) {
-                    return@withLock postFetchLive
-                }
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { destHtmlFile.delete() }
-                    return@withLock null
-                }
-                documentDao.updateFullTextState(
-                    id = doc.id,
-                    isFullTextFetched = isFullText,
-                    isDownloaded = true,
-                    localContentPath = destHtmlFile.absolutePath,
-                    charCount = parsedCharCount,
-                    wordCount = 0,
-                    readingMinutes = 0,
-                )
-                documentDao.getById(doc.id) ?: doc.copy(
-                    isFullTextFetched = isFullText,
-                    isDownloaded = true,
-                    localContentPath = destHtmlFile.absolutePath,
-                    charCount = parsedCharCount,
-                )
             }
         }
     }
@@ -939,98 +1080,105 @@ class ContentDownloadManager(
         val expectedTabGen = tabGenerations[expectedTab]?.get() ?: 0L
         return withContext(ioDispatcher) {
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext null
-            val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
-            val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
-            val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
-            val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
+            withTrackedDocEpoch(doc.id) { isEpochValid ->
+                val htmlContent = capHtmlUtf8Bytes(extracted.htmlContent, MAX_HTML_BYTES)
+                val parsedPreview = HtmlBlockParser.parseBlocks(htmlContent)
+                val parsedCharCount = parsedPreview.blocks.sumOf { it.charLength() }.coerceAtLeast(1)
+                val remoteImageUrls = inlineImageDownloader.collectRemoteInlineImageUrls(parsedPreview.blocks)
 
-            val ready = mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withLock false
-                if (documentDao.getById(doc.id) == null) return@withLock false
-                val imgDir = articleImagesDir(doc.id)
-                val imgDirCanonical = imgDir.canonicalFile
-                for (rawImgUrl in remoteImageUrls) {
-                    val trimmed = rawImgUrl.trim()
-                    if (!isSupportedHttpImageUrl(trimmed)) continue
-                    runCatching {
-                        val stem = SafeKey.toSafeFileStem(trimmed)
-                        val candidateCanonical = File(imgDir, stem).canonicalFile
-                        if (candidateCanonical.parentFile == imgDirCanonical) {
-                            File(imgDir, "$stem$INLINE_FAIL_MARKER_SUFFIX").delete()
+                val ready = mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        return@withLock false
+                    }
+                    if (documentDao.getById(doc.id) == null) return@withLock false
+                    val imgDir = articleImagesDir(doc.id)
+                    val imgDirCanonical = imgDir.canonicalFile
+                    for (rawImgUrl in remoteImageUrls) {
+                        val trimmed = rawImgUrl.trim()
+                        if (!isSupportedHttpImageUrl(trimmed)) continue
+                        runCatching {
+                            val stem = SafeKey.toSafeFileStem(trimmed)
+                            val candidateCanonical = File(imgDir, stem).canonicalFile
+                            if (candidateCanonical.parentFile == imgDirCanonical) {
+                                File(imgDir, "$stem$INLINE_FAIL_MARKER_SUFFIX").delete()
+                            }
                         }
                     }
+                    true
                 }
-                true
-            }
-            if (!ready) return@withContext null
+                if (!ready) return@withTrackedDocEpoch null
 
-            val (targetW, targetH) = targetFullResInlineDims(doc)
-            val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
-                resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
-            }
-            inlineImageDownloader.fetchAndCacheInlineImages(
-                docId = doc.id,
-                imageUrls = remoteImageUrls,
-                expectedGen = expectedGen,
-                expectedTab = expectedTab,
-                expectedTabGen = expectedTabGen,
-                maxWidthPx = targetW,
-                maxHeightPx = targetH,
-                deletePreviewOnSuccess = isRssFeedArticle(doc),
-                lockDiskMutations = true,
-                docAccount = docAccount,
-            )
-
-            mutexFor(doc.id).withLock {
-                currentCoroutineContext().ensureActive()
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
-                    documentDao.getById(doc.id) == null
-                ) {
-                    runCatching { articleImagesDir(doc.id).deleteRecursively() }
-                    return@withLock null
+                val (targetW, targetH) = targetFullResInlineDims(doc)
+                val docAccount = doc.accountId.takeIf { it.isNotBlank() }?.let { id ->
+                    resolveBackend(doc.resolvedTabSlot, AccountId(id))?.account
                 }
-
-                val destHtmlFile = articleHtmlFile(doc.id)
-                SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
-                if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                    runCatching { destHtmlFile.delete() }
-                    return@withLock null
-                }
-
-                val wordCount = (extracted.wordCount ?: 0).coerceAtLeast(0)
-                val readingMinutes = if (wordCount > 0) {
-                    (wordCount / 220.0).roundToInt().coerceAtLeast(1)
-                } else {
-                    0
-                }
-                val cleanTitle = extracted.title?.let { PlainTextSanitizer.sanitizeTitle(it) }?.takeIf { it.isNotEmpty() }
-                val cleanAuthor = extracted.author?.let { PlainTextSanitizer.sanitizeAuthor(it) }?.takeIf { it.isNotEmpty() }
-                val cleanSourceUrl = extracted.sourceUrl?.let { PlainTextSanitizer.sanitizeHttpUrl(it) }
-
-                documentDao.updateFullTextState(
-                    id = doc.id,
-                    isFullTextFetched = true,
-                    isDownloaded = true,
-                    localContentPath = destHtmlFile.absolutePath,
-                    charCount = parsedCharCount,
-                    wordCount = wordCount,
-                    readingMinutes = readingMinutes,
-                    title = cleanTitle,
-                    author = cleanAuthor,
-                    sourceUrl = cleanSourceUrl,
+                inlineImageDownloader.fetchAndCacheInlineImages(
+                    docId = doc.id,
+                    imageUrls = remoteImageUrls,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    maxWidthPx = targetW,
+                    maxHeightPx = targetH,
+                    deletePreviewOnSuccess = isRssFeedArticle(doc),
+                    lockDiskMutations = true,
+                    docAccount = docAccount,
+                    isEpochValid = isEpochValid,
                 )
-                documentDao.getById(doc.id) ?: doc.copy(
-                    isFullTextFetched = true,
-                    isDownloaded = true,
-                    localContentPath = destHtmlFile.absolutePath,
-                    charCount = parsedCharCount,
-                    wordCount = if (wordCount > 0) wordCount else doc.wordCount,
-                    readingMinutes = if (readingMinutes > 0) readingMinutes else doc.readingMinutes,
-                    title = cleanTitle ?: doc.title,
-                    author = cleanAuthor ?: doc.author,
-                    sourceUrl = cleanSourceUrl ?: doc.sourceUrl,
-                )
+
+                mutexFor(doc.id).withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                        !isEpochValid() ||
+                        documentDao.getById(doc.id) == null
+                    ) {
+                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                        return@withLock null
+                    }
+
+                    val destHtmlFile = articleHtmlFile(doc.id)
+                    SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
+                    if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+                        runCatching { destHtmlFile.delete() }
+                        runCatching { articleImagesDir(doc.id).deleteRecursively() }
+                        return@withLock null
+                    }
+
+                    val wordCount = (extracted.wordCount ?: 0).coerceAtLeast(0)
+                    val readingMinutes = if (wordCount > 0) {
+                        (wordCount / 220.0).roundToInt().coerceAtLeast(1)
+                    } else {
+                        0
+                    }
+                    val cleanTitle = extracted.title?.let { PlainTextSanitizer.sanitizeTitle(it) }?.takeIf { it.isNotEmpty() }
+                    val cleanAuthor = extracted.author?.let { PlainTextSanitizer.sanitizeAuthor(it) }?.takeIf { it.isNotEmpty() }
+                    val cleanSourceUrl = extracted.sourceUrl?.let { PlainTextSanitizer.sanitizeHttpUrl(it) }
+
+                    documentDao.updateFullTextState(
+                        id = doc.id,
+                        isFullTextFetched = true,
+                        isDownloaded = true,
+                        localContentPath = destHtmlFile.absolutePath,
+                        charCount = parsedCharCount,
+                        wordCount = wordCount,
+                        readingMinutes = readingMinutes,
+                        title = cleanTitle,
+                        author = cleanAuthor,
+                        sourceUrl = cleanSourceUrl,
+                    )
+                    documentDao.getById(doc.id) ?: doc.copy(
+                        isFullTextFetched = true,
+                        isDownloaded = true,
+                        localContentPath = destHtmlFile.absolutePath,
+                        charCount = parsedCharCount,
+                        wordCount = if (wordCount > 0) wordCount else doc.wordCount,
+                        readingMinutes = if (readingMinutes > 0) readingMinutes else doc.readingMinutes,
+                        title = cleanTitle ?: doc.title,
+                        author = cleanAuthor ?: doc.author,
+                        sourceUrl = cleanSourceUrl ?: doc.sourceUrl,
+                    )
+                }
             }
         }
     }

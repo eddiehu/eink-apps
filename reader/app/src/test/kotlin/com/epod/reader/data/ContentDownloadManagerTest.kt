@@ -2047,4 +2047,254 @@ class ContentDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun midFlightPruneClearCacheAndRowDeletion_abortDownloadsWithoutResurrectingOrOrphaningFiles() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val tempDir = Files.createTempDirectory("cdm_midflight_races").toFile()
+        try {
+            val docDao = InMemoryReaderDocumentDao()
+            val baseDownloader = FakeAssetDownloader()
+            val account = InMemoryAccountStore.readwiseLegacySnapshot().accounts.single()
+
+            val epubSourceFile = File(tempDir, "race_sample.epub")
+            ReaderTestFixtures.writeMinimalEpub(
+                dest = epubSourceFile,
+                title = "Race Book",
+                chapters = listOf("Ch 1" to "<html><body><p>Race book content</p></body></html>"),
+            )
+            val epubBytes = epubSourceFile.readBytes()
+            val imgBytes = ReaderTestFixtures.makeValidPngHeader(120, 80)
+
+            var epubStarted = CompletableDeferred<Unit>()
+            var releaseEpub = CompletableDeferred<Unit>()
+            var articleStarted = CompletableDeferred<Unit>()
+            var releaseArticle = CompletableDeferred<Unit>()
+
+            val gatedFeedBackend = object : FakeFeedBackend() {
+                override suspend fun fetchArticleHtml(
+                    account: AccountRecord,
+                    remoteId: String,
+                ): com.epod.reader.backends.model.NormalizedDocument {
+                    articleStarted.complete(Unit)
+                    releaseArticle.await()
+                    val imgUrl = "https://cdn.example.com/race_img_$remoteId.png"
+                    baseDownloader.binaryAssets[imgUrl] = imgBytes
+                    return com.epod.reader.testutil.testNormalizedDocument(
+                        remoteId = remoteId,
+                        tabSlot = TabSlot.FEED,
+                        location = com.epod.reader.backends.model.NormalizedArticleLocation.FEED,
+                        title = "Race Article $remoteId",
+                        htmlContent = "<p>Article $remoteId</p><img src=\"$imgUrl\"/>",
+                    )
+                }
+            }
+
+            val gatedDownloader = object : com.epod.reader.backends.api.AssetDownloader by baseDownloader {
+                override suspend fun downloadToFile(
+                    url: String,
+                    destFile: File,
+                    resumePartFile: File,
+                    maxBytes: Long,
+                    account: AccountRecord?,
+                    includeAccountAuthIfSameOrigin: Boolean,
+                    acceptHeader: String?,
+                ): File {
+                    epubStarted.complete(Unit)
+                    releaseEpub.await()
+                    return baseDownloader.downloadToFile(
+                        url = url,
+                        destFile = destFile,
+                        resumePartFile = resumePartFile,
+                        maxBytes = maxBytes,
+                        account = account,
+                        includeAccountAuthIfSameOrigin = includeAccountAuthIfSameOrigin,
+                        acceptHeader = acceptHeader,
+                    )
+                }
+            }
+
+            val dm = ContentDownloadManager(
+                filesRootDir = File(tempDir, "files"),
+                cacheRootDir = File(tempDir, "cache"),
+                assetDownloader = gatedDownloader,
+                resolveBackend = { tab, _ ->
+                    when (tab) {
+                        TabSlot.FEED -> ResolvedTabBackend(account = account, feedBackend = gatedFeedBackend)
+                        TabSlot.BOOKS -> ResolvedTabBackend(account = account, booksBackend = FakeBooksBackend())
+                        else -> null
+                    }
+                },
+                documentDao = docDao,
+                artworkRepository = MonochromeArtworkRepository(
+                    coversDir = File(tempDir, "covers").apply { mkdirs() },
+                    assetDownloader = gatedDownloader,
+                    ioDispatcher = ioDispatcher,
+                    imageTranscoder = { raw, _, _ -> raw },
+                ),
+                ioDispatcher = ioDispatcher,
+            )
+
+            fun assertNoBookFilesOnDisk(docId: String) {
+                val epub = dm.bookEpubFile(docId)
+                assertFalse("EPUB must not exist for $docId", epub.exists())
+                assertFalse("Staged EPUB must not exist for $docId", File(dm.booksDir, "${epub.name}.staged").exists())
+                assertFalse("Part EPUB must not exist for $docId", dm.bookEpubPartFile(docId).exists())
+                assertFalse("EPUB assets dir must not exist for $docId", SafeKey.resolveChildDir(dm.epubAssetsCacheDir, docId).exists())
+            }
+
+            fun assertNoArticleFilesOnDisk(docId: String) {
+                val html = dm.articleHtmlFile(docId)
+                assertFalse("HTML must not exist for $docId", html.exists())
+                assertFalse("Temp HTML must not exist for $docId", File(dm.articlesDir, "${html.name}.tmp").exists())
+                assertFalse("Inline image dir must not exist for $docId", dm.articleImagesDir(docId).exists())
+            }
+
+            fun newBook(id: String) = ReaderDocumentEntity(
+                id = id,
+                tabSlot = TabSlot.BOOKS.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = account.id.value,
+                remoteId = id,
+                kind = DocumentKinds.BOOK,
+                location = DocumentLocations.LATER,
+                title = "Book $id",
+            )
+
+            fun newArticle(id: String) = ReaderDocumentEntity(
+                id = id,
+                tabSlot = TabSlot.FEED.name,
+                providerId = ProviderType.READWISE.id,
+                accountId = account.id.value,
+                remoteId = id,
+                kind = DocumentKinds.ARTICLE,
+                location = DocumentLocations.FEED,
+                title = "Article $id",
+            )
+
+            // 1a. pruneDocumentContent racing mid-flight with downloadBookEpub
+            val bookPrune = newBook("book_prune_race")
+            val urlPrune = "https://cdn.example.com/book_prune_race.epub"
+            baseDownloader.binaryAssets[urlPrune] = epubBytes
+            docDao.upsert(bookPrune)
+            epubStarted = CompletableDeferred()
+            releaseEpub = CompletableDeferred()
+            val bookPruneJob = async { dm.downloadBookEpub(bookPrune, preloadedRawSourceUrl = urlPrune) }
+            testScheduler.runCurrent()
+            assertTrue(epubStarted.isCompleted)
+            dm.pruneDocumentContent(bookPrune.id)
+            releaseEpub.complete(Unit)
+            assertNull("pruneDocumentContent mid-flight must abort downloadBookEpub", bookPruneJob.await())
+            assertFalse(docDao.getById(bookPrune.id)!!.isDownloaded)
+            assertNoBookFilesOnDisk(bookPrune.id)
+
+            // 1b. pruneDocumentContent racing mid-flight with downloadArticle
+            val artPrune = newArticle("art_prune_race")
+            docDao.upsert(artPrune)
+            articleStarted = CompletableDeferred()
+            releaseArticle = CompletableDeferred()
+            val artPruneJob = async { dm.downloadArticle(artPrune, downloadInlineImages = true) }
+            testScheduler.runCurrent()
+            assertTrue(articleStarted.isCompleted)
+            dm.pruneDocumentContent(artPrune.id)
+            releaseArticle.complete(Unit)
+            assertNull("pruneDocumentContent mid-flight must abort downloadArticle", artPruneJob.await())
+            assertFalse(docDao.getById(artPrune.id)!!.isDownloaded)
+            assertNoArticleFilesOnDisk(artPrune.id)
+
+            // 2a. clearUnpinnedCache(emptySet()) racing mid-flight with downloadBookEpub
+            val bookClear = newBook("book_clear_race")
+            val urlClear = "https://cdn.example.com/book_clear_race.epub"
+            baseDownloader.binaryAssets[urlClear] = epubBytes
+            docDao.upsert(bookClear)
+            epubStarted = CompletableDeferred()
+            releaseEpub = CompletableDeferred()
+            val bookClearJob = async { dm.downloadBookEpub(bookClear, preloadedRawSourceUrl = urlClear) }
+            testScheduler.runCurrent()
+            assertTrue(epubStarted.isCompleted)
+            dm.clearUnpinnedCache(emptySet())
+            releaseEpub.complete(Unit)
+            assertNull("clearUnpinnedCache mid-flight must abort downloadBookEpub", bookClearJob.await())
+            assertFalse(docDao.getById(bookClear.id)!!.isDownloaded)
+            assertNoBookFilesOnDisk(bookClear.id)
+
+            // 2b. clearUnpinnedCache(emptySet()) racing mid-flight with downloadArticle
+            val artClear = newArticle("art_clear_race")
+            docDao.upsert(artClear)
+            articleStarted = CompletableDeferred()
+            releaseArticle = CompletableDeferred()
+            val artClearJob = async { dm.downloadArticle(artClear, downloadInlineImages = true) }
+            testScheduler.runCurrent()
+            assertTrue(articleStarted.isCompleted)
+            dm.clearUnpinnedCache(emptySet())
+            releaseArticle.complete(Unit)
+            assertNull("clearUnpinnedCache mid-flight must abort downloadArticle", artClearJob.await())
+            assertFalse(docDao.getById(artClear.id)!!.isDownloaded)
+            assertNoArticleFilesOnDisk(artClear.id)
+
+            // 3a. Room row deleted mid-flight (+ deleteDocumentLocalFilesIf) during downloadBookEpub
+            val bookDel = newBook("book_del_race")
+            val urlDel = "https://cdn.example.com/book_del_race.epub"
+            baseDownloader.binaryAssets[urlDel] = epubBytes
+            docDao.upsert(bookDel)
+            epubStarted = CompletableDeferred()
+            releaseEpub = CompletableDeferred()
+            val bookDelJob = async { dm.downloadBookEpub(bookDel, preloadedRawSourceUrl = urlDel) }
+            testScheduler.runCurrent()
+            assertTrue(epubStarted.isCompleted)
+            docDao.deleteByIdsBatch(listOf(bookDel.id))
+            dm.deleteDocumentLocalFilesIf(bookDel.id) { docDao.getById(bookDel.id) == null }
+            releaseEpub.complete(Unit)
+            assertNull("Deleting Room row mid-flight must abort downloadBookEpub", bookDelJob.await())
+            assertNull(docDao.getById(bookDel.id))
+            assertNoBookFilesOnDisk(bookDel.id)
+
+            // 3b. Room row deleted mid-flight WITHOUT deleteDocumentLocalFilesIf during downloadBookEpub (verifies hadExistingRow guard)
+            val bookDelRowOnly = newBook("book_del_row_only")
+            val urlDelRowOnly = "https://cdn.example.com/book_del_row_only.epub"
+            baseDownloader.binaryAssets[urlDelRowOnly] = epubBytes
+            docDao.upsert(bookDelRowOnly)
+            epubStarted = CompletableDeferred()
+            releaseEpub = CompletableDeferred()
+            val bookDelRowOnlyJob = async { dm.downloadBookEpub(bookDelRowOnly, preloadedRawSourceUrl = urlDelRowOnly) }
+            testScheduler.runCurrent()
+            assertTrue(epubStarted.isCompleted)
+            docDao.deleteByIdsBatch(listOf(bookDelRowOnly.id))
+            releaseEpub.complete(Unit)
+            assertNull("Deleting Room row alone mid-flight must abort downloadBookEpub", bookDelRowOnlyJob.await())
+            assertNull(docDao.getById(bookDelRowOnly.id))
+            assertNoBookFilesOnDisk(bookDelRowOnly.id)
+
+            // 3c. Room row deleted mid-flight (+ deleteDocumentLocalFilesIf) during downloadArticle
+            val artDel = newArticle("art_del_race")
+            docDao.upsert(artDel)
+            articleStarted = CompletableDeferred()
+            releaseArticle = CompletableDeferred()
+            val artDelJob = async { dm.downloadArticle(artDel, downloadInlineImages = true) }
+            testScheduler.runCurrent()
+            assertTrue(articleStarted.isCompleted)
+            docDao.deleteByIdsBatch(listOf(artDel.id))
+            dm.deleteDocumentLocalFilesIf(artDel.id) { docDao.getById(artDel.id) == null }
+            releaseArticle.complete(Unit)
+            assertNull("Deleting Room row mid-flight must abort downloadArticle", artDelJob.await())
+            assertNull(docDao.getById(artDel.id))
+            assertNoArticleFilesOnDisk(artDel.id)
+
+            // 3d. Room row deleted mid-flight WITHOUT deleteDocumentLocalFilesIf during downloadArticle (verifies hadExistingRow + inline image cleanup)
+            val artDelRowOnly = newArticle("art_del_row_only")
+            docDao.upsert(artDelRowOnly)
+            articleStarted = CompletableDeferred()
+            releaseArticle = CompletableDeferred()
+            val artDelRowOnlyJob = async { dm.downloadArticle(artDelRowOnly, downloadInlineImages = true) }
+            testScheduler.runCurrent()
+            assertTrue(articleStarted.isCompleted)
+            docDao.deleteByIdsBatch(listOf(artDelRowOnly.id))
+            releaseArticle.complete(Unit)
+            assertNull("Deleting Room row alone mid-flight must abort downloadArticle", artDelRowOnlyJob.await())
+            assertNull(docDao.getById(artDelRowOnly.id))
+            assertNoArticleFilesOnDisk(artDelRowOnly.id)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

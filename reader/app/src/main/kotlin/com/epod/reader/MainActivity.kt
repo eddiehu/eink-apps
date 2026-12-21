@@ -337,7 +337,15 @@ private fun ReaderAppShell(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> viewModel.onForegroundStart()
+                Lifecycle.Event.ON_START -> {
+                    val interactive = runCatching {
+                        view.context.getSystemService(PowerManager::class.java)?.isInteractive != false
+                    }.getOrDefault(true)
+                    if (interactive) {
+                        viewModel.onScreenInteractiveChanged(true)
+                    }
+                    viewModel.onForegroundStart()
+                }
                 Lifecycle.Event.ON_STOP -> {
                     val interactive = runCatching {
                         view.context.getSystemService(PowerManager::class.java)?.isInteractive != false

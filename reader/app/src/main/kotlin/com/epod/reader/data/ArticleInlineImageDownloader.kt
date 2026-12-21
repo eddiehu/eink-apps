@@ -52,6 +52,7 @@ internal class ArticleInlineImageDownloader(
     private val articleImagesDir: (String) -> File,
     private val hasValidLocalContent: (ReaderDocumentEntity) -> Boolean,
     private val isGenerationValid: (Long, TabSlot?, Long) -> Boolean,
+    private val acquireDocEpoch: (String) -> DocEpochLease,
     private val mutexFor: (String) -> Mutex,
     private val animatedMutexFor: (String) -> Mutex,
     private val animatedCachePruneMutex: Mutex,
@@ -234,10 +235,11 @@ internal class ArticleInlineImageDownloader(
         expectedGen: Long,
         expectedTab: TabSlot,
         expectedTabGen: Long,
+        isEpochValid: () -> Boolean = { true },
     ): PreparedInlineArticleFiles? {
         currentCoroutineContext().ensureActive()
         SafeKey.writeTextAtomically(destHtmlFile, htmlContent, syncFd = false)
-        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+        if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
             runCatching { destHtmlFile.delete() }
             return null
         }
@@ -262,8 +264,11 @@ internal class ArticleInlineImageDownloader(
         lockDiskMutations: Boolean = true,
         docAccount: AccountRecord? = null,
         concurrency: Int = INLINE_IMAGE_DOWNLOAD_CONCURRENCY,
+        isEpochValid: () -> Boolean = { true },
     ): Int {
-        if (imageUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return 0
+        if (imageUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
+            return 0
+        }
         val imgDir = articleImagesDir(docId)
         val imgDirCanonical = imgDir.canonicalFile
         if (!lockDiskMutations) {
@@ -287,7 +292,7 @@ internal class ArticleInlineImageDownloader(
 
         fun shouldAbort(): Boolean {
             if (aborted.get()) return true
-            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
                 aborted.set(true)
                 return true
             }
@@ -371,7 +376,7 @@ internal class ArticleInlineImageDownloader(
                             if (!alreadyWritten) {
                                 SafeKey.writeBytesAtomically(targetImgFile, transcodedBytes, syncFd = false)
                             }
-                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
+                            if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !isEpochValid()) {
                                 if (!alreadyWritten) {
                                     runCatching { targetImgFile.delete() }
                                 }
@@ -414,62 +419,68 @@ internal class ArticleInlineImageDownloader(
         return withContext(ioDispatcher) {
             if (doc.kind == DocumentKinds.BOOK) return@withContext false
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen)) return@withContext false
-            val metrics = screenMetricsProvider()
-            val colorMode = artworkRepository.isColorMode
-            val allowMissingDownload = forceAllowMissingDownload || canAutoBackfill()
-            val allowPreviewUpgrade = isRssFeedArticle(doc) &&
-                canUpgradeFeedImagesOnWifi() &&
-                metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
-            if (!allowMissingDownload && !allowPreviewUpgrade) return@withContext false
+            acquireDocEpoch(doc.id).useLease { isEpochValid ->
+                val metrics = screenMetricsProvider()
+                val colorMode = artworkRepository.isColorMode
+                val allowMissingDownload = forceAllowMissingDownload || canAutoBackfill()
+                val allowPreviewUpgrade = isRssFeedArticle(doc) &&
+                    canUpgradeFeedImagesOnWifi() &&
+                    metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
+                if (!allowMissingDownload && !allowPreviewUpgrade) return@useLease false
 
-            val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
-                ?: articleHtmlFile(doc.id)
-            if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
-                return@withContext false
-            }
-            val html = runCatching {
-                ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext false
-            val parsed = HtmlBlockParser.parseBlocks(html)
-            val now = nowMs()
-            val imgDir = articleImagesDir(doc.id)
-            val imgDirCanonical = imgDir.canonicalFile
-            val fullSuffix = artworkRepository.pngSuffixFor(colorMode)
-            val previewSuffix = artworkRepository.previewSuffixFor(colorMode)
-            val targetUrls = collectRemoteInlineImageUrls(parsed.blocks).filter { imgUrl ->
-                val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@filter false
-                val fullRes = File(imgDir, "$urlStem$fullSuffix")
-                if (fullRes.exists() && fullRes.length() > 0L) {
-                    false
-                } else {
-                    val preview = File(imgDir, "$urlStem$previewSuffix")
-                    val hasPreview = preview.exists() && preview.length() > 0L
-                    val allowed = if (hasPreview) allowPreviewUpgrade else allowMissingDownload
-                    if (!allowed) {
+                val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+                    ?: articleHtmlFile(doc.id)
+                if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
+                    return@useLease false
+                }
+                val html = runCatching {
+                    ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@useLease false
+                val parsed = HtmlBlockParser.parseBlocks(html)
+                val now = nowMs()
+                val imgDir = articleImagesDir(doc.id)
+                val imgDirCanonical = imgDir.canonicalFile
+                val fullSuffix = artworkRepository.pngSuffixFor(colorMode)
+                val previewSuffix = artworkRepository.previewSuffixFor(colorMode)
+                val targetUrls = collectRemoteInlineImageUrls(parsed.blocks).filter { imgUrl ->
+                    val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@filter false
+                    val fullRes = File(imgDir, "$urlStem$fullSuffix")
+                    if (fullRes.exists() && fullRes.length() > 0L) {
                         false
                     } else {
-                        val failFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
-                        !hasFreshFailureMarker(failFile, now)
+                        val preview = File(imgDir, "$urlStem$previewSuffix")
+                        val hasPreview = preview.exists() && preview.length() > 0L
+                        val allowed = if (hasPreview) allowPreviewUpgrade else allowMissingDownload
+                        if (!allowed) {
+                            false
+                        } else {
+                            val failFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
+                            !hasFreshFailureMarker(failFile, now)
+                        }
                     }
                 }
+                if (targetUrls.isEmpty() ||
+                    !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+                    !isEpochValid()
+                ) {
+                    return@useLease false
+                }
+                val (maxW, maxH) = targetFullResInlineDims(doc)
+                fetchAndCacheInlineImages(
+                    docId = doc.id,
+                    imageUrls = targetUrls,
+                    expectedGen = expectedGen,
+                    expectedTab = expectedTab,
+                    expectedTabGen = expectedTabGen,
+                    abortIfMissingContentFile = contentFile,
+                    maxWidthPx = maxW,
+                    maxHeightPx = maxH,
+                    deletePreviewOnSuccess = isRssFeedArticle(doc),
+                    lockDiskMutations = true,
+                    docAccount = resolveAccountForDoc(doc),
+                    isEpochValid = isEpochValid,
+                ) > 0
             }
-            if (targetUrls.isEmpty() || !isGenerationValid(expectedGen, expectedTab, expectedTabGen)) {
-                return@withContext false
-            }
-            val (maxW, maxH) = targetFullResInlineDims(doc)
-            fetchAndCacheInlineImages(
-                docId = doc.id,
-                imageUrls = targetUrls,
-                expectedGen = expectedGen,
-                expectedTab = expectedTab,
-                expectedTabGen = expectedTabGen,
-                abortIfMissingContentFile = contentFile,
-                maxWidthPx = maxW,
-                maxHeightPx = maxH,
-                deletePreviewOnSuccess = isRssFeedArticle(doc),
-                lockDiskMutations = true,
-                docAccount = resolveAccountForDoc(doc),
-            ) > 0
         }
     }
 
@@ -490,30 +501,345 @@ internal class ArticleInlineImageDownloader(
             if (!isGenerationValid(expectedGen, expectedTab, expectedTabGen) || !shouldContinue()) {
                 return@withContext false
             }
-            val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
-                ?: articleHtmlFile(doc.id)
-            if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
-                return@withContext false
-            }
-            if (hasFeedImagePrefetchMarker(doc.id, colorMode)) {
-                return@withContext true
-            }
+            acquireDocEpoch(doc.id).useLease { isEpochValid ->
+                val contentFile = doc.localContentPath?.takeIf { it.isNotBlank() }?.let(::File)
+                    ?: articleHtmlFile(doc.id)
+                if (!contentFile.exists() || !contentFile.isFile || contentFile.length() <= 0L) {
+                    return@useLease false
+                }
+                if (hasFeedImagePrefetchMarker(doc.id, colorMode)) {
+                    return@useLease true
+                }
 
-            val html = runCatching {
-                ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext false
-            val parsed = HtmlBlockParser.parseBlocks(html)
-            val imageUrls = collectRemoteInlineImageUrls(parsed.blocks)
-                .take(maxImages.coerceAtLeast(1))
-            val imgDir = articleImagesDir(doc.id)
-            val imgDirCanonical = imgDir.canonicalFile
-            val activeMarker = feedImagePrefetchMarkerFile(doc.id, colorMode)
-            val oppositeMarker = feedImagePrefetchMarkerFile(doc.id, !colorMode)
-            val aborted = AtomicBoolean(false)
+                val html = runCatching {
+                    ContentDownloadManager.readBoundedHtmlFile(contentFile, ContentDownloadManager.MAX_HTML_BYTES)
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@useLease false
+                val parsed = HtmlBlockParser.parseBlocks(html)
+                val imageUrls = collectRemoteInlineImageUrls(parsed.blocks)
+                    .take(maxImages.coerceAtLeast(1))
+                val imgDir = articleImagesDir(doc.id)
+                val imgDirCanonical = imgDir.canonicalFile
+                val activeMarker = feedImagePrefetchMarkerFile(doc.id, colorMode)
+                val oppositeMarker = feedImagePrefetchMarkerFile(doc.id, !colorMode)
+                val aborted = AtomicBoolean(false)
 
-            if (imageUrls.isEmpty()) {
-                return@withContext mutexFor(doc.id).withLock {
-                    if (!isPrefetchStillValid(aborted, shouldContinue, expectedGen, expectedTab, expectedTabGen, contentFile)) {
+                if (imageUrls.isEmpty()) {
+                    return@useLease mutexFor(doc.id).withLock {
+                        if (!isPrefetchStillValid(
+                                aborted,
+                                shouldContinue,
+                                expectedGen,
+                                expectedTab,
+                                expectedTabGen,
+                                isEpochValid,
+                                contentFile,
+                            )
+                        ) {
+                            false
+                        } else {
+                            imgDir.mkdirs()
+                            runCatching { oppositeMarker.delete() }
+                            SafeKey.writeTextAtomically(activeMarker, "1", syncFd = false)
+                            true
+                        }
+                    }
+                }
+
+                val metrics = screenMetricsProvider()
+                val previewMaxW = metrics.feedPreviewMaxWidthPx(colorMode)
+                val previewMaxH = metrics.feedPreviewMaxHeightPx(colorMode)
+                val upgradeOnOpenNeeded = metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
+                val fullResW = metrics.fullResInlineWidthPx
+                val fullResH = metrics.fullResInlineHeightPx
+                val activeFullSuffix = artworkRepository.pngSuffixFor(colorMode)
+                val activePreviewSuffix = artworkRepository.previewSuffixFor(colorMode)
+                val oppositeFullSuffix = artworkRepository.pngSuffixFor(!colorMode)
+                val oppositePreviewSuffix = artworkRepository.previewSuffixFor(!colorMode)
+
+                val boundedMaxRawBytes = maxRawBytes.coerceAtLeast(1L)
+                val remainingRawBytes = AtomicLong(boundedMaxRawBytes)
+                val semaphore = sharedPermitSemaphore ?: Semaphore(concurrency.coerceAtLeast(1))
+                val now = nowMs()
+
+                coroutineScope {
+                    imageUrls.map { rawUrl ->
+                        async {
+                            semaphore.withPermit {
+                                currentCoroutineContext().ensureActive()
+                                if (!isPrefetchStillValid(
+                                        aborted,
+                                        shouldContinue,
+                                        expectedGen,
+                                        expectedTab,
+                                        expectedTabGen,
+                                        isEpochValid,
+                                        contentFile,
+                                    )
+                                ) {
+                                    return@withPermit
+                                }
+                                val imgUrl = rawUrl.trim()
+                                if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
+                                val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@withPermit
+                                val fullResFile = File(imgDir, "$urlStem$activeFullSuffix")
+                                val previewFile = File(imgDir, "$urlStem$activePreviewSuffix")
+                                val oppositeFull = File(imgDir, "$urlStem$oppositeFullSuffix")
+                                val oppositePreview = File(imgDir, "$urlStem$oppositePreviewSuffix")
+
+                                if (fullResFile.exists() && fullResFile.length() > 0L) {
+                                    if (previewFile.exists() || oppositeFull.exists() ||
+                                        oppositePreview.exists() || oppositeMarker.exists()
+                                    ) {
+                                        mutexFor(doc.id).withLock {
+                                            if (!isPrefetchStillValid(
+                                                    aborted,
+                                                    shouldContinue,
+                                                    expectedGen,
+                                                    expectedTab,
+                                                    expectedTabGen,
+                                                    isEpochValid,
+                                                    contentFile,
+                                                )
+                                            ) {
+                                                return@withLock
+                                            }
+                                            deleteOppositeModeInlineArtifactsLocked(
+                                                previewFileToDelete = previewFile,
+                                                oppositeFull = oppositeFull,
+                                                oppositePreview = oppositePreview,
+                                                oppositePrefetchMarker = oppositeMarker,
+                                            )
+                                        }
+                                    }
+                                    return@withPermit
+                                }
+                                if (upgradeOnOpenNeeded && previewFile.exists() && previewFile.length() > 0L) {
+                                    if (oppositeFull.exists() || oppositePreview.exists() || oppositeMarker.exists()) {
+                                        mutexFor(doc.id).withLock {
+                                            if (!isPrefetchStillValid(
+                                                    aborted,
+                                                    shouldContinue,
+                                                    expectedGen,
+                                                    expectedTab,
+                                                    expectedTabGen,
+                                                    isEpochValid,
+                                                    contentFile,
+                                                )
+                                            ) {
+                                                return@withLock
+                                            }
+                                            deleteOppositeModeInlineArtifactsLocked(
+                                                previewFileToDelete = null,
+                                                oppositeFull = oppositeFull,
+                                                oppositePreview = oppositePreview,
+                                                oppositePrefetchMarker = oppositeMarker,
+                                            )
+                                        }
+                                    }
+                                    return@withPermit
+                                }
+
+                                val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
+                                if (hasFreshFailureMarker(failMarkerFile, now)) return@withPermit
+
+                                if (remainingRawBytes.get() <= 0L) return@withPermit
+
+                                var hitBudget = false
+                                val gReaderAccount = resolveAccountForDoc(doc)?.takeIf { it.provider == ProviderType.GREADER }
+                                val extracted: ExtractedInlineMedia? = try {
+                                    val maxBounded = boundedMaxRawBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                    assetDownloader.streamRemoteAsset(
+                                        url = imgUrl,
+                                        account = gReaderAccount,
+                                        includeAccountAuthIfSameOrigin = false,
+                                        acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
+                                    ) { rawStream ->
+                                        val budgeted = BudgetedSliceInputStream(
+                                            delegate = rawStream,
+                                            remainingBudget = remainingRawBytes,
+                                            maxSingleImageBytes = boundedMaxRawBytes,
+                                        )
+                                        try {
+                                            val media = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
+                                                input = budgeted,
+                                                maxNonGifBytes = maxBounded,
+                                                maxGifFrameBytes = maxBounded,
+                                            )
+                                            if (budgeted.budgetExceeded) {
+                                                hitBudget = true
+                                                null
+                                            } else {
+                                                budgeted.refundUnusedSliceOnCleanCompletion()
+                                                media
+                                            }
+                                        } catch (_: BudgetExceededException) {
+                                            hitBudget = true
+                                            null
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: BudgetExceededException) {
+                                    hitBudget = true
+                                    null
+                                } catch (_: Throwable) {
+                                    null
+                                }
+
+                                if (!isPrefetchStillValid(
+                                        aborted,
+                                        shouldContinue,
+                                        expectedGen,
+                                        expectedTab,
+                                        expectedTabGen,
+                                        isEpochValid,
+                                        contentFile,
+                                    )
+                                ) {
+                                    return@withPermit
+                                }
+                                if (hitBudget) {
+                                    return@withPermit
+                                }
+                                if (extracted == null) {
+                                    mutexFor(doc.id).withLock {
+                                        if (isPrefetchStillValid(
+                                                aborted,
+                                                shouldContinue,
+                                                expectedGen,
+                                                expectedTab,
+                                                expectedTabGen,
+                                                isEpochValid,
+                                                contentFile,
+                                            )
+                                        ) {
+                                            imgDir.mkdirs()
+                                            writeFailureMarker(failMarkerFile, now)
+                                        }
+                                    }
+                                    return@withPermit
+                                }
+
+                                val sniffedDims = ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes)
+                                val naturallySmall = sniffedDims != null &&
+                                    sniffedDims.first in 1..previewMaxW &&
+                                    sniffedDims.second in 1..previewMaxH
+                                val saveAsFinal = !upgradeOnOpenNeeded || naturallySmall
+                                val destFile = if (saveAsFinal) fullResFile else previewFile
+                                val targetW = if (saveAsFinal) fullResW else previewMaxW
+                                val targetH = if (saveAsFinal) fullResH else previewMaxH
+
+                                currentCoroutineContext().ensureActive()
+                                val transcodedBytes = runCatching {
+                                    artworkRepository.transcodeCompressedBytesToByteArray(
+                                        rawBytes = extracted.firstFrameBytes,
+                                        maxWidthPx = targetW,
+                                        maxHeightPx = targetH,
+                                        colorMode = colorMode,
+                                        quality = MonochromeArtworkRepository.PREVIEW_IMAGE_JPEG_QUALITY,
+                                    )
+                                }.getOrNull()
+
+                                if (!isPrefetchStillValid(
+                                        aborted,
+                                        shouldContinue,
+                                        expectedGen,
+                                        expectedTab,
+                                        expectedTabGen,
+                                        isEpochValid,
+                                        contentFile,
+                                    )
+                                ) {
+                                    return@withPermit
+                                }
+                                if (transcodedBytes == null) {
+                                    mutexFor(doc.id).withLock {
+                                        if (isPrefetchStillValid(
+                                                aborted,
+                                                shouldContinue,
+                                                expectedGen,
+                                                expectedTab,
+                                                expectedTabGen,
+                                                isEpochValid,
+                                                contentFile,
+                                            )
+                                        ) {
+                                            imgDir.mkdirs()
+                                            writeFailureMarker(failMarkerFile, now)
+                                        }
+                                    }
+                                    return@withPermit
+                                }
+
+                                currentCoroutineContext().ensureActive()
+                                mutexFor(doc.id).withLock {
+                                    if (!isPrefetchStillValid(
+                                            aborted,
+                                            shouldContinue,
+                                            expectedGen,
+                                            expectedTab,
+                                            expectedTabGen,
+                                            isEpochValid,
+                                            contentFile,
+                                        )
+                                    ) {
+                                        return@withLock
+                                    }
+                                    imgDir.mkdirs()
+                                    SafeKey.writeBytesAtomically(destFile, transcodedBytes, syncFd = false)
+                                    if (!isEpochValid()) {
+                                        runCatching { destFile.delete() }
+                                        aborted.set(true)
+                                        return@withLock
+                                    }
+                                    if (destFile.exists() && destFile.length() > 0L) {
+                                        deleteOppositeModeInlineArtifactsLocked(
+                                            previewFileToDelete = if (saveAsFinal) previewFile else null,
+                                            oppositeFull = oppositeFull,
+                                            oppositePreview = oppositePreview,
+                                            oppositePrefetchMarker = oppositeMarker,
+                                        )
+                                        runCatching { failMarkerFile.delete() }
+                                        if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
+                                            val animMarker = File(
+                                                imgDir,
+                                                "$urlStem${ContentDownloadManager.ANIMATED_MARKER_SUFFIX}",
+                                            )
+                                            runCatching { SafeKey.writeTextAtomically(animMarker, "1", syncFd = false) }
+                                        }
+                                    } else {
+                                        writeFailureMarker(failMarkerFile, now)
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                if (!isPrefetchStillValid(
+                        aborted,
+                        shouldContinue,
+                        expectedGen,
+                        expectedTab,
+                        expectedTabGen,
+                        isEpochValid,
+                        contentFile,
+                    )
+                ) {
+                    return@useLease false
+                }
+
+                mutexFor(doc.id).withLock {
+                    if (!isPrefetchStillValid(
+                            aborted,
+                            shouldContinue,
+                            expectedGen,
+                            expectedTab,
+                            expectedTabGen,
+                            isEpochValid,
+                            contentFile,
+                        )
+                    ) {
                         false
                     } else {
                         imgDir.mkdirs()
@@ -521,279 +847,6 @@ internal class ArticleInlineImageDownloader(
                         SafeKey.writeTextAtomically(activeMarker, "1", syncFd = false)
                         true
                     }
-                }
-            }
-
-            val metrics = screenMetricsProvider()
-            val previewMaxW = metrics.feedPreviewMaxWidthPx(colorMode)
-            val previewMaxH = metrics.feedPreviewMaxHeightPx(colorMode)
-            val upgradeOnOpenNeeded = metrics.shouldUpgradeFeedPreviewOnOpen(colorMode)
-            val fullResW = metrics.fullResInlineWidthPx
-            val fullResH = metrics.fullResInlineHeightPx
-            val activeFullSuffix = artworkRepository.pngSuffixFor(colorMode)
-            val activePreviewSuffix = artworkRepository.previewSuffixFor(colorMode)
-            val oppositeFullSuffix = artworkRepository.pngSuffixFor(!colorMode)
-            val oppositePreviewSuffix = artworkRepository.previewSuffixFor(!colorMode)
-
-            val boundedMaxRawBytes = maxRawBytes.coerceAtLeast(1L)
-            val remainingRawBytes = AtomicLong(boundedMaxRawBytes)
-            val semaphore = sharedPermitSemaphore ?: Semaphore(concurrency.coerceAtLeast(1))
-            val now = nowMs()
-
-            coroutineScope {
-                imageUrls.map { rawUrl ->
-                    async {
-                        semaphore.withPermit {
-                            currentCoroutineContext().ensureActive()
-                            if (!isPrefetchStillValid(
-                                    aborted,
-                                    shouldContinue,
-                                    expectedGen,
-                                    expectedTab,
-                                    expectedTabGen,
-                                    contentFile,
-                                )
-                            ) {
-                                return@withPermit
-                            }
-                            val imgUrl = rawUrl.trim()
-                            if (!isSupportedHttpImageUrl(imgUrl)) return@withPermit
-                            val urlStem = safeImageStem(imgDir, imgDirCanonical, imgUrl) ?: return@withPermit
-                            val fullResFile = File(imgDir, "$urlStem$activeFullSuffix")
-                            val previewFile = File(imgDir, "$urlStem$activePreviewSuffix")
-                            val oppositeFull = File(imgDir, "$urlStem$oppositeFullSuffix")
-                            val oppositePreview = File(imgDir, "$urlStem$oppositePreviewSuffix")
-
-                            if (fullResFile.exists() && fullResFile.length() > 0L) {
-                                if (previewFile.exists() || oppositeFull.exists() ||
-                                    oppositePreview.exists() || oppositeMarker.exists()
-                                ) {
-                                    mutexFor(doc.id).withLock {
-                                        if (!isPrefetchStillValid(
-                                                aborted,
-                                                shouldContinue,
-                                                expectedGen,
-                                                expectedTab,
-                                                expectedTabGen,
-                                                contentFile,
-                                            )
-                                        ) {
-                                            return@withLock
-                                        }
-                                        deleteOppositeModeInlineArtifactsLocked(
-                                            previewFileToDelete = previewFile,
-                                            oppositeFull = oppositeFull,
-                                            oppositePreview = oppositePreview,
-                                            oppositePrefetchMarker = oppositeMarker,
-                                        )
-                                    }
-                                }
-                                return@withPermit
-                            }
-                            if (upgradeOnOpenNeeded && previewFile.exists() && previewFile.length() > 0L) {
-                                if (oppositeFull.exists() || oppositePreview.exists() || oppositeMarker.exists()) {
-                                    mutexFor(doc.id).withLock {
-                                        if (!isPrefetchStillValid(
-                                                aborted,
-                                                shouldContinue,
-                                                expectedGen,
-                                                expectedTab,
-                                                expectedTabGen,
-                                                contentFile,
-                                            )
-                                        ) {
-                                            return@withLock
-                                        }
-                                        deleteOppositeModeInlineArtifactsLocked(
-                                            previewFileToDelete = null,
-                                            oppositeFull = oppositeFull,
-                                            oppositePreview = oppositePreview,
-                                            oppositePrefetchMarker = oppositeMarker,
-                                        )
-                                    }
-                                }
-                                return@withPermit
-                            }
-
-                            val failMarkerFile = File(imgDir, "$urlStem${ContentDownloadManager.INLINE_FAIL_MARKER_SUFFIX}")
-                            if (hasFreshFailureMarker(failMarkerFile, now)) return@withPermit
-
-                            if (remainingRawBytes.get() <= 0L) return@withPermit
-
-                            var hitBudget = false
-                            val gReaderAccount = resolveAccountForDoc(doc)?.takeIf { it.provider == ProviderType.GREADER }
-                            val extracted: ExtractedInlineMedia? = try {
-                                val maxBounded = boundedMaxRawBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                                assetDownloader.streamRemoteAsset(
-                                    url = imgUrl,
-                                    account = gReaderAccount,
-                                    includeAccountAuthIfSameOrigin = false,
-                                    acceptHeader = ContentDownloadManager.INLINE_IMAGE_ACCEPT_HEADER,
-                                ) { rawStream ->
-                                    val budgeted = BudgetedSliceInputStream(
-                                        delegate = rawStream,
-                                        remainingBudget = remainingRawBytes,
-                                        maxSingleImageBytes = boundedMaxRawBytes,
-                                    )
-                                    try {
-                                        val media = GifFirstFrameExtractor.extractFirstFrameOrBoundedBytes(
-                                            input = budgeted,
-                                            maxNonGifBytes = maxBounded,
-                                            maxGifFrameBytes = maxBounded,
-                                        )
-                                        if (budgeted.budgetExceeded) {
-                                            hitBudget = true
-                                            null
-                                        } else {
-                                            budgeted.refundUnusedSliceOnCleanCompletion()
-                                            media
-                                        }
-                                    } catch (_: BudgetExceededException) {
-                                        hitBudget = true
-                                        null
-                                    }
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: BudgetExceededException) {
-                                hitBudget = true
-                                null
-                            } catch (_: Throwable) {
-                                null
-                            }
-
-                            if (!isPrefetchStillValid(
-                                    aborted,
-                                    shouldContinue,
-                                    expectedGen,
-                                    expectedTab,
-                                    expectedTabGen,
-                                    contentFile,
-                                )
-                            ) {
-                                return@withPermit
-                            }
-                            if (hitBudget) {
-                                return@withPermit
-                            }
-                            if (extracted == null) {
-                                mutexFor(doc.id).withLock {
-                                    if (isPrefetchStillValid(
-                                            aborted,
-                                            shouldContinue,
-                                            expectedGen,
-                                            expectedTab,
-                                            expectedTabGen,
-                                            contentFile,
-                                        )
-                                    ) {
-                                        imgDir.mkdirs()
-                                        writeFailureMarker(failMarkerFile, now)
-                                    }
-                                }
-                                return@withPermit
-                            }
-
-                            val sniffedDims = ImageHeaderSniffer.sniffBytes(extracted.firstFrameBytes)
-                            val naturallySmall = sniffedDims != null &&
-                                sniffedDims.first in 1..previewMaxW &&
-                                sniffedDims.second in 1..previewMaxH
-                            val saveAsFinal = !upgradeOnOpenNeeded || naturallySmall
-                            val destFile = if (saveAsFinal) fullResFile else previewFile
-                            val targetW = if (saveAsFinal) fullResW else previewMaxW
-                            val targetH = if (saveAsFinal) fullResH else previewMaxH
-
-                            currentCoroutineContext().ensureActive()
-                            val transcodedBytes = runCatching {
-                                artworkRepository.transcodeCompressedBytesToByteArray(
-                                    rawBytes = extracted.firstFrameBytes,
-                                    maxWidthPx = targetW,
-                                    maxHeightPx = targetH,
-                                    colorMode = colorMode,
-                                    quality = MonochromeArtworkRepository.PREVIEW_IMAGE_JPEG_QUALITY,
-                                )
-                            }.getOrNull()
-
-                            if (!isPrefetchStillValid(
-                                    aborted,
-                                    shouldContinue,
-                                    expectedGen,
-                                    expectedTab,
-                                    expectedTabGen,
-                                    contentFile,
-                                )
-                            ) {
-                                return@withPermit
-                            }
-                            if (transcodedBytes == null) {
-                                mutexFor(doc.id).withLock {
-                                    if (isPrefetchStillValid(
-                                            aborted,
-                                            shouldContinue,
-                                            expectedGen,
-                                            expectedTab,
-                                            expectedTabGen,
-                                            contentFile,
-                                        )
-                                    ) {
-                                        imgDir.mkdirs()
-                                        writeFailureMarker(failMarkerFile, now)
-                                    }
-                                }
-                                return@withPermit
-                            }
-
-                            currentCoroutineContext().ensureActive()
-                            mutexFor(doc.id).withLock {
-                                if (!isPrefetchStillValid(
-                                        aborted,
-                                        shouldContinue,
-                                        expectedGen,
-                                        expectedTab,
-                                        expectedTabGen,
-                                        contentFile,
-                                    )
-                                ) {
-                                    return@withLock
-                                }
-                                imgDir.mkdirs()
-                                SafeKey.writeBytesAtomically(destFile, transcodedBytes, syncFd = false)
-                                if (destFile.exists() && destFile.length() > 0L) {
-                                    deleteOppositeModeInlineArtifactsLocked(
-                                        previewFileToDelete = if (saveAsFinal) previewFile else null,
-                                        oppositeFull = oppositeFull,
-                                        oppositePreview = oppositePreview,
-                                        oppositePrefetchMarker = oppositeMarker,
-                                    )
-                                    runCatching { failMarkerFile.delete() }
-                                    if (extracted.isAnimated || GifFirstFrameExtractor.isLikelyAnimatedUrl(imgUrl)) {
-                                        val animMarker = File(
-                                            imgDir,
-                                            "$urlStem${ContentDownloadManager.ANIMATED_MARKER_SUFFIX}",
-                                        )
-                                        runCatching { SafeKey.writeTextAtomically(animMarker, "1", syncFd = false) }
-                                    }
-                                } else {
-                                    writeFailureMarker(failMarkerFile, now)
-                                }
-                            }
-                        }
-                    }
-                }.awaitAll()
-            }
-
-            if (!isPrefetchStillValid(aborted, shouldContinue, expectedGen, expectedTab, expectedTabGen, contentFile)) {
-                return@withContext false
-            }
-
-            mutexFor(doc.id).withLock {
-                if (!isPrefetchStillValid(aborted, shouldContinue, expectedGen, expectedTab, expectedTabGen, contentFile)) {
-                    false
-                } else {
-                    imgDir.mkdirs()
-                    runCatching { oppositeMarker.delete() }
-                    SafeKey.writeTextAtomically(activeMarker, "1", syncFd = false)
-                    true
                 }
             }
         }
@@ -990,11 +1043,13 @@ internal class ArticleInlineImageDownloader(
         expectedGen: Long,
         expectedTab: TabSlot,
         expectedTabGen: Long,
+        isEpochValid: () -> Boolean,
         contentFile: File,
     ): Boolean {
         if (aborted.get() ||
             !shouldContinue() ||
             !isGenerationValid(expectedGen, expectedTab, expectedTabGen) ||
+            !isEpochValid() ||
             !contentFile.exists()
         ) {
             aborted.set(true)

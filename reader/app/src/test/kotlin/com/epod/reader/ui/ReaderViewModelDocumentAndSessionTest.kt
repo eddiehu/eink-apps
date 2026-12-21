@@ -4465,4 +4465,92 @@ class ReaderViewModelDocumentAndSessionTest : ReaderViewModelTestBase() {
         assertTrue(harness.viewModel.onVolumeDownPressed())
         assertEquals(1, harness.viewModel.uiState.value.currentReaderPage)
     }
+
+    @Test
+    fun screenLockUnlockBeforeForegroundStart_resumesPausedSessionCancelsSplitTimerAndClosesOnHomeStop() = runTest(testDispatcher) {
+        val epubFile = File(tempDir, "unlock_restore.epub")
+        val body = (1..200).joinToString(" ") { "UnlockWord$it" }
+        ReaderTestFixtures.writeMinimalEpub(
+            dest = epubFile,
+            title = "Unlock Restore Book",
+            chapters = listOf(
+                "Chapter 1" to "<html><body><h1>Chapter 1</h1><p>$body</p></body></html>",
+                "Chapter 2" to "<html><body><h1>Chapter 2</h1><p>$body</p></body></html>",
+            ),
+            includeNav = true,
+        )
+
+        var clockMs = 1_760_000_000_000L
+        val sessionTracker = ReadingSessionTracker(nowMs = { clockMs })
+        val book = ReaderDocumentEntity(
+            id = "book_unlock_restore",
+            kind = DocumentKinds.BOOK,
+            location = DocumentLocations.LATER,
+            remoteBookId = "rw_unlock_restore",
+            title = "Unlock Restore Book",
+            localContentPath = epubFile.absolutePath,
+            isDownloaded = true,
+            readingProgress = 0f,
+        )
+        val harness = createHarness(
+            initialDocs = listOf(book),
+            sessionTracker = sessionTracker,
+            networkOnline = false,
+            nowMs = { clockMs },
+        )
+        advanceUntilIdle()
+
+        harness.viewModel.openDocument(book)
+        advanceUntilIdle()
+        harness.viewModel.paginateReaderViewport(480, 640, 1.5f, 1.5f, 84)
+        advanceUntilIdle()
+
+        // Active read segment 1: 70s + forward turn
+        clockMs += 70_000L
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+
+        // Screen-lock ON_STOP: MainActivity reports !interactive before onBackgroundStop()
+        harness.viewModel.onScreenInteractiveChanged(false)
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isScreenInteractive)
+        assertTrue("Expected paused session after screen lock", sessionTracker.hasPausedSession)
+        assertTrue(harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
+
+        // Screen remains off for 4 minutes (< 10m split threshold)
+        clockMs += 240_000L
+        advanceTimeBy(240_000L)
+        assertTrue(sessionTracker.hasPausedSession)
+        assertTrue(harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION })
+
+        // MainActivity ON_START restores interactive=true synchronously before onForegroundStart()
+        harness.viewModel.onScreenInteractiveChanged(true)
+        harness.viewModel.onForegroundStart()
+        advanceUntilIdle()
+
+        assertTrue("isScreenInteractive must be restored to true on unlock", harness.viewModel.uiState.value.isScreenInteractive)
+        assertFalse("Paused session must resume cleanly on foreground start", sessionTracker.hasPausedSession)
+
+        // Advancing virtual time past the 10-minute split timer must NOT split/expire the resumed session
+        clockMs += 60_000L
+        advanceTimeBy(ReadingSessionTracker.SESSION_SPLIT_GAP_MS + 5_000L)
+        harness.viewModel.nextReaderPage()
+        advanceUntilIdle()
+        assertTrue(
+            "Cancelled 10-minute split timer must not emit a session while actively reading",
+            harness.outboxDao.getAllOrdered().none { it.mutationType == MutationTypes.CREATE_BOOK_SESSION },
+        )
+
+        // Subsequent Home-button ON_STOP (while interactive) closes and enqueues the combined 130s session
+        harness.viewModel.onBackgroundStop()
+        advanceUntilIdle()
+
+        val sessions = harness.outboxDao.getAllOrdered().filter { it.mutationType == MutationTypes.CREATE_BOOK_SESSION }
+        assertEquals("Home-button ON_STOP while interactive must close the resumed session", 1, sessions.size)
+        assertTrue(
+            "Expected combined 130s active reading session (70s + 60s), got ${sessions[0].payloadJson}",
+            sessions[0].payloadJson.contains("\"durationSeconds\":130"),
+        )
+    }
 }
